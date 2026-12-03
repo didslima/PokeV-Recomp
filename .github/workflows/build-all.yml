@@ -193,8 +193,14 @@ jobs:
                   "PokeV-Recomp/za-default.ini",
                   "PokeV-Recomp/lasgen/lasgen.exe",
                   "PokeV-Recomp/zaprompts/zaprompts.exe",
-                  "PokeV-Recomp/zahd/zahd.exe",
-                  "PokeV-Recomp/zahd/tools/realesrgan/realesrgan-ncnn-vulkan.exe",
+                  "PokeV-Recomp/pokevhd/pokevhd.exe",
+                  "PokeV-Recomp/pokevhd/tools/realesrgan/realesrgan-ncnn-vulkan.exe",
+                  "PokeV-Recomp/pokevhd/tools/realesrgan/models/realesrgan-x4plus.bin",
+                  "PokeV-Recomp/pokevhd/tools/realesrgan/models/realesrgan-x4plus.param",
+                  "PokeV-Recomp/pokevhd/tools/realesrgan/LICENSE.txt",
+                  "PokeV-Recomp/pokevhd/tools/texconv.exe",
+                  "PokeV-Recomp/pokevhd/tools/texconv-LICENSE.txt",
+                  "PokeV-Recomp/pokevhd/COPYING-GPLv3.txt",
                   "PokeV-Recomp/gamelib-src/gamelib_entry.c",
               ]
               for req in required:
@@ -339,6 +345,20 @@ jobs:
 
           print("Windows ZIP validation, schema check, and headless CLI smoke tests passed")
           PY
+          # Verify pokevhd.exe starts cleanly in a fresh extraction (including a path with spaces)
+          mkdir -p "$RUNNER_TEMP/pokevhd test dir"
+          "$RUNNER_TEMP/win-rl-venv/Scripts/python.exe" -c '
+          import os, subprocess, zipfile
+          from pathlib import Path
+          out = Path(os.environ["RUNNER_TEMP"]) / "pokevhd test dir"
+          with zipfile.ZipFile("build/dist-za/PokeV-Recomp-windows-x64.zip") as zf:
+              zf.extractall(out)
+          r = subprocess.run([str(out / "PokeV-Recomp" / "pokevhd" / "pokevhd.exe"), "--help"],
+                             capture_output=True, text=True, timeout=30)
+          assert r.returncode == 0, f"pokevhd.exe --help failed ({r.returncode}): {r.stderr}"
+          assert "--romfs" in r.stdout, r.stdout
+          print("Windows pokevhd.exe --help passed")
+          '
 
       - name: Upload Windows Artifact
         uses: actions/upload-artifact@v4
@@ -402,6 +422,28 @@ jobs:
           set -euo pipefail
           test -x build/linux/x86_64/za-AppDir/AppRun
           test -x build/linux/x86_64/za-AppDir/usr/bin/PokeV-Recomp
+          test -x build/linux/x86_64/za-AppDir/usr/bin/pokevhd/pokevhd
+          test -x build/linux/x86_64/za-AppDir/usr/bin/pokevhd/tools/realesrgan/realesrgan-ncnn-vulkan
+          test -s build/linux/x86_64/za-AppDir/usr/bin/pokevhd/tools/realesrgan/models/realesrgan-x4plus.bin
+          test -s build/linux/x86_64/za-AppDir/usr/bin/pokevhd/tools/realesrgan/models/realesrgan-x4plus.param
+          test -s build/linux/x86_64/za-AppDir/usr/bin/pokevhd/tools/realesrgan/LICENSE.txt
+          test -s build/linux/x86_64/za-AppDir/usr/bin/pokevhd/COPYING-GPLv3.txt
+          test -s build/linux/x86_64/za-AppDir/usr/bin/pokevhd/_internal/hd_native.so
+          test -s build/linux/x86_64/za-AppDir/usr/bin/pokevhd/_internal/libooz.so
+          test -s build/linux/x86_64/za-AppDir/usr/bin/pokevhd/tools/realesrgan/libgomp.so.1
+          test -s build/linux/x86_64/za-AppDir/usr/bin/pokevhd/tools/realesrgan/libgomp-copyright.txt
+          test -s build/linux/x86_64/za-AppDir/usr/bin/pokevhd/tools/realesrgan/libgomp-COPYING3.txt
+          # Ensure no Vulkan loader or forbidden GPL codec library is bundled inside pokevhd/
+          ! find build/linux/x86_64/za-AppDir/usr/bin/pokevhd -iname '*vulkan*.so*' -o -iname '*x264*' -o -iname '*x265*' -o -iname '*xvid*' -o -iname '*postproc*' | grep -q .
+          # Verify dynamic library resolution (ignoring libvulkan.so.1 if not installed in this container)
+          ! ldd build/linux/x86_64/za-AppDir/usr/bin/pokevhd/tools/realesrgan/realesrgan-ncnn-vulkan | grep 'not found' | grep -v 'libvulkan'
+          ! ldd build/linux/x86_64/za-AppDir/usr/bin/pokevhd/tools/realesrgan/libgomp.so.1 | grep 'not found'
+          ! ldd build/linux/x86_64/za-AppDir/usr/bin/pokevhd/_internal/hd_native.so | grep 'not found'
+          ! ldd build/linux/x86_64/za-AppDir/usr/bin/pokevhd/_internal/libooz.so | grep 'not found'
+          # Verify pokevhd starts cleanly (including from an AppImage-like path with spaces)
+          mkdir -p "$RUNNER_TEMP/app dir with spaces"
+          cp -R build/linux/x86_64/za-AppDir "$RUNNER_TEMP/app dir with spaces/AppDir"
+          "$RUNNER_TEMP/app dir with spaces/AppDir/usr/bin/pokevhd/pokevhd" --help | grep -q -- "--romfs"
           test -s build/linux/x86_64/za-AppDir/recomplauncher.json
           SCHEMA_URL="https://raw.githubusercontent.com/elripalda/RecompLauncher/7d8bc7a59d472402ada20e2fff2fbbf806e10797/docs/recomplauncher.schema.json"
           curl -fsSL "$SCHEMA_URL" -o "$RUNNER_TEMP/recomplauncher.schema.json"

@@ -1,8 +1,8 @@
 # PyInstaller spec: the HD texture pack maker (tools/za/hd_pack.py) as a standalone onedir helper, so the start screen
 # (Files > HD textures, runtime/ui/launcher.mm) can scale the game's textures from the player's own game files without
-# Python. -> build/helper/zahd/ (zahd[.exe] + _internal/ with ooz and hd_native), built by tools/za/dist.sh, which
-# puts Real-ESRGAN (ncnn Vulkan, BSD-3-Clause) and texconv (DirectXTex, MIT) in zahd/tools/. Same command line as
-# hd_pack.py.
+# Python. -> build/helper/pokevhd/ (pokevhd[.exe] + _internal/ with ooz and hd_native), built by tools/za/dist.sh and
+# tools/za/dist-linux.sh, which put Real-ESRGAN (ncnn Vulkan, BSD-3-Clause) and (on Windows) texconv (DirectXTex, MIT)
+# in pokevhd/tools/. Same command line as hd_pack.py.
 import os
 import sys
 
@@ -25,9 +25,9 @@ exe = EXE(
     pyz,
     a.scripts,
     exclude_binaries=True,
-    name='zahd',
-    console=True,  # (its lines go to textures/hd.log; no window: CREATE_NO_WINDOW)
+    name='pokevhd',
+    console=True,  # (its lines go to textures/hd.log; no window on Windows: CREATE_NO_WINDOW)
     strip=sys.platform == 'darwin',
     upx=False,
 )
-coll = COLLECT(exe, a.binaries, a.datas, strip=sys.platform == 'darwin', upx=False, name='zahd')
+coll = COLLECT(exe, a.binaries, a.datas, strip=sys.platform == 'darwin', upx=False, name='pokevhd')

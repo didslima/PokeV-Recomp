@@ -713,17 +713,17 @@ static bool make_prompts(bool wait) {
     g_prompts_busy = false;
     return r == 0;
 }
-// ---- HD textures (Files > HD textures): zahd (tools/za/hd_pack.py auto, frozen by tools/zahd.spec) scales the game's
+// ---- HD textures (Files > HD textures): pokevhd (tools/za/hd_pack.py auto, frozen by tools/pokevhd.spec) scales the game's
 // colour textures 2x on the graphics card (Real-ESRGAN, ncnn Vulkan) from the player's own romfs.bin into
-// textures/hd/<hash>.dds, which runtime/nvn/vulkan/textures.c draws in the game's textures' place (F1 > Textures: HD).
+// textures/hd/<hash>.dds (or .png on Linux/macOS), which runtime/nvn/vulkan/textures.c draws in the game's textures' place (F1 > Textures: HD).
 // The whole game takes hours (Violet: ~18,000 distinct textures, ~12 h on an RTX 4060, ~30 GB), so it goes batch by
 // batch, can be stopped at any point and goes on from there; it is stopped when a game starts (it would take the GPU
 // from it) and resumed when this screen opens again while textures/hd.wanted says it was asked for and isn't done.
-// textures/hd.progress: "<done> <total>" (zahd's), log textures/hd.log.
+// textures/hd.progress: "<done> <total>" (pokevhd's), log textures/hd.log.
 static PlatProc g_hd_proc;
 static int g_hd_exit = -2;  // (the last run's exit code this session; -2: none)
 static bool hd_tool(char *tool, size_t n) {
-    return rt_resource("zahd/zahd" PLAT_EXE_SUFFIX, "build/helper/zahd/zahd" PLAT_EXE_SUFFIX, tool, n);
+    return rt_resource("pokevhd/pokevhd" PLAT_EXE_SUFFIX, "build/helper/pokevhd/pokevhd" PLAT_EXE_SUFFIX, tool, n);
 }
 static bool hd_progress(long *done, long *total) {
     FILE *f = fopen("textures/hd.progress", "rb");
@@ -738,7 +738,7 @@ static bool hd_running(void) {
     if (r < 0) return true;
     g_hd_proc = 0, g_hd_exit = r;
     if (r == 0) remove("textures/hd.wanted");  // (done)
-    fprintf(stderr, "[launcher] HD textures: zahd exit %d (textures/hd.log)\n", r);
+    fprintf(stderr, "[launcher] HD textures: pokevhd exit %d (textures/hd.log)\n", r);
     return false;
 }
 static void hd_start(void) {
@@ -751,7 +751,7 @@ static void hd_start(void) {
                           "--out", "textures/hd", "--progress", "textures/hd.progress", NULL};
     g_hd_proc = plat_spawn(argv, "textures/hd.log", true);
     g_hd_exit = -2;
-    fprintf(stderr, "[launcher] HD textures: %s\n", g_hd_proc ? "being made (zahd, textures/hd.log)" : "zahd didn't start");
+    fprintf(stderr, "[launcher] HD textures: %s\n", g_hd_proc ? "being made (pokevhd, textures/hd.log)" : "pokevhd didn't start");
     if (g_hd_proc && !g_settings.tex_hd) g_settings.tex_hd = true, settings_save();  // (what they're made for)
 }
 // forget: not resumed at the next start either
@@ -3980,7 +3980,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 if (!g_font_msg.empty())
                     text(dl, F_BODY, 14, rx + 26, ry + 58, C_SOFT, g_font_msg.c_str(), cw - 52);
 
-                {   // HD textures (hd_start above: zahd scaling the game's textures on the GPU into textures/hd)
+                {   // HD textures (hd_start above: pokevhd scaling the game's textures on the GPU into textures/hd)
                     float hy = ry + 58 + 34;
                     hy += text(dl, F_H2, 24, rx + 26, hy, C_TEXT, TR("HD Textures", "Texturas HD")).y + 10;
                     char tool[1100];
@@ -3998,7 +3998,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     char st[200];
                     ImU32 sc_col = C_SOFT;
                     if (!have_tool)
-                        snprintf(st, sizeof st, "%s", TR("Not in this build (zahd missing)", "Não incluído nesta versão (falta o zahd)"));
+                        snprintf(st, sizeof st, "%s", TR("Not in this build (pokevhd missing)", "Não incluído nesta versão (falta o pokevhd)"));
                     else if (run && !prog)
                         snprintf(st, sizeof st, "%s", TR("Starting: counting the game's textures...",
                                                          "Começando: contando as texturas do jogo..."));
@@ -4035,6 +4035,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                         if (f > 0) dl->AddRectFilled(P(rx + 26, hy), P(rx + 26 + bw * fminf(f, 1), hy + 8), C_TEAL, 4 * g_s);
                         hy += 18;
                     }
+#ifdef _WIN32
                     const char *hdesc = TR("Scales the game's textures to twice their size with Real-ESRGAN on your graphics card, "
                                            "from your own game files. The whole game takes several hours (~12 h on an RTX 4060) and "
                                            "~30 GB; it pauses while you play and goes on when this screen opens. Textures already "
@@ -4043,6 +4044,16 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                                            "vídeo, a partir dos seus arquivos do jogo. O jogo inteiro leva várias horas (~12 h numa "
                                            "RTX 4060) e ~30 GB; pausa enquanto você joga e continua quando esta tela abre. As "
                                            "texturas já feitas valem no próximo início. Troque em Configurações > Texturas (F1 no jogo).");
+#else
+                    const char *hdesc = TR("Scales the game's textures to twice their size with Real-ESRGAN on your graphics card, "
+                                           "from your own game files. On Linux, the pack is saved as PNG, so it can take more disk "
+                                           "space and memory when loaded; creating the whole game takes several hours. It pauses "
+                                           "while you play and goes on when this screen opens. Switch in Settings > Textures (F1 in game).",
+                                           "Amplia as texturas do jogo para o dobro do tamanho com o Real-ESRGAN na sua placa de "
+                                           "vídeo, a partir dos seus arquivos do jogo. No Linux, o pacote é salvo em PNG, podendo "
+                                           "ocupar mais espaço em disco e usar mais memória; o jogo inteiro leva várias horas. Pausa "
+                                           "enquanto você joga e continua quando esta tela abre. Troque em Configurações > Texturas (F1 no jogo).");
+#endif
                     hy += text(dl, F_BODY, 14, rx + 26, hy, C_SOFT, hdesc, cw - 52).y + 14;
                     float hbx = rx + 26;
                     if (!run) {

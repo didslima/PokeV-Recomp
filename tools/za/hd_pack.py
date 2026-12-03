@@ -12,7 +12,7 @@
 #   encode  - texconv (DirectXTex, tools/hdtools/texconv.exe): BC7 (sRGB when the game's was) with every mip level
 #   auto    - the four for the whole game, in batches of --batch textures, each batch's work files deleted once it is in
 #             --out (the whole game at once would want ~40 GB of them): what the start screen runs (Files > HD
-#             textures, runtime/ui/launcher.mm; frozen as zahd, tools/zahd.spec). Stopped at any point, it goes on
+#             textures, runtime/ui/launcher.mm; frozen as pokevhd, tools/pokevhd.spec). Stopped at any point, it goes on
 #             from there; --progress <file> holds "<done> <total>" for the start screen.
 # Needs Pillow, numpy, texture2ddecoder; ooz as for prompt_textures.py; gcc (builds hd_native.c; the frozen helper
 # carries it built).
@@ -51,7 +51,7 @@ SKIP = os.path.join(args.work, 'skip.txt')  # (auto: textures that turned out to
 for d in (SRC, UP, FIN, ENC, args.out): os.makedirs(d, exist_ok=True)
 
 # ------------------------------------------------------------------ native helpers
-FROZEN = getattr(sys, 'frozen', False)  # (the release's zahd/: hd_native and ooz in _internal, the tools next to it)
+FROZEN = getattr(sys, 'frozen', False)  # (the release's pokevhd/: hd_native and ooz in _internal, the tools next to it)
 HERE = os.path.dirname(os.path.abspath(sys.executable if FROZEN else __file__))
 args.tools = args.tools or (os.path.join(HERE, 'tools') if FROZEN else 'tools/hdtools')
 if not args.ooz:

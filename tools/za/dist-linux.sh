@@ -58,6 +58,37 @@ fi
 "$PV/bin/python" -m PyInstaller --noconfirm --clean --log-level WARN --distpath "$L/helper" \
     --workpath "$L/pyinstaller-prompts" tools/zaprompts.spec
 "$L/helper/zaprompts/zaprompts" --xbox-attack-layout-version  # refuse a package with an older/incomplete helper
+# 4b. the HD texture pack maker (pokevhd: Files > HD textures) with its own copy of ooz, its native helper, and
+# Real-ESRGAN ncnn Vulkan (Linux release; PNG fallback in hd_pack.py since texconv.exe is Windows-only)
+mkdir -p build/hdnative build/hdtools-linux
+clang -O2 -shared -fPIC -o build/hdnative/hd_native.so tools/za/hd_native.c
+if [ ! -f build/hdtools-linux/.ok2 ]; then
+    rm -rf build/hdtools-linux/realesrgan && mkdir -p build/hdtools-linux/realesrgan
+    curl -fsSL --retry 5 -o build/hdtools-linux/realesrgan.zip \
+        https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-ubuntu.zip
+    "$PV/bin/python" -c "import zipfile; z = zipfile.ZipFile('build/hdtools-linux/realesrgan.zip'); [z.extract(n, 'build/hdtools-linux/realesrgan')
+for n in z.namelist() if n == 'realesrgan-ncnn-vulkan' or n.startswith('models/realesrgan-x4plus.')]"
+    chmod +x build/hdtools-linux/realesrgan/realesrgan-ncnn-vulkan
+    patchelf --set-rpath '$ORIGIN' build/hdtools-linux/realesrgan/realesrgan-ncnn-vulkan
+    # realesrgan-ncnn-vulkan links libgomp.so.1 (not always installed on minimal distros); bundle it beside the binary
+    # along with its exact package copyright (including GCC Runtime Library Exception 3.1) and GPLv3 (COPYING3),
+    # keeping libvulkan.so.1 / glibc / libgcc_s as system libraries.
+    gomp=$(readlink -f "$(g++ -print-file-name=libgomp.so.1)")
+    [ -f "$gomp" ] || { echo "dist-linux: libgomp.so.1 not found"; exit 1; }
+    cp -L "$gomp" build/hdtools-linux/realesrgan/libgomp.so.1
+    gomp_pkg=$(dpkg -S "$gomp" 2>/dev/null | cut -d: -f1 || true)
+    [ -n "$gomp_pkg" ] && [ -f "/usr/share/doc/$gomp_pkg/copyright" ] || { echo "dist-linux: libgomp copyright not found"; exit 1; }
+    cp "/usr/share/doc/$gomp_pkg/copyright" build/hdtools-linux/realesrgan/libgomp-copyright.txt
+    cp /usr/share/common-licenses/GPL-3 build/hdtools-linux/realesrgan/libgomp-COPYING3.txt
+    curl -fsSL --retry 5 -o build/hdtools-linux/realesrgan/LICENSE.txt \
+        https://raw.githubusercontent.com/xinntao/Real-ESRGAN/v0.2.5.0/LICENSE
+    touch build/hdtools-linux/.ok2
+fi
+"$PV/bin/python" -m PyInstaller --noconfirm --clean --log-level WARN --distpath "$L/helper" \
+    --workpath "$L/pyinstaller-hd" tools/pokevhd.spec
+rm -rf "$L/helper/pokevhd/tools" && mkdir -p "$L/helper/pokevhd/tools"
+cp -R build/hdtools-linux/realesrgan "$L/helper/pokevhd/tools/"
+cp third_party/ooz/COPYING "$L/helper/pokevhd/COPYING-GPLv3.txt"
 # 5. the game file importer (self-contained single file: no .NET on the player's machine)
 if [ "$ZAIMPORT" = 1 ]; then
     dotnet publish tools/zaimport -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true \
@@ -69,7 +100,7 @@ rm -rf "$APPDIR" && mkdir -p "$APPDIR/usr/bin/gamelib-src" "$APPDIR/usr/lib"
 D=$APPDIR/usr/bin
 cp "$B/PokeV-Recomp" "$D/"
 llvm-strip --strip-debug "$D/PokeV-Recomp"  # (symbols stay: crash backtraces name functions)
-cp -R "$L/helper/lasgen" "$L/helper/zaprompts" build/zig "$D/"
+cp -R "$L/helper/lasgen" "$L/helper/zaprompts" "$L/helper/pokevhd" build/zig "$D/"
 cp third_party/ooz/COPYING "$D/zaprompts/COPYING-GPLv3.txt"
 cp third_party/ooz/README.ZARecomp.md "$D/zaprompts/README-ooz.md"
 if [ "$ZAIMPORT" = 1 ]; then mkdir "$D/zaimport" && cp "$L/zaimport/zaimport" "$D/zaimport/"; fi
