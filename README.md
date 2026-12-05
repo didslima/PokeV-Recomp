@@ -8,14 +8,14 @@
 
 **A native PC port and static recompiler for *Pokémon Violet* and *Pokémon Scarlet* (v4.0.0), running directly on Vulkan.**
 
-[![Release v0.6.1](https://img.shields.io/badge/release-v0.6.1-f5c84c?style=flat-square)](https://github.com/didslima/PokeV-Recomp/releases/tag/v0.6.1)
+[![Release v0.10.0](https://img.shields.io/badge/release-v0.10.0-f5c84c?style=flat-square)](https://github.com/didslima/PokeV-Recomp/releases/tag/v0.10.0)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20x64%20%7C%20Linux%20x86__64-2563eb?style=flat-square)](#downloads)
 [![License: MIT](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](LICENSE)
 
 **English** · [Português (Brasil)](README.pt-BR.md)
 
 [Downloads](#downloads) ·
-[What's New](#whats-new--v061) ·
+[What's New](#whats-new--v0100) ·
 [Features](#features) ·
 [Getting Started](#quick-start) ·
 [Report an issue](../../issues) ·
@@ -34,25 +34,27 @@
 >
 > I inherited this project from [fabioschmidt01](https://github.com/fabioschmidt01), since he was going to focus on Legends Arceus. Big thanks @fabioschmidt01, it has been a great project.
 
-## What's New — v0.6.1
+## What's New — v0.10.0
 
-**[PokeV-Recomp v0.6.1](https://github.com/didslima/PokeV-Recomp/releases/tag/v0.6.1)** ([full release notes](docs/releases/v0.6.1.md)) focuses on Pokémon party display reliability and runtime sprite rendering in RecompLauncher:
+**PokeV-Recomp v0.10.0** ([release notes](docs/releases/v0.10.0.md)) introduces **Nextendo Online (BETA)** alongside local BCAT cache support, minimal offline `ldn:u` crash prevention, and the latest `main` improvements:
 
-- **Scarlet / Violet Party Isolation ([#77](../../pull/77)):** Party caching now keys on the active save path and `mtime`, invalidates on game switch, counts active mods per game, and displays clean empty-party / missing-save states without leaking the other game's team.
-- **Full 6-Slot `PK9` Party Support:** Fixed the Gen 9 `PK9` party slot stride from `0x1E0` to `0x158` in `party_load()` so all six party members load in order with accurate names and levels.
-- **Runtime Pokémon Sprite Extraction & Rendering:** Parses `poke_resource_table.trpmcatalog` from your own RomFS into `species_map.txt` and adds **BC2 (`0x1b`)**, **BC3 (`0x1c`)**, and **BC7 (`0x20`)** texture decoding with malformed-texture guards in `zaprompts --party-icons`.
-- **Smart Cache & Fallbacks:** Supports form lookup, shiny-to-normal and base-form fallbacks, grey-placeholder filtering, Poké Ball placeholder fallback, and `cache/party_icons.v2.tried` so existing installations automatically extract SV icons.
+- **Nextendo Online (BETA):** opt-in experimental online networking (**offline remains the default**, `net_enabled=0`), with launcher OAuth2 PKCE sign-in (in-memory session only, TLS verification preserved) and full Horizon network service HLE (`acc:u0`, `nifm`, `nsd`, `ntc`, `sfdnsres`, `bsd`, `ssl`, gRPC CA roots).
+  - **Validated (Pokémon Violet 4.0.0, LAN):** two independent instances with two separate Nextendo accounts creating and joining a **Union Circle**, mutual player discovery, world interaction, action & battle sync, and direct LAN UDP P2P communication.
+  - **Not yet validated:** cross-network (WAN) multiplayer, NAT traversal outside the same LAN, TURN relay, Surprise Trade, online Tera Raids, Link Trade/Link Battle, 3–4 players, or other game versions / Scarlet. See [Nextendo Online Multiplayer Milestone](docs/NEXTENDO_ONLINE_MULTIPLAYER_MILESTONE.md).
+- **Local BCAT cache (`bcat:u/s/a/m`):** manifest- and MD5-verified offline local cache reader ([`docs/BCAT_LOCAL_CACHE.md`](docs/BCAT_LOCAL_CACHE.md)), isolated from remote downloads.
+- **Offline `ldn:u` crash fix:** minimal `ldn:u` service prevents a `SIGSEGV` when opening Local Wireless offline (full local wireless remains future work).
+- **Mainline updates included:** lightweight `[pc]`/`[slow]` performance logging (#78) and RecompLauncher `prod.keys`/`title.keys` support (#88).
 
-*(Features such as the `PKHeX.Core` **Cheats** tab, independent **Saves** / **Files** tabs, shared **Mods**, and dual **Violet / Scarlet** support were introduced in `v0.3.0`–`v0.6.0` and are included in `v0.6.1`.)*
+*(Earlier features from `v0.9.0` and prior releases remain included; `GAMELIB_ID` is unchanged so existing generated game code does not need to be rebuilt.)*
 
 ## Downloads
 
 | Platform | Package | Notes |
 |---|---|---|
-| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.6.1/PokeV-Recomp-linux-x86_64.AppImage) | Portable AppImage (`GLIBC_2.35` baseline), includes `zaimport` & `zaprompts` |
-| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.6.1/PokeV-Recomp-windows-x64.zip) | Portable ZIP built with MSYS2 UCRT64 & .NET 8 |
-| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.6.1/SHA256SUMS) | Verify download integrity |
-| **Release Notes** | [v0.6.1 on GitHub](https://github.com/didslima/PokeV-Recomp/releases/tag/v0.6.1) · [`docs/releases/v0.6.1.md`](docs/releases/v0.6.1.md) | Complete changelog & artifact list |
+| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.10.0/PokeV-Recomp-linux-x86_64.AppImage) | Portable AppImage (`GLIBC_2.35` baseline), includes `zaimport` & `zaprompts` |
+| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.10.0/PokeV-Recomp-windows-x64.zip) | Portable ZIP built with MSYS2 UCRT64 & .NET 8 |
+| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.10.0/SHA256SUMS) | Verify download integrity |
+| **Release Notes** | [`docs/releases/v0.10.0.md`](docs/releases/v0.10.0.md) | Release notes & Nextendo Online (BETA) guide |
 
 > [!NOTE]
 > Release downloads are published for **Linux x86_64** and **Windows x64**. macOS (Apple Silicon) builds are validated in CI, but no downloadable macOS release package is published yet.
@@ -62,7 +64,7 @@
 </p>
 
 <details>
-<summary><strong>Previous release history (v0.0.23 – v0.6.0)</strong></summary>
+<summary><strong>Previous release history (v0.0.23 – v0.8.0)</strong></summary>
 
 > - **[v0.6.0](../../releases/tag/v0.6.0):**
 >   - **Cheats Section (`PKHeX.Core`, [#76](../../pull/76)):** Dedicated **Cheats** tab in the launcher with
@@ -191,6 +193,8 @@ Every fix and its validation state is logged in
 - **Pokémon Scarlet & Violet Support (`v0.3.0`–`v0.4.0`)**: Native **Pokémon Violet | Pokémon Scarlet** selector in RecompLauncher (`4.0.0` + DLC) within one data root, sharing ~99.9% of compiled C object chunks (`cache/objects/`).
 - **Pokémon Party Display (Improved in `v0.6.1`)**: Displays all 6 party slots (`PK9` `0x158` stride) with per-game save isolation, runtime-extracted RomFS sprites (`trpmcatalog` + BC2/BC3/BC7 decoding), form mapping, and Poké Ball fallback.
 - **Cheat Management (Introduced in `v0.6.0`)**: Dedicated **Cheats** tab powered by `PKHeX.Core` with independent Violet/Scarlet selection, categories, search, inline quantity editing (`1–999` + `±10`), batch apply, automatic dated backups, and `SwishCrypto` checksum validation for Master Balls, Rare Candies, Golden Bottle Caps, Ability Capsules/Patches, and legal TMs.
+- **Exp. Candies & Shiny Charm (Added in `v0.7.0`)**: Exp. Candy XS–XL quantities (`1–999`) and a Shiny Charm ON/OFF toggle read from the save. Turning it off is allowed only while the Paldea Pokédex is incomplete, and it never changes event flags.
+- **Trade Evolution → Level Evolution (Added in `v0.8.0`)**: Session-only **F1 → Cheats** gameplay toggle (starts off, never saved to config or saves, separate from the launcher's offline save editor) enabling all 16 trade-evolution routes by level-up, preserving held items except King's Rock on Kantonian Slowpoke → Slowking.
 - **Save Management (`v0.5.0`)**: Independent **Saves** and **Files** tabs managing `save/` (Violet) and `save/scarlet/` (Scarlet), dated backups, import/export, and per-game directories.
 - **Mod Management (`v0.5.0`)**: Shared `mods/<name>/romfs` library layered over game files with deterministic load order (`mods_order`), a global toggle (`mods_off`), and independent per-game toggles (`mods_violet_off`, `mods_scarlet_off`). A Brazilian Portuguese translation by [PKG Traduções](https://pkgtraducoes.com.br/) installs this way (not included: get it from them).
 - **Global Settings & Automatic Updates**: Graphics, audio, controls, performance, and interface settings apply globally; async update checker supports SHA-256 verified updates on Linux AppImage and Windows ZIP.
