@@ -1090,12 +1090,14 @@ static int g_ov_same;  // frames built in a row with g_ov_key
 // (It used to key on its own 60-frame average while the pill drew perfmon's 1-second one: when the key settled on
 // "30" while perfmon still read 29.4 after a loading hitch, the cached "29 FPS" was reused for the rest of the run.)
 // The text is refreshed twice a second (as the old counter was), so the cache is still reused between refreshes.
-static void fps_pill_text(const PerfStats &s, char *buf, size_t n) {
+static void fps_pill_text(char *buf, size_t n) {
     static char shown[64];
     static double at;
     double now = SDL_GetTicks() / 1000.0;
     if (shown[0] && now >= at && now - at < 0.5) { snprintf(buf, n, "%s", shown); return; }
     at = now;
+    PerfStats s;  // (only on a refresh: the key asks every frame, and a snapshot takes perfmon's lock)
+    perfmon_snapshot(&s);
     float cur_fps = s.fps > 0 ? s.fps : ImGui::GetIO().Framerate;
     float cur_ms = s.frame_ms_avg > 0 ? s.frame_ms_avg : (cur_fps > 0 ? 1000.0f / cur_fps : 16.6f);
     snprintf(shown, sizeof shown, "%.0f FPS  %.1f ms", cur_fps, cur_ms);
@@ -1430,7 +1432,7 @@ static void perfmon_draw(const ImVec2 &display, float scale) {
     if (mode == 1 || (mode == 0 && g_settings.show_fps)) {
         // Mode 1: Compact FPS pill in the top-right corner (TotK style)
         char buf[64];
-        fps_pill_text(s, buf, sizeof buf);
+        fps_pill_text(buf, sizeof buf);
         ImDrawList *dl = g_open.load() ? ImGui::GetBackgroundDrawList() : ImGui::GetForegroundDrawList();
         ImVec2 sz = ImGui::CalcTextSize(buf);
         float pad = 6.0f * scale;
@@ -1624,9 +1626,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
             pthread_mutex_unlock(&q_lock);
             char pill[64] = "";
             if (g_settings.show_fps) {
-                PerfStats ps;
-                perfmon_snapshot(&ps);
-                fps_pill_text(ps, pill, sizeof pill);
+                fps_pill_text(pill, sizeof pill);
             }
             if (!events) snprintf(key, sizeof key, "%.0fx%.0f %s | %s", tw, th, pill, rk);
         }
