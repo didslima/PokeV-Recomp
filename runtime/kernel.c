@@ -894,6 +894,53 @@ static void svc_entry(Cpu *c, uint32_t imm, uint64_t pc) {
         c->x[1], c->x[2], pc);
 }
 
+// Pokémon Scarlet / Violet: the abort in a crash is usually a game script's own assertion. A Lua C function (main+0x841140 in
+// 4.0.0) reads arg 1 (a boolean: abort when true) and arg 2 (the message), builds a 32-byte info {FNV-1a hash, message
+// pointer, ...} at its sp and calls the assert_api.cpp Abort helper, which aborts with that message - the svcBreak itself
+// carries no text. The call is found by its code (the three instructions before the call, "cmp w19,#0 / cset w0,ne /
+// mov x1,sp", a unique match in both 4.0.0 builds) in the return addresses of the guest's frame chain: `ret` is the
+// return address into the Lua function, `lfp` the [fp] of the frame record that holds it (the helper's): the Lua
+// function's own x29 = sp + 0x20, so the info lies at lfp - 0x20. Every read goes through guest_peek (plat_self_read:
+// it can't fault whatever the guest has mapped, takes no lock, and can't wrap an address around): a stale or odd
+// pointer gives no message, never a second crash. Logs "[break] ...".
+static bool guest_peek(uint64_t a, void *to, size_t n, size_t *got) {  // (n bytes of the guest window; *got: how many)
+    size_t g = 0;
+    bool ok = a >= GUEST_LO && a < GUEST_HI && n <= GUEST_HI - a && plat_self_read(a, to, n, &g);
+    if (got) *got = ok ? n : g;
+    return ok;
+}
+static void lua_abort_message(uint64_t ret, uint64_t lfp, char *out, size_t n) {
+    static const uint32_t pat[3] = {0x7100027f, 0x1a9f07e0, 0x910003e1};  // cmp w19,#0 ; cset w0,ne ; mov x1,sp
+    if (g_nmodules < 1 || g_game_is_la) return;
+    const Module *m = &g_modules[0];
+    if (!m->base || ret < m->base + m->text_off + 16 || ret >= m->base + m->text_off + m->text_size || (ret & 3)) return;
+    uint32_t code[3];
+    if (!guest_peek(ret - 16, code, sizeof code, NULL) || memcmp(code, pat, sizeof pat) != 0) return;
+    uint64_t info[4];
+    if (lfp < GUEST_LO + 0x20 || (lfp & 7) || !guest_peek(lfp - 0x20, info, sizeof info, NULL)) {
+        LOG("[break] script assertion: the Lua function's frame (%llx) is not readable\n", (unsigned long long)lfp);
+        snprintf(out, n, "(frame unreadable)");
+        return;
+    }
+    uint64_t hash = info[0], msg = info[1];
+    char buf[160];
+    size_t got = 0, len = 0;
+    if (msg >= GUEST_LO && msg < GUEST_HI) {  // (the text may end at the end of a mapping: whatever was read counts)
+        size_t want = sizeof buf - 1 < GUEST_HI - msg ? sizeof buf - 1 : (size_t)(GUEST_HI - msg);
+        plat_self_read(msg, buf, want, &got);
+    }
+    bool ok = got > 0;
+    while (len < got && buf[len]) {
+        if ((unsigned char)buf[len] < 0x20 || (unsigned char)buf[len] >= 0x7f) buf[len] = '?';
+        len++;
+    }
+    buf[len] = 0;
+    LOG("[break] script assertion (a Lua function called Abort; arg 1 was true): message %s%s%s, message hash %016llx, "
+        "message at %llx\n", ok ? "\"" : "", ok ? buf : (msg ? "(unreadable pointer)" : "(none: NULL pointer)"),
+        ok ? (len == sizeof buf - 1 ? "...\"" : "\"") : "", (unsigned long long)hash, (unsigned long long)msg);
+    snprintf(out, n, "%s", ok ? (len ? buf : "(empty message)") : "(no message)");
+}
+
 static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
     uint64_t *x = c->x;
     switch (imm) {
@@ -1077,14 +1124,21 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
     }
     case 0x26:  // Break
         if (x[0] & 0x80000000u) { LOG("[kernel] Break notification %llx\n", x[0]); x[0] = R_OK; break; }
-        if (x[2] == 4 && x[1] >= GUEST_LO && x[1] < GUEST_HI) {  // an abort: info is the failed Result (module, description)
-            uint32_t rc = LD32(x[1]);  // (no info pointer: reading address 0 crashed here, hiding the abort's own report)
+        uint32_t rc;
+        if (x[2] == 4 && guest_peek(x[1], &rc, 4, NULL)) {  // an abort: info is the failed Result (module, description; read without faulting: a stale pointer must not crash the report)
             LOG("[kernel] abort on result 0x%x (%u-%u)\n", rc, 2000 + (rc & 0x1FF), (rc >> 9) & 0x1FFF);
         }
+        char lua_msg[200] = "";  // (a script's own assertion: see lua_abort_message)
         {   // the guest's call chain (frame records: [fp] = caller's fp, [fp + 8] = return address)
-            uint64_t fp = c->x[29];
-            for (int i = 0; i < 16 && fp >= GUEST_LO && fp < GUEST_HI && !(fp & 7); i++, fp = LD64(fp))
-                LOG("  guest #%d %llx\n", i, (unsigned long long)LD64(fp + 8));
+            uint64_t fp = c->x[29], rec[2];
+            for (int i = 0; i < 16 && !(fp & 7) && guest_peek(fp, rec, sizeof rec, NULL); i++, fp = rec[0]) {
+                LOG("  guest #%d %llx\n", i, (unsigned long long)rec[1]);
+                if (!lua_msg[0]) lua_abort_message(rec[1], rec[0], lua_msg, sizeof lua_msg);
+            }
+        }
+        if (lua_msg[0]) {  // (the message only goes to the log line and the dialog; the crash's category comes from this call)
+            rt_crash_script_assertion(lua_msg);
+            FATAL("svcBreak(reason=%llx, info=%llx, size=%llx) at %llx [script assertion: %s]\n", x[0], x[1], x[2], pc, lua_msg);
         }
         FATAL("svcBreak(reason=%llx, info=%llx, size=%llx) at %llx\n", x[0], x[1], x[2], pc);
     case 0x27: debug_string(x[0], x[1]); x[0] = R_OK; break;

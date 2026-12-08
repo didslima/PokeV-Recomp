@@ -87,6 +87,7 @@ void rt_fatal_trace(void) __attribute__((noreturn));
 // runtime/crash_explain.c: the fatal line / crash spot, and the player's explanation of it (the crash dialog)
 void rt_fatal_msg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void rt_crash_fault(const char *what, uint64_t fa, uint64_t pc);
+void rt_crash_script_assertion(const char *msg);  // a game script's own Abort (kernel.c lua_abort_message): the crash dialog says so
 void rt_crash_explain(char *out, size_t n, const char *log_path);
 extern int rt_romfs_files;
 void crash_handler_install(void);  // per thread (alternate signal stack)
