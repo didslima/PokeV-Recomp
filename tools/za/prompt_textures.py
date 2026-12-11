@@ -506,10 +506,10 @@ def label(style, button):
 
 
 # ------------------------------------------------------------------ drawing
-FONTS = [args.font, 'C:/Windows/Fonts/arialbd.ttf', '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
-         '/usr/share/fonts/TTF/DejaVuSans-Bold.ttf', '/System/Library/Fonts/Supplemental/Arial Bold.ttf']
-FONT = next((f for f in FONTS if f and os.path.exists(f)), None)
-if not FONT: sys.exit('no bold font found: pass --font')
+import font_find  # (next to this file: tools/zaprompts.spec's pathex)
+# (the package's own DejaVu Sans Bold: beside the zaprompts folder in the Linux package; in a source checkout, third_party)
+FONT = font_find.find_bold_font(args.font, bundled=[os.path.join(HERE, '..'), os.path.join(HERE, '..', '..', 'third_party', 'fonts', 'DejaVu')])
+if not FONT: sys.exit(font_find.missing_message())
 
 
 def text_mask(s, cap_h, max_w):

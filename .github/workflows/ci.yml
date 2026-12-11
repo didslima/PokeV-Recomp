@@ -318,6 +318,7 @@ jobs:
             tools/test_vulkan_overlap.py
             tools/test_widescreen_proj.py
             tools/test_xbox_attack_prepare.py
+            tools/test_zaprompts_font.py
             tools/test_zaimport_nup.py
           )
           if [ "${{ matrix.platform }}" = "linux" ]; then
