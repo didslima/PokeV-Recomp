@@ -37,6 +37,7 @@ jobs:
             make
             nasm
             diffutils
+            unzip
             mingw-w64-ucrt-x86_64-ccache
             mingw-w64-ucrt-x86_64-clang
             mingw-w64-ucrt-x86_64-lld
