@@ -19,15 +19,15 @@
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAILED %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
-#define S 1000000000ull
-#define LIMIT (20 * S)
+#define SEC_NS 1000000000ull
+#define LIMIT (20 * SEC_NS)
 
 // one poll a second, as the watch does
 typedef struct { HangWatch w; uint64_t t, frames; } Sim;
 static void sim_init(Sim *s) { s->w = (HangWatch){0, 0, false}; s->t = 0; s->frames = 0; }
 static HangEvent poll(Sim *s, bool away, bool quitting) {
     uint64_t q;
-    s->t += S;
+    s->t += SEC_NS;
     return hang_watch_poll(&s->w, s->frames, s->t, LIMIT, away, quitting, &q);
 }
 // n polls with the frames as they are; the events counted
@@ -138,7 +138,7 @@ static void *poller(void *arg) {
             if (atomic_load(&stop)) return NULL;
             yield_cpu();
         }
-        t += S;
+        t += SEC_NS;
         uint64_t f = atomic_load(&frames);
         bool quitting = atomic_load(&quit_flag);  // (after the frames, as hang_watch() reads it)
         if (hang_watch_poll(&w, f, t, LIMIT, false, quitting, &q) == HANG_STUCK) {
