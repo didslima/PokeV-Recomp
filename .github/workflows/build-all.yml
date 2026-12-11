@@ -37,6 +37,7 @@ jobs:
             make
             nasm
             diffutils
+            unzip
             mingw-w64-ucrt-x86_64-ccache
             mingw-w64-ucrt-x86_64-clang
             mingw-w64-ucrt-x86_64-lld
@@ -145,6 +146,13 @@ jobs:
           unset INCLUDE LIB LIBPATH
           CLEAN_PATH=$(echo "$PATH" | tr ':' '\n' | grep -v -i "Program Files/LLVM" | grep -v -i "Windows Kits" | tr '\n' ':')
           export PATH="$CLEAN_PATH"
+          # tools/fetch_zig.sh extracts zig with unzip: MSYS2's (the `unzip` package above), whose usr/bin is not on the
+          # PATH ("Configure Windows UCRT64 PATH" adds ucrt64/usr/bin, which does not exist). Appended, so it only
+          # supplies what nothing earlier on the PATH has.
+          for d in /d/a/_temp/msys64/usr/bin /d/a/_temp/setup-msys2/msys64/usr/bin /c/msys64/usr/bin; do
+            if [ -x "$d/unzip.exe" ]; then export PATH="$PATH:$d"; break; fi
+          done
+          command -v unzip || { echo "unzip not found: the MSYS2 unzip package is missing or its usr/bin is not where expected"; exit 1; }
           ccache -z
           export ZIP=1
           bash tools/za/dist.sh
