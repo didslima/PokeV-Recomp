@@ -20,6 +20,7 @@
 #include "../output_scale.h"
 #include "../renderer.h"
 #include "../pace.h"
+#include "../hang_watch.h"
 #include "../present_lock.h"
 #include "../present_wait.h"
 #include "../shader_prep.h"
@@ -1643,7 +1644,8 @@ static void ui_watch(void) {
 
 // A stuck game (#38: the log just stopped, the window frozen): no frame shown for 20 s while the window is up (not
 // minimized) - said in the log, with where every thread is (plat_dump_threads), once per stall; and when
-// frames come back. LARECOMP_HANG_S=<seconds> (0: off; -<seconds>: (test) the dump once, that long after the start).
+// frames come back; not once the game is quitting (hang_watch.h). LARECOMP_HANG_S=<seconds> (0: off; -<seconds>:
+// (test) the dump once, that long after the start).
 static _Atomic uint64_t g_window_frames;  // (every frame shown: the game's and the start screen's, vk_frame_end)
 static int hang_watch(void *arg) {
     (void)arg;
@@ -1657,19 +1659,16 @@ static int hang_watch(void *arg) {
         return 0;
     }
     if (limit == 0) return 0;
-    uint64_t last = 0, since = SDL_GetTicksNS();
-    bool told = false;
+    HangWatch w = {0, SDL_GetTicksNS(), false};
     for (;;) {
         SDL_Delay(1000);
-        uint64_t f = atomic_load(&g_window_frames), now = SDL_GetTicksNS();
+        uint64_t f = atomic_load(&g_window_frames), quiet;
         bool away = window && (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED);
-        if (f != last || away) {
-            if (told) LOG("[hang] frames again after %.0f s\n", (now - since) / 1e9);
-            last = f, since = now, told = false;
-            continue;
-        }
-        if (told || now - since < (uint64_t)(limit * 1e9)) continue;
-        told = true;
+        uint64_t now = SDL_GetTicksNS();
+        bool quitting = rq_stopping();  // (read last: a quit that began during this poll is not a stall either)
+        HangEvent e = hang_watch_poll(&w, f, now, (uint64_t)(limit * 1e9), away, quitting, &quiet);
+        if (e == HANG_RESUMED) LOG("[hang] frames again after %.0f s\n", quiet / 1e9);
+        if (e != HANG_STUCK) continue;
         LOG("[hang] no new frame for %.0f s (frame %llu): the game looks stuck - where each thread is:\n", limit,
             (unsigned long long)f);
 #ifdef _WIN32
