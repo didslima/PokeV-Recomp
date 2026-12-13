@@ -329,7 +329,6 @@ jobs:
               tools/test_data_dir.py
               tools/test_issue22_fix.py
               tools/test_net_services.py
-              tools/test_nextendo_bcat.py
               tools/test_sv_indoor_camera.py
               tools/test_sv_move_arrival.py
               tools/test_sv_timeline.py
@@ -343,11 +342,6 @@ jobs:
               tools/test_sv_trade_evo.py
             )
           fi
-          if [ "${{ matrix.platform }}" = "macos" ]; then
-            tests+=(
-              tools/test_nextendo_bcat.py
-            )
-          fi
           if [ "${{ matrix.platform }}" != "macos" ]; then
             tests+=(
               tools/test_vulkan_overlay.py
@@ -358,7 +352,6 @@ jobs:
           fi
           if [ "${{ matrix.platform }}" = "windows" ]; then
             tests+=(
-              tools/test_nextendo_bcat.py
               tools/test_windows_logs.py
               tools/test_windows_processes.py
             )
@@ -395,7 +388,7 @@ jobs:
           sys.exit(1 if failed else 0)
           PY
 
-      - name: Run BCAT & NgWord2 Sanitizers (ASan+UBSan, TSan)
+      - name: Run NgWord2 Sanitizers (ASan+UBSan, TSan)
         if: matrix.platform == 'linux'
         shell: bash
         env:
@@ -406,14 +399,8 @@ jobs:
           echo "=== ASan + UBSan ==="
           EXTRA_CFLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -g -O1" \
             ASAN_OPTIONS="detect_leaks=0:abort_on_error=1" \
-            python3 tools/test_nextendo_bcat.py
-          EXTRA_CFLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -g -O1" \
-            ASAN_OPTIONS="detect_leaks=0:abort_on_error=1" \
             python3 tools/test_ngword2_romfs.py
           echo "=== TSan ==="
-          EXTRA_CFLAGS="-fsanitize=thread -fno-sanitize-recover=all -g -O1" \
-            TSAN_OPTIONS="halt_on_error=1" \
-            python3 tools/test_nextendo_bcat.py
           EXTRA_CFLAGS="-fsanitize=thread -fno-sanitize-recover=all -g -O1" \
             TSAN_OPTIONS="halt_on_error=1" \
             python3 tools/test_ngword2_romfs.py

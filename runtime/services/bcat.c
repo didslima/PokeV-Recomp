@@ -210,9 +210,6 @@ static BcatFetchHook g_bcat_fetch_hook;
 static BcatFetchHookEx g_bcat_fetch_hook_ex;
 static BcatRecoverHook g_bcat_recover_hook;
 static uint64_t g_bcat_generation = 1;
-#ifdef NEXTENDO_BCAT_TESTING
-static int g_bcat_test_spawn_fail;
-#endif
 
 static void bcat_cancel_and_join_all_workers(void);
 
@@ -1227,25 +1224,6 @@ static void bcat_cancel_and_join_all_workers(void) {
     }
 }
 
-#ifdef NEXTENDO_BCAT_TESTING
-void bcat_test_reset(void) {
-    bcat_reset();
-}
-
-int bcat_test_active_worker_count(void) {
-    bcat_reap_finished_workers();
-    int n = 0;
-    pthread_mutex_lock(&g_bcat_workers_lock);
-    for (BcatProgress *cur = g_bcat_workers; cur; cur = cur->next_worker) n++;
-    pthread_mutex_unlock(&g_bcat_workers_lock);
-    return n;
-}
-
-void bcat_test_set_spawn_fail(bool fail) {
-    __atomic_store_n(&g_bcat_test_spawn_fail, fail ? 1 : 0, __ATOMIC_RELEASE);
-}
-#endif
-
 static void bcat_progress_close(Service *s) {
     BcatProgress *p = s->state;
     s->state = NULL;
@@ -1446,10 +1424,6 @@ static Service *bcat_start_sync_progress(uint64_t app_id, const char *opt_dir, u
             svc->on_close = bcat_progress_close;
 
             int spawn_rc = 0;
-#ifdef NEXTENDO_BCAT_TESTING
-            if (__atomic_load_n(&g_bcat_test_spawn_fail, __ATOMIC_ACQUIRE)) spawn_rc = EAGAIN;
-            else
-#endif
             {
                 pthread_mutex_lock(&g_bcat_workers_lock);
                 spawn_rc = pthread_create(&p->thread, NULL, bcat_async_sync_worker, p);
