@@ -11,8 +11,8 @@
 #include <string.h>
 #include <unistd.h>
 #ifdef _WIN32
-#include <shellapi.h>
 #include <windows.h>
+#include <shellapi.h>
 static char **win_utf8_argv(int *out_argc) {
     int n = 0;
     LPWSTR *wargv = CommandLineToArgvW(GetCommandLineW(), &n);
