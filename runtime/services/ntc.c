@@ -14,12 +14,11 @@
 //   object must exist even when the clock cannot be made available - the logging stub's "ok" without an object made
 //   the SDK call through a null pointer (2026-12-03 crash, f_70083e0e50+0x23e).
 //
-// Clock policy. Nothing here talks to a time server. With networking on and LARECOMP_NEXTENDO_EXPERIMENT=npln-reference
-// (the opt-in test profile), the task completes with success and the host's UTC clock stands as the network clock -
-// the one time:* already answers StandardNetworkSystemClock from (runtime/services/time.c) - and the log says so: no
-// Nintendo or Nextendo synchronisation took place. Anywhere else (offline, other profiles) the task completes with
-// NTC_ERR_UNAVAILABLE: the game sees "network clock not available", as before it had nowhere to get one from. Either
-// way the finish event is signalled, so no game thread waits on it forever.
+// Clock policy. Nothing here talks to a time server. When networking is enabled, the task completes with success and
+// the host's UTC clock stands as the network clock - the one time:* already answers StandardNetworkSystemClock from
+// (runtime/services/time.c) - and the log says so: no external time synchronisation took place. When offline, the task
+// completes with NTC_ERR_UNAVAILABLE: the game sees "network clock not available". Either way the finish event is
+// signalled, so no game thread waits on it forever.
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,7 +28,6 @@
 #include "../ipc.h"
 #include "../kernel.h"
 #include "net_common.h"
-#include "nextendo_experiment.h"
 
 // (codes chosen here: Horizon's own ntc results are not known from this build. The game only tests "non-zero")
 #define NTC_ERR_INVALID_ARGUMENT MAKE_RESULT(116, 1)
@@ -59,7 +57,7 @@ static void ntc_signal(NtcTask *t, bool on) {
     pthread_mutex_unlock(&g_klock);
 }
 
-static bool ntc_policy_allows(void) { return net_is_enabled() && nxe_profile() == NXE_NPLN_REFERENCE; }
+static bool ntc_policy_allows(void) { return net_is_enabled(); }
 
 static void ntc_task_cmd(Service *s, IpcReq *req, IpcResp *resp) {
     NtcTask *t = s->state;
@@ -71,13 +69,11 @@ static void ntc_task_cmd(Service *s, IpcReq *req, IpcResp *resp) {
         if (ntc_policy_allows()) {
             t->result = 0;
             t->server_time = (int64_t)time(NULL);
-            LOG("[ntc] network clock: the host UTC clock stands in (npln-reference); no Nintendo/Nextendo time "
-                "synchronisation took place\n");
+            LOG("[ntc] network clock: the host UTC clock stands in; no external time synchronisation took place\n");
         } else {
             t->result = NTC_ERR_UNAVAILABLE;
             t->server_time = 0;
-            LOG("[ntc] network clock: not available (%s); the game is told so\n",
-                net_is_enabled() ? "only the npln-reference test profile uses the host clock" : "networking off");
+            LOG("[ntc] network clock: not available (networking off); the game is told so\n");
         }
         t->state = NTC_DONE;
         ntc_signal(t, true);

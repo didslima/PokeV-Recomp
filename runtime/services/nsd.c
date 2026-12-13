@@ -7,7 +7,6 @@
 #include "../hle.h"
 #include "../ipc.h"
 #include "net_common.h"
-#include "nextendo_experiment.h"
 
 #define NSD_ERR_OFFLINE MAKE_RESULT(131, 6)
 // (no data to give: a locally chosen code, sf's "unknown command" as remembered - unverified; see cmd 10 below)
@@ -61,14 +60,7 @@ static void nsd_resolve(IpcReq *req, IpcResp *resp) {
     nsd_expand_env(host, expanded, sizeof expanded);
 
     char resolved[256] = {0};
-    bool redir = false;
-    // Under Nextendo (nxe_network_active(), NextendoNetwork/sni-router), routing is by the ORIGINAL Nintendo SNI:
-    // keep the expanded Nintendo FQDN here so sfdnsres redirects only the IP and ssl verifies the real Nintendo SAN.
-    if (nxe_network_active()) {
-        snprintf(resolved, sizeof resolved, "%s", expanded);
-    } else {
-        redir = net_redirect_hostname(expanded, resolved, sizeof resolved);
-    }
+    bool redir = net_redirect_hostname(expanded, resolved, sizeof resolved);
     if (net_trace_enabled())
         LOG("[nsd] Resolve '%s' -> '%s' (expanded='%s', redirected=%d)\n", host, resolved, expanded, redir);
 
