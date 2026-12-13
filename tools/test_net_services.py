@@ -84,11 +84,6 @@ def main():
             "runtime/services/ntc.c",
             "runtime/services/ssl.c",
             "runtime/services/acc.c",
-            "runtime/services/nextendo_id_token.c",
-            "runtime/services/nextendo_auth.c",
-            "runtime/services/nextendo_experiment.c",
-            "runtime/services/nextendo_grpc_roots.c",
-            "runtime/services/tls_peek.c",
             "runtime/services/am.c",
             "runtime/services/bcat.c",
             "runtime/services/ldn.c",
@@ -97,7 +92,7 @@ def main():
         ]
         cmd = (
             shlex.split(cc)
-            + ["-std=gnu11", "-Wall", "-Wextra", "-Iruntime", "-DNEXTENDO_AUTH_TESTING"]
+            + ["-std=gnu11", "-Wall", "-Wextra", "-Iruntime", "-DNET_SERVICES_TESTING"]
             + sdl_cflags
             + ssl_cflags
             + srcs
