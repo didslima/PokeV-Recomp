@@ -13,7 +13,7 @@ W=$PWD/build/linux/$ARCH/deps-build
 mkdir -p "$S" "$P/include" "$P/lib" "$W"
 JOBS=$(nproc)
 
-# The native Nextendo OAuth client uses OpenSSL. Copy the target runtime
+# The Horizon ssl service (runtime/services/ssl.c) uses OpenSSL. Copy the target runtime
 # libraries into deps so package.sh includes them in the AppImage; for a
 # cross-build, use the target architecture's container sysroot.
 if [ "$ARCH" = "$(uname -m)" ]; then
