@@ -6,6 +6,44 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <zlib.h>
+#ifdef _WIN32
+#include <direct.h>
+static int test_mkdir(const char *path) { return _mkdir(path); }
+#else
+static int test_mkdir(const char *path) { return mkdir(path, 0755); }
+#endif
+
+// Portable barrier (macOS/Darwin does not provide pthread_barrier_t).
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int count;
+    int target;
+} TestBarrier;
+
+static void test_barrier_init(TestBarrier *b, int target) {
+    assert(pthread_mutex_init(&b->mu, NULL) == 0);
+    assert(pthread_cond_init(&b->cv, NULL) == 0);
+    b->count = 0;
+    b->target = target;
+}
+
+static void test_barrier_wait(TestBarrier *b) {
+    pthread_mutex_lock(&b->mu);
+    b->count++;
+    if (b->count >= b->target) {
+        pthread_cond_broadcast(&b->cv);
+    } else {
+        while (b->count < b->target)
+            pthread_cond_wait(&b->cv, &b->mu);
+    }
+    pthread_mutex_unlock(&b->mu);
+}
+
+static void test_barrier_destroy(TestBarrier *b) {
+    pthread_cond_destroy(&b->cv);
+    pthread_mutex_destroy(&b->mu);
+}
 
 #define ROMFS_EMPTY 0xFFFFFFFFu
 #define EXPECTED_NGWORD2_IMG_SIZE 3164u
@@ -266,7 +304,7 @@ static void test_mem_storage_and_cmd202_contract(const char *tmp_root) {
     // 4. Real DLC/AOC file in aoc/<id>.bin remains completely independent
     char aoc_dir[1100], aoc_file[1200];
     snprintf(aoc_dir, sizeof aoc_dir, "%s/aoc", tmp_root);
-    assert(mkdir(aoc_dir, 0755) == 0);
+    assert(test_mkdir(aoc_dir) == 0);
     snprintf(aoc_file, sizeof aoc_file, "%s/01008f6008c5f001.bin", aoc_dir);
     put_file(aoc_file, 0x5A, 128);
     Service *aoc = call_cmd202(4, 0x01008f6008c5f001ULL, &res);
@@ -280,7 +318,7 @@ static void test_mem_storage_and_cmd202_contract(const char *tmp_root) {
     // 5. Real user System Data in systemdata/0100000000000823.bin takes precedence over synthetic fallback
     char sd_dir[1100], sd_file[1200];
     snprintf(sd_dir, sizeof sd_dir, "%s/systemdata", tmp_root);
-    assert(mkdir(sd_dir, 0755) == 0);
+    assert(test_mkdir(sd_dir) == 0);
     snprintf(sd_file, sizeof sd_file, "%s/0100000000000823.bin", sd_dir);
     put_file(sd_file, 0xA5, 256);
     Service *real_sd = call_cmd202(3, NGWORD2_DATA_ID, &res);
@@ -294,12 +332,12 @@ static void test_mem_storage_and_cmd202_contract(const char *tmp_root) {
 }
 
 #define NTHREADS 16
-static pthread_barrier_t g_barrier;
+static TestBarrier g_barrier;
 static const uint8_t *g_thread_ptrs[NTHREADS];
 
 static void *concurrency_worker(void *arg) {
     int idx = *(int *)arg;
-    pthread_barrier_wait(&g_barrier);
+    test_barrier_wait(&g_barrier);
     const uint8_t *buf = NULL;
     uint64_t sz = 0, cache = 0;
     assert(ngword2_romfs_get(&buf, &sz, &cache));
@@ -333,13 +371,13 @@ static void test_concurrency(const char *tmp_root) {
 
     pthread_t th[NTHREADS];
     int ids[NTHREADS];
-    assert(pthread_barrier_init(&g_barrier, NULL, NTHREADS) == 0);
+    test_barrier_init(&g_barrier, NTHREADS);
     for (int i = 0; i < NTHREADS; i++) {
         ids[i] = i;
         assert(pthread_create(&th[i], NULL, concurrency_worker, &ids[i]) == 0);
     }
     for (int i = 0; i < NTHREADS; i++) assert(pthread_join(th[i], NULL) == 0);
-    pthread_barrier_destroy(&g_barrier);
+    test_barrier_destroy(&g_barrier);
 
     for (int i = 1; i < NTHREADS; i++)
         assert(g_thread_ptrs[i] == g_thread_ptrs[0]);

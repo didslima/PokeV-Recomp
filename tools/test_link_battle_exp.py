@@ -82,45 +82,50 @@ def test_guest_breakpoints_and_no_heavy_polling():
         nm_path.write_text("\n".join(f"{addr} t {name}" for addr, name in syms) + "\n")
 
         mod = load_module(log_path, nm_path, role="HOST", pid="9001")
-        test_packet_classification_and_sanitization(mod)
-        test_sockaddr_parsers(mod)
+        try:
+            test_packet_classification_and_sanitization(mod)
+            test_sockaddr_parsers(mod)
 
-        # Install host + guest breakpoints using stub gdb.Breakpoint
-        installed_specs = []
-        orig_init = mod.gdb.Breakpoint.__init__
+            # Install host + guest breakpoints using stub gdb.Breakpoint
+            installed_specs = []
+            orig_init = mod.gdb.Breakpoint.__init__
 
-        def track_init(self, spec="", *args, **kwargs):
-            installed_specs.append(spec)
-            orig_init(self, spec, *args, **kwargs)
+            def track_init(self, spec="", *args, **kwargs):
+                installed_specs.append(spec)
+                orig_init(self, spec, *args, **kwargs)
 
-        mod.gdb.Breakpoint.__init__ = track_init
-        mod._install_host_breakpoints()
-        ok = mod._install_guest_breakpoints(0x7000000000)
-        assert ok is True, "expected all 11 guest breakpoints to install cleanly"
+            mod.gdb.Breakpoint.__init__ = track_init
+            mod._install_host_breakpoints()
+            ok = mod._install_guest_breakpoints(0x7000000000)
+            assert ok is True, "expected all 11 guest breakpoints to install cleanly"
 
-        # Verify host breakpoints: bsd_handler only, NO nxe_rx
-        assert "bsd_handler" in installed_specs
-        assert "nxe_rx" not in installed_specs
+            # Verify host breakpoints: bsd_handler only, NO nxe_rx
+            assert "bsd_handler" in installed_specs
+            assert "nxe_rx" not in installed_specs
 
-        # Verify CreateMesh, JoinMesh, pia.proto_0x7c_send are installed, and heavy f_7000bbd7c0 is NOT
-        base = 0x7000000000
-        assert f"*0x{base + 0x6b8bf70:x}" in installed_specs, "CreateMesh (f_700070d8e0) missing"
-        assert f"*0x{base + 0x6b8cc20:x}" in installed_specs, "JoinMesh (f_700070dd1c) missing"
-        assert f"*0x{base + 0xbe61c80:x}" in installed_specs, "pia.proto_0x7c_send (f_70018d5a58) missing"
-        assert f"*0x{base + 0x9999999:x}" not in installed_specs, "Heavy PiaRealErrBp must not be installed"
+            # Verify CreateMesh, JoinMesh, pia.proto_0x7c_send are installed, and heavy f_7000bbd7c0 is NOT
+            base = 0x7000000000
+            assert f"*0x{base + 0x6b8bf70:x}" in installed_specs, "CreateMesh (f_700070d8e0) missing"
+            assert f"*0x{base + 0x6b8cc20:x}" in installed_specs, "JoinMesh (f_700070dd1c) missing"
+            assert f"*0x{base + 0xbe61c80:x}" in installed_specs, "pia.proto_0x7c_send (f_70018d5a58) missing"
+            assert f"*0x{base + 0x9999999:x}" not in installed_specs, "Heavy PiaRealErrBp must not be installed"
 
-        # Simulate firing the 3 new guest breakpoints
-        for name in ("pia.create_mesh", "pia.join_mesh", "pia.proto_0x7c_send"):
-            bp = mod.SimpleGuestBp("*0x1", name)
-            assert bp.stop() is False  # strictly passive: never halts inferior
+            # Simulate firing the 3 new guest breakpoints
+            for name in ("pia.create_mesh", "pia.join_mesh", "pia.proto_0x7c_send"):
+                bp = mod.SimpleGuestBp("*0x1", name)
+                assert bp.stop() is False  # strictly passive: never halts inferior
 
-        text = log_path.read_text()
-        assert "READY_HOST role=HOST pid=9001 breakpoints=1/1" in text
-        assert "READY_GUEST role=HOST pid=9001 breakpoints=11/11" in text
-        assert "HIT pia.create_mesh #1" in text
-        assert "HIT pia.join_mesh #1" in text
-        assert "HIT pia.proto_0x7c_send #1" in text
-        assert "SECRET_TOKEN_CANARY" not in text
+            text = log_path.read_text()
+            assert "READY_HOST role=HOST pid=9001 breakpoints=1/1" in text
+            assert "READY_GUEST role=HOST pid=9001 breakpoints=11/11" in text
+            assert "HIT pia.create_mesh #1" in text
+            assert "HIT pia.join_mesh #1" in text
+            assert "HIT pia.proto_0x7c_send #1" in text
+            assert "SECRET_TOKEN_CANARY" not in text
+        finally:
+            if mod._log_fp is not None:
+                mod._log_fp.close()
+                mod._log_fp = None
 
     print("ok   link_battle_exp offline tests (11/11 guest bps, 1/1 host bp, no heavy polling, sanitized)")
 

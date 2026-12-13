@@ -844,7 +844,9 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
     Storage *st = s->state;
     switch (req->cmd) {
     case 0: {  // Read(offset, size) -> B buffer
-        uint64_t off = IN(uint64_t, 0), size = IN(uint64_t, 8);
+        uint64_t off, size;
+        memcpy(&off, req->data, sizeof off);
+        memcpy(&size, req->data + 8, sizeof size);
         IpcBuf *b = out_buf(req, 0);
         if (!b) { resp->result = MAKE_RESULT(2, 6001); break; }
         if (size > b->size) size = b->size;
@@ -898,7 +900,9 @@ static void plain_storage(Service *s, IpcReq *req, IpcResp *resp) {
     Storage *st = s->state;
     switch (req->cmd) {
     case 0: {  // Read(offset, size) -> B buffer
-        uint64_t off = IN(uint64_t, 0), size = IN(uint64_t, 8);
+        uint64_t off, size;
+        memcpy(&off, req->data, sizeof off);
+        memcpy(&size, req->data + 8, sizeof size);
         IpcBuf *b = out_buf(req, 0);
         if (!b) { resp->result = MAKE_RESULT(2, 6001); break; }
         if (size > b->size) size = b->size;
@@ -907,7 +911,7 @@ static void plain_storage(Service *s, IpcReq *req, IpcResp *resp) {
         if ((uint64_t)n < size) memset((uint8_t *)(uintptr_t)b->addr + n, 0, size - n);
         break;
     }
-    case 4: OUT(uint64_t, 0) = st->size; resp_size(resp, 8); break;  // GetSize
+    case 4: { uint64_t sz = st->size; memcpy(resp->data, &sz, sizeof sz); resp_size(resp, 8); break; }  // GetSize
     default: LOG("[fs] IStorage(aoc) cmd %u (ok)\n", req->cmd);
     }
 }
@@ -927,7 +931,9 @@ static void mem_storage(Service *s, IpcReq *req, IpcResp *resp) {
     MemStorage *st = s->state;
     switch (req->cmd) {
     case 0: {  // Read(offset, size) -> B buffer
-        uint64_t off = IN(uint64_t, 0), size = IN(uint64_t, 8);
+        uint64_t off, size;
+        memcpy(&off, req->data, sizeof off);
+        memcpy(&size, req->data + 8, sizeof size);
         IpcBuf *b = out_buf(req, 0);
         if (!b) { resp->result = MAKE_RESULT(2, 6001); break; }
         if (size > b->size) size = b->size;
@@ -942,7 +948,7 @@ static void mem_storage(Service *s, IpcReq *req, IpcResp *resp) {
         if (n < size) memset(dst + n, 0, (size_t)(size - n));
         break;
     }
-    case 4: OUT(uint64_t, 0) = st ? st->size : 0; resp_size(resp, 8); break;  // GetSize
+    case 4: { uint64_t sz = st ? st->size : 0; memcpy(resp->data, &sz, sizeof sz); resp_size(resp, 8); break; }  // GetSize
     default: LOG("[fs] IStorage(mem) cmd %u (ok)\n", req->cmd);
     }
 }
@@ -1623,7 +1629,8 @@ SERVICE("fsp-srv", fsp_srv) {
     case 200: ipc_return_object(resp, open_romfs_storage()); break;  // OpenDataStorageByCurrentProcess
     case 202: {  // OpenDataStorageByDataId(StorageId storage_id, u64 data_id)
         uint8_t storage_id = IN(uint8_t, 0);
-        uint64_t id = IN(uint64_t, 8);
+        uint64_t id;
+        memcpy(&id, req->data + 8, sizeof id);
         char path[1100];
         int fd = -1;
         if (storage_id == NCM_STORAGE_BUILTIN_SYSTEM) {
