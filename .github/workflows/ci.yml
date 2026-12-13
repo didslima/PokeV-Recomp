@@ -60,7 +60,7 @@ jobs:
           sudo apt-get update
           if [ "${{ steps.linux-deps-cache.outputs.cache-hit }}" = "true" ]; then
             sudo -E apt-get install -y --no-install-recommends \
-              clang lld ccache pkg-config libvulkan-dev libopus-dev libssl-dev
+              clang lld ccache pkg-config libvulkan-dev libopus-dev libssl-dev zlib1g-dev
           else
             sudo -E apt-get install -y --no-install-recommends \
               clang lld ccache cmake ninja-build pkg-config nasm python3-venv curl git \
@@ -68,7 +68,7 @@ jobs:
               libxss-dev libxfixes-dev libxtst-dev libxkbcommon-dev \
               libwayland-dev wayland-protocols libdecor-0-dev libegl-dev \
               libdrm-dev libgbm-dev libpulse-dev libasound2-dev libpipewire-0.3-dev \
-              libdbus-1-dev libudev-dev libibus-1.0-dev libvulkan-dev libopus-dev libssl-dev
+              libdbus-1-dev libudev-dev libibus-1.0-dev libvulkan-dev libopus-dev libssl-dev zlib1g-dev
           fi
 
       # ---- Windows (MSYS2 UCRT64) Dependencies ----
@@ -297,8 +297,10 @@ jobs:
             tools/test_hd_pack.py
             tools/test_hd_read.py
             tools/test_kernel_spin.py
+            tools/test_link_battle_exp.py
             tools/test_lua_abort_message.py
             tools/test_movie_box.py
+            tools/test_ngword2_romfs.py
             tools/test_objmv_cbuf.py
             tools/test_late_read.py
             tools/test_pace.py
@@ -393,7 +395,7 @@ jobs:
           sys.exit(1 if failed else 0)
           PY
 
-      - name: Run BCAT Downloader Sanitizers (ASan+UBSan, TSan)
+      - name: Run BCAT & NgWord2 Sanitizers (ASan+UBSan, TSan)
         if: matrix.platform == 'linux'
         shell: bash
         env:
@@ -405,10 +407,16 @@ jobs:
           EXTRA_CFLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -g -O1" \
             ASAN_OPTIONS="detect_leaks=0:abort_on_error=1" \
             python3 tools/test_nextendo_bcat.py
+          EXTRA_CFLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -g -O1" \
+            ASAN_OPTIONS="detect_leaks=0:abort_on_error=1" \
+            python3 tools/test_ngword2_romfs.py
           echo "=== TSan ==="
           EXTRA_CFLAGS="-fsanitize=thread -fno-sanitize-recover=all -g -O1" \
             TSAN_OPTIONS="halt_on_error=1" \
             python3 tools/test_nextendo_bcat.py
+          EXTRA_CFLAGS="-fsanitize=thread -fno-sanitize-recover=all -g -O1" \
+            TSAN_OPTIONS="halt_on_error=1" \
+            python3 tools/test_ngword2_romfs.py
 
       - name: Validate recomplauncher.json Against Official Schema
         shell: bash
