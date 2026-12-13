@@ -93,6 +93,10 @@ void nextendo_bcat_test_dest_release(uint64_t token);
 // Validate nb_load_windows_root_store() against the real Windows ROOT store (and optional TLS handshake probe).
 // Returns >0 (loaded cert count) on success, -1 on store load failure, -2 on TLS verify failure, -3 on DNS/TCP unreachable.
 int nextendo_bcat_test_windows_root_store(const char *tls_probe_host, uint16_t tls_probe_port);
+// Exercise the exact Windows ROOT / Disallowed / EKU filtering logic against caller-provided HCERTSTORE handles.
+// Takes an OpenSSL SSL_CTX* as void* so this header stays OpenSSL-free. Returns unique certs added.
+int nextendo_bcat_test_load_win_stores(void *ssl_ctx, void **root_stores, size_t root_count,
+                                       void **disallowed_stores, size_t disallowed_count);
 #endif
 #endif
 

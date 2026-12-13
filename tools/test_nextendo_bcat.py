@@ -314,7 +314,7 @@ def main():
         extra_ldflags = []
         if is_win:
             extra_cflags.extend(["-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX"])
-            extra_ldflags.append("-lws2_32")
+            extra_ldflags.extend(["-lws2_32", "-lcrypt32"])
         else:
             for ossl_dir in ("/opt/homebrew/opt/openssl@3", "/usr/local/opt/openssl@3"):
                 if Path(ossl_dir).is_dir():

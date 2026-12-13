@@ -27,8 +27,19 @@
 #include <direct.h>
 #include <io.h>
 #include <windows.h>
+#include <wincrypt.h>
 #undef IN
 #undef OUT
+#undef X509_NAME
+#undef X509_EXTENSIONS
+#undef X509_CERT_PAIR
+#undef PKCS7_ISSUER_AND_SERIAL
+#undef OCSP_REQUEST
+#undef OCSP_RESPONSE
+#include <openssl/bio.h>
+#include <openssl/pem.h>
+#include <openssl/ssl.h>
+#include <openssl/x509.h>
 #ifndef PATH_MAX
 #define PATH_MAX 4096
 #endif
@@ -300,6 +311,95 @@ static int count_siblings(const char *parent, const char *prefix) {
     return cnt;
 }
 
+#ifdef _WIN32
+static PCCERT_CONTEXT win_add_pem_cert_to_store(HCERTSTORE store, const char *pem) {
+    BIO *bio = BIO_new_mem_buf(pem, -1);
+    assert(bio != NULL);
+    X509 *x = PEM_read_bio_X509(bio, NULL, NULL, NULL);
+    BIO_free(bio);
+    assert(x != NULL);
+    unsigned char *der = NULL;
+    int der_len = i2d_X509(x, &der);
+    X509_free(x);
+    assert(der_len > 0 && der != NULL);
+    PCCERT_CONTEXT ctx = NULL;
+    BOOL ok = CertAddEncodedCertificateToStore(store, X509_ASN_ENCODING, der, (DWORD)der_len,
+                                               CERT_STORE_ADD_ALWAYS, &ctx);
+    OPENSSL_free(der);
+    assert(ok && ctx != NULL);
+    return ctx;
+}
+
+static void win_set_cert_eku_prop(PCCERT_CONTEXT cert, const char *const *oids, DWORD count) {
+    CERT_ENHKEY_USAGE usage;
+    usage.cUsageIdentifier = count;
+    usage.rgpszUsageIdentifier = (LPSTR *)(uintptr_t)oids;
+    DWORD cb = 0;
+    assert(CryptEncodeObjectEx(X509_ASN_ENCODING, X509_ENHANCED_KEY_USAGE, &usage, 0, NULL, NULL, &cb));
+    BYTE *buf = (BYTE *)malloc(cb);
+    assert(buf != NULL);
+    assert(CryptEncodeObjectEx(X509_ASN_ENCODING, X509_ENHANCED_KEY_USAGE, &usage, 0, NULL, buf, &cb));
+    CRYPT_DATA_BLOB blob = {cb, buf};
+    assert(CertSetCertificateContextProperty(cert, CERT_ENHKEY_USAGE_PROP_ID, 0, &blob));
+    free(buf);
+}
+
+static int win_run_store_load(HCERTSTORE *roots, size_t nroots, HCERTSTORE *disallowed, size_t ndis) {
+    SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+    assert(ctx != NULL);
+    int n = nextendo_bcat_test_load_win_stores(ctx, (void **)roots, nroots, (void **)disallowed, ndis);
+    SSL_CTX_free(ctx);
+    return n;
+}
+
+static void test_windows_memory_cert_stores(const char *ca_pem) {
+    // 1. Two ROOT stores (CurrentUser + LocalMachine model) with duplicate cert -> unique count == 1
+    HCERTSTORE r1 = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL);
+    HCERTSTORE r2 = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL);
+    HCERTSTORE dis = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL);
+    assert(r1 && r2 && dis);
+
+    PCCERT_CONTEXT c1 = win_add_pem_cert_to_store(r1, ca_pem);
+    PCCERT_CONTEXT c2 = win_add_pem_cert_to_store(r2, ca_pem);
+    HCERTSTORE roots[2] = {r1, r2};
+    HCERTSTORE diss[1] = {dis};
+    assert(win_run_store_load(roots, 2, diss, 1) == 1);
+
+    // 2. Cert present in Disallowed store -> rejected even though present in both ROOT stores
+    PCCERT_CONTEXT cd = win_add_pem_cert_to_store(dis, ca_pem);
+    assert(win_run_store_load(roots, 2, diss, 1) == 0);
+    CertFreeCertificateContext(cd);
+    CertCloseStore(dis, 0);
+    dis = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL);
+    assert(dis != NULL);
+    diss[0] = dis;
+
+    // 3. EKU: ServerAuth allowed, AnyEKU allowed, CodeSigning-only rejected, empty EKU (disabled) rejected
+    const char *oid_server[] = {szOID_PKIX_KP_SERVER_AUTH};
+    const char *oid_any[] = {"2.5.29.37.0"};
+    const char *oid_codesign[] = {szOID_PKIX_KP_CODE_SIGNING};
+    HCERTSTORE single[1] = {r1};
+
+    win_set_cert_eku_prop(c1, oid_server, 1);
+    assert(win_run_store_load(single, 1, diss, 1) == 1);
+
+    win_set_cert_eku_prop(c1, oid_any, 1);
+    assert(win_run_store_load(single, 1, diss, 1) == 1);
+
+    win_set_cert_eku_prop(c1, oid_codesign, 1);
+    assert(win_run_store_load(single, 1, diss, 1) == 0);
+
+    win_set_cert_eku_prop(c1, NULL, 0);
+    assert(win_run_store_load(single, 1, diss, 1) == 0);
+
+    CertFreeCertificateContext(c1);
+    CertFreeCertificateContext(c2);
+    CertCloseStore(r1, 0);
+    CertCloseStore(r2, 0);
+    CertCloseStore(dis, 0);
+}
+#endif
+
 int main(int argc, char **argv) {
     // Args: 1=valid 2=204 3=404 4=untrusted 5=timeout 6=corrupt 7=http_bad_port 8=chunked_ok_port
     //       9=ca_pem 10=fixtures_dir 11=work_dir
@@ -488,8 +588,9 @@ int main(int argc, char **argv) {
     printf("[test] 4. untrusted TLS cert rejected passed\n");
 
 #ifdef _WIN32
-    // Windows ROOT CA store validation via crypt32.dll (CertOpenSystemStoreA("ROOT") -> OpenSSL X509_STORE)
+    // Windows ROOT CA store validation (CurrentUser + LocalMachine ROOT, Disallowed, EKU, real store probe)
     {
+        test_windows_memory_cert_stores(ca_pem);
         int ncerts = nextendo_bcat_test_windows_root_store(NULL, 0);
         assert(ncerts > 10);
         // Untrusted self-signed cert must still be rejected when using ONLY the real Windows ROOT store
@@ -497,7 +598,7 @@ int main(int argc, char **argv) {
         // Optional live public TLS-only handshake probe (no credentials/HTTP sent; skips only if offline -3)
         int pub_rc = nextendo_bcat_test_windows_root_store("github.com", 443);
         assert(pub_rc > 10 || pub_rc == -3);
-        printf("[test] HIGH-4 (Windows). crypt32.dll ROOT store loaded %d CAs, rejected untrusted loopback, public TLS probe=%s passed\n",
+        printf("[test] HIGH-4 (Windows). CurrentUser+LocalMachine ROOT/Disallowed/EKU tests + real store (%d CAs, rejected untrusted loopback, public TLS probe=%s) passed\n",
                ncerts, pub_rc > 0 ? "verified-ok" : "skipped-offline");
     }
 #endif

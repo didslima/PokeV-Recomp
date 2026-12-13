@@ -32,8 +32,15 @@
 #include <direct.h>
 #include <io.h>
 #include <windows.h>
+#include <wincrypt.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#undef X509_NAME
+#undef X509_EXTENSIONS
+#undef X509_CERT_PAIR
+#undef PKCS7_ISSUER_AND_SERIAL
+#undef OCSP_REQUEST
+#undef OCSP_RESPONSE
 #ifndef PATH_MAX
 #define PATH_MAX 4096
 #endif
@@ -1498,47 +1505,159 @@ static bool nb_load_pem_ca(SSL_CTX *ctx, const char *pem) {
 }
 
 #ifdef _WIN32
-// Dynamically import trusted root CAs from Windows Root Certificate Store via crypt32.dll (no extra link lib needed).
-// Returns the number of certificates added to ctx's X509_STORE (0 if unavailable or empty).
-static int nb_load_windows_root_store(SSL_CTX *ctx) {
-    typedef void *HCERTSTORE_T;
-    typedef struct {
-        DWORD dwCertEncodingType;
-        const BYTE *pbCertEncoded;
-        DWORD cbCertEncoded;
-        void *pCertInfo;
-        HCERTSTORE_T hCertStore;
-    } CERT_CTX_T;
-    typedef HCERTSTORE_T (WINAPI *FnOpen)(ULONG_PTR, LPCSTR);
-    typedef const CERT_CTX_T *(WINAPI *FnEnum)(HCERTSTORE_T, const CERT_CTX_T *);
-    typedef BOOL (WINAPI *FnClose)(HCERTSTORE_T, DWORD);
+#ifndef szOID_ANY_ENHANCED_KEY_USAGE
+#define szOID_ANY_ENHANCED_KEY_USAGE "2.5.29.37.0"
+#endif
 
-    HMODULE hmod = LoadLibraryA("crypt32.dll");
-    if (!hmod) return 0;
-    FnOpen pOpen = (FnOpen)(void *)GetProcAddress(hmod, "CertOpenSystemStoreA");
-    FnEnum pEnum = (FnEnum)(void *)GetProcAddress(hmod, "CertEnumCertificatesInStore");
-    FnClose pClose = (FnClose)(void *)GetProcAddress(hmod, "CertCloseStore");
-    int loaded = 0;
-    if (pOpen && pEnum && pClose) {
-        HCERTSTORE_T store = pOpen(0, "ROOT");
-        if (store) {
-            X509_STORE *xstore = SSL_CTX_get_cert_store(ctx);
-            const CERT_CTX_T *cc = NULL;
-            while ((cc = pEnum(store, cc)) != NULL) {
-                const unsigned char *der = cc->pbCertEncoded;
-                X509 *x = d2i_X509(NULL, &der, (long)cc->cbCertEncoded);
-                if (x) {
-                    if (X509_STORE_add_cert(xstore, x) == 1) loaded++;
-                    X509_free(x);
+// Count certificates currently held in OpenSSL's X509_STORE without deprecated OpenSSL 4.0 APIs.
+static int nb_x509_store_count(X509_STORE *store) {
+    if (!store) return 0;
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+    STACK_OF(X509) *certs = X509_STORE_get1_all_certs(store);
+    if (!certs) return 0;
+    int n = sk_X509_num(certs);
+    sk_X509_pop_free(certs, X509_free);
+    return n > 0 ? n : 0;
+#else
+    STACK_OF(X509_OBJECT) *objs = X509_STORE_get0_objects(store);
+    int n = objs ? sk_X509_OBJECT_num(objs) : 0;
+    return n > 0 ? n : 0;
+#endif
+}
+
+// Checks Windows store-level EKU constraints on a ROOT certificate (matching nextendo_auth.c).
+// CRYPT_E_NOT_FOUND means no store-level EKU property is attached (valid for all purposes).
+// S_OK with cUsageIdentifier == 0 means explicitly disabled for all purposes in Windows.
+static int nb_win_cert_allowed_for_server_auth(PCCERT_CONTEXT cert) {
+    DWORD size = 0;
+    SetLastError(0);
+    if (!CertGetEnhancedKeyUsage(cert, CERT_FIND_PROP_ONLY_ENHKEY_USAGE_FLAG, NULL, &size)) {
+        return GetLastError() == (DWORD)CRYPT_E_NOT_FOUND ? 1 : 0;
+    }
+    if (size == 0) {
+        return GetLastError() == (DWORD)CRYPT_E_NOT_FOUND ? 1 : 0;
+    }
+    PCERT_ENHKEY_USAGE usage = (PCERT_ENHKEY_USAGE)malloc(size);
+    if (!usage) return 0;
+    int allowed = 0;
+    SetLastError(0);
+    if (CertGetEnhancedKeyUsage(cert, CERT_FIND_PROP_ONLY_ENHKEY_USAGE_FLAG, usage, &size)) {
+        if (usage->cUsageIdentifier == 0) {
+            allowed = (GetLastError() == (DWORD)CRYPT_E_NOT_FOUND) ? 1 : 0;
+        } else {
+            for (DWORD i = 0; i < usage->cUsageIdentifier; i++) {
+                const char *oid = usage->rgpszUsageIdentifier[i];
+                if (oid && (strcmp(oid, szOID_PKIX_KP_SERVER_AUTH) == 0 ||
+                            strcmp(oid, szOID_ANY_ENHANCED_KEY_USAGE) == 0)) {
+                    allowed = 1;
+                    break;
                 }
             }
-            ERR_clear_error();
-            pClose(store, 0);
         }
     }
-    FreeLibrary(hmod);
+    free(usage);
+    return allowed;
+}
+
+// Checks whether cert is present in any of the provided Windows Disallowed stores.
+static int nb_win_cert_is_disallowed(PCCERT_CONTEXT cert, HCERTSTORE *disallowed_stores, size_t disallowed_count) {
+    for (size_t i = 0; i < disallowed_count; i++) {
+        if (!disallowed_stores[i]) continue;
+        PCCERT_CONTEXT bad = CertFindCertificateInStore(
+            disallowed_stores[i], X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, 0, CERT_FIND_EXISTING, cert, NULL);
+        if (bad) {
+            CertFreeCertificateContext(bad);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// Loads unique, EKU-eligible, non-disallowed X.509 certificates from root_stores into OpenSSL's X509_STORE.
+// Returns the number of unique certificates actually added.
+static int nb_load_windows_cert_stores(SSL_CTX *ctx, HCERTSTORE *root_stores, size_t root_count,
+                                       HCERTSTORE *disallowed_stores, size_t disallowed_count) {
+    X509_STORE *store = SSL_CTX_get_cert_store(ctx);
+    if (!store || !root_stores || root_count == 0) return 0;
+
+    int before = nb_x509_store_count(store);
+
+    for (size_t i = 0; i < root_count; i++) {
+        if (!root_stores[i]) continue;
+        PCCERT_CONTEXT cert = NULL;
+        for (;;) {
+            SetLastError(0);
+            cert = CertEnumCertificatesInStore(root_stores[i], cert);
+            if (!cert) {
+                DWORD err = GetLastError();
+                if (err != 0 && err != (DWORD)CRYPT_E_NOT_FOUND && err != (DWORD)ERROR_NO_MORE_ITEMS) {
+                    fprintf(stderr, "[bcat-dl] Windows ROOT store[%zu] enumeration ended with error 0x%08lx\n",
+                            i, (unsigned long)err);
+                }
+                break;
+            }
+            if ((cert->dwCertEncodingType & X509_ASN_ENCODING) == 0 || !cert->pbCertEncoded || cert->cbCertEncoded == 0)
+                continue;
+            if (nb_win_cert_is_disallowed(cert, disallowed_stores, disallowed_count)) continue;
+            if (!nb_win_cert_allowed_for_server_auth(cert)) continue;
+
+            const unsigned char *der = cert->pbCertEncoded;
+            X509 *x = d2i_X509(NULL, &der, (long)cert->cbCertEncoded);
+            if (!x) {
+                ERR_clear_error();
+                continue;
+            }
+            if (X509_STORE_add_cert(store, x) != 1) {
+                ERR_clear_error();
+            }
+            X509_free(x);
+        }
+    }
+
+    ERR_clear_error();
+    int after = nb_x509_store_count(store);
+    return (after > before) ? (after - before) : 0;
+}
+
+static HCERTSTORE nb_open_windows_system_store_ro(DWORD location, LPCWSTR name) {
+    return CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0,
+                         location | CERT_STORE_READONLY_FLAG | CERT_STORE_OPEN_EXISTING_FLAG,
+                         name);
+}
+
+// Explicitly opens both CurrentUser and LocalMachine ROOT and Disallowed stores read-only via CertOpenStore()
+// (matching nextendo_auth.c: CertOpenSystemStore only targets CurrentUser).
+static int nb_load_windows_root_store(SSL_CTX *ctx) {
+    static const DWORD locations[] = {
+        CERT_SYSTEM_STORE_CURRENT_USER,
+        CERT_SYSTEM_STORE_LOCAL_MACHINE
+    };
+    HCERTSTORE root_stores[2] = {0, 0};
+    HCERTSTORE disallowed_stores[2] = {0, 0};
+
+    for (size_t i = 0; i < 2; i++) {
+        root_stores[i] = nb_open_windows_system_store_ro(locations[i], L"ROOT");
+        disallowed_stores[i] = nb_open_windows_system_store_ro(locations[i], L"Disallowed");
+    }
+
+    int loaded = nb_load_windows_cert_stores(ctx, root_stores, 2, disallowed_stores, 2);
+
+    for (size_t i = 0; i < 2; i++) {
+        if (disallowed_stores[i]) CertCloseStore(disallowed_stores[i], 0);
+        if (root_stores[i]) CertCloseStore(root_stores[i], 0);
+    }
     return loaded;
 }
+
+#ifdef NEXTENDO_BCAT_TESTING
+int nextendo_bcat_test_load_win_stores(void *ssl_ctx, void **root_stores, size_t root_count,
+                                       void **disallowed_stores, size_t disallowed_count) {
+    if (!ssl_ctx) return -1;
+    return nb_load_windows_cert_stores((SSL_CTX *)ssl_ctx,
+                                       (HCERTSTORE *)root_stores, root_count,
+                                       (HCERTSTORE *)disallowed_stores, disallowed_count);
+}
+#endif
 
 #ifdef NEXTENDO_BCAT_TESTING
 int nextendo_bcat_test_windows_root_store(const char *tls_probe_host, uint16_t tls_probe_port) {
