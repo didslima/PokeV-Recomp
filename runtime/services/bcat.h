@@ -76,9 +76,3 @@ void bcat_set_fetch_hook_ex(BcatFetchHookEx fn);
 // Local-only (never network) orphan backup recovery / tmp cleanup hook invoked when cache root is missing.
 typedef void (*BcatRecoverHook)(const char *dest_dir);
 void bcat_set_recover_hook(BcatRecoverHook fn);
-
-#ifdef NEXTENDO_BCAT_TESTING
-void bcat_test_reset(void);
-int bcat_test_active_worker_count(void);
-void bcat_test_set_spawn_fail(bool fail);
-#endif

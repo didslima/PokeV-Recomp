@@ -37,7 +37,7 @@ typedef struct {
     uint32_t mask;     // network byte order
 } NifmIfAddr;
 
-#ifdef NEXTENDO_AUTH_TESTING
+#ifdef NET_SERVICES_TESTING
 #define NIFM_TESTABLE
 #else
 #define NIFM_TESTABLE static
@@ -427,14 +427,14 @@ static bool nifm_query_host_ip_config_os(NifmIpConfigInfo *out) {
 #endif
 }
 
-#ifdef NEXTENDO_AUTH_TESTING
+#ifdef NET_SERVICES_TESTING
 typedef bool (*NifmIpConfigProviderFn)(NifmIpConfigInfo *out);
 static NifmIpConfigProviderFn g_nifm_ip_config_provider = NULL;
 void nifm_set_ip_config_provider_for_test(NifmIpConfigProviderFn fn) { g_nifm_ip_config_provider = fn; }
 #endif
 
 static bool nifm_get_host_ip_config(NifmIpConfigInfo *out) {
-#ifdef NEXTENDO_AUTH_TESTING
+#ifdef NET_SERVICES_TESTING
     if (g_nifm_ip_config_provider) return g_nifm_ip_config_provider(out);
 #endif
     return nifm_query_host_ip_config_os(out);

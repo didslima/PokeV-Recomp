@@ -8,7 +8,6 @@
 #include <string.h>
 
 #include "../settings.h"
-#include "nextendo_experiment.h"
 
 static pthread_mutex_t g_net_state_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -88,8 +87,6 @@ bool net_redirect_hostname(const char *host, char *out, size_t out_sz) {
         out[0] = 0;
         return false;
     }
-    // (LARECOMP_NEXTENDO_EXPERIMENT: the launcher's network-config hosts, nncs2-* to the NAT host - set only then)
-    if (net_is_enabled() && nxe_network_active() && nxe_redirect(host, out, out_sz)) return true;
     if (net_is_enabled()) {
         const char *target = net_redirect_target();
         if (target && *target && is_redirectable_nintendo_host(host)) {
@@ -278,165 +275,4 @@ int net_host_sockaddr_to_bsd(const struct sockaddr *sa, socklen_t sa_len, void *
         return 0;
     }
     return -1;
-}
-
-// ---- npln-reference (nextendo_experiment.h): which redirected service an address belongs to, for the stage
-// diagnostics in bsd.c, and the "lost address" fallback. Addresses and classes only - never a host name in the log.
-#include <pthread.h>
-#include <strings.h>
-
-NxeHostClass nxe_host_class(const char *host) {
-    if (!host || !*host) return NXE_HOST_OTHER;
-    if (!strncasecmp(host, "nncs1-", 6) || !strncasecmp(host, "nncs2-", 6)) return NXE_HOST_NCS;
-    if (ends_with_ci(host, ".npln.srv.nintendo.net")) return NXE_HOST_NPLN;
-    return is_redirectable_nintendo_host(host) ? NXE_HOST_NINTENDO : NXE_HOST_OTHER;
-}
-
-const char *nxe_host_class_name(NxeHostClass c) {
-    switch (c) {
-    case NXE_HOST_NPLN: return "npln-tenant";
-    case NXE_HOST_NCS: return "ncs-nat";
-    case NXE_HOST_NINTENDO: return "other-nintendo";
-    default: return "unknown";
-    }
-}
-
-typedef struct { NxeHostClass c; int family; uint8_t a[16]; } NxeAddr;
-static NxeAddr g_addrs[16];
-static int g_naddr, g_next;
-static NxeAddr g_npln;  // the last NPLN tenant address (for the lost-address fallback)
-// (NNCS table: diagnostics only - the NAT-check summary in bsd.c. Two limits, both on purpose. A datagram is attributed by
-// its (family, IP, port) alone, so two servers resolved to the same IP and port (nncs1-* and nncs2-* pointed at one host)
-// can't be told apart: the later registration wins and the summary shows the traffic under it. Distinct ports on one IP
-// stay distinct. And the table is not cleared by the in-place reboot, like g_addrs above: the next GetAddrInfo of the
-// nncs hosts overwrites its entries, and a stale one only labels datagrams to an address the game resolved before.)
-typedef struct { NxeNncsServer srv; int family; uint16_t port; uint8_t a[16]; } NxeNncsAddr;
-static NxeNncsAddr g_nncs_addrs[16];
-static int g_nnncs, g_nncs_next;
-static pthread_mutex_t g_addr_lock = PTHREAD_MUTEX_INITIALIZER;
-
-static int addr_port_of(const void *sa, size_t len, int *family, uint16_t *port, uint8_t a[16]) {
-    const struct sockaddr *s = (const struct sockaddr *)sa;
-    if (!sa || len < sizeof(struct sockaddr)) return 0;
-    memset(a, 0, 16);
-    if (s->sa_family == AF_INET && len >= sizeof(struct sockaddr_in)) {
-        const struct sockaddr_in *sin = (const struct sockaddr_in *)sa;
-        memcpy(a, &sin->sin_addr, 4);
-        *family = AF_INET;
-        if (port) *port = ntohs(sin->sin_port);
-        return 1;
-    }
-    if (s->sa_family == AF_INET6 && len >= sizeof(struct sockaddr_in6)) {
-        const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)sa;
-        const uint8_t *b = (const uint8_t *)&sin6->sin6_addr;
-        static const uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
-        if (port) *port = ntohs(sin6->sin6_port);
-        if (!memcmp(b, mapped, 12)) { memcpy(a, b + 12, 4); *family = AF_INET; return 1; }  // (v4-mapped: compare as v4)
-        memcpy(a, b, 16);
-        *family = AF_INET6;
-        return 1;
-    }
-    return 0;
-}
-
-static int addr_of(const void *sa, size_t len, int *family, uint8_t a[16]) {
-    return addr_port_of(sa, len, family, NULL, a);
-}
-
-NxeNncsServer nxe_nncs_server(const char *host) {
-    if (!host || !*host) return NXE_NNCS_NONE;
-    if (!strncasecmp(host, "nncs1-", 6)) return NXE_NNCS_1;
-    if (!strncasecmp(host, "nncs2-", 6)) return NXE_NNCS_2;
-    return NXE_NNCS_NONE;
-}
-
-void nxe_note_nncs_resolved(NxeNncsServer srv, const void *sa, size_t len) {
-    NxeNncsAddr e = {srv, 0, 0, {0}};
-    if (srv == NXE_NNCS_NONE || !addr_port_of(sa, len, &e.family, &e.port, e.a)) return;
-    pthread_mutex_lock(&g_addr_lock);
-    int i;
-    for (i = 0; i < g_nnncs; i++)
-        if (g_nncs_addrs[i].family == e.family && g_nncs_addrs[i].port == e.port &&
-            !memcmp(g_nncs_addrs[i].a, e.a, 16)) break;
-    if (i == g_nnncs) {
-        i = g_nnncs < (int)(sizeof g_nncs_addrs / sizeof *g_nncs_addrs)
-                ? g_nnncs++
-                : g_nncs_next++ % (int)(sizeof g_nncs_addrs / sizeof *g_nncs_addrs);
-    }
-    g_nncs_addrs[i] = e;
-    pthread_mutex_unlock(&g_addr_lock);
-}
-
-NxeNncsServer nxe_nncs_of(const void *sa, size_t len) {
-    int family = 0;
-    uint16_t port = 0;
-    uint8_t a[16];
-    if (!addr_port_of(sa, len, &family, &port, a)) return NXE_NNCS_NONE;
-    NxeNncsServer exact = NXE_NNCS_NONE, wild = NXE_NNCS_NONE;
-    pthread_mutex_lock(&g_addr_lock);
-    for (int i = 0; i < g_nnncs; i++) {
-        if (g_nncs_addrs[i].family != family || memcmp(g_nncs_addrs[i].a, a, 16) != 0) continue;
-        if (port && g_nncs_addrs[i].port == port) { exact = g_nncs_addrs[i].srv; break; }
-        if (g_nncs_addrs[i].port == 0) wild = g_nncs_addrs[i].srv;
-    }
-    pthread_mutex_unlock(&g_addr_lock);
-    return exact != NXE_NNCS_NONE ? exact : wild;
-}
-
-void nxe_nncs_reset(void) {
-    pthread_mutex_lock(&g_addr_lock);
-    g_nnncs = 0;
-    g_nncs_next = 0;
-    memset(g_nncs_addrs, 0, sizeof g_nncs_addrs);
-    pthread_mutex_unlock(&g_addr_lock);
-}
-
-void nxe_note_resolved(NxeHostClass c, const void *sa, size_t len) {
-    NxeAddr e = {c, 0, {0}};
-    if (c == NXE_HOST_OTHER || !addr_of(sa, len, &e.family, e.a)) return;
-    pthread_mutex_lock(&g_addr_lock);
-    int i;
-    for (i = 0; i < g_naddr; i++)
-        if (g_addrs[i].family == e.family && !memcmp(g_addrs[i].a, e.a, 16)) break;
-    if (i == g_naddr) {  // (a small ring: new addresses replace the oldest)
-        i = g_naddr < (int)(sizeof g_addrs / sizeof *g_addrs) ? g_naddr++ : g_next++ % (int)(sizeof g_addrs / sizeof *g_addrs);
-    }
-    g_addrs[i] = e;
-    if (c == NXE_HOST_NPLN) g_npln = e;
-    pthread_mutex_unlock(&g_addr_lock);
-}
-
-NxeHostClass nxe_class_of(const void *sa, size_t len) {
-    NxeAddr e = {0, 0, {0}};
-    NxeHostClass c = NXE_HOST_OTHER;
-    if (!addr_of(sa, len, &e.family, e.a)) return c;
-    pthread_mutex_lock(&g_addr_lock);
-    for (int i = 0; i < g_naddr; i++)
-        if (g_addrs[i].family == e.family && !memcmp(g_addrs[i].a, e.a, 16)) { c = g_addrs[i].c; break; }
-    pthread_mutex_unlock(&g_addr_lock);
-    return c;
-}
-
-int nxe_fix_lost_address(void *sa, size_t len) {
-    static const uint8_t zero[16] = {0};
-    NxeAddr e = {0, 0, {0}};
-    struct sockaddr *s = (struct sockaddr *)sa;
-    if (nxe_profile() != NXE_NPLN_REFERENCE || !net_is_enabled() || !addr_of(sa, len, &e.family, e.a)) return 0;
-    if (memcmp(e.a, zero, 16)) return 0;  // (a real address: untouched)
-    uint16_t port = s->sa_family == AF_INET ? ntohs(((struct sockaddr_in *)sa)->sin_port)
-                                            : ntohs(((struct sockaddr_in6 *)sa)->sin6_port);
-    if (port != 443) return 0;  // (only the gRPC tenant connect; a peer's port is never rerouted)
-    pthread_mutex_lock(&g_addr_lock);
-    NxeAddr t = g_npln;
-    pthread_mutex_unlock(&g_addr_lock);
-    if (t.c != NXE_HOST_NPLN) return 0;
-    if (s->sa_family == AF_INET) {
-        if (t.family != AF_INET) return 0;
-        memcpy(&((struct sockaddr_in *)sa)->sin_addr, t.a, 4);
-    } else {
-        uint8_t *b = (uint8_t *)&((struct sockaddr_in6 *)sa)->sin6_addr;
-        if (t.family == AF_INET) { memset(b, 0, 10); b[10] = b[11] = 0xff; memcpy(b + 12, t.a, 4); }
-        else memcpy(b, t.a, 16);
-    }
-    return 1;
 }

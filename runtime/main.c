@@ -249,11 +249,6 @@ static void boot(const char *root) {
         fs_set_save_root(game_identity_save_root(gid, save_root, sizeof save_root));
         fs_set_game_slot(gid && gid->slot ? gid->slot : "violet");
         if (gid) LOG("[main] game: %s %s (save root: %s)\n", gid->game, gid->version, save_root);
-        // (the tv claim of LARECOMP_NEXTENDO_EXPERIMENT's candidate tokens: the version this build id is, not a guess)
-        extern void nxe_set_title_version(const char *v);
-        nxe_set_title_version(gid ? gid->version : NULL);
-        extern void nxe_set_title_slot(const char *slot);
-        nxe_set_title_slot(gid ? gid->slot : NULL);  // (npln-reference: app_id for Scarlet only)
     }
     if (!gamelib_load(root, why, sizeof why)) FATAL("%s\n", why);
     loader_load(exefs);
@@ -265,7 +260,6 @@ static void boot(const char *root) {
     }
     kernel_init();
     dispatch_init();
-    { extern void ngr_install_getenv_hook(void); ngr_install_getenv_hook(); }  // (npln-reference only: gRPC's roots)
     { extern void rt_sv_anim_boot(void); rt_sv_anim_boot(); }  // (hle/npc_detail.c: F1 > Far animation)
     { extern void rt_fmt_boot(void); rt_fmt_boot(); }  // (hle/fmt.c: nn::util::SNPrintf on the host)
 
@@ -490,21 +484,6 @@ int main(int argc, char **argv) {
         if (title) {  // start screen (runtime/ui/launcher.mm): game files setup, seed choice, settings
             extern void launcher_run(char *root, size_t root_cap);
             launcher_run(active_root, sizeof active_root);
-        }
-        // the start screen's Nextendo session (PID, username, game token; never the OAuth tokens) to acc:u0, in
-        // memory: the launcher and the game are this one process. Online off (net_enabled = 0): nothing is handed
-        // over and no Nextendo request is made, but the refresher is installed so acc pulls the session itself if
-        // online is on by the time the game asks (runtime/services/nextendo_auth.h). Logs a generic status line only.
-        {
-            extern int nextendo_auth_publish_to_runtime(void);
-            extern void nextendo_auth_attach_runtime(void);
-            extern void nextendo_auth_log_status(const char *where);
-            extern void nextendo_id_token_clear(void);
-            extern bool net_is_enabled(void);
-            bool online = net_is_enabled();
-            nextendo_auth_log_status(online ? "start screen closed (online on)" : "start screen closed (online off)");
-            if (online) nextendo_auth_publish_to_runtime();
-            else nextendo_id_token_clear(), nextendo_auth_attach_runtime();
         }
         boot(active_root);
         int kind = ui_run();  // window and input on the main thread; returns when a reboot is requested

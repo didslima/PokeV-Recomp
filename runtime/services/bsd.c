@@ -8,9 +8,7 @@
 
 #include "../hle.h"
 #include "../ipc.h"
-#include "tls_peek.h"
 #include "net_common.h"
-#include "nextendo_experiment.h"
 
 #ifdef _WIN32
 #define host_poll WSAPoll
@@ -59,11 +57,6 @@ typedef struct {
     int type;
     int proto;
     bool nonblocking;
-    // npln-reference stage diagnostics (nextendo_experiment.h): the redirected service this socket talks to, and byte
-    // counts - never the bytes. A first reply on the tenant socket is "data received", not a TLS or gRPC success.
-    uint8_t nxe_class;
-    bool nxe_rx_seen, nxe_tx_seen;
-    TlsPeek *tlsp;  // LARECOMP_NET_TLS_TRACE=1: the handshake's structure (tls_peek.c), Nextendo/NPLN sockets only
     uint64_t tt_first_ms, tt_prev_ms;  // LARECOMP_NET_TLS_TRACE=1: [tls-time]'s clock (tls_time below)
     // ... and what happened on this socket between two [tls-time] lines (atomics: polls run on other threads): Polls
     // that included it, those that answered it ready, those that also waited on an EventFd (gRPC's wakeup), the ms
@@ -71,10 +64,15 @@ typedef struct {
     uint32_t tt_polls, tt_ready, tt_with_ev, tt_eagain;
     uint64_t tt_poll_ms;
     int32_t tt_max_timeout;
-    uint64_t nxe_rx, nxe_tx;
-    uint64_t nxe_nncs1_tx, nxe_nncs1_rx;  // UDP datagrams sent/received for NNCS1 (nncs1-*)
-    uint64_t nxe_nncs2_tx, nxe_nncs2_rx;  // UDP datagrams sent/received for NNCS2 (nncs2-*)
 } BsdSocket;
+static bool tls_trace_enabled(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("LARECOMP_NET_TLS_TRACE");
+        on = e && *e && strcmp(e, "0") != 0;
+    }
+    return on;
+}
 static uint64_t tls_time_ms(void);
 static void tls_time_poll(BsdSocket *bs, bool ready, bool with_ev, uint64_t ms, int32_t timeout);
 
@@ -105,7 +103,6 @@ static void evfd_mark_closed(BsdEventFd *ev) {
 static void bs_free(BsdSocket *bs) {
     if (bs->sock != NET_BAD_SOCK) net_sock_close(bs->sock);
     evfd_free(bs->ev);
-    tlsp_free(bs->tlsp);
     free(bs);
 }
 
@@ -125,51 +122,6 @@ static void bsd_close_all(void) {
 }
 
 RT_ON_RESET(bsd_reset) { bsd_close_all(); }
-
-static const char *nxe_kind(const BsdSocket *bs) { return bs->type == BSD_SOCK_DGRAM ? "udp" : "tcp"; }
-static void nxe_tx(BsdSocket *bs, int r, const void *dst, size_t dlen) {
-    if (r <= 0) return;
-    // (NAT-check datagrams: counted per NNCS server for the close summary. A socket that has no class yet gets NCS here,
-    // before the address-class lookup below: when nncs1-* shares its IP with the NPLN tenant that lookup would call the
-    // socket "tenant", so its "[npln-stage] udp" lines now say ncs-nat - intended. A class already set is never replaced)
-    if (bs->type == BSD_SOCK_DGRAM && dst && nxe_profile() == NXE_NPLN_REFERENCE) {
-        NxeNncsServer srv = nxe_nncs_of(dst, dlen);
-        if (srv == NXE_NNCS_1) {
-            __atomic_fetch_add(&bs->nxe_nncs1_tx, 1, __ATOMIC_RELAXED);
-            if (!bs->nxe_class) bs->nxe_class = NXE_HOST_NCS;
-        } else if (srv == NXE_NNCS_2) {
-            __atomic_fetch_add(&bs->nxe_nncs2_tx, 1, __ATOMIC_RELAXED);
-            if (!bs->nxe_class) bs->nxe_class = NXE_HOST_NCS;
-        }
-    }
-    if (!bs->nxe_class && dst && nxe_profile() == NXE_NPLN_REFERENCE) bs->nxe_class = (uint8_t)nxe_class_of(dst, dlen);
-    if (!bs->nxe_class) return;
-    __atomic_fetch_add(&bs->nxe_tx, (uint64_t)r, __ATOMIC_RELAXED);
-    if (!__atomic_exchange_n(&bs->nxe_tx_seen, true, __ATOMIC_RELAXED))
-        LOG("[npln-stage] %s %s: first data sent (%d bytes)%s\n", nxe_kind(bs), nxe_host_class_name(bs->nxe_class), r,
-            bs->type == BSD_SOCK_DGRAM ? " - a NAT probe went out" : " - a TLS ClientHello is likely, not confirmed");
-}
-static void nxe_rx(BsdSocket *bs, int r, const void *src, size_t slen) {
-    if (r <= 0) return;
-    if (bs->type == BSD_SOCK_DGRAM && src && nxe_profile() == NXE_NPLN_REFERENCE) {
-        NxeNncsServer srv = nxe_nncs_of(src, slen);
-        if (srv == NXE_NNCS_1) {
-            __atomic_fetch_add(&bs->nxe_nncs1_rx, 1, __ATOMIC_RELAXED);
-            if (!bs->nxe_class) bs->nxe_class = NXE_HOST_NCS;
-        } else if (srv == NXE_NNCS_2) {
-            __atomic_fetch_add(&bs->nxe_nncs2_rx, 1, __ATOMIC_RELAXED);
-            if (!bs->nxe_class) bs->nxe_class = NXE_HOST_NCS;
-        }
-    }
-    if (!bs->nxe_class && src && nxe_profile() == NXE_NPLN_REFERENCE && nxe_class_of(src, slen) == NXE_HOST_NCS)
-        bs->nxe_class = NXE_HOST_NCS;
-    if (!bs->nxe_class) return;
-    __atomic_fetch_add(&bs->nxe_rx, (uint64_t)r, __ATOMIC_RELAXED);
-    if (!__atomic_exchange_n(&bs->nxe_rx_seen, true, __ATOMIC_RELAXED))
-        LOG("[npln-stage] %s %s: first data received (%d bytes)%s\n", nxe_kind(bs), nxe_host_class_name(bs->nxe_class), r,
-            bs->type == BSD_SOCK_DGRAM ? " - a NAT reply; NAT type and P2P not confirmed"
-                                       : " - the server answered; TLS handshake, gRPC and NPLN auth NOT confirmed");
-}
 
 static int install_fd(BsdSocket *bs) {
     pthread_mutex_lock(&g_bsd_lock);
@@ -561,7 +513,7 @@ static void bsd_handle_poll(IpcReq *req, IpcResp *resp) {
             pfds[i].events = bsd_poll_events_to_host(src[i].events);
         }
     }
-    bool tt = tlsp_enabled();
+    bool tt = tls_trace_enabled();
     uint64_t t0 = tt ? tls_time_ms() : 0;
     int r = host_poll(pfds, nfds, ev_ready ? 0 : timeout);
     int err = r < 0 ? net_last_bsd_errno(false) : 0;
@@ -691,7 +643,7 @@ static int tls_time_thread(void) {  // a small per-thread number for the log (ho
 int bsd_tls_thread_tag(void) { return tls_time_id; }
 static void tls_time(BsdSocket *bs, int32_t fd, const char *op, int msgs, uint32_t vlen, uint64_t bytes, int ret,
                      int err, bool eof) {
-    if (!tlsp_enabled() || bs->type != BSD_SOCK_STREAM) return;
+    if (!tls_trace_enabled() || bs->type != BSD_SOCK_STREAM) return;
     if (ret < 0 && err == BSD_EAGAIN) {  // (a nonblocking read with nothing there yet: counted, not a line)
         if (bs->tt_first_ms) __atomic_add_fetch(&bs->tt_eagain, 1, __ATOMIC_RELAXED);
         return;
@@ -790,8 +742,6 @@ static void bsd_sendmmsg(BsdSocket *bs, IpcReq *req, IpcResp *resp) {
         int r = (int)sendto(bs->sock, data, (int)m[i].total, translate_send_recv_flags(flags),
                             slen ? (const struct sockaddr *)&ss : NULL, slen);
         if (r < 0) err = net_last_bsd_errno(false);
-        nxe_tx(bs, r, slen ? &ss : NULL, slen);
-        if (r > 0 && bs->nxe_class) tlsp_feed(&bs->tlsp, IN(int32_t, 0), 0, data, (size_t)r);
         free(data);
         if (r < 0) break;
         uint32_t ml = (uint32_t)r;
@@ -898,8 +848,6 @@ static void bsd_recvmmsg(BsdSocket *bs, IpcReq *req, IpcResp *resp) {
             if (!i) err = e;
             break;
         }
-        nxe_rx(bs, r, r > 0 && slen ? &ss : NULL, slen);
-        if (r > 0 && bs->nxe_class) tlsp_feed(&bs->tlsp, IN(int32_t, 0), 1, data, (size_t)r);
         rx_total += (uint64_t)r;
         // packed answer for this message
         uint8_t name[sizeof(BsdSockAddrIn6)];
@@ -1154,19 +1102,6 @@ static void bsd_handler(Service *s, IpcReq *req, IpcResp *resp) {
             set_bsd_ret(resp, -1, BSD_EBADF);
             return;
         }
-        if (bs->nxe_class)
-            LOG("[npln-stage] %s %s: closed by the game (sent %llu bytes, received %llu bytes)\n", nxe_kind(bs),
-                nxe_host_class_name(bs->nxe_class), (unsigned long long)bs->nxe_tx, (unsigned long long)bs->nxe_rx);
-        if (bs->type == BSD_SOCK_DGRAM) {
-            uint64_t n1_tx = __atomic_load_n(&bs->nxe_nncs1_tx, __ATOMIC_RELAXED);
-            uint64_t n1_rx = __atomic_load_n(&bs->nxe_nncs1_rx, __ATOMIC_RELAXED);
-            uint64_t n2_tx = __atomic_load_n(&bs->nxe_nncs2_tx, __ATOMIC_RELAXED);
-            uint64_t n2_rx = __atomic_load_n(&bs->nxe_nncs2_rx, __ATOMIC_RELAXED);
-            if (n1_tx || n1_rx || n2_tx || n2_rx)
-                LOG("[npln-stage] NAT check summary: nncs1 tx=%llu rx=%llu, nncs2 tx=%llu rx=%llu\n",
-                    (unsigned long long)n1_tx, (unsigned long long)n1_rx,
-                    (unsigned long long)n2_tx, (unsigned long long)n2_rx);
-        }
         put_fd(bs);
         set_bsd_ret(resp, 0, 0);
         return;
@@ -1202,7 +1137,6 @@ static void bsd_handler(Service *s, IpcReq *req, IpcResp *resp) {
         int err = r < 0 ? net_last_bsd_errno(false) : 0;
         if (tmp_nb) apply_host_nonblocking(bs->sock, false);
         if (r < 0 && zr && err == BSD_EAGAIN) r = 0, err = 0;
-        nxe_rx(bs, r, NULL, 0);
         set_bsd_ret(resp, r, err);
         break;
     }
@@ -1225,7 +1159,6 @@ static void bsd_handler(Service *s, IpcReq *req, IpcResp *resp) {
         int err = r < 0 ? net_last_bsd_errno(false) : 0;
         if (tmp_nb) apply_host_nonblocking(bs->sock, false);
         if (r < 0 && zr && err == BSD_EAGAIN) r = 0, err = 0, slen = 0;
-        nxe_rx(bs, r, r > 0 ? &ss : NULL, slen);
         uint32_t bsd_alen = 0;
         if (r >= 0 && ab && ab->addr && ab->size) {
             net_host_sockaddr_to_bsd((struct sockaddr *)&ss, slen, (void *)(uintptr_t)ab->addr, ab->size, &bsd_alen);
@@ -1245,7 +1178,6 @@ static void bsd_handler(Service *s, IpcReq *req, IpcResp *resp) {
         int r = (int)send(bs->sock, (const char *)(uintptr_t)b->addr, (int)b->size, translate_send_recv_flags(flags));
         int err = r < 0 ? net_last_bsd_errno(false) : 0;
         if (tmp_nb) apply_host_nonblocking(bs->sock, false);
-        nxe_tx(bs, r, NULL, 0);
         set_bsd_ret(resp, r, err);
         break;
     }
@@ -1265,7 +1197,6 @@ static void bsd_handler(Service *s, IpcReq *req, IpcResp *resp) {
         int r = (int)sendto(bs->sock, (const char *)(uintptr_t)b->addr, (int)b->size,
                             translate_send_recv_flags(flags),
                             slen ? (const struct sockaddr *)&ss : NULL, slen);
-        nxe_tx(bs, r, slen ? &ss : NULL, slen);
         set_bsd_ret(resp, r, r < 0 ? net_last_bsd_errno(false) : 0);
         break;
     }
@@ -1301,21 +1232,9 @@ static void bsd_handler(Service *s, IpcReq *req, IpcResp *resp) {
             break;
         }
         bool is_conn = (req->cmd == 14);
-        // npln-reference only: the game's gRPC can lose the resolved address and keep the port (Nextendo's reference
-        // client documents and works around the same symptom); port 443 to 0.0.0.0/:: gets the NPLN tenant's address
-        if (is_conn && nxe_fix_lost_address(&ss, slen))
-            LOG("[npln-stage] tcp connect to an unspecified address on port 443: using the resolved npln-tenant address\n");
-        NxeHostClass nc = is_conn && nxe_profile() == NXE_NPLN_REFERENCE ? nxe_class_of(&ss, slen) : NXE_HOST_OTHER;
         int r = is_conn ? connect(bs->sock, (const struct sockaddr *)&ss, slen)
                         : bind(bs->sock, (const struct sockaddr *)&ss, slen);
         int cerr = r == 0 ? 0 : net_last_bsd_errno(is_conn);
-        if (nc != NXE_HOST_OTHER) {
-            bs->nxe_class = (uint8_t)nc;
-            LOG("[npln-stage] tcp connect %s: %s\n", nxe_host_class_name(nc),
-                r == 0 ? "connected (TCP only)" : cerr == BSD_EINPROGRESS ? "in progress (non-blocking; completion is the game's to poll)"
-                                                : "failed");
-            if (r != 0 && cerr != BSD_EINPROGRESS) LOG("[npln-stage] tcp connect %s: bsd errno %d\n", nxe_host_class_name(nc), cerr);
-        }
         set_bsd_ret(resp, r == 0 ? 0 : -1, cerr);
         break;
     }
@@ -1405,7 +1324,6 @@ static void bsd_handler(Service *s, IpcReq *req, IpcResp *resp) {
         IpcBuf *b = in_buf(req, 0);
         if (!b || !b->addr) { set_bsd_ret(resp, -1, BSD_EFAULT); break; }
         int r = (int)send(bs->sock, (const char *)(uintptr_t)b->addr, (int)b->size, translate_send_recv_flags(0));
-        nxe_tx(bs, r, NULL, 0);
         set_bsd_ret(resp, r, r < 0 ? net_last_bsd_errno(false) : 0);
         break;
     }
@@ -1413,7 +1331,6 @@ static void bsd_handler(Service *s, IpcReq *req, IpcResp *resp) {
         IpcBuf *b = out_buf(req, 0);
         if (!b || !b->addr) { set_bsd_ret(resp, -1, BSD_EFAULT); break; }
         int r = (int)recv(bs->sock, (char *)(uintptr_t)b->addr, (int)b->size, 0);
-        nxe_rx(bs, r, NULL, 0);
         set_bsd_ret(resp, r, r < 0 ? net_last_bsd_errno(false) : 0);
         break;
     }

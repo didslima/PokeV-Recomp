@@ -8,7 +8,6 @@
 #include "../hle.h"
 #include "../ipc.h"
 #include "net_common.h"
-#include "nextendo_experiment.h"
 
 #define SFDNS_MAGIC_BE 0xCAFEBEEFu  // htonl(0xBEEFCAFE) on little-endian
 #define SFDNS_EAI_FAIL (-4)
@@ -228,17 +227,6 @@ static void handle_getaddrinfo(IpcReq *req, IpcResp *resp, bool with_options) {
     int gai_err = getaddrinfo(resolved_host[0] ? resolved_host : NULL,
                               service_copy[0] ? service_copy : NULL,
                               hints_buf ? &hints : NULL, &res);
-    // npln-reference (nextendo_experiment.h): the stage, by class only, and each address the redirected host resolved to
-    NxeHostClass hc = nxe_profile() == NXE_NPLN_REFERENCE ? nxe_host_class(node_copy) : NXE_HOST_OTHER;
-    NxeNncsServer nncs = nxe_profile() == NXE_NPLN_REFERENCE ? nxe_nncs_server(node_copy) : NXE_NNCS_NONE;
-    if (hc != NXE_HOST_OTHER) {
-        LOG("[npln-stage] dns %s: %s%s\n", nxe_host_class_name(hc), gai_err == 0 && res ? "resolved" : "failed",
-            gai_err == 0 && res ? (redirected ? " (redirected to the Nextendo address)" : " (NOT redirected)") : "");
-        for (struct addrinfo *ai = gai_err == 0 ? res : NULL; ai && redirected; ai = ai->ai_next) {
-            nxe_note_resolved(hc, ai->ai_addr, ai->ai_addrlen);
-            if (nncs != NXE_NNCS_NONE) nxe_note_nncs_resolved(nncs, ai->ai_addr, ai->ai_addrlen);
-        }
-    }
     if (gai_err != 0 || !res) {
         if (res) freeaddrinfo(res);
         dns_answer(resp, with_options, 0, SFDNS_EAI_NONAME, SFDNS_HOST_NOT_FOUND, BSD_ENOENT);
@@ -324,19 +312,6 @@ static void handle_gethostbyname(IpcReq *req, IpcResp *resp, bool with_options) 
 
     struct addrinfo *res = NULL;
     int gai_err = getaddrinfo(resolved_host[0] ? resolved_host : NULL, NULL, &hints, &res);
-
-    NxeHostClass hc = nxe_profile() == NXE_NPLN_REFERENCE ? nxe_host_class(node_copy) : NXE_HOST_OTHER;
-    // (the same NNCS registration as handle_getaddrinfo above, so the NAT-check summary in bsd.c also attributes the
-    // datagrams of a game that resolves nncs1-*/nncs2-* through GetHostByName. IPv4 only here, like the lookup itself)
-    NxeNncsServer nncs = nxe_profile() == NXE_NPLN_REFERENCE ? nxe_nncs_server(node_copy) : NXE_NNCS_NONE;
-    if (hc != NXE_HOST_OTHER) {
-        LOG("[npln-stage] dns %s: %s%s\n", nxe_host_class_name(hc), gai_err == 0 && res ? "resolved" : "failed",
-            gai_err == 0 && res ? (redirected ? " (redirected to the Nextendo address)" : " (NOT redirected)") : "");
-        for (struct addrinfo *ai = gai_err == 0 ? res : NULL; ai && redirected; ai = ai->ai_next) {
-            nxe_note_resolved(hc, ai->ai_addr, ai->ai_addrlen);
-            if (nncs != NXE_NNCS_NONE) nxe_note_nncs_resolved(nncs, ai->ai_addr, ai->ai_addrlen);
-        }
-    }
 
     if (gai_err != 0 || !res) {
         if (res) freeaddrinfo(res);

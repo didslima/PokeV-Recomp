@@ -210,9 +210,6 @@ static BcatFetchHook g_bcat_fetch_hook;
 static BcatFetchHookEx g_bcat_fetch_hook_ex;
 static BcatRecoverHook g_bcat_recover_hook;
 static uint64_t g_bcat_generation = 1;
-#ifdef NEXTENDO_BCAT_TESTING
-static int g_bcat_test_spawn_fail;
-#endif
 
 static void bcat_cancel_and_join_all_workers(void);
 
@@ -259,8 +256,7 @@ void bcat_set_cache_dir(const char *dir) {
 
 RT_ON_RESET(bcat_reset) {
     __atomic_add_fetch(&g_bcat_generation, 1ull, __ATOMIC_SEQ_CST);
-    // (joins the workers: a connect or handshake in progress sees the cancel within a poll interval; a getaddrinfo in
-    // progress finishes first - the resolver's own timeout, see nextendo_bcat.c, not measured - so a reboot can wait that long)
+    // (joins any active sync workers so a reset does not leave detached threads touching bcat state)
     bcat_cancel_and_join_all_workers();
     pthread_mutex_lock(&g_bcat_lock);
     g_bcat_title_id = 0;
@@ -1227,25 +1223,6 @@ static void bcat_cancel_and_join_all_workers(void) {
     }
 }
 
-#ifdef NEXTENDO_BCAT_TESTING
-void bcat_test_reset(void) {
-    bcat_reset();
-}
-
-int bcat_test_active_worker_count(void) {
-    bcat_reap_finished_workers();
-    int n = 0;
-    pthread_mutex_lock(&g_bcat_workers_lock);
-    for (BcatProgress *cur = g_bcat_workers; cur; cur = cur->next_worker) n++;
-    pthread_mutex_unlock(&g_bcat_workers_lock);
-    return n;
-}
-
-void bcat_test_set_spawn_fail(bool fail) {
-    __atomic_store_n(&g_bcat_test_spawn_fail, fail ? 1 : 0, __ATOMIC_RELEASE);
-}
-#endif
-
 static void bcat_progress_close(Service *s) {
     BcatProgress *p = s->state;
     s->state = NULL;
@@ -1401,13 +1378,9 @@ static Service *bcat_start_sync_progress(uint64_t app_id, const char *opt_dir, u
         return bcat_new_progress(rc);
     }
     // No cache, or one whose CONTENT is wrong (invalid: a manifest that doesn't parse, a declared file missing, a size or
-    // MD5 that doesn't match - an interrupted copy, a hand-edited folder): the downloader gets a try, so a damaged cache
-    // heals itself instead of staying 0x1907a until the folder is deleted by hand. nextendo_bcat_fetch_ex checks the
-    // cache again and replaces it atomically (the damaged one is only dropped once the new one is in place); a failed
-    // download reports what this call found, as before. An IO_ERROR that is not that (permissions, a failed read or
-    // open, a symlink in the path: see bcat_load_package_why) is reported and the folder left alone - downloading over
-    // a cache we merely could not read could replace a good one. A VALID cache is never refreshed here (seed-only: the
-    // server gives no version to compare against).
+    // MD5 that doesn't match - an interrupted copy, a hand-edited folder): a registered fetch hook (if any) gets a try.
+    // An IO_ERROR that is not that (permissions, a failed read or open, a symlink in the path: see bcat_load_package_why)
+    // is reported and the folder left alone. A VALID cache is never refreshed here.
     if (ls == BCAT_LOAD_NO_CACHE || (ls == BCAT_LOAD_IO_ERROR && invalid)) {
         const uint32_t fail_rc = ls == BCAT_LOAD_NO_CACHE ? BCAT_RESULT_NO_CACHE : BCAT_RESULT_IO_ERROR;
         pthread_mutex_lock(&g_bcat_lock);
@@ -1446,10 +1419,6 @@ static Service *bcat_start_sync_progress(uint64_t app_id, const char *opt_dir, u
             svc->on_close = bcat_progress_close;
 
             int spawn_rc = 0;
-#ifdef NEXTENDO_BCAT_TESTING
-            if (__atomic_load_n(&g_bcat_test_spawn_fail, __ATOMIC_ACQUIRE)) spawn_rc = EAGAIN;
-            else
-#endif
             {
                 pthread_mutex_lock(&g_bcat_workers_lock);
                 spawn_rc = pthread_create(&p->thread, NULL, bcat_async_sync_worker, p);
@@ -1981,8 +1950,7 @@ static void bcat_service_impl(Service *s, IpcReq *req, IpcResp *resp) {
         else LOG("[bcat] RequestSyncDeliveryCacheWithDirectoryName('%s') -> Done (result 0x%x: %s)\n", dir_name, rc, bcat_sync_reason(rc));
         break;
     }
-    case 10200:  // CancelSyncDeliveryCacheRequest (no argument: it names no request, so it cancels every sync in flight -
-                 // not checked against how the game uses it; tools/test_nextendo_bcat.py covers Cancel on a sync in flight)
+    case 10200:  // CancelSyncDeliveryCacheRequest (no argument: it names no request, so it cancels every sync in flight)
         bcat_cancel_active_workers();
         resp->result = 0;
         break;

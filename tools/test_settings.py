@@ -139,8 +139,8 @@ with tempfile.TemporaryDirectory() as directory:
             for p, v in zip(parts, want):
                 assert f'world_detail_{p} = {v}\n' in saved, (p, v, saved)
             count += 1
-    # Nextendo Online (BETA) toggle persistence: fresh install defaults to net_enabled = 0, toggles 1 -> 0 cleanly,
-    # and never persists Nextendo tokens/credentials into larecomp.ini.
+    # Generic networking toggle persistence: fresh install defaults to net_enabled = 0, toggles 1 -> 0 cleanly,
+    # and never persists auth tokens/credentials into larecomp.ini.
     ini = directory / 'net_toggle.ini'
     if ini.exists():
         ini.unlink()
