@@ -8,7 +8,7 @@
 
 **A native PC port and static recompiler for *Pokémon Violet* and *Pokémon Scarlet* (v4.0.0), running directly on Vulkan.**
 
-[![Release v0.13.1](https://img.shields.io/badge/release-v0.13.1-f5c84c?style=flat-square)](https://github.com/didslima/PokeV-Recomp/releases/tag/v0.13.1)
+[![Release v0.17.0](https://img.shields.io/badge/release-v0.17.0-f5c84c?style=flat-square)](https://github.com/didslima/PokeV-Recomp/releases/tag/v0.17.0)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20x64%20%7C%20Linux%20x86__64-2563eb?style=flat-square)](#downloads)
 [![License: MIT](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](LICENSE)
 
@@ -34,25 +34,27 @@
 >
 > I inherited this project from [fabioschmidt01](https://github.com/fabioschmidt01), since he was going to focus on Legends Arceus. Big thanks @fabioschmidt01, it has been a great project.
 
-## What's New — v0.13.1
+## What's New — v0.17.0
 
-**PokeV-Recomp v0.13.1** ([release notes](docs/releases/v0.13.1.md)) is a Windows hotfix on top of [`v0.13.0`](docs/releases/v0.13.0.md) ([#107](../../pull/107), Refs [#105](../../issues/105)):
+**PokeV-Recomp v0.17.0** ([release notes](docs/releases/v0.17.0.md)) is the stable release on top of [`v0.16.0`](docs/releases/v0.16.0.md):
 
-- **Windows Nextendo OAuth TLS Fix (`runtime/services/nextendo_auth.c`, `Makefile`):**
-  - Fixes `Token request: TLS handshake or certificate verification failed` on standalone Windows ZIP installations by loading trusted root CAs natively from Windows CryptoAPI (`CurrentUser` and `LocalMachine` `ROOT` stores, read-only), honoring `Disallowed` stores and EKU constraints while preserving strict TLS 1.2+, SNI, and hostname verification.
-  - Adds sanitized TLS failure diagnostics to `lasrecomp.log` (never logging OAuth codes or tokens) and standalone Windows CI TLS smoke tests.
-  - Verified end-to-end on real **Windows 11** (standalone ZIP without MSYS2); **Windows 10** confirmation tracked in [#105](../../issues/105).
+- **Shiny Cheats** ([#137](../../pull/137)): *Higher Shiny Rate* (wild Pokémon) and *Tera Raid Shiny Cheat* (normal offline Paldea raids), both off by default, never written to the save.
+- **`.nup` setup, no keys needed** ([#135](../../pull/135)): set the game up from a single unencrypted `.nup` package, with SHA-256 and length checks on every file.
+- **F1 graphics options:** *Distance blur* ([#126](../../pull/126)) and *Bloom* ([#127](../../pull/127)) strength, Kitakami trees keep detail farther away ([#125](../../pull/125)), cutscenes at full resolution ([#128](../../pull/128)), water reflection sky fill and mirrored-scene fixes ([#136](../../pull/136)).
+- **Fixes and diagnostics:** no false "game looks stuck" log on shutdown ([#140](../../pull/140)), Linux button-icon font on Fedora ([#141](../../pull/141)), Vulkan command named in driver-crash reports ([#133](../../pull/133)).
 
-*(Includes all [`v0.13.0`](docs/releases/v0.13.0.md) Tera Raid online multiplayer improvements, [`v0.12.0`](docs/releases/v0.12.0.md) Plug-and-Play Nextendo Online & RecompLauncher Verified Copies, and prior releases; `GAMELIB_ID` (`65ac11c64c56a0bb`) is unchanged and offline mode / `net_enabled = 0` remains the default.)*
+The first start after updating rebuilds part of the game library (the Shiny Cheats add patches). Saves, settings and mods are not touched.
+
+*(Includes everything from [`v0.16.0`](docs/releases/v0.16.0.md) (Levincia gym fix) and earlier releases, including [`v0.13.1`](docs/releases/v0.13.1.md).)*
 
 ## Downloads
 
 | Platform | Package | Notes |
 |---|---|---|
-| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.13.1/PokeV-Recomp-linux-x86_64.AppImage) | Portable AppImage (`GLIBC_2.35` baseline), includes `zaimport` & `zaprompts` |
-| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.13.1/PokeV-Recomp-windows-x64.zip) | Portable ZIP built with MSYS2 UCRT64 & .NET 8 |
-| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.13.1/SHA256SUMS) | Verify download integrity |
-| **Release Notes** | [`docs/releases/v0.13.1.md`](docs/releases/v0.13.1.md) | Full changelog, BETA notice & known limitations |
+| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.17.0/PokeV-Recomp-linux-x86_64.AppImage) | Portable AppImage (`GLIBC_2.35` baseline), includes `zaimport` & `zaprompts` |
+| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.17.0/PokeV-Recomp-windows-x64.zip) | Portable ZIP built with MSYS2 UCRT64 & .NET 8 |
+| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.17.0/SHA256SUMS) | Verify download integrity |
+| **Release Notes** | [`docs/releases/v0.17.0.md`](docs/releases/v0.17.0.md) | Full changelog, BETA notice & known limitations |
 
 > [!NOTE]
 > Release downloads are published for **Linux x86_64** and **Windows x64**. macOS (Apple Silicon) builds are validated in CI, but no downloadable macOS release package is published yet.
