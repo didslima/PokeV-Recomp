@@ -12,6 +12,21 @@
 #include <unistd.h>
 #ifdef _WIN32
 #include <windows.h>
+#include <shellapi.h>
+static char **win_utf8_argv(int *out_argc) {
+    int n = 0;
+    LPWSTR *wargv = CommandLineToArgvW(GetCommandLineW(), &n);
+    if (!wargv || n <= 0) return NULL;
+    char **u = calloc((size_t)n + 1, sizeof *u);
+    for (int i = 0; i < n; i++) {
+        int len = WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, NULL, 0, NULL, NULL);
+        u[i] = calloc(len > 0 ? (size_t)len : 1, 1);
+        if (len > 0) WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, u[i], len, NULL, NULL);
+    }
+    LocalFree(wargv);
+    *out_argc = n;
+    return u;
+}
 #endif
 
 #include "paths.h"
@@ -46,6 +61,11 @@ static void progress(int step, double f) {
 }
 
 int main(int argc, char **argv) {
+#ifdef _WIN32
+    int uargc = 0;
+    char **uargv = win_utf8_argv(&uargc);
+    if (uargv) { argc = uargc; argv = uargv; }
+#endif
     if (argc < 2) return 2;
     rt_paths_init();
     char err[600] = "";
@@ -54,7 +74,7 @@ int main(int argc, char **argv) {
     } else if (!strcmp(argv[1], "target") && argc > 2) {
         RtDataTarget t;
         rt_data_target(argv[2], &t);
-        printf("PATH %s\nHAS_DATA %d\nREFUSE %s\nBYTES %llu\n", t.path, t.has_data, t.refuse, t.bytes);
+        printf("PATH %s\nHAS_DATA %d\nREFUSE %s\nBYTES %llu\nFREE %llu\n", t.path, t.has_data, t.refuse, t.bytes, t.free);
     } else if (!strcmp(argv[1], "move") && argc > 2) {
         if (argc > 3) g_stall = atoi(argv[3]);
         bool ok = rt_data_move(argv[2], progress, err, sizeof err);

@@ -367,7 +367,7 @@ static const char *fail_hint(int k, bool pt) {
         "Make sure there's about 12 GB free and try again.",
         "PokeV-Recomp runs version 4.0.0 of the game (base game + update v786432).",
         "Some files are missing. Choose the folder again; if it happens again, dump the game again.",
-        "Make sure there's about 4 GB free and try again. If it keeps happening, report it on GitHub.",
+        "Make sure there's about 4 GB free and check lasrecomp.log next to the program for details. If it keeps happening, report it on GitHub.",
         "Put the prod.keys (and title.keys) dumped from your own Switch in the folder with the game files. Any file "
         "name works (prod.keys.txt, keys.txt...): it is recognized by what is inside it.",
         "The full reason is in lasrecomp.log next to the program."};
@@ -379,7 +379,7 @@ static const char *fail_hint(int k, bool pt) {
         "Veja se há uns 12 GB livres e tente de novo.",
         "O PokeV-Recomp roda a versão 4.0.0 do jogo (jogo base + atualização v786432).",
         "Faltam arquivos. Escolha a pasta de novo; se acontecer outra vez, faça o dump do jogo de novo.",
-        "Veja se há uns 4 GB livres e tente de novo. Se continuar, avise no GitHub.",
+        "Veja se há uns 4 GB livres e confira o lasrecomp.log ao lado do programa para detalhes. Se continuar, avise no GitHub.",
         "Coloque o prod.keys (e o title.keys) do seu próprio Switch na pasta dos arquivos do jogo. Qualquer nome serve "
         "(prod.keys.txt, keys.txt...): ele é reconhecido pelo conteúdo.",
         "O motivo completo está no lasrecomp.log, ao lado do programa."};
@@ -905,7 +905,7 @@ static bool build_game_code(void) {
     if (!ok) {
         fprintf(stderr, "[launcher] game code: %s\n", why);
         if (g_cancel_build) set_job("Compilation cancelled. Completed files are kept.");
-        else set_failure(FAIL_BUILD, gamebuild_killed() ? why : "");
+        else set_failure(FAIL_BUILD, why[0] ? why : "");
     }
     return ok;
 }

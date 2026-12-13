@@ -175,6 +175,15 @@ with tempfile.TemporaryDirectory() as directory:
         shutil.rmtree(dst, ignore_errors=True)
         print(f'move to another drive ({other}): copied, checked, back')
 
+    # Unicode directory path (e.g. accented + non-ANSI CJK on Windows): GetDiskFreeSpaceExW / GetFileAttributesW / _wfopen
+    uni = S / 'Área_Pokémon_テスト'
+    uni.mkdir()
+    tu = run('target', uni)
+    assert not tu['REFUSE'], tu
+    assert int(tu['FREE']) > 0, tu
+    assert tu['HAS_DATA'] == '0', tu
+    print('unicode path target check: free space > 0, writable, no false refusal')
+
     # start fresh elsewhere: the old data is kept; switching back uses it as it is
     fresh = S / 'fresh'
     r = run('use', fresh)
