@@ -25,15 +25,22 @@ static char g_root[1024], g_start[1024], g_exe_dir[1024];
 
 #ifdef _WIN32
 #define SEP "\\"
+static bool win_utf8_to_wide(const char *s, wchar_t *out, int cap) {
+    if (!s || !*s || cap <= 0) return false;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, out, cap) > 0) return true;
+    return MultiByteToWideChar(CP_ACP, 0, s, -1, out, cap) > 0;
+}
 static bool is_link(const char *p) {  // symlink or junction
-    DWORD a = GetFileAttributesA(p);
+    wchar_t w[1100];
+    if (!win_utf8_to_wide(p, w, 1100)) return false;
+    DWORD a = GetFileAttributesW(w);
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT);
 }
-// The final path, junctions and symlinks followed (GetFinalPathNameByHandle); _fullpath (lexical, as before) only
+// The final path, junctions and symlinks followed (GetFinalPathNameByHandle); _wfullpath (lexical, as before) only
 // where the file system can't say
 static bool resolve(const char *p, char *out, size_t n) {
     wchar_t w[1100], f[1100];
-    if (MultiByteToWideChar(CP_UTF8, 0, p, -1, w, 1100) > 0) {
+    if (win_utf8_to_wide(p, w, 1100)) {
         HANDLE h = CreateFileW(w, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
                                FILE_FLAG_BACKUP_SEMANTICS, NULL);  // (BACKUP_SEMANTICS: folders too)
         if (h != INVALID_HANDLE_VALUE) {
@@ -46,6 +53,8 @@ static bool resolve(const char *p, char *out, size_t n) {
                 return WideCharToMultiByte(CP_UTF8, 0, s, -1, out, (int)n, NULL, NULL) > 0;
             }
         }
+        if (_wfullpath(f, w, 1100) != NULL)
+            return WideCharToMultiByte(CP_UTF8, 0, f, -1, out, (int)n, NULL, NULL) > 0;
     }
     return _fullpath(out, p, n) != NULL;
 }
@@ -68,31 +77,68 @@ static bool resolve(const char *p, char *out, size_t n) {
 #endif
 
 static bool is_dir(const char *p) {
+#ifdef _WIN32
+    wchar_t w[1100];
+    if (!win_utf8_to_wide(p, w, 1100)) return false;
+    DWORD a = GetFileAttributesW(w);
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) != 0;
+#else
     struct stat st;
     return stat(p, &st) == 0 && S_ISDIR(st.st_mode);
+#endif
 }
 
 static bool exists(const char *p) {
+#ifdef _WIN32
+    wchar_t w[1100];
+    if (!win_utf8_to_wide(p, w, 1100)) return false;
+    return GetFileAttributesW(w) != INVALID_FILE_ATTRIBUTES;
+#else
     struct stat st;
     return stat(p, &st) == 0;
+#endif
 }
 
 static void mkdirs(const char *path) {
     char p[1024];
     snprintf(p, sizeof p, "%s", path);
     for (char *c = p + 1; *c; c++)
-        if (*c == '/' || *c == '\\') { char s = *c; *c = 0; mkdir(p, 0755); *c = s; }
+        if (*c == '/' || *c == '\\') {
+            char s = *c; *c = 0;
+#ifdef _WIN32
+            wchar_t w[1100];
+            if (win_utf8_to_wide(p, w, 1100)) CreateDirectoryW(w, NULL);
+#else
+            mkdir(p, 0755);
+#endif
+            *c = s;
+        }
+#ifdef _WIN32
+    wchar_t w[1100];
+    if (win_utf8_to_wide(p, w, 1100)) CreateDirectoryW(w, NULL);
+#else
     mkdir(p, 0755);
+#endif
 }
 
 static bool writable(const char *dir) {
     char t[1100];
     snprintf(t, sizeof t, "%s" SEP ".write_test", dir);
+#ifdef _WIN32
+    wchar_t w[1100];
+    if (!win_utf8_to_wide(t, w, 1100)) return false;
+    FILE *f = _wfopen(w, L"wb");
+    if (!f) return false;
+    fclose(f);
+    DeleteFileW(w);
+    return true;
+#else
     FILE *f = fopen(t, "wb");
     if (!f) return false;
     fclose(f);
     remove(t);
     return true;
+#endif
 }
 
 static void fail(const char *msg) {
@@ -163,7 +209,9 @@ static bool write_line(const char *path, const char *line) {
     bool ok = fprintf(f, "%s\n", line) > 0 && fflush(f) == 0 && fsync(fileno(f)) == 0;
     ok &= fclose(f) == 0;
 #ifdef _WIN32
-    ok = ok && MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    wchar_t wtmp[1100], wpath[1100];
+    ok = ok && win_utf8_to_wide(tmp, wtmp, 1100) && win_utf8_to_wide(path, wpath, 1100) &&
+         MoveFileExW(wtmp, wpath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 #else
     ok = ok && rename(tmp, path) == 0;
 #endif
@@ -247,7 +295,10 @@ static bool remove_entries(const char *dir) {
         if (!is_link(p) && !exists(p)) continue;
         if (is_dir(p) && !is_link(p)) ok &= plat_remove_tree(p);
 #ifdef _WIN32
-        else if (is_dir(p)) ok &= RemoveDirectoryA(p) != 0;  // (a junction)
+        else if (is_dir(p)) {
+            wchar_t wp[1100];
+            ok &= win_utf8_to_wide(p, wp, 1100) && RemoveDirectoryW(wp) != 0;  // (a junction)
+        }
 #endif
         else ok &= remove(p) == 0;
     }
@@ -465,8 +516,10 @@ bool rt_remove_game_files(const char *game_dir) {
 #ifdef _WIN32
 // Sizes skip only real links (symlinks, junctions): OneDrive's cloud files are reparse points too, but they're files
 static bool size_link(const char *p) {
-    WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA(p, &fd);
+    wchar_t w[1100];
+    if (!win_utf8_to_wide(p, w, 1100)) return false;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(w, &fd);
     if (h == INVALID_HANDLE_VALUE) return false;
     FindClose(h);
     return (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && IsReparseTagNameSurrogate(fd.dwReserved0);
@@ -542,8 +595,9 @@ static bool empty_dir(const char *dir) {
 
 static unsigned long long free_space(const char *dir) {
 #ifdef _WIN32
+    wchar_t w[1100];
     ULARGE_INTEGER a;
-    return GetDiskFreeSpaceExA(dir, &a, NULL, NULL) ? a.QuadPart : 0;
+    return win_utf8_to_wide(dir, w, 1100) && GetDiskFreeSpaceExW(w, &a, NULL, NULL) ? a.QuadPart : 0;
 #else
     struct statvfs v;
     return statvfs(dir, &v) == 0 ? (unsigned long long)v.f_bavail * v.f_frsize : 0;

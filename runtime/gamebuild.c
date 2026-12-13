@@ -8,7 +8,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#ifndef _WIN32
+#ifdef _WIN32
+#include <direct.h>
+#include <windows.h>
+#else
 #include <signal.h>
 #endif
 
@@ -241,8 +244,25 @@ static void log_dump_tail(const char *path) {
     for (char *line = strtok(p, "\r\n"); line; line = strtok(NULL, "\r\n")) LOG("[gamebuild]   | %s\n", line);
 }
 
+// Classify a helper failure's last log line into a safe, path-free summary for the UI (never leaks local paths/usernames).
+static const char *classify_helper_error(const char *last) {
+    if (!last || !last[0]) return NULL;
+    if (strstr(last, "No space left on device") || strstr(last, "Disk full") || strstr(last, "ENOSPC") ||
+        strstr(last, "There is not enough space on the disk"))
+        return "not enough disk space";
+    if (strstr(last, "out of memory") || strstr(last, "Out of memory") || strstr(last, "Cannot allocate memory") ||
+        strstr(last, "bad_alloc") || strstr(last, "MemoryError"))
+        return "out of memory";
+    if (strstr(last, "Permission denied") || strstr(last, "Access is denied") || strstr(last, "EACCES"))
+        return "permission denied (check folder permissions or antivirus)";
+    if (strstr(last, "No such file or directory") || strstr(last, "cannot find the path") ||
+        strstr(last, "FileNotFoundError"))
+        return "file or path not found";
+    return NULL;
+}
+
 // A helper that failed (plat_proc_wait's r != 0): its log's last line for our log, and how it ended when that says
-// nothing or a signal ended it (the system killing it for memory writes nothing). A signal also gives the player why.
+// nothing or a signal ended it (the system killing it for memory writes nothing). Also fills a sanitized summary in why.
 static bool g_killed;
 static void helper_failed(const char *what, int r, const char *log, char *why, size_t why_size) {
     char last[300], how[120] = "";
@@ -260,8 +280,19 @@ static void helper_failed(const char *what, int r, const char *log, char *why, s
         g_killed = true;
     } else
 #endif
-    if (!last[0]) {
-        snprintf(how, sizeof how, "exit status %d", r);
+    {
+        if (!last[0]) {
+            snprintf(how, sizeof how, "exit status %d", r);
+        }
+        if (why && why_size) {
+            // Preserve the caller's path-free phase summary ("the game code didn't compile/link/prepare")
+            // and append the sanitized error category + exit status without leaking local paths.
+            char base[160];
+            snprintf(base, sizeof base, "%s", why[0] ? why : "build step failed");
+            const char *cat = classify_helper_error(last);
+            if (cat) snprintf(why, why_size, "%s: %s (exit status %d).", base, cat, r);
+            else snprintf(why, why_size, "%s (exit status %d).", base, r);
+        }
     }
     LOG("[gamebuild] %s failed: %s%s%s\n", what, how, how[0] && last[0] ? ": " : "", last);
 }
@@ -468,19 +499,33 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         // global cache directory: Unexpected" on the Steam Deck, issue #79)
         char zc[1200], rel[1200];
         snprintf(rel, sizeof rel, "%s" SEP "zig-cache", work);
+#ifdef _WIN32
+        wchar_t wrel[1200], wzc[1200];
+        bool wide_ok = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, rel, -1, wrel, 1200) > 0 ||
+                       MultiByteToWideChar(CP_ACP, 0, rel, -1, wrel, 1200) > 0;
+        if (wide_ok) {
+            CreateDirectoryW(wrel, NULL);
+            if (!_wfullpath(wzc, wrel, 1200)) wcsncpy(wzc, wrel, 1199), wzc[1199] = 0;
+            _wputenv_s(L"ZIG_GLOBAL_CACHE_DIR", wzc);
+            _wputenv_s(L"ZIG_LOCAL_CACHE_DIR", wzc);
+        } else {
+            mkdir(rel, 0755);
+            if (!_fullpath(zc, rel, sizeof zc)) strlcpy(zc, rel, sizeof zc);
+            _putenv_s("ZIG_GLOBAL_CACHE_DIR", zc);
+            _putenv_s("ZIG_LOCAL_CACHE_DIR", zc);
+        }
+#else
         mkdir(rel, 0755);
-#ifdef _WIN32
-        if (!_fullpath(zc, rel, sizeof zc)) strlcpy(zc, rel, sizeof zc);
-#else
         if (!realpath(rel, zc)) strlcpy(zc, rel, sizeof zc);
-#endif
-#ifdef _WIN32
-        _putenv_s("ZIG_GLOBAL_CACHE_DIR", zc);
-        _putenv_s("ZIG_LOCAL_CACHE_DIR", zc);
-#else
         setenv("ZIG_GLOBAL_CACHE_DIR", zc, 1);
         setenv("ZIG_LOCAL_CACHE_DIR", zc, 1);
 #endif
+    }
+    {
+        const char *tmp_env = getenv("TEMP");
+        if (!tmp_env || !*tmp_env) tmp_env = getenv("TMP");
+        if (!tmp_env || !*tmp_env) tmp_env = getenv("TMPDIR");
+        LOG("[gamebuild] work=%s temp=%s\n", work, tmp_env && *tmp_env ? tmp_env : "(default)");
     }
     LOG("[gamebuild] generator %s%s%s, compiler %s%s, %d jobs\n", t.gen, t.gen_script[0] ? " " : "", t.gen_script,
         t.cc, t.zig ? " cc" : "", o->jobs);

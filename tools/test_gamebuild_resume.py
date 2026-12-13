@@ -198,12 +198,12 @@ with tempfile.TemporaryDirectory() as temporary:
         assert len(generators())==2 and len(compiles())==1
         before=hashlib.sha256(output.read_bytes()).digest() # PE link timestamps may differ after a successful relink
         fail_link=True
-        assert not run() and b'link' in why.value,why.value
+        assert not run() and b'link' in why.value and str(game).encode() not in why.value,why.value
         assert not (work/'in-progress').exists()
         assert hashlib.sha256(output.read_bytes()).digest()==before
         (work/'sdk_000.o').write_bytes(b'corrupt')
         fail_compile=True
-        assert not run(),why.value
+        assert not run() and b"didn't compile" in why.value and b'exit status' in why.value and str(game).encode() not in why.value,why.value
         assert hashlib.sha256(output.read_bytes()).digest()==before
         assert run(),why.value
         assert len(compiles())==2 and not generators()
