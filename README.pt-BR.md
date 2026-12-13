@@ -8,14 +8,14 @@
 
 **Port nativo para PC e recompilador estático de *Pokémon Violet* e *Pokémon Scarlet* (v4.0.0), rodando diretamente sobre Vulkan.**
 
-[![Release v0.13.1](https://img.shields.io/badge/release-v0.13.1-f5c84c?style=flat-square)](https://github.com/didslima/PokeV-Recomp/releases/tag/v0.13.1)
+[![Release v0.18.0](https://img.shields.io/badge/release-v0.18.0-f5c84c?style=flat-square)](https://github.com/didslima/PokeV-Recomp/releases/tag/v0.18.0)
 [![Plataformas](https://img.shields.io/badge/plataformas-Windows%20x64%20%7C%20Linux%20x86__64-2563eb?style=flat-square)](#downloads)
 [![Licença: MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-10b981?style=flat-square)](LICENSE)
 
 [English](README.md) · **Português (Brasil)**
 
 [Downloads](#downloads) ·
-[Novidades](#novidades--v0130) ·
+[Novidades](#novidades--v0180) ·
 [Recursos](#recursos) ·
 [Como jogar](#como-jogar) ·
 [Relatar um problema](../../issues) ·
@@ -35,25 +35,27 @@
 > **O desenvolvimento vai andar mais devagar por um tempo**, porque meu foco principal agora é o
 > [PokeL-ARecomp](https://github.com/fabioschmidt01/PokeL-ARecomp).
 
-## Novidades — v0.17.0
+## Novidades — v0.18.0
 
-O **PokeV-Recomp v0.17.0** ([notas da release](docs/releases/v0.17.0.md)) é a release estável sobre a [`v0.16.0`](docs/releases/v0.16.0.md):
+O **PokeV-Recomp v0.18.0** ([notas da release](docs/releases/v0.18.0.md)) é a release estável sobre a [`v0.17.0`](docs/releases/v0.17.0.md):
 
-- **Shiny Cheats** ([#137](../../pull/137)): *Higher Shiny Rate* (Pokémon selvagens) e *Tera Raid Shiny Cheat* (raids offline normais de Paldea), ambos desligados por padrão e nunca gravados no save.
-- **Setup via `.nup`, sem chaves** ([#135](../../pull/135)): configure o jogo a partir de um único pacote `.nup` não criptografado, com verificação de SHA-256 e tamanho em todos os arquivos.
-- **Opções gráficas no menu F1:** intensidade de *Distance blur* ([#126](../../pull/126)) e *Bloom* ([#127](../../pull/127)), árvores de Kitakami com detalhe à distância ([#125](../../pull/125)), cutscenes em resolução total ([#128](../../pull/128)), correções no reflexo do céu na água e cenas espelhadas ([#136](../../pull/136)).
-- **Correções e diagnósticos:** fim de falsos avisos de travamento ao fechar o jogo ([#140](../../pull/140)), fonte de ícones de botão no Fedora ([#141](../../pull/141)) e nomeação de comandos Vulkan em relatórios de crash de driver ([#133](../../pull/133)).
+- **Correção da trava de 30 FPS / detecção de VRR** ([#139](../../pull/139)): mantém a trava de 30 FPS ativa em monitores fixos de 60 Hz ao girar a câmera ou entrar em áreas mais pesadas, exigindo duas checagens consecutivas de quadros adiantados para classificar o monitor como VRR.
+- **Caminhos Unicode no Windows e diagnósticos de compilação** ([#148](../../pull/148)): migra verificações de caminho e espaço livre para APIs Unicode (`W`), configura o cache do Zig com segurança em pastas com acentos/caracteres não-ASCII e exibe o motivo real (sanitizado) quando a compilação do jogo falha.
+- **Descontinuação do Nextendo com preservação dos serviços HLE offline** ([#149](../../pull/149), [#150](../../pull/150)): remove autenticação, Play Gate, downloader BCAT e aba Online exclusivos do serviço externo encerrado, preservando serviços Horizon HLE genéricos, BCAT local offline, NgWord2/GZIP e o postmortem técnico completo ([`NEXTENDO_POSTMORTEM.md`](docs/investigations/NEXTENDO_POSTMORTEM.md)).
+- **Segurança de memória e CI** ([#146](../../pull/146)): corrige acesso desalinhado de `uint64_t` em `runtime/services/fs.c` (UBSan) e amplia a cobertura de testes e sanitizers no CI.
 
-*(A integração com o serviço externo Nextendo foi descontinuada após o encerramento permanente do serviço; veja o histórico técnico em `docs/investigations/NEXTENDO_POSTMORTEM.md`. O modo offline continua sendo o padrão.)*
+Atualizar da `v0.17.0` **não** exige recompilar o código do jogo (`GAMELIB_ID` inalterado). Saves, configurações e mods não são tocados.
+
+*(Inclui todas as melhorias da [`v0.17.0`](docs/releases/v0.17.0.md) — Shiny Cheats, setup via `.nup`, opções gráficas no menu F1, correção do watchdog de encerramento [#140](../../pull/140) e fonte no Fedora [#141](../../pull/141) — e versões anteriores.)*
 
 ## Downloads
 
 | Plataforma | Pacote | Observações |
 |---|---|---|
-| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.17.0/PokeV-Recomp-linux-x86_64.AppImage) | AppImage portátil (base `GLIBC_2.35`), inclui `zaimport` e `zaprompts` |
-| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.17.0/PokeV-Recomp-windows-x64.zip) | ZIP portátil compilado com MSYS2 UCRT64 e .NET 8 |
-| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.17.0/SHA256SUMS) | Verificação de integridade dos downloads |
-| **Notas da Release** | [`docs/releases/v0.17.0.md`](docs/releases/v0.17.0.md) | Changelog completo, aviso BETA e limitações conhecidas |
+| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.18.0/PokeV-Recomp-linux-x86_64.AppImage) | AppImage portátil (base `GLIBC_2.35`), inclui `zaimport` e `zaprompts` |
+| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.18.0/PokeV-Recomp-windows-x64.zip) | ZIP portátil compilado com MSYS2 UCRT64 e .NET 8 |
+| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.18.0/SHA256SUMS) | Verificação de integridade dos downloads |
+| **Notas da Release** | [`docs/releases/v0.18.0.md`](docs/releases/v0.18.0.md) | Changelog completo, compatibilidade e limitações conhecidas |
 
 > [!NOTE]
 > Os downloads oficiais são publicados para **Linux x86_64** e **Windows x64**. Compilações de macOS (Apple Silicon) são validadas no CI, mas ainda não há pacote de release para macOS.
