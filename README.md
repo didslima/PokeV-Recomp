@@ -59,10 +59,6 @@ Updating from `v0.17.0` does **not** rebuild the game library (`GAMELIB_ID` is u
 > [!NOTE]
 > Release downloads are published for **Linux x86_64** and **Windows x64**. macOS (Apple Silicon) builds are validated in CI, but no downloadable macOS release package is published yet.
 
-<p align="center">
-  <img src="docs/start_screen.jpg" alt="PokeV-Recomp launcher and start screen" width="820">
-</p>
-
 <details>
 <summary><strong>Previous release history (v0.0.23 – v0.8.0)</strong></summary>
 
