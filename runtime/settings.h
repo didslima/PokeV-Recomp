@@ -41,6 +41,11 @@ enum { CHAOS_LETTERS_OFF = 0, CHAOS_LETTERS_EXPLORED = 1, CHAOS_LETTERS_MAP = 2 
 enum { LANG_AUTO = 0, N_LANGUAGES = 12 };
 extern const char *const g_language_codes[N_LANGUAGES];  // what the game is told: "ja", "en-US", "es", ...
 extern const char *const g_language_names[N_LANGUAGES];  // for the menu ("Auto", "Japanese", ..., "Spanish")
+// Scarlet / Violet's Pokédex heights / weights: the game has no unit setting - each text language's own strings carry
+// them (English feet / pounds, the rest metres / kilograms). Imperial / metric layer the other system's strings over the
+// game's (runtime/services/fs.c, made from the player's files by zaprompts --zukan-units: tools/za/sv_zukan_units.py).
+// Read when the game mounts its files: a change applies from the next start.
+enum { UNITS_AUTO = 0, UNITS_IMPERIAL = 1, UNITS_METRIC = 2, N_UNITS };
 
 typedef struct {
     int aspect;          // ASPECT_*: unlocked = fill the window (wider/taller views), original = 16:9 with bars
@@ -105,6 +110,8 @@ typedef struct {
     bool hide_hero_icon; // no Hero Mode icon on the HUD
     bool mirror_mode;    // the world mirrored left to right (Gameplay tab): renderers + runtime/hle/input.c
     int language;        // LANG_AUTO or an index into g_language_codes: the game's text language
+    int units;           // UNITS_*: the Pokédex's heights / weights (auto = the text language's own)
+    bool units_asked;    // the start screen's one-time "metric or imperial?" question (English only) was answered
     int prompts;         // PROMPTS_*: button glyphs (auto = follow the controller SDL reports): runtime/nvn/texpatch.c
     int menu_confirm;    // MENU_CONFIRM_*: game layout (right confirms, bottom goes back) or the controller's convention
     bool inv_keys;       // randomizer: show every dungeon's keys on the pause menu's Items page

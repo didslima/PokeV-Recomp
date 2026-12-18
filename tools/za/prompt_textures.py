@@ -42,6 +42,8 @@ ap.add_argument('--font', default=None, help='bold TrueType font for the labels'
 ap.add_argument('--mods', default='mods', help="mods folder (runtime/services/fs.c): their UI archives' icons too")
 ap.add_argument('--raid-tables', metavar='FILE', help="Scarlet / Violet's Paldea Tera Raid tables into FILE (the Tera "
                 'Raid Shiny Cheat: runtime/hle/sv_tera_raid_shiny.c; then make nothing else)')
+ap.add_argument('--zukan-units', metavar='DIR', help="Scarlet / Violet's Pokédex heights / weights in the other unit "
+                'system into DIR/metric and DIR/imperial (settings units: tools/za/sv_zukan_units.py; then make nothing else)')
 ap.add_argument('--party-icons', metavar='DIR', help="the Pokémon box icons into DIR as PNG (then make nothing else)")
 ap.add_argument('--xbox-attack-layout', action='store_true', help='prepare the optional battle layout during setup')
 ap.add_argument('--xbox-attack-layout-only', action='store_true', help='prepare only the battle layout (release smoke test)')
@@ -403,6 +405,27 @@ if args.party_icons:
     if made:
         with open(os.path.join(args.party_icons, '.made'), 'w') as f: f.write('%d\n' % made)
     sys.exit(0 if made else 1)
+
+
+# ------------------------------------------------------------------ Pokédex units (--zukan-units)
+if args.zukan_units:
+    import sv_zukan_units
+    m = open_game(args.romfs[0])[0]
+    try:
+        made = sv_zukan_units.make(sv_zukan_units.from_onepack(m, FB(m), unpack))
+    except ValueError as e:
+        sys.exit(f'zukan units: {e}')
+    tmp = args.zukan_units.rstrip('/\\') + '.new'  # (made whole, then swapped in: the runtime never sees half of it)
+    import shutil
+    shutil.rmtree(tmp, ignore_errors=True)
+    for rel, data in made.items():
+        os.makedirs(os.path.dirname(os.path.join(tmp, rel)), exist_ok=True)
+        with open(os.path.join(tmp, rel), 'wb') as f: f.write(data)
+    open(os.path.join(tmp, '.made'), 'w').close()
+    shutil.rmtree(args.zukan_units, ignore_errors=True)
+    os.replace(tmp, args.zukan_units)
+    print('zukan units:', len(made), 'files', flush=True)
+    sys.exit(0)
 
 
 # ------------------------------------------------------------------ Tera Raid tables (--raid-tables)

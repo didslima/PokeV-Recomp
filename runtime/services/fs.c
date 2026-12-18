@@ -266,7 +266,7 @@ static void rom_dir_path(const uint8_t *dmeta, uint32_t dsize, uint32_t dir, cha
 // Pokémon Z-A keeps its files in packs (arc/data.trpfs) listed by arc/data.trpfd, and reads a file from the RomFS
 // only when the list doesn't have it: so the game's data.trpfd is served without the layered files' entries
 // (trpfd_unlist). A mod's own data.trpfd is never used (it's made for the mod's game version).
-static char layer_root[17][1100];  // seed + optional Xbox presentation + 15 user mods
+static char layer_root[18][1100];  // seed + optional Xbox presentation + 15 user mods + Pokédex units
 static int nlayers = -1;
 static bool trinity;  // the RomFS has arc/data.trpfd
 static uint8_t *xbox_arc;
@@ -335,6 +335,25 @@ static int mod_cmp(const void *a, const void *b) {
     return ra != rb ? (ra < rb ? -1 : 1) : name_cmp(a, b);
 }
 
+// Pokédex units (settings units, runtime/settings.h): the other system's zkn_height / zkn_weight message files, made
+// from the player's own files by the start screen (zaprompts --zukan-units into cache/zukan_units/{metric,imperial}:
+// tools/za/sv_zukan_units.py). The last layer: a mod with its own copies of these files (a translation) keeps them.
+// Not made yet (the start screen hasn't run it, or it failed: cache/zukan_units.log): the game's own units.
+#define UNITS_DIR "cache/zukan_units"
+static void units_layer(void) {
+    if (g_settings.units == UNITS_AUTO) return;
+    const char *sys = g_settings.units == UNITS_METRIC ? "metric" : "imperial";
+    char p[1100];
+    struct stat sb;
+    snprintf(p, sizeof p, UNITS_DIR "/%s/romfs", sys);
+    if (stat(UNITS_DIR "/.made", &sb) || stat(p, &sb) || !S_ISDIR(sb.st_mode)) {
+        LOG("[fs] Pokédex units %s: not made yet (" UNITS_DIR ".log): the game's own\n", sys);
+        return;
+    }
+    strlcpy(layer_root[nlayers++], p, sizeof *layer_root);
+    LOG("[fs] Pokédex units: %s\n", sys);
+}
+
 static void layer_init(void) {
     if (nlayers >= 0) return;
     nlayers = 0;
@@ -343,7 +362,7 @@ static void layer_init(void) {
     const char *seed = rando_seed_dir();
     if (seed) snprintf(layer_root[nlayers++], sizeof *layer_root, "%s/romfs", seed);
     DIR *d = opendir("mods");
-    if (!d) return;
+    if (!d) { units_layer(); return; }
     char names[15][256];
     int n = 0;
     settings_load();  // (the start screen's Mods page: mods_off, mods_order)
@@ -364,6 +383,7 @@ static void layer_init(void) {
         snprintf(layer_root[nlayers++], sizeof *layer_root, "mods/%s/romfs", names[i]);
         LOG("[fs] mod: %s\n", names[i]);
     }
+    units_layer();
 }
 
 static bool layer_file(const char *path, char *out, size_t cap) {

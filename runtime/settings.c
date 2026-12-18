@@ -402,6 +402,9 @@ void settings_load(void) {
             for (int i = 1; i < N_LANGUAGES; i++)
                 if (!strcmp(v, g_language_codes[i])) g_settings.language = i;
         }
+        else if (!strcmp(key, "units")) g_settings.units = !strcmp(val, "imperial") ? UNITS_IMPERIAL
+                                                       : !strcmp(val, "metric") ? UNITS_METRIC : UNITS_AUTO;
+        else if (!strcmp(key, "units_asked")) g_settings.units_asked = atoi(val) != 0;
         else if (!strcmp(key, "tracker")) g_settings.tracker = atoi(val) != 0;
         else if (!strcmp(key, "tracker_filters")) g_settings.tracker_filters = atoi(val);
         else if (!strcmp(key, "menu_tip_seen")) g_settings.menu_tip_seen = atoi(val) != 0, tip_key = true;
@@ -538,6 +541,8 @@ void settings_save(void) {
     fprintf(f, "mirror_mode = %d\n", g_settings.mirror_mode);
     fprintf(f, "language = %s\n", g_language_codes[g_settings.language > LANG_AUTO && g_settings.language < N_LANGUAGES
                                                      ? g_settings.language : LANG_AUTO]);
+    fprintf(f, "units = %s\n", g_settings.units == UNITS_IMPERIAL ? "imperial" : g_settings.units == UNITS_METRIC ? "metric" : "auto");
+    fprintf(f, "units_asked = %d\n", g_settings.units_asked);
     fprintf(f, "tracker = %d\n", g_settings.tracker);
     if (g_settings.tracker_filters >= 0) fprintf(f, "tracker_filters = %d\n", g_settings.tracker_filters);
     fprintf(f, "aspect_asked = %d\n", g_settings.aspect_asked);

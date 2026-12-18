@@ -170,4 +170,10 @@ with tempfile.TemporaryDirectory() as directory:
         saved = ini.read_text()
         assert f'sv_higher_shiny_rate = {new & 1}\n' in saved and f'sv_tera_raid_shiny = {(new >> 1) & 1}\n' in saved, saved
         count += 1
+    ini.write_text('units = furlongs\n')  # Pokédex units: unknown -> auto, then each value written and read back
+    for want, new in ((0, 1), (1, 2), (2, 0), (0, 0)):
+        subprocess.run([str(exe), 'units', str(want), str(new)], env=env, check=True, capture_output=True)
+        saved = ini.read_text()
+        assert f"units = {('auto', 'imperial', 'metric')[new]}\n" in saved and f'units_asked = {int(new != 0)}\n' in saved, saved
+        count += 1
     print(f'{count} parser, locale, upscaler / resolution default and roundtrip cases passed (LF/CRLF, empty/nonempty seeds)')
