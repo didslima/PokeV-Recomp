@@ -8,7 +8,7 @@
 
 **A native PC port and static recompiler for *Pokémon Violet* and *Pokémon Scarlet* (v4.0.0), running directly on Vulkan.**
 
-[![Release v0.18.0](https://img.shields.io/badge/release-v0.18.0-f5c84c?style=flat-square)](https://github.com/didslima/PokeV-Recomp/releases/tag/v0.18.0)
+[![Release v0.19.0](https://img.shields.io/badge/release-v0.19.0-f5c84c?style=flat-square)](https://github.com/didslima/PokeV-Recomp/releases/tag/v0.19.0)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20x64%20%7C%20Linux%20x86__64-2563eb?style=flat-square)](#downloads)
 [![License: MIT](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](LICENSE)
 
@@ -34,27 +34,24 @@
 >
 > I inherited this project from [fabioschmidt01](https://github.com/fabioschmidt01), since he was going to focus on Legends Arceus. Big thanks @fabioschmidt01, it has been a great project.
 
-## What's New — v0.18.0
+## What's New — v0.19.0
 
-**PokeV-Recomp v0.18.0** ([release notes](docs/releases/v0.18.0.md)) is the stable release on top of [`v0.17.0`](docs/releases/v0.17.0.md):
+**PokeV-Recomp v0.19.0** ([release notes](docs/releases/v0.19.0.md)) is the stable release on top of [`v0.18.0`](docs/releases/v0.18.0.md):
 
-- **30 FPS display lock / VRR check fix** ([#139](../../pull/139)): keeps the 30 FPS display lock engaged on fixed 60 Hz displays during camera movement and scene load ramps, requiring two consecutive early-frame checks before treating a display as VRR.
-- **Windows Unicode paths & build diagnostics** ([#148](../../pull/148)): migrates Windows path and free-space checks to Unicode (`W`) APIs, configures Zig caches safely for non-ASCII folders, and reports the real sanitized failure reason when a game build fails.
-- **Nextendo discontinuation & offline HLE preservation** ([#149](../../pull/149), [#150](../../pull/150)): removes Nextendo-specific auth, Play Gate, BCAT downloader, and Online tab after the external service shut down, while keeping generic Horizon HLE services, local offline BCAT, NgWord2/GZIP, and full postmortem documentation ([`NEXTENDO_POSTMORTEM.md`](docs/investigations/NEXTENDO_POSTMORTEM.md)).
-- **Memory safety & CI hardening** ([#146](../../pull/146)): fixes a misaligned `uint64_t` IPC store in `runtime/services/fs.c` (UBSan) and expands cross-platform CI test and sanitizer coverage.
+- **Pokédex units: metric or imperial** ([#152](../../pull/152)): in English the Pokédex shows heights and weights in feet and pounds, and the game has no setting for it. You can now pick **Metric (m, kg)** or **Imperial (ft, lbs.)** in Settings > Game on the start screen. English players are asked once, on their first Play. The files are made from your own game files; nothing from Nintendo is in the download.
 
-Updating from `v0.17.0` does **not** rebuild the game library (`GAMELIB_ID` is unchanged). Saves, settings, and mods are not touched.
+Updating from `v0.18.0` does **not** rebuild the game library (`GAMELIB_ID` is unchanged). Saves, settings, and mods are not touched.
 
-*(Includes everything from [`v0.17.0`](docs/releases/v0.17.0.md) — Shiny Cheats, `.nup` setup, F1 graphics options, shutdown watchdog fix [#140](../../pull/140), and Fedora font discovery [#141](../../pull/141) — and earlier releases.)*
+*(Includes everything from [`v0.18.0`](docs/releases/v0.18.0.md) — 30 FPS lock / VRR fix [#139](../../pull/139), Windows Unicode paths [#148](../../pull/148), Nextendo discontinuation [#149](../../pull/149) — and earlier releases.)*
 
 ## Downloads
 
 | Platform | Package | Notes |
 |---|---|---|
-| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.18.0/PokeV-Recomp-linux-x86_64.AppImage) | Portable AppImage (`GLIBC_2.35` baseline), includes `zaimport` & `zaprompts` |
-| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.18.0/PokeV-Recomp-windows-x64.zip) | Portable ZIP built with MSYS2 UCRT64 & .NET 8 |
-| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.18.0/SHA256SUMS) | Verify download integrity |
-| **Release Notes** | [`docs/releases/v0.18.0.md`](docs/releases/v0.18.0.md) | Full changelog, compatibility notes & known limitations |
+| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.19.0/PokeV-Recomp-linux-x86_64.AppImage) | Portable AppImage (`GLIBC_2.35` baseline), includes `zaimport` & `zaprompts` |
+| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.19.0/PokeV-Recomp-windows-x64.zip) | Portable ZIP built with MSYS2 UCRT64 & .NET 8 |
+| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.19.0/SHA256SUMS) | Verify download integrity |
+| **Release Notes** | [`docs/releases/v0.19.0.md`](docs/releases/v0.19.0.md) | Full changelog, compatibility notes & known limitations |
 
 > [!NOTE]
 > Release downloads are published for **Linux x86_64** and **Windows x64**. macOS (Apple Silicon) builds are validated in CI, but no downloadable macOS release package is published yet.
