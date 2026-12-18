@@ -1147,7 +1147,7 @@ static void tab_quit(float scale, bool in_game) {
 }
 
 // Pokémon Z-A's Game page: its text language, and how to reach this menu
-static void tab_game(void) {
+static void tab_game(bool in_game) {
     opt_begin("##game", ImGui::GetFontSize() / 34);
     opt_section(TR("Game", "Jogo"));  // (its button icons: the Controls tab, with the rest of the controller)
     {   // what the game is told the console's language is: its text follows this (runtime/settings.c)
@@ -1161,6 +1161,19 @@ static void tab_game(void) {
                       "Start Screen, then Play. (A translation mod, like a PT-BR one, goes in Mods on the start screen.)",
                       "O idioma dos textos do jogo, como a configuração do próprio sistema. Vale quando o jogo reinicia: "
                       "Sair > Tela inicial, depois Jogar. (Um mod de tradução, como o PT-BR, vai em Mods na tela inicial.)"));
+    }
+    // the Pokédex's heights / weights: each text language's own strings (runtime/settings.h units, services/fs.c).
+    // Start screen only (its Settings > Game): read when the game mounts its files, so a change in game would do
+    // nothing until the next start.
+    if (!in_game) {
+        const char *names[N_UNITS] = {TR("Auto", "Automático"), TR("Imperial (ft, lbs.)", "Imperial (pés, libras)"),
+                                      TR("Metric (m, kg)", "Métrico (m, kg)")};
+        if (opt_choice(TR("Pokédex units", "Unidades da Pokédex"), &g_settings.units, names, N_UNITS, UNITS_AUTO,
+                   TR("Heights and weights in the Pokédex. Auto: as the game's language has them (English in feet and "
+                      "pounds, the others in metres and kilograms). Applies from the next Play.",
+                      "Altura e peso na Pokédex. Automático: como o idioma do jogo traz (inglês em pés e libras, os "
+                      "outros em metros e quilos). Vale a partir do próximo Jogar.")))
+            g_settings.units_asked = true;  // (chosen here: the start screen's one-time question has its answer)
     }
     opt_section(TR("This menu", "Este menu"));
     opt_button(TR("Shortcuts", "Atalhos"),
@@ -1485,7 +1498,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
                 case 7: tab_cosmetics(); break;
                 case 8: controls_tab_draw(scale); break;
                 case 9: tab_quit(scale, in_game); break;
-                case 10: tab_game(); break;
+                case 10: tab_game(in_game); break;
                 case 11: sv_cheats_draw(scale); break;
                 }
                 static const char *scroll_test = getenv("LARECOMP_MENU_SCROLL");  // test hook: page scroll, 0..1

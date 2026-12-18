@@ -1662,6 +1662,7 @@ static bool *cheat_runtime_flag(const CheatEntry &c) {
     return &g_settings.sv_higher_shiny_rate;
 }
 static void raid_tables_kick(void);
+static void zukan_units_kick(void);
 static int g_cheat_cat = CHEAT_CAT_ALL;
 static char g_cheat_search[64] = "";
 static std::string g_cheat_msg;
@@ -2126,6 +2127,7 @@ static void draw_art(ImDrawList *dl, ImVec2 o, ImVec2 ds) {
 // ---- first PLAY ever: the aspect ratio question, then how to open the in-game menu
 static bool g_tip_test;  // (LARECOMP_LAUNCHER_SHOT=<frame>:tip / :aspect)
 static bool g_video_test;  // (LARECOMP_LAUNCHER_SHOT=<frame>:video - the recommended video settings question)
+static bool g_units_test;  // (LARECOMP_LAUNCHER_SHOT=<frame>:units - the Pokédex units question)
 static bool begin_question(const char *id, float s) {
     ImVec2 ds = ImGui::GetIO().DisplaySize;
     ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
@@ -2161,6 +2163,39 @@ static bool aspect_prompt(float s) {
             g_settings.aspect = pick;
             g_settings.aspect_asked = true;
     settings_save();
+            ImGui::CloseCurrentPopup();
+            done = true;
+        }
+        ImGui::EndPopup();
+    }
+    return done;
+}
+// ---- first PLAY in English (settings units_asked; older settings files too: the option is new): the Pokédex's units.
+// English is the one text language whose heights / weights are imperial (runtime/settings.h units), so only an English
+// player is asked; switching to English later asks then. Settings > Game changes it afterwards.
+static bool units_question_due(void) { return !g_settings.units_asked && !strncmp(settings_language(), "en", 2); }
+static bool units_prompt(float s) {
+    bool done = false;
+    if (begin_question("##units", s)) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextUnformatted(TR("Pokédex heights and weights in:", "Altura e peso na Pokédex em:"));
+        ImGui::Spacing();
+        ImGui::TextDisabled("%s", TR("You can change this any time in Settings > Game.",
+                                     "Dá para mudar isso quando quiser em Configurações > Jogo."));
+        ImGui::PopTextWrapPos();
+        ImGui::Dummy(ImVec2(0, 14 * s));
+        float bw = 300 * s, gap = 20 * s;
+        ImGui::SetCursorPosX((ImGui::GetWindowWidth() - 2 * bw - gap) * 0.5f);
+        int pick = -1;
+        ImGui::SetItemDefaultFocus();
+        if (ImGui::Button(TR("Metric (m, kg)", "Métrico (m, kg)"), ImVec2(bw, 44 * s))) pick = UNITS_METRIC;
+        ImGui::SameLine(0, gap);
+        if (ImGui::Button(TR("Imperial (ft, lbs.)", "Imperial (pés, libras)"), ImVec2(bw, 44 * s))) pick = UNITS_IMPERIAL;
+        if (pick >= 0) {
+            g_settings.units = pick;
+            g_settings.units_asked = true;
+            settings_save();
+            fprintf(stderr, "[launcher] Pokédex units: %s (asked)\n", pick == UNITS_METRIC ? "metric" : "imperial");
             ImGui::CloseCurrentPopup();
             done = true;
         }
@@ -2613,6 +2648,31 @@ static void raid_tables_kick(void) {
     fprintf(stderr, "[launcher] raid tables: %s\n", g_raid_tables_proc ? "being made (" RAID_TABLES ".log)" : "zaprompts didn't start");
 }
 
+// The Pokédex units option (settings units, runtime/services/fs.c units_layer): the heights / weights in the other unit
+// system, drawn from the player's romfs.bin into cache/zukan_units/ by zaprompts --zukan-units (tools/za/sv_zukan_units.py:
+// a few seconds, in the background; never shipped). Made once whatever the option says, so turning it on in the F1 menu
+// works from the next start without another wait (3 tries).
+#define ZUKAN_UNITS "cache/zukan_units"
+static PlatProc g_zukan_units_proc;
+static void zukan_units_kick(void) {
+    static std::string last_root;  // (once per game root)
+    char tool[1100];
+    if (last_root == g_root) return;
+    std::string romfs = file_exists(g_root + "/romfs.bin") ? g_root + "/romfs.bin" : g_root + "/romfs";
+    if (file_exists(ZUKAN_UNITS "/.made") || !file_exists(romfs + (is_dir(romfs) ? "/arc/data.trpfs" : "")) ||
+        !rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool))
+        return;
+    last_root = g_root;
+    int tries = 0;
+    if (FILE *f = fopen(ZUKAN_UNITS ".tried", "rb")) tries = fscanf(f, "%d", &tries) == 1 ? tries : 0, fclose(f);
+    if (tries >= 3) return;
+    mkdir("cache", 0755);
+    if (FILE *f = fopen(ZUKAN_UNITS ".tried", "wb")) fprintf(f, "%d", tries + 1), fclose(f);
+    const char *argv[] = {tool, "--romfs", romfs.c_str(), "--zukan-units", ZUKAN_UNITS, NULL};
+    g_zukan_units_proc = plat_spawn(argv, ZUKAN_UNITS ".log", false);
+    fprintf(stderr, "[launcher] Pokédex units: %s\n", g_zukan_units_proc ? "being made (" ZUKAN_UNITS ".log)" : "zaprompts didn't start");
+}
+
 #ifdef __APPLE__
 static uint64_t party_texture(const void *rgba, int w, int h) {
     id<MTLDevice> dev = (__bridge id<MTLDevice>)ui_metal_device();
@@ -2818,7 +2878,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     bool play = false;
     // LARECOMP_LAUNCHER_SHOT=<frame>[:<page>] (test): save build/launcher.png at that frame and exit; page: mods /
     // saves / about / cheats / settings[:<tab>] / askdelete / hdask (the HD textures' question) / setup / extracting /
-    // fail<1-8> / tip / aspect; :pt or :en after it picks the language
+    // fail<1-8> / tip / aspect / video / units; :pt or :en after it picks the language
     long shot_at = getenv("LARECOMP_LAUNCHER_SHOT") ? atol(getenv("LARECOMP_LAUNCHER_SHOT")) : 0, frame = 0;
     bool test_busy = false;
     if (shot_at) {
@@ -2842,6 +2902,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         if (pg && !strncmp(pg + 1, "tip", 3)) g_settings.menu_tip_seen = false, g_tip_test = true;
         if (pg && !strncmp(pg + 1, "aspect", 6)) g_settings.aspect_asked = g_settings.menu_tip_seen = false, g_tip_test = true;
         if (pg && !strncmp(pg + 1, "video", 5)) g_settings.video_rec = VREC_ASK, g_video_test = true;
+        if (pg && !strncmp(pg + 1, "units", 5)) g_units_test = true;
     }
 
     static int runs;  // (test: =once - only the first time, so a "Title screen" reboot lands on the start screen)
@@ -3352,6 +3413,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     }
                     party_icons_kick();
                     raid_tables_kick();
+                    zukan_units_kick();
                     party_panel(dl, x, ty + 68 + 34, w);
                     if (launch_blocked) {
                         pressed = false;
@@ -3367,17 +3429,25 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     if (pressed && !launch_blocked) {  // first PLAY ever: this PC's video settings, the aspect ratio question, how to reach our menu
                         if (offer_video) ImGui::OpenPopup("##videorec");
                         else if (!g_settings.aspect_asked) ImGui::OpenPopup("##aspect");
+                        else if (units_question_due()) ImGui::OpenPopup("##units");
                         else if (!g_settings.menu_tip_seen) ImGui::OpenPopup("##menutip");
                         else play = true;
                     }
                     if (g_tip_test) ImGui::OpenPopup(g_settings.aspect_asked ? "##menutip" : "##aspect"), g_tip_test = false;
                     if (g_video_test && g_video_rec.known) ImGui::OpenPopup("##videorec"), g_video_test = false;
+                    if (g_units_test) ImGui::OpenPopup("##units"), g_units_test = false;
                     if (video_prompt(s)) {
                         if (!g_settings.aspect_asked) ImGui::OpenPopup("##aspect");
+                        else if (units_question_due()) ImGui::OpenPopup("##units");
                         else if (!g_settings.menu_tip_seen) ImGui::OpenPopup("##menutip");
                         else if (!launch_blocked) play = true;
                     }
                     if (aspect_prompt(s)) {
+                        if (units_question_due()) ImGui::OpenPopup("##units");
+                        else if (g_settings.menu_tip_seen) { if (!launch_blocked) play = true; }
+                        else ImGui::OpenPopup("##menutip");
+                    }
+                    if (units_prompt(s)) {
                         if (g_settings.menu_tip_seen) { if (!launch_blocked) play = true; }
                         else ImGui::OpenPopup("##menutip");
                     }
