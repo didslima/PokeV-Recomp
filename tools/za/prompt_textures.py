@@ -413,8 +413,8 @@ if args.zukan_units:
     m = open_game(args.romfs[0])[0]
     try:
         made = sv_zukan_units.make(sv_zukan_units.from_onepack(m, FB(m), unpack))
-    except ValueError as e:
-        sys.exit(f'zukan units: {e}')
+    except (ValueError, struct.error, IndexError) as e:  # (a data.trpfs laid out otherwise: a read past its end)
+        sys.exit(f'zukan units: unreadable game files ({type(e).__name__}: {e}); the game keeps its own units')
     tmp = args.zukan_units.rstrip('/\\') + '.new'  # (made whole, then swapped in: the runtime never sees half of it)
     import shutil
     shutil.rmtree(tmp, ignore_errors=True)
@@ -432,10 +432,10 @@ if args.zukan_units:
 if args.raid_tables:
     import sv_raid_tables
     m = open_game(args.romfs[0])[0]
-    tables, rows = sv_raid_tables.from_onepack(m, FB(m), unpack)
     try:
+        tables, rows = sv_raid_tables.from_onepack(m, FB(m), unpack)
         sv_raid_tables.check(tables, rows)
-    except ValueError as e:
+    except (ValueError, struct.error, IndexError) as e:  # (as --zukan-units: unreadable game files end the run cleanly)
         sys.exit(f'raid tables: {e}')
     tmp = args.raid_tables + '.new'
     with open(tmp, 'w') as f: f.write(sv_raid_tables.text(tables, rows))
