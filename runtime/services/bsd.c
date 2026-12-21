@@ -1150,7 +1150,21 @@ static bool coop_select(IpcReq *req, IpcResp *resp, uint32_t nfds, int timeout_m
     return true;
 }
 
-static void coop_ret(IpcResp *resp, int64_t r) { set_bsd_ret(resp, r >= 0 ? (int32_t)r : -1, r >= 0 ? 0 : (int32_t)-r); }
+// The co-op module answers in FreeBSD's errno numbers (a Switch 2 SDK's); Scarlet / Violet's nn::socket compares
+// Linux's (net_common.h: Pia took its first RecvFrom's EAGAIN 35 as a hard error and showed 2318-6635, 2026-12-20)
+static int32_t coop_errno(int32_t e) {
+    switch (e) {
+    case COOP_EAGAIN: return BSD_EAGAIN;
+    case COOP_EMSGSIZE: return BSD_EMSGSIZE;
+    case COOP_ENOPROTOOPT: return BSD_ENOPROTOOPT;
+    case COOP_EADDRINUSE: return BSD_EADDRINUSE;
+    case COOP_EADDRNOTAVAIL: return BSD_EADDRNOTAVAIL;
+    case COOP_ENETDOWN: return BSD_ENETDOWN;
+    case COOP_ENETUNREACH: return BSD_ENETUNREACH;
+    default: return e;  // EBADF, EACCES, EINVAL, EMFILE: the same in both
+    }
+}
+static void coop_ret(IpcResp *resp, int64_t r) { set_bsd_ret(resp, r >= 0 ? (int32_t)r : -1, r >= 0 ? 0 : coop_errno((int32_t)-r)); }
 
 // A command on a virtual descriptor, or a Socket that makes one: true when answered here
 static bool coop_cmd(coop_node *cn, Service *s, IpcReq *req, IpcResp *resp) {
@@ -1188,7 +1202,7 @@ static bool coop_cmd(coop_node *cn, Service *s, IpcReq *req, IpcResp *resp) {
             len = salen < ab->size ? salen : (uint32_t)ab->size;
             memcpy((void *)(uintptr_t)ab->addr, sa, len);
         }
-        set_bsd_ret_len(resp, r >= 0 ? (int32_t)r : -1, r >= 0 ? 0 : (int32_t)-r, len);
+        set_bsd_ret_len(resp, r >= 0 ? (int32_t)r : -1, r >= 0 ? 0 : coop_errno((int32_t)-r), len);
         break;
     }
     case 10: case 11: case 24: {  // Send / SendTo(fd, flags, in_buf[, in_sockaddr]) / Write(fd, in_buf)
@@ -1205,9 +1219,9 @@ static bool coop_cmd(coop_node *cn, Service *s, IpcReq *req, IpcResp *resp) {
     }
     case 14:  // Connect: the module has no connected datagram sockets (logged: if the game needs it, it shows here)
         LOG("[linkplay] Connect on virtual socket %d: not supported\n", fd);
-        set_bsd_ret(resp, -1, 45 /* EOPNOTSUPP */);
+        set_bsd_ret(resp, -1, BSD_EOPNOTSUPP);
         break;
-    case 15: set_bsd_ret_len(resp, -1, 57 /* ENOTCONN */, 0); break;  // GetPeerName
+    case 15: set_bsd_ret_len(resp, -1, BSD_ENOTCONN, 0); break;  // GetPeerName
     case 16: {  // GetSockName(fd, out_sockaddr)
         IpcBuf *ab = out_buf(req, 0);
         int r = coop_vnet_getsockname(cn, fd, sa, &salen);
@@ -1216,7 +1230,7 @@ static bool coop_cmd(coop_node *cn, Service *s, IpcReq *req, IpcResp *resp) {
             len = salen < ab->size ? salen : (uint32_t)ab->size;
             memcpy((void *)(uintptr_t)ab->addr, sa, len);
         }
-        set_bsd_ret_len(resp, r >= 0 ? 0 : -1, r >= 0 ? 0 : -r, len);
+        set_bsd_ret_len(resp, r >= 0 ? 0 : -1, r >= 0 ? 0 : coop_errno(-r), len);
         break;
     }
     case 17: {  // GetSockOpt(fd, level, name, out_buf)
@@ -1225,7 +1239,7 @@ static bool coop_cmd(coop_node *cn, Service *s, IpcReq *req, IpcResp *resp) {
         uint32_t len = ob && ob->size < sizeof v ? (uint32_t)ob->size : sizeof v;
         int r = coop_vnet_getsockopt(cn, fd, IN(int32_t, 4), IN(int32_t, 8), v, &len);
         if (r >= 0 && ob && ob->addr) memcpy((void *)(uintptr_t)ob->addr, v, len < ob->size ? len : ob->size);
-        set_bsd_ret_len(resp, r >= 0 ? 0 : -1, r >= 0 ? 0 : -r, r >= 0 ? len : 0);
+        set_bsd_ret_len(resp, r >= 0 ? 0 : -1, r >= 0 ? 0 : coop_errno(-r), r >= 0 ? len : 0);
         break;
     }
     case 21: {  // SetSockOpt(fd, level, name, in_buf)
@@ -1245,7 +1259,14 @@ static bool coop_cmd(coop_node *cn, Service *s, IpcReq *req, IpcResp *resp) {
         coop_ret(resp, fl < 0 ? fl : coop_vnet_fcntl(cn, fd, 4 /* F_SETFL */, on ? (fl | 4) : (fl & ~4)) < 0 ? -COOP_EINVAL : 0);
         break;
     }
-    case 20: coop_ret(resp, coop_vnet_fcntl(cn, fd, IN(int32_t, 4), IN(int32_t, 8))); break;  // Fcntl(fd, cmd, arg)
+    case 20: {  // Fcntl(fd, cmd, arg): Violet's O_NONBLOCK is Linux's 0x800 (net_common.h), the module's FreeBSD's 4
+        int32_t cmd = IN(int32_t, 4), arg = IN(int32_t, 8);
+        if (cmd == BSD_F_SETFL) arg = (arg & NN_SOCKET_O_NONBLOCK) ? 4 : 0;
+        int64_t r = coop_vnet_fcntl(cn, fd, cmd, arg);
+        if (cmd == BSD_F_GETFL && r >= 0) r = NN_SOCKET_O_RDWR | ((r & 4) ? NN_SOCKET_O_NONBLOCK : 0);
+        coop_ret(resp, r);
+        break;
+    }
     case 22: set_bsd_ret(resp, 0, 0); break;                                                   // Shutdown: nothing to flush
     case 26:                                                                                    // Close
         LOG("[linkplay] Close(virtual %d)\n", fd);
@@ -1254,7 +1275,7 @@ static bool coop_cmd(coop_node *cn, Service *s, IpcReq *req, IpcResp *resp) {
     case 27: set_bsd_ret(resp, -1, COOP_EMFILE); break;  // DuplicateSocket
     default:  // RecvMMsg / SendMMsg
         LOG("[linkplay] %s cmd %u on virtual socket %d: not supported\n", s->name, req->cmd, fd);
-        set_bsd_ret(resp, -1, 78 /* ENOSYS */);
+        set_bsd_ret(resp, -1, BSD_ENOSYS);
     }
     return true;
 }
