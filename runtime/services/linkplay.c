@@ -172,12 +172,13 @@ coop_node *linkplay_node(void) {
         return g_node;
     }
     g_built = true;
-    char mode[128], internet[16], relay[128], uid[64];
+    char mode[128], internet[16], relay[128], uid[64], room[64];
     ini_get("mode", mode, sizeof mode, "auto");
     for (char *p = mode; *p; p++) *p = (char)tolower((unsigned char)*p);
     ini_get("internet", internet, sizeof internet, "false");
     ini_get("relay", relay, sizeof relay, "");
     ini_get("uid", uid, sizeof uid, "");
+    ini_get("room", room, sizeof room, "");
     const bool inet = truthy(internet);
     // A relay needs mode auto (the module refuses join: with one): a join: left over from a LAN visit is not a choice then
     if (inet && relay[0] && !strncmp(mode, "join:", 5)) {
@@ -192,8 +193,9 @@ coop_node *linkplay_node(void) {
     }
     coop_cfg c;
     char err[256] = "";
-    // internet without a relay: every player uses the module's open room code (the game's own Link Code keeps a room private)
-    const char *room = inet && !relay[0] ? COOP_X_ROOM_OPEN : "";
+    // internet play: every link proves the host's room code ([net] room). A host with none gets a new one each session (in
+    // the log: "this session's room code is ..."); a visitor must give the host's, or the module refuses (no open code: with
+    // one, anyone who learned the host's address could walk in). Through a relay with no code the room is listed there.
     int r = coop_cfg_parse_ex(&c, mode, uid, inet ? "1" : "0", room, relay, err, sizeof err);
     if (r <= 0) {
         if (r < 0) LOG("[linkplay] linkplay.ini [net]: %s: Link Play off\n", err);
@@ -219,6 +221,14 @@ coop_node *linkplay_node(void) {
         LOG("[linkplay] on: mode %s, port %u, %s\n", c.role == COOP_ROLE_JOIN ? "join" : c.role == COOP_ROLE_HOST ? "host" : "auto",
             c.port, c.scope == COOP_SCOPE_INTERNET ? "internet play (links prove the room code; not encrypted)"
                     : c.scope == COOP_SCOPE_LOOPBACK ? "loopback peers only" : "LAN peers only");
+        if (c.auth) {  // (the module's own lines for this are in its env-variable setup, which this runtime does not use)
+            char shown[COOP_ROOM_SHOWN];
+            coop_room_format(c.room, shown);
+            if (c.x_list) LOG("[linkplay] internet play: no room code: the room is listed at the relay, anyone can visit\n");
+            else if (c.room_new) LOG("[linkplay] internet play: this session's room code is %s; visitors put it in [net] room\n", shown);
+            else LOG("[linkplay] internet play: room code %s\n", shown);
+            LOG("[linkplay] internet play: every link proves the room code, but nothing is encrypted\n");
+        }
     }
     pthread_mutex_unlock(&g_mu);
     return g_node;

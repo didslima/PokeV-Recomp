@@ -8,6 +8,8 @@
 //                          ; join:<IPv4>[:<port>]: only visit that host; off: no Link Play (the game sees no local wireless)
 //   internet = false       ; true: links prove a room code (not encrypted); with relay = <IPv4>[:47610] rooms are listed there
 //   relay =
+//   room =                 ; internet play's room code (XXXX-XXXX-XXXX-XXXX): a visitor needs the host's; a host without
+//                          ; one gets a new one each session, written to the log ("this session's room code is ...")
 //   uid =                  ; 32 hex digits; default: linkplay-uid.txt in the data folder, made once from the OS random source
 #pragma once
 #include "../../third_party/pokopia-coop/coop.h"
