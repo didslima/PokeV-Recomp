@@ -1147,6 +1147,38 @@ static void tab_quit(float scale, bool in_game) {
     opt_end();
 }
 
+// The clipboard (Link Play invites): SDL's, on the main thread (SDL wants it there; the menu is drawn on the render
+// thread). The in-game ImGui context has no platform backend, so ImGui's own clipboard calls do nothing there.
+static void clip_set_main(void *text) {
+    SDL_SetClipboardText((const char *)text);
+    free(text);
+}
+static void clip_set(const char *text) {
+    char *copy = strdup(text);
+    if (copy && !SDL_RunOnMainThread(clip_set_main, copy, false)) free(copy);
+}
+// A paste: asked here, read on the main thread, picked up by a later frame (no waiting: the main thread may be
+// waiting for this one)
+static char g_clip_buf[256];
+static std::atomic<int> g_clip_state{0};  // 0 none, 1 asked, 2 ready in g_clip_buf
+static void clip_get_main(void *) {
+    char *t = SDL_GetClipboardText();
+    snprintf(g_clip_buf, sizeof g_clip_buf, "%s", t ? t : "");
+    SDL_free(t);
+    g_clip_state.store(2);
+}
+static void clip_get_ask(void) {
+    if (g_clip_state.load() == 1) return;
+    g_clip_state.store(1);
+    if (!SDL_RunOnMainThread(clip_get_main, NULL, false)) g_clip_state.store(0);
+}
+static bool clip_get_take(char *out, size_t n) {  // true once the asked text is there
+    if (g_clip_state.load() != 2) return false;
+    snprintf(out, n, "%s", g_clip_buf);
+    g_clip_state.store(0);
+    return true;
+}
+
 // Link Play (beta): the game's local connection (Union Circle, trades, battles) between PokeV-Recomp copies, on the
 // network or over the internet (runtime/services/linkplay.h). Saved to linkplay.ini at once; the game reads it when it
 // starts, so a change in game waits for the next Play. No relay server: over the internet the host's router must let
@@ -1202,7 +1234,7 @@ static void link_play_rows(bool in_game) {
                               "Copia o seu convite: cole para os amigos com quem vai jogar (num chat, numa mensagem). Depois "
                               "hospede uma sala no jogo (Union Circle: convidar outros). Mande só para amigos: ele permite "
                               "chegar ao seu PC.")) && have) {
-                ImGui::SetClipboardText(invite);
+                clip_set(invite);
                 copied_at = now;
             }
             if (no_router) opt_warn_next();
@@ -1243,10 +1275,15 @@ static void link_play_rows(bool in_game) {
                           "for one (Union Circle). Applies from the next Play.",
                           "Copie o convite que o amigo mandou e aperte aqui: o jogo entra na sala dele quando você procurar "
                           "uma (Union Circle). Vale a partir do próximo Jogar.")) && !joining) {
-            const char *clip = ImGui::GetClipboardText();
-            paste_bad = !linkplay_invite_parse(clip, &st);
-            pasted_at = now;
-            if (!paste_bad) changed = true;
+            clip_get_ask();
+        }
+        {
+            char clip[256];
+            if (clip_get_take(clip, sizeof clip)) {
+                paste_bad = !linkplay_invite_parse(clip, &st);
+                pasted_at = now;
+                if (!paste_bad) changed = true;
+            }
         }
         if (joining && opt_action(TR("Host instead", "Hospedar em vez disso"), "",
                                   TR("Forgets the friend's invite: you host your own room again.",
