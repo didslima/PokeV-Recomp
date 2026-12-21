@@ -9,6 +9,7 @@
 #include "../hle.h"
 #include "../ipc.h"
 #include "net_common.h"
+#include "linkplay.h"
 
 #ifdef _WIN32
 #define host_poll WSAPoll
@@ -21,6 +22,9 @@ typedef struct pollfd host_pollfd_t;
 
 #define MAX_BSD_FDS 1024
 #define FIRST_BSD_FD 3
+// Link Play's virtual descriptors (third_party/pokopia-coop vnet: COOP_FD_BASE.., the game's UDP sockets on the LDN network)
+// live in a range of their own: host sockets and EventFds never take one of those numbers
+static inline bool coop_fd_range(int fd) { return fd >= COOP_FD_BASE && fd < COOP_FD_BASE + COOP_FD_MAX; }
 
 /* EventFd (cmd 31): a counter object, not a socket. Its contract, from SDK 709BFD66... and Violet 4.0.0's gRPC:
  * - nn::socket::detail::EventFd(u64 initval, int flags) is IClient slot 0x118 = cmd 31 (Read 25, Write 24 and Close 26
@@ -127,7 +131,7 @@ static int install_fd(BsdSocket *bs) {
     pthread_mutex_lock(&g_bsd_lock);
     int fd = -1;
     for (int i = FIRST_BSD_FD; i < MAX_BSD_FDS; i++) {
-        if (!g_fds[i]) {
+        if (!g_fds[i] && !coop_fd_range(i)) {
             g_fds[i] = bs;
             fd = i;
             break;
@@ -469,28 +473,15 @@ typedef struct __attribute__((packed)) {
     int16_t revents;
 } BsdPollFd;
 
-static void bsd_handle_poll(IpcReq *req, IpcResp *resp) {
-    uint32_t nfds = IN(uint32_t, 0);
-    int32_t timeout = IN(int32_t, 4);
-    IpcBuf *inb = in_buf(req, 0);
-    IpcBuf *outb = out_buf(req, 0);
-    if (!inb || !outb || inb->size < (uint64_t)nfds * sizeof(BsdPollFd) || outb->size < (uint64_t)nfds * sizeof(BsdPollFd)) {
-        set_bsd_ret(resp, -1, BSD_EINVAL);
-        return;
-    }
-    const BsdPollFd *src = (const BsdPollFd *)(uintptr_t)inb->addr;
-    BsdPollFd *dst = (BsdPollFd *)(uintptr_t)outb->addr;
-    memcpy(dst, src, nfds * sizeof(BsdPollFd));
-    if (nfds == 0) {
-        set_bsd_ret(resp, 0, 0);
-        return;
-    }
+// Poll over host sockets and EventFds: src -> dst (dst[i].revents set; entries with fd < 0 skipped). The ready count, or -1
+// with *errp. (bsd_handle_poll, and coop_poll for the host part of a poll that mixes in Link Play's virtual sockets)
+static int poll_host(const BsdPollFd *src, BsdPollFd *dst, uint32_t nfds, int32_t timeout, int *errp) {
     host_pollfd_t *pfds = calloc(nfds, sizeof *pfds);
     BsdSocket **held = calloc(nfds, sizeof *held);
     if (!pfds || !held) {
         free(pfds), free(held);
-        set_bsd_ret(resp, -1, BSD_ENOMEM);
-        return;
+        *errp = BSD_ENOMEM;
+        return -1;
     }
     bool any_ev = false, ev_ready = false;
     for (uint32_t i = 0; i < nfds; i++) {
@@ -534,6 +525,31 @@ static void bsd_handle_poll(IpcReq *req, IpcResp *resp) {
     for (uint32_t i = 0; i < nfds; i++) put_fd(held[i]);
     free(pfds);
     free(held);
+    *errp = err;
+    return r;
+}
+
+static bool coop_poll(const BsdPollFd *src, BsdPollFd *dst, uint32_t nfds, int32_t timeout, int *rp, int *errp);
+static bool coop_select(IpcReq *req, IpcResp *resp, uint32_t nfds, int timeout_ms);
+
+static void bsd_handle_poll(IpcReq *req, IpcResp *resp) {
+    uint32_t nfds = IN(uint32_t, 0);
+    int32_t timeout = IN(int32_t, 4);
+    IpcBuf *inb = in_buf(req, 0);
+    IpcBuf *outb = out_buf(req, 0);
+    if (!inb || !outb || inb->size < (uint64_t)nfds * sizeof(BsdPollFd) || outb->size < (uint64_t)nfds * sizeof(BsdPollFd)) {
+        set_bsd_ret(resp, -1, BSD_EINVAL);
+        return;
+    }
+    const BsdPollFd *src = (const BsdPollFd *)(uintptr_t)inb->addr;
+    BsdPollFd *dst = (BsdPollFd *)(uintptr_t)outb->addr;
+    memcpy(dst, src, nfds * sizeof(BsdPollFd));
+    if (nfds == 0) {
+        set_bsd_ret(resp, 0, 0);
+        return;
+    }
+    int r, err = 0;
+    if (!coop_poll(src, dst, nfds, timeout, &r, &err)) r = poll_host(src, dst, nfds, timeout, &err);
     set_bsd_ret(resp, r, err);
 }
 
@@ -548,6 +564,7 @@ static void bsd_handle_select(IpcReq *req, IpcResp *resp) {
         timeout_ms = ms < 0 ? 0 : (ms > 0x7fffffff ? 0x7fffffff : (int)ms);
     }
     if (nfds > MAX_BSD_FDS) nfds = MAX_BSD_FDS;
+    if (coop_select(req, resp, nfds, timeout_ms)) return;  // (Link Play's virtual sockets among the sets)
 
     IpcBuf *in_r = (req->na > 0 && req->a[0].size) ? &req->a[0] : NULL;
     IpcBuf *in_w = (req->na > 1 && req->a[1].size) ? &req->a[1] : NULL;
@@ -999,11 +1016,262 @@ static void bsd_getsockopt(BsdSocket *bs, IpcReq *req, IpcResp *resp) {
     set_bsd_ret_len(resp, r == 0 ? 0 : -1, r == 0 ? 0 : net_last_bsd_errno(false), r == 0 ? (uint32_t)len : 0);
 }
 
+/* ---- Link Play: the game's UDP sockets on the LDN network (third_party/pokopia-coop vnet, runtime/services/linkplay.h) ----
+ * While the game's nn::ldn is initialized (ldn.c), every AF_INET datagram socket it makes is a virtual one (COOP_FD_BASE..):
+ * Scarlet / Violet's PiaLocal sends its session over those, to the 169.254.x.y addresses the LDN network hands out, and the
+ * co-op module carries them to the other players (LAN or relay). This works with online play off: only these sockets, never a
+ * host socket of the game's own (TCP and the rest still need net_is_enabled()). The module answers >= 0 or -errno (FreeBSD
+ * values, Horizon's). A Poll or Select that names one of them waits on both kinds (coop_poll). */
+static bool coop_sleep_ms(int ms) {
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
+    struct timespec ts = {ms / 1000, (long)(ms % 1000) * 1000000L};
+    nanosleep(&ts, NULL);
+#endif
+    return true;
+}
+
+static uint64_t coop_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+// A poll naming a virtual descriptor: false when none does (the caller polls the host alone). The host part polls in
+// slices of 4 ms (an EventFd's wake socket still wakes it early), the virtual part is checked after each one
+static bool coop_poll(const BsdPollFd *src, BsdPollFd *dst, uint32_t nfds, int32_t timeout, int *rp, int *errp) {
+    coop_node *cn = linkplay_node_active();
+    if (!cn) return false;
+    uint32_t ncoop = 0, nhost = 0;
+    for (uint32_t i = 0; i < nfds; i++) {
+        if (src[i].fd >= 0 && coop_vnet_is(cn, src[i].fd)) ncoop++;
+        else if (src[i].fd >= 0) nhost++;
+    }
+    if (!ncoop) return false;
+    BsdPollFd *hsrc = calloc(nfds, sizeof *hsrc), *hdst = calloc(nfds, sizeof *hdst);
+    coop_pollfd *cfds = calloc(ncoop, sizeof *cfds);
+    uint32_t *cmap = calloc(ncoop, sizeof *cmap);
+    if (!hsrc || !hdst || !cfds || !cmap) {
+        free(hsrc), free(hdst), free(cfds), free(cmap);
+        *rp = -1, *errp = BSD_ENOMEM;
+        return true;
+    }
+    for (uint32_t i = 0, k = 0; i < nfds; i++) {
+        hsrc[i] = src[i];
+        if (src[i].fd >= 0 && coop_vnet_is(cn, src[i].fd)) {
+            hsrc[i].fd = -1;
+            cfds[k].fd = src[i].fd;
+            cfds[k].events = src[i].events;
+            cmap[k++] = i;
+        }
+    }
+    const uint64_t t0 = coop_now_ms();
+    int r = 0, err = 0;
+    for (;;) {
+        int64_t left = timeout < 0 ? 4 : (int64_t)timeout - (int64_t)(coop_now_ms() - t0);
+        int slice = left <= 0 ? 0 : left < 4 ? (int)left : 4;
+        int rh = 0;
+        if (nhost) {
+            rh = poll_host(hsrc, hdst, nfds, slice, &err);
+            if (rh < 0) {
+                r = -1;
+                break;
+            }
+        } else if (slice) {
+            coop_sleep_ms(slice);
+        }
+        int rc = coop_vnet_poll(cn, cfds, ncoop, 0);
+        if (rc < 0) {
+            r = -1, err = -rc;
+            break;
+        }
+        if (rh + rc > 0 || (timeout >= 0 && coop_now_ms() - t0 >= (uint64_t)timeout)) {
+            for (uint32_t i = 0; i < nfds; i++) dst[i].revents = nhost ? hdst[i].revents : 0;
+            for (uint32_t k = 0; k < ncoop; k++) dst[cmap[k]].revents = cfds[k].revents;
+            r = 0;
+            for (uint32_t i = 0; i < nfds; i++) r += dst[i].revents != 0;
+            break;
+        }
+    }
+    free(hsrc), free(hdst), free(cfds), free(cmap);
+    *rp = r, *errp = err;
+    return true;
+}
+
+// Select naming a virtual descriptor: as a poll of the set bits (false: none is virtual)
+static bool coop_select(IpcReq *req, IpcResp *resp, uint32_t nfds, int timeout_ms) {
+    coop_node *cn = linkplay_node_active();
+    if (!cn) return false;
+    IpcBuf *in[3], *out[3];
+    for (int k = 0; k < 3; k++) {
+        in[k] = (req->na > k && req->a[k].size) ? &req->a[k] : NULL;
+        out[k] = (req->nb > k && req->b[k].size) ? &req->b[k] : NULL;
+    }
+    static const int16_t ev[3] = {COOP_POLLIN, COOP_POLLOUT, 0x2 /* POLLPRI */};
+    BsdPollFd *p = calloc(nfds ? nfds : 1, sizeof *p);
+    if (!p) return false;
+    uint32_t n = 0;
+    bool any = false;
+    for (uint32_t fd = 0; fd < nfds; fd++) {
+        int16_t want = 0;
+        for (int k = 0; k < 3; k++)
+            if (in[k] && fd / 8 < in[k]->size && (((const uint8_t *)(uintptr_t)in[k]->addr)[fd / 8] & (1u << (fd % 8)))) want |= ev[k];
+        if (!want) continue;
+        any |= coop_vnet_is(cn, (int)fd) != 0;
+        p[n].fd = (int32_t)fd;
+        p[n].events = want;
+        n++;
+    }
+    if (!any) {
+        free(p);
+        return false;
+    }
+    BsdPollFd *d = calloc(n, sizeof *d);
+    int r = -1, err = BSD_ENOMEM;
+    if (d) coop_poll(p, d, n, timeout_ms, &r, &err);
+    for (int k = 0; k < 3; k++)
+        if (out[k]) memset((void *)(uintptr_t)out[k]->addr, 0, out[k]->size);
+    if (r >= 0) {
+        r = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t fd = (uint32_t)p[i].fd;
+            for (int k = 0; k < 3; k++) {
+                int16_t hit = k == 0 ? (d[i].revents & (COOP_POLLIN | 0x8 | 0x10)) : k == 1 ? (d[i].revents & (COOP_POLLOUT | 0x8)) : (d[i].revents & 0xA);
+                if (hit && (p[i].events & ev[k]) && out[k] && fd / 8 < out[k]->size) {
+                    ((uint8_t *)(uintptr_t)out[k]->addr)[fd / 8] |= (uint8_t)(1u << (fd % 8));
+                    r++;
+                }
+            }
+        }
+    }
+    free(p), free(d);
+    set_bsd_ret(resp, r, r < 0 ? err : 0);
+    return true;
+}
+
+static void coop_ret(IpcResp *resp, int64_t r) { set_bsd_ret(resp, r >= 0 ? (int32_t)r : -1, r >= 0 ? 0 : (int32_t)-r); }
+
+// A command on a virtual descriptor, or a Socket that makes one: true when answered here
+static bool coop_cmd(coop_node *cn, Service *s, IpcReq *req, IpcResp *resp) {
+    if (req->cmd == 2 || req->cmd == 3) {  // Socket / SocketExempt(domain, type, protocol)
+        int32_t dom = IN(int32_t, 0), typ = IN(int32_t, 4) & 0x0fffffff, proto = IN(int32_t, 8);
+        if (dom != 2 /* AF_INET */ || typ != 2 /* SOCK_DGRAM */) return false;
+        int r = coop_vnet_socket(cn, dom, typ, proto);
+        if (r == -COOP_ENETDOWN) return false;
+        LOG("[linkplay] Socket(AF_INET, SOCK_DGRAM, %d) -> virtual %d\n", proto, r);
+        coop_ret(resp, r);
+        return true;
+    }
+    switch (req->cmd) {
+    case 8: case 9: case 10: case 11: case 13: case 14: case 15: case 16: case 17: case 19: case 20: case 21: case 22:
+    case 24: case 25: case 26: case 27: case 29: case 30: break;
+    default: return false;
+    }
+    const int32_t fd = IN(int32_t, 0);
+    if (fd < COOP_FD_BASE || !coop_vnet_is(cn, fd)) return false;
+    uint8_t sa[128];
+    uint32_t salen = sizeof sa;
+    switch (req->cmd) {
+    case 8: case 9: case 25: {  // Recv / RecvFrom(fd, flags, out_buf[, out_sockaddr]) / Read(fd, out_buf)
+        IpcBuf *b = out_buf(req, 0);
+        int flags = req->cmd == 25 ? 0 : IN(int32_t, 4);
+        int64_t r = coop_vnet_recvfrom(cn, fd, b && b->addr ? (void *)(uintptr_t)b->addr : NULL, b && b->addr ? b->size : 0, flags,
+                                       sa, &salen);
+        if (req->cmd != 9) {
+            coop_ret(resp, r);
+            break;
+        }
+        IpcBuf *ab = out_buf(req, 1);
+        uint32_t len = 0;
+        if (r >= 0 && ab && ab->addr && ab->size) {
+            len = salen < ab->size ? salen : (uint32_t)ab->size;
+            memcpy((void *)(uintptr_t)ab->addr, sa, len);
+        }
+        set_bsd_ret_len(resp, r >= 0 ? (int32_t)r : -1, r >= 0 ? 0 : (int32_t)-r, len);
+        break;
+    }
+    case 10: case 11: case 24: {  // Send / SendTo(fd, flags, in_buf[, in_sockaddr]) / Write(fd, in_buf)
+        IpcBuf *b = in_buf(req, 0), *to = req->cmd == 11 ? in_buf(req, 1) : NULL;
+        int flags = req->cmd == 24 ? 0 : IN(int32_t, 4);
+        coop_ret(resp, coop_vnet_sendto(cn, fd, b && b->addr ? (const void *)(uintptr_t)b->addr : NULL, b && b->addr ? b->size : 0, flags,
+                                        to && to->addr ? (const void *)(uintptr_t)to->addr : NULL, to && to->addr ? (uint32_t)to->size : 0));
+        break;
+    }
+    case 13: {  // Bind(fd, in_sockaddr)
+        IpcBuf *b = in_buf(req, 0);
+        coop_ret(resp, coop_vnet_bind(cn, fd, b && b->addr ? (const void *)(uintptr_t)b->addr : NULL, b && b->addr ? (uint32_t)b->size : 0));
+        break;
+    }
+    case 14:  // Connect: the module has no connected datagram sockets (logged: if the game needs it, it shows here)
+        LOG("[linkplay] Connect on virtual socket %d: not supported\n", fd);
+        set_bsd_ret(resp, -1, 45 /* EOPNOTSUPP */);
+        break;
+    case 15: set_bsd_ret_len(resp, -1, 57 /* ENOTCONN */, 0); break;  // GetPeerName
+    case 16: {  // GetSockName(fd, out_sockaddr)
+        IpcBuf *ab = out_buf(req, 0);
+        int r = coop_vnet_getsockname(cn, fd, sa, &salen);
+        uint32_t len = 0;
+        if (r >= 0 && ab && ab->addr && ab->size) {
+            len = salen < ab->size ? salen : (uint32_t)ab->size;
+            memcpy((void *)(uintptr_t)ab->addr, sa, len);
+        }
+        set_bsd_ret_len(resp, r >= 0 ? 0 : -1, r >= 0 ? 0 : -r, len);
+        break;
+    }
+    case 17: {  // GetSockOpt(fd, level, name, out_buf)
+        IpcBuf *ob = out_buf(req, 0);
+        uint8_t v[64] = {0};
+        uint32_t len = ob && ob->size < sizeof v ? (uint32_t)ob->size : sizeof v;
+        int r = coop_vnet_getsockopt(cn, fd, IN(int32_t, 4), IN(int32_t, 8), v, &len);
+        if (r >= 0 && ob && ob->addr) memcpy((void *)(uintptr_t)ob->addr, v, len < ob->size ? len : ob->size);
+        set_bsd_ret_len(resp, r >= 0 ? 0 : -1, r >= 0 ? 0 : -r, r >= 0 ? len : 0);
+        break;
+    }
+    case 21: {  // SetSockOpt(fd, level, name, in_buf)
+        IpcBuf *b = in_buf(req, 0);
+        coop_ret(resp, coop_vnet_setsockopt(cn, fd, IN(int32_t, 4), IN(int32_t, 8), b && b->addr ? (const void *)(uintptr_t)b->addr : NULL,
+                                            b && b->addr ? (uint32_t)b->size : 0));
+        break;
+    }
+    case 19: {  // Ioctl(fd, cmd, in_buf): FIONBIO only, as fcntl O_NONBLOCK
+        IpcBuf *b = in_buf(req, 0);
+        if ((uint32_t)IN(int32_t, 4) != 0x8004667eu || !b || !b->addr || b->size < 4) {
+            set_bsd_ret(resp, -1, COOP_EINVAL);
+            break;
+        }
+        int on = *(const int32_t *)(uintptr_t)b->addr != 0;
+        int fl = coop_vnet_fcntl(cn, fd, 3 /* F_GETFL */, 0);
+        coop_ret(resp, fl < 0 ? fl : coop_vnet_fcntl(cn, fd, 4 /* F_SETFL */, on ? (fl | 4) : (fl & ~4)) < 0 ? -COOP_EINVAL : 0);
+        break;
+    }
+    case 20: coop_ret(resp, coop_vnet_fcntl(cn, fd, IN(int32_t, 4), IN(int32_t, 8))); break;  // Fcntl(fd, cmd, arg)
+    case 22: set_bsd_ret(resp, 0, 0); break;                                                   // Shutdown: nothing to flush
+    case 26:                                                                                    // Close
+        LOG("[linkplay] Close(virtual %d)\n", fd);
+        coop_ret(resp, coop_vnet_close(cn, fd));
+        break;
+    case 27: set_bsd_ret(resp, -1, COOP_EMFILE); break;  // DuplicateSocket
+    default:  // RecvMMsg / SendMMsg
+        LOG("[linkplay] %s cmd %u on virtual socket %d: not supported\n", s->name, req->cmd, fd);
+        set_bsd_ret(resp, -1, 78 /* ENOSYS */);
+    }
+    return true;
+}
+
 static void bsd_handler(Service *s, IpcReq *req, IpcResp *resp) {
     (void)s;
     net_platform_init();
     bool on = net_is_enabled();
     if (net_trace_enabled()) LOG("[bsd] %s cmd %u (enabled=%d)\n", s->name, req->cmd, on);
+    // Link Play: the game's LDN session is up (ldn.c). Its UDP sockets are virtual, and its EventFds and polls work with
+    // online play off (`on`, net_is_enabled(), still gates every host socket: Socket below)
+    coop_node *cn = linkplay_node_active();
+    if (cn && coop_cmd(cn, s, req, resp)) {
+        if (net_trace_enabled())
+            LOG("[bsd] %s cmd %u fd %d (virtual) -> ret %d errno %d\n", s->name, req->cmd, IN(int32_t, 0), OUT(int32_t, 0), OUT(int32_t, 4));
+        return;
+    }
 
     switch (req->cmd) {
     case 0:   // RegisterClient
@@ -1046,11 +1314,11 @@ static void bsd_handler(Service *s, IpcReq *req, IpcResp *resp) {
         return;
     }
     case 5:  // Select
-        if (!on) { set_bsd_ret(resp, -1, BSD_ENETDOWN); return; }
+        if (!on && !cn) { set_bsd_ret(resp, -1, BSD_ENETDOWN); return; }
         bsd_handle_select(req, resp);
         return;
     case 6:  // Poll
-        if (!on) { set_bsd_ret(resp, -1, BSD_ENETDOWN); return; }
+        if (!on && !cn) { set_bsd_ret(resp, -1, BSD_ENETDOWN); return; }
         bsd_handle_poll(req, resp);
         return;
     case 23: { // ShutdownAllSockets
@@ -1067,7 +1335,7 @@ static void bsd_handler(Service *s, IpcReq *req, IpcResp *resp) {
         break;
     }
 
-    if (!on) {
+    if (!on && !cn) {
         set_bsd_ret(resp, -1, BSD_ENETDOWN);
         return;
     }
@@ -1338,7 +1606,7 @@ static void bsd_handler(Service *s, IpcReq *req, IpcResp *resp) {
         pthread_mutex_lock(&g_bsd_lock);
         int nfd = -1;
         for (int i = FIRST_BSD_FD; i < MAX_BSD_FDS; i++) {
-            if (!g_fds[i]) {
+            if (!g_fds[i] && !coop_fd_range(i)) {
                 bs->refs++;
                 g_fds[i] = bs;
                 nfd = i;

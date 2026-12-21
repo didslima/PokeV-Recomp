@@ -104,7 +104,7 @@ OSFLAGS  := -D_FILE_OFFSET_BITS=64 -D_POSIX_THREAD_SAFE_FUNCTIONS -D_CRT_RAND_S 
 GENARCH  ?= -march=x86-64-v3  # AVX2 + FMA for the lifted FP/SIMD code (simd.h); override for older CPUs
 GENFLAGS += -D_FILE_OFFSET_BITS=64 $(GENARCH)
 LDFLAGS  := -fuse-ld=lld -Wl,--stack,16777216 $(if $(DEPS),-L$(DEPS)/lib) -lSDL3 -lavformat -lavcodec -lavutil -lswscale \
-            -l:libopus.a -lvulkan-1 -lws2_32 -lwinmm -lgdi32 -lole32 -lshell32 -lcomdlg32 -luuid -lshaderc_shared \
+            -l:libopus.a -lvulkan-1 -lws2_32 -lwinmm -lgdi32 -lole32 -liphlpapi -lshell32 -lcomdlg32 -luuid -lshaderc_shared \
             $(if $(RELEASE),-Wl$(comma)--subsystem$(comma)windows)  # release: no console window (log -> lasrecomp.log + lasrecomp-backup-*.log)
 BACKEND_SRC := $(wildcard runtime/nvn/vulkan/*.c) $(wildcard runtime/nvn/vulkan/*.cpp)
 BACKEND_OBJ := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/%.o,$(BACKEND_SRC)))
@@ -137,6 +137,11 @@ GAMELIB_BASE_ID := $(shell (cat $(GAMELIB_BASE_SRCS); echo '$(GENFLAGS) $(GAMELI
                      (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
 
 RT_OBJ   := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/%.o,$(RT_SRC)))
+# Link Play (third_party/pokopia-coop, MIT): nn::ldn, the game's UDP sockets on a virtual network and the LAN / relay transport,
+# called by runtime/services/ldn.c and bsd.c. Portable C11, its own flags (no -Iruntime: it includes nothing of ours)
+COOP_SRC := $(wildcard third_party/pokopia-coop/*.c)
+COOP_OBJ := $(patsubst third_party/%.c,$(B)/tp/%.o,$(COOP_SRC))
+RT_OBJ   += $(COOP_OBJ)
 # RTEXTRA / LDEXTRA: more flags for the runtime and its link - a profile-guided build, e.g. RTEXTRA="-flto=thin
 # -fprofile-instr-use=<file> -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date" LDEXTRA=-flto=thin, from a run of
 # an RTEXTRA=-fprofile-instr-generate build with LARECOMP_PGO_DUMP_AT=<frame> (llvm-profdata merge): ~6 % less render
@@ -170,6 +175,10 @@ $(B)/rt/gamebuild.o: RTFLAGS += -DGAMELIB_ID='"$(GAMELIB_ID)"' -DGAMELIB_BASE_ID
 $(B)/rt/%.o: runtime/%.c $(RT_HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(RTFLAGS) -c $< -o $@
+
+$(B)/tp/pokopia-coop/%.o: third_party/pokopia-coop/%.c $(wildcard third_party/pokopia-coop/*.h)
+	@mkdir -p $(dir $@)
+	$(CC) -std=c11 -O2 -g -D_GNU_SOURCE -D_CRT_SECURE_NO_WARNINGS -DWIN32_LEAN_AND_MEAN -Wno-format-truncation -c $< -o $@
 
 # SMAA (third_party/smaa, MIT): the reference shader as a C string for runtime/nvn/smaa_data.c (both backends build
 # their passes from it); the non-ASCII bytes in its comments become '?', and its CRLF line ends plain LF (a CR left in
