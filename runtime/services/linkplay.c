@@ -235,9 +235,9 @@ coop_node *linkplay_node(void) {
     }
     g_built = true;
     char mode[128], internet[16], relay[128], uid[64], room[64];
-    ini_get("mode", mode, sizeof mode, "auto");
+    ini_get("mode", mode, sizeof mode, "off");
     for (char *p = mode; *p; p++) *p = (char)tolower((unsigned char)*p);
-    ini_get("internet", internet, sizeof internet, "false");
+    ini_get("internet", internet, sizeof internet, "true");
     ini_get("relay", relay, sizeof relay, "");
     ini_get("uid", uid, sizeof uid, "");
     ini_get("room", room, sizeof room, "");
@@ -342,9 +342,9 @@ coop_node *linkplay_node(void) {
 void linkplay_settings_load(LinkplaySettings *s) {
     char mode[128], internet[16], upnp[16];
     memset(s, 0, sizeof *s);
-    ini_get("mode", mode, sizeof mode, "auto");
+    ini_get("mode", mode, sizeof mode, "off");
     for (char *p = mode; *p; p++) *p = (char)tolower((unsigned char)*p);
-    ini_get("internet", internet, sizeof internet, "false");
+    ini_get("internet", internet, sizeof internet, "true");
     ini_get("upnp", upnp, sizeof upnp, "true");
     ini_get("room", s->friend_room, sizeof s->friend_room, "");
     ini_get("host_room", s->host_room, sizeof s->host_room, "");

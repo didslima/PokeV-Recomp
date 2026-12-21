@@ -1183,22 +1183,26 @@ static bool clip_get_take(char *out, size_t n) {  // true once the asked text is
 // network or over the internet (runtime/services/linkplay.h). Saved to linkplay.ini at once; the game reads it when it
 // starts, so a change in game waits for the next Play. No relay server: over the internet the host's router must let
 // friends in (UPnP opens the port while a room is open, or the player forwards it by hand).
-static void link_play_rows(bool in_game) {
+static void tab_link_play(bool in_game) {
+    opt_begin("##linkplay", ImGui::GetFontSize() / 34);
     static LinkplaySettings st;
     static bool loaded;
     if (!loaded) linkplay_settings_load(&st), loaded = true;
     bool changed = false;
     opt_section(TR("Link Play (beta)", "Link Play (beta)"));
-    const char *kinds[] = {TR("Off", "Desligado"), TR("Local network", "Rede local"), TR("Internet", "Internet")};
-    changed |= opt_choice(TR("Link Play", "Link Play"), &st.kind, kinds, 3, LINKPLAY_LAN,
-                          TR("The game's local connection (Union Circle, Link Trade, Link Battle) with friends on other "
-                             "PokeV-Recomp copies. Local network: players on the same network. Internet: the host's "
-                             "router must let friends in (UPnP below, or the port forwarded by hand). Beta: tell us how it "
-                             "goes. Applies from the next Play.",
-                             "A conexão local do jogo (Union Circle, troca e batalha) com amigos em outras cópias do "
-                             "PokeV-Recomp. Rede local: jogadores na mesma rede. Internet: o roteador de quem hospeda precisa "
-                             "deixar os amigos entrarem (UPnP abaixo, ou a porta aberta à mão). Beta: conte como foi. Vale a "
-                             "partir do próximo Jogar."));
+    // On: by invite (internet play, which also finds a host behind the same router: the invite carries its LAN address).
+    // linkplay.ini's internet = false (no row: LAN only, no invites, Windows finds hosts by itself) still shows as on.
+    bool on = st.kind != LINKPLAY_OFF;
+    if (opt_toggle(TR("Link Play", "Link Play"), &on, false,
+                   TR("Union Circle, Link Trade and Link Battle with friends on other PokeV-Recomp copies, on your network "
+                      "or over the internet, by invite: the host copies an invite and the friend pastes it. Beta: tell us "
+                      "how it goes. Applies from the next Play.",
+                      "Union Circle, troca e batalha com amigos em outras cópias do PokeV-Recomp, na sua rede ou pela "
+                      "internet, por convite: quem hospeda copia um convite e o amigo cola. Beta: conte como foi. Vale a "
+                      "partir do próximo Jogar."))) {
+        st.kind = on ? LINKPLAY_INTERNET : LINKPLAY_OFF;
+        changed = true;
+    }
     if (st.kind == LINKPLAY_LAN) {
         opt_indent(1);
         changed |= opt_text(TR("Host's address", "Endereço de quem hospeda"), st.join, sizeof st.join,
@@ -1211,12 +1215,12 @@ static void link_play_rows(bool in_game) {
                                "(Windows)."));
         opt_indent(-1);
     } else if (st.kind == LINKPLAY_INTERNET) {
-        opt_indent(1);
         static double copied_at = -10, pasted_at = -10;
         static bool paste_bad;
         double now = ImGui::GetTime();
         bool joining = st.join[0] && st.friend_room[0];
         if (!joining) {  // hosting: the invite to send
+            opt_section(TR("Host", "Hospedar"));
             if (!st.host_room[0]) linkplay_new_room(st.host_room), changed = true;
             linkplay_public_ip_lookup();  // (once a session, in the background)
             LinkplayStatus ls;
@@ -1271,6 +1275,7 @@ static void link_play_rows(bool in_game) {
                 linkplay_new_room(st.host_room), changed = true;
         }
         // joining: the friend's invite from the clipboard
+        opt_section(TR("Join a friend", "Entrar na sala de um amigo"));
         if (!joining && now - pasted_at < 3 && paste_bad) opt_warn_next();
         if (opt_action(joining ? TR("Friend's invite", "Convite do amigo") : TR("Paste a friend's invite", "Colar convite de amigo"),
                        joining ? TR("set", "definido") : now - pasted_at < 3 && paste_bad ? TR("not an invite", "não é convite") : TR("paste", "colar"),
@@ -1292,9 +1297,9 @@ static void link_play_rows(bool in_game) {
                                   TR("Forgets the friend's invite: you host your own room again.",
                                      "Esquece o convite do amigo: você volta a hospedar a sua sala.")))
             st.join[0] = 0, st.friend_room[0] = 0, st.join_lan[0] = 0, changed = true;
-        opt_indent(-1);
     }
     if (changed) linkplay_settings_save(&st);
+    opt_end();
 }
 
 // Pokémon Z-A's Game page: its text language, and how to reach this menu
@@ -1326,7 +1331,6 @@ static void tab_game(bool in_game) {
                       "outros em metros e quilos). Vale a partir do próximo Jogar.")))
             g_settings.units_asked = true;  // (chosen here: the start screen's one-time question has its answer)
     }
-    link_play_rows(in_game);
     opt_section(TR("This menu", "Este menu"));
     opt_button(TR("Shortcuts", "Atalhos"),
                TR("Open / close: F1, Esc, the controller's Home / Xbox / PlayStation button, or Back + Start.\n"
@@ -1519,9 +1523,9 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     if (prelaunch) tabs[ntabs++] = {TR("Files", "Arquivos"), -1, true};
     if (!menu_la_tabs) {
         const char *names[] = {TR("Controls", "Controles"), TR("Video", "Vídeo"), TR("Audio", "Áudio"), TR("Game", "Jogo"),
-                               TR("Quit", "Sair")};
-        static const int ids[] = {8, 0, 1, 10, 9};
-        for (int i = 0; i < 5; i++)
+                               "Link Play", TR("Quit", "Sair")};
+        static const int ids[] = {8, 0, 1, 10, 12, 9};
+        for (int i = 0; i < 6; i++)
             if (ids[i] != 9 || in_game) tabs[ntabs++] = {names[i], ids[i], true};
         if (in_game) {
             tabs[ntabs] = tabs[ntabs - 1];
@@ -1652,6 +1656,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
                 case 9: tab_quit(scale, in_game); break;
                 case 10: tab_game(in_game); break;
                 case 11: sv_cheats_draw(scale); break;
+                case 12: tab_link_play(in_game); break;
                 }
                 static const char *scroll_test = getenv("LARECOMP_MENU_SCROLL");  // test hook: page scroll, 0..1
                 if (scroll_test) ImGui::SetScrollY(ImGui::GetScrollMaxY() * (float)atof(scroll_test));

@@ -1,17 +1,22 @@
 // Link Play (the game's local connection: Union Circle, Link Trade, Link Battle over nn::ldn) between PokeV-Recomp copies,
-// on the LAN or through a relay. The transport, the nn::ldn state machine and the game's UDP sockets on the virtual
-// network are third_party/pokopia-coop (MIT); runtime/services/ldn.c (ldn:u) and bsd.c (bsd:u / bsd:s) are its IPC side.
+// by invite, on the same network or over the internet (no relay server: the host's router lets friends in, through
+// UPnP or a port forwarded by hand). The transport, the nn::ldn state machine and the game's UDP sockets on the virtual
+// network are third_party/pokopia-coop (MIT); runtime/services/ldn.c (ldn:u) and bsd.c (bsd:u / bsd:s) are its IPC side,
+// upnp.c the router's port forward, ui/menu.mm's Link Play tab the settings (linkplay_settings.h, with the invites).
 // Settings: linkplay.ini in the data folder (not larecomp.ini: the F1 menu rewrites that one from its own fields), or the
-// LARECOMP_LINKPLAY_* variables, which win:
+// LARECOMP_LINKPLAY_<KEY> variables, which win:
 //   [net]
-//   mode = auto            ; auto: host on the LAN while the game hosts, find LAN hosts while it searches (default)
-//                          ; join:<IPv4>[:<port>]: only visit that host; off: no Link Play (the game sees no local wireless)
-//   internet = false       ; true: links prove a room code (not encrypted); with relay = <IPv4>[:47610] rooms are listed there
-//   relay =
-//   room =                 ; internet play's room code (XXXX-XXXX-XXXX-XXXX): a visitor needs the host's; a host without
-//                          ; one gets a new one each session, written to the log ("this session's room code is ...")
-//   upnp = true            ; internet play hosting without a relay: ask the router (UPnP) to forward the port while a room is open
+//   mode = off             ; off (default): no Link Play (the game sees no local wireless); auto: host while the game hosts,
+//                          ; and look for hosts while it searches; join:<IPv4>[:<port>]: only visit that host (an invite's)
+//   internet = true        ; true (the menu's "on"): links prove a room code (not encrypted), any address; false: LAN peers
+//                          ; only, no codes (Windows finds hosts by itself; elsewhere give mode = join:<host's LAN address>)
+//   room =                 ; the friend's room code, when joining (from the invite)
+//   host_room =            ; this player's own room code, when hosting: made once, kept (the menu's New invite replaces it)
+//   join_lan =             ; the invite host's address on its own network: used when both are behind the same router
+//   upnp = true            ; hosting: ask the router (UPnP) to forward the port while a room is open
+//   relay =                ; <IPv4>[:47610]: a relay instead (tools/coop-relay's protocol; none is run for this project)
 //   uid =                  ; 32 hex digits; default: linkplay-uid.txt in the data folder, made once from the OS random source
+//   lcid =                 ; hex: the LocalCommunicationId told to the game (default: Scarlet's or Violet's)
 #pragma once
 #include "../../third_party/pokopia-coop/coop.h"
 

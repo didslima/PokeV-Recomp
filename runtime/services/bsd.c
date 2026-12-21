@@ -10,6 +10,7 @@
 #include "../ipc.h"
 #include "net_common.h"
 #include "linkplay.h"
+#include <stdatomic.h>
 
 #ifdef _WIN32
 #define host_poll WSAPoll
@@ -1166,6 +1167,29 @@ static int32_t coop_errno(int32_t e) {
 }
 static void coop_ret(IpcResp *resp, int64_t r) { set_bsd_ret(resp, r >= 0 ? (int32_t)r : -1, r >= 0 ? 0 : coop_errno((int32_t)-r)); }
 
+// LARECOMP_NET_TRACE=1 on a virtual descriptor: each command on its own line, but the datagrams (Pia polls its socket
+// every frame: two lines a frame, 140k a session) counted and summed up every 5 s
+static void coop_trace(Service *s, IpcReq *req, IpcResp *resp) {
+    static atomic_uint rx, rx_empty, tx;
+    static atomic_ullong next_ms;
+    int32_t ret = OUT(int32_t, 0), err = OUT(int32_t, 4);
+    switch (req->cmd) {
+    case 8: case 9: case 25:  // Recv / RecvFrom / Read
+        atomic_fetch_add(ret < 0 && err == BSD_EAGAIN ? &rx_empty : &rx, 1);
+        break;
+    case 10: case 11: case 24:  // Send / SendTo / Write
+        atomic_fetch_add(&tx, 1);
+        break;
+    default:
+        LOG("[bsd] %s cmd %u fd %d (virtual) -> ret %d errno %d\n", s->name, req->cmd, IN(int32_t, 0), ret, err);
+        return;
+    }
+    uint64_t now = (uint64_t)coop_now_ms(), due = atomic_load(&next_ms);
+    if (now >= due && atomic_compare_exchange_strong(&next_ms, &due, now + 5000) && due)
+        LOG("[bsd] virtual sockets, last 5 s: %u datagrams read, %u sent, %u empty reads\n", atomic_exchange(&rx, 0),
+            atomic_exchange(&tx, 0), atomic_exchange(&rx_empty, 0));
+}
+
 // A command on a virtual descriptor, or a Socket that makes one: true when answered here
 static bool coop_cmd(coop_node *cn, Service *s, IpcReq *req, IpcResp *resp) {
     if (req->cmd == 2 || req->cmd == 3) {  // Socket / SocketExempt(domain, type, protocol)
@@ -1284,15 +1308,14 @@ static void bsd_handler(Service *s, IpcReq *req, IpcResp *resp) {
     (void)s;
     net_platform_init();
     bool on = net_is_enabled();
-    if (net_trace_enabled()) LOG("[bsd] %s cmd %u (enabled=%d)\n", s->name, req->cmd, on);
     // Link Play: the game's LDN session is up (ldn.c). Its UDP sockets are virtual, and its EventFds and polls work with
     // online play off (`on`, net_is_enabled(), still gates every host socket: Socket below)
     coop_node *cn = linkplay_node_active();
     if (cn && coop_cmd(cn, s, req, resp)) {
-        if (net_trace_enabled())
-            LOG("[bsd] %s cmd %u fd %d (virtual) -> ret %d errno %d\n", s->name, req->cmd, IN(int32_t, 0), OUT(int32_t, 0), OUT(int32_t, 4));
+        if (net_trace_enabled()) coop_trace(s, req, resp);
         return;
     }
+    if (net_trace_enabled()) LOG("[bsd] %s cmd %u (enabled=%d)\n", s->name, req->cmd, on);
 
     switch (req->cmd) {
     case 0:   // RegisterClient

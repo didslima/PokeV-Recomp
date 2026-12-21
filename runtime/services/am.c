@@ -262,8 +262,8 @@ static void library_applet_accessor(Service *s, IpcReq *req, IpcResp *resp) {
                 }
                 LOG("\n");
             }
-            // who asked for it: the calling guest thread's frame chain (x29 as last stored), for finding the code that
-            // chose the error (Link Play: 2318-6635 right after the LDN network is made)
+            // who asked for it: the calling guest thread's frame chain (x29 as last stored): the code that chose the
+            // error, for a player's report (Link Play's 2318-6635 was found from these, 2026-12-20)
             KThread *t = kernel_current_thread();
             const DiagEnv *env = (const DiagEnv *)rt_diag_env();
             if (t && env) {
