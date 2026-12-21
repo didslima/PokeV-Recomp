@@ -253,8 +253,23 @@ static void library_applet_accessor(Service *s, IpcReq *req, IpcResp *resp) {
                 memcpy(&hdr16, st->data, 2), memcpy(&code, st->data + 8, 4);
                 LOG("[am] error applet arg: header 0x%x, ApplicationErrorCode %u (0x%x)\n", hdr16, code, code);
             } else {
-                LOG("[am] error applet arg: storage of 0x%llx bytes (not the 0x14 error form)\n",
+                LOG("[am] error applet arg: storage of 0x%llx bytes (not the 0x14 error form):",
                     (unsigned long long)st->size);
+                for (uint64_t i = 0; i < st->size && i < 0x40; i += 4) {
+                    uint32_t w;
+                    memcpy(&w, st->data + i, 4);
+                    LOG(" %08x", w);
+                }
+                LOG("\n");
+            }
+            // who asked for it: the calling guest thread's frame chain (x29 as last stored): the code that chose the
+            // error, for a player's report (Link Play's 2318-6635 was found from these, 2026-12-20)
+            KThread *t = kernel_current_thread();
+            const DiagEnv *env = (const DiagEnv *)rt_diag_env();
+            if (t && env) {
+                static char frames[4096];
+                diag_guest_frames(frames, sizeof frames, env, t->cpu.pc, t->cpu.x[30], t->cpu.x[29], 24);
+                LOG("[am] error applet asked for by:\n%s", frames);
             }
         }
         break;

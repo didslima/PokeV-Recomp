@@ -27,6 +27,11 @@ void bind_settings_save(FILE *file) { (void)file; }
 const char *g_romfs_dir = "";  // services/misc.c (aoc): unused here
 void kernel_note_ipc(const char *svc, uint32_t cmd) { (void)svc, (void)cmd; }  // (crash diagnostics: ipc.c's note of a thread's last request; kernel.c's, not under test)
 uint64_t kernel_current_thread_id(void) { return 1; }  // (am.c's unhandled-command log line names the thread; one fixed id here)
+KThread *kernel_current_thread(void) { return NULL; }  // (am.c's error-applet caller frames: none here)
+const struct DiagEnv *rt_diag_env(void) { return NULL; }
+// services/linkplay.c reads <data root>/linkplay.ini: none there, so Link Play is off (its default) and ldn.c / bsd.c
+// answer as they did before it
+const char *rt_data_root(void) { return "/nonexistent-pokev-test-data-root"; }
 
 uint32_t kernel_new_handle(KObject *o) {
     uint32_t h = g_next_handle++;

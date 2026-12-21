@@ -35,6 +35,7 @@ extern "C" {
 #include "../perfmon.h"
 extern int g_game_is_la;  // runtime/kernel.c: Link's Awakening (its own tabs: randomizer, warp, cheats...)
 #include "menu.h"
+#include "../services/linkplay_settings.h"
 void input_reset(void);
 void save_editor_draw(float scale);  // save_editor.mm
 extern "C" int game_in_play(void);  // hle/warp.c
@@ -1146,6 +1147,161 @@ static void tab_quit(float scale, bool in_game) {
     opt_end();
 }
 
+// The clipboard (Link Play invites): SDL's, on the main thread (SDL wants it there; the menu is drawn on the render
+// thread). The in-game ImGui context has no platform backend, so ImGui's own clipboard calls do nothing there.
+static void clip_set_main(void *text) {
+    SDL_SetClipboardText((const char *)text);
+    free(text);
+}
+static void clip_set(const char *text) {
+    char *copy = strdup(text);
+    if (copy && !SDL_RunOnMainThread(clip_set_main, copy, false)) free(copy);
+}
+// A paste: asked here, read on the main thread, picked up by a later frame (no waiting: the main thread may be
+// waiting for this one)
+static char g_clip_buf[256];
+static std::atomic<int> g_clip_state{0};  // 0 none, 1 asked, 2 ready in g_clip_buf
+static void clip_get_main(void *) {
+    char *t = SDL_GetClipboardText();
+    snprintf(g_clip_buf, sizeof g_clip_buf, "%s", t ? t : "");
+    SDL_free(t);
+    g_clip_state.store(2);
+}
+static void clip_get_ask(void) {
+    if (g_clip_state.load() == 1) return;
+    g_clip_state.store(1);
+    if (!SDL_RunOnMainThread(clip_get_main, NULL, false)) g_clip_state.store(0);
+}
+static bool clip_get_take(char *out, size_t n) {  // true once the asked text is there
+    if (g_clip_state.load() != 2) return false;
+    snprintf(out, n, "%s", g_clip_buf);
+    g_clip_state.store(0);
+    return true;
+}
+
+// Link Play (beta): the game's local connection (Union Circle, trades, battles) between PokeV-Recomp copies, on the
+// network or over the internet (runtime/services/linkplay.h). Saved to linkplay.ini at once; the game reads it when it
+// starts, so a change in game waits for the next Play. No relay server: over the internet the host's router must let
+// friends in (UPnP opens the port while a room is open, or the player forwards it by hand).
+static void tab_link_play(bool in_game) {
+    opt_begin("##linkplay", ImGui::GetFontSize() / 34);
+    static LinkplaySettings st;
+    static bool loaded;
+    if (!loaded) linkplay_settings_load(&st), loaded = true;
+    bool changed = false;
+    opt_section(TR("Link Play (beta)", "Link Play (beta)"));
+    // On: by invite (internet play, which also finds a host behind the same router: the invite carries its LAN address).
+    // linkplay.ini's internet = false (no row: LAN only, no invites, Windows finds hosts by itself) still shows as on.
+    bool on = st.kind != LINKPLAY_OFF;
+    if (opt_toggle(TR("Link Play", "Link Play"), &on, false,
+                   TR("Union Circle, Link Trade and Link Battle with friends on other PokeV-Recomp copies, on your network "
+                      "or over the internet, by invite: the host copies an invite and the friend pastes it. Beta: tell us "
+                      "how it goes. Applies from the next Play.",
+                      "Union Circle, troca e batalha com amigos em outras cópias do PokeV-Recomp, na sua rede ou pela "
+                      "internet, por convite: quem hospeda copia um convite e o amigo cola. Beta: conte como foi. Vale a "
+                      "partir do próximo Jogar."))) {
+        st.kind = on ? LINKPLAY_INTERNET : LINKPLAY_OFF;
+        changed = true;
+    }
+    if (st.kind == LINKPLAY_LAN) {
+        opt_indent(1);
+        changed |= opt_text(TR("Host's address", "Endereço de quem hospeda"), st.join, sizeof st.join,
+                            TR("none: found by itself", "nenhum: acha sozinho"),
+                            TR("Only to join a room on Linux or macOS, which don't find rooms by themselves: the host's "
+                               "address on your network (e.g. 192.168.0.20). Empty: host your own room, or find rooms "
+                               "(Windows).",
+                               "Só para entrar numa sala no Linux ou no macOS, que não acham salas sozinhos: o endereço de "
+                               "quem hospeda na sua rede (ex.: 192.168.0.20). Vazio: hospedar a própria sala, ou achar salas "
+                               "(Windows)."));
+        opt_indent(-1);
+    } else if (st.kind == LINKPLAY_INTERNET) {
+        static double copied_at = -10, pasted_at = -10;
+        static bool paste_bad;
+        double now = ImGui::GetTime();
+        bool joining = st.join[0] && st.friend_room[0];
+        if (!joining) {  // hosting: the invite to send
+            opt_section(TR("Host", "Hospedar"));
+            if (!st.host_room[0]) linkplay_new_room(st.host_room), changed = true;
+            linkplay_public_ip_lookup();  // (once a session, in the background)
+            LinkplayStatus ls;
+            linkplay_status(&ls);
+            char invite[64];
+            static char lan[48];  // (this PC's address on the network: looked up once, not every frame)
+            if (ls.local_ip[0]) snprintf(lan, sizeof lan, "%s", ls.local_ip);
+            else if (!lan[0]) linkplay_local_ip(lan, sizeof lan);
+            bool have = linkplay_invite_make(ls.public_ip, lan, ls.port ? ls.port : 47600, st.host_room, invite, sizeof invite);
+            bool no_router = ls.upnp == LINKPLAY_UPNP_NO_ROUTER || ls.upnp == LINKPLAY_UPNP_REFUSED;
+            if (!have) opt_disable_next();
+            if (opt_action(TR("Copy my invite", "Copiar meu convite"),
+                           !have ? (no_router ? TR("unavailable", "indisponível") : TR("finding...", "buscando..."))
+                                 : now - copied_at < 3 ? TR("copied!", "copiado!") : TR("copy", "copiar"),
+                           TR("Copies your invite: paste it to the friends you play with (a chat, a message). Then host a "
+                              "room in the game (Union Circle: invite others). Share it with friends only: it lets them "
+                              "reach your PC.",
+                              "Copia o seu convite: cole para os amigos com quem vai jogar (num chat, numa mensagem). Depois "
+                              "hospede uma sala no jogo (Union Circle: convidar outros). Mande só para amigos: ele permite "
+                              "chegar ao seu PC.")) && have) {
+                clip_set(invite);
+                copied_at = now;
+            }
+            if (no_router) opt_warn_next();
+            const char *state, *desc;
+            switch (ls.upnp) {
+            case LINKPLAY_UPNP_OPEN:
+                state = TR("room open", "sala aberta");
+                desc = TR("Your room is open and the router lets friends in.", "A sua sala está aberta e o roteador deixa os amigos entrarem.");
+                break;
+            case LINKPLAY_UPNP_NO_ROUTER:
+                state = TR("no UPnP", "sem UPnP");
+                desc = TR("The router did not answer UPnP: turn UPnP on in the router's settings (often under Advanced), "
+                          "or forward port 47600 TCP and UDP to this PC by hand. Then restart the game.",
+                          "O roteador não respondeu ao UPnP: ligue o UPnP nas configurações do roteador (muitas vezes em "
+                          "Avançado), ou encaminhe a porta 47600 TCP e UDP para este PC à mão. Depois reinicie o jogo.");
+                break;
+            case LINKPLAY_UPNP_REFUSED:
+                state = TR("refused", "recusado");
+                desc = TR("The router refused to open the port: forward port 47600 TCP and UDP to this PC by hand.",
+                          "O roteador recusou abrir a porta: encaminhe a porta 47600 TCP e UDP para este PC à mão.");
+                break;
+            default:
+                state = have ? TR("ready", "pronto") : TR("finding...", "buscando...");
+                desc = TR("The router opens the port by itself (UPnP) while you host a room, and closes it after.",
+                          "O roteador abre a porta sozinho (UPnP) enquanto você hospeda uma sala, e fecha depois.");
+            }
+            opt_action(TR("Router", "Roteador"), state, desc);
+            if (opt_action(TR("New invite", "Novo convite"), "",
+                           TR("A new room code: invites sent before stop working.",
+                              "Um novo código de sala: convites mandados antes deixam de funcionar.")))
+                linkplay_new_room(st.host_room), changed = true;
+        }
+        // joining: the friend's invite from the clipboard
+        opt_section(TR("Join a friend", "Entrar na sala de um amigo"));
+        if (!joining && now - pasted_at < 3 && paste_bad) opt_warn_next();
+        if (opt_action(joining ? TR("Friend's invite", "Convite do amigo") : TR("Paste a friend's invite", "Colar convite de amigo"),
+                       joining ? TR("set", "definido") : now - pasted_at < 3 && paste_bad ? TR("not an invite", "não é convite") : TR("paste", "colar"),
+                       TR("Copy the invite your friend sent, then press here: the game joins their room when you search "
+                          "for one (Union Circle). Applies from the next Play.",
+                          "Copie o convite que o amigo mandou e aperte aqui: o jogo entra na sala dele quando você procurar "
+                          "uma (Union Circle). Vale a partir do próximo Jogar.")) && !joining) {
+            clip_get_ask();
+        }
+        {
+            char clip[256];
+            if (clip_get_take(clip, sizeof clip)) {
+                paste_bad = !linkplay_invite_parse(clip, &st);
+                pasted_at = now;
+                if (!paste_bad) changed = true;
+            }
+        }
+        if (joining && opt_action(TR("Host instead", "Hospedar em vez disso"), "",
+                                  TR("Forgets the friend's invite: you host your own room again.",
+                                     "Esquece o convite do amigo: você volta a hospedar a sua sala.")))
+            st.join[0] = 0, st.friend_room[0] = 0, st.join_lan[0] = 0, changed = true;
+    }
+    if (changed) linkplay_settings_save(&st);
+    opt_end();
+}
+
 // Pokémon Z-A's Game page: its text language, and how to reach this menu
 static void tab_game(bool in_game) {
     opt_begin("##game", ImGui::GetFontSize() / 34);
@@ -1367,9 +1523,9 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     if (prelaunch) tabs[ntabs++] = {TR("Files", "Arquivos"), -1, true};
     if (!menu_la_tabs) {
         const char *names[] = {TR("Controls", "Controles"), TR("Video", "Vídeo"), TR("Audio", "Áudio"), TR("Game", "Jogo"),
-                               TR("Quit", "Sair")};
-        static const int ids[] = {8, 0, 1, 10, 9};
-        for (int i = 0; i < 5; i++)
+                               "Link Play", TR("Quit", "Sair")};
+        static const int ids[] = {8, 0, 1, 10, 12, 9};
+        for (int i = 0; i < 6; i++)
             if (ids[i] != 9 || in_game) tabs[ntabs++] = {names[i], ids[i], true};
         if (in_game) {
             tabs[ntabs] = tabs[ntabs - 1];
@@ -1500,6 +1656,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
                 case 9: tab_quit(scale, in_game); break;
                 case 10: tab_game(in_game); break;
                 case 11: sv_cheats_draw(scale); break;
+                case 12: tab_link_play(in_game); break;
                 }
                 static const char *scroll_test = getenv("LARECOMP_MENU_SCROLL");  // test hook: page scroll, 0..1
                 if (scroll_test) ImGui::SetScrollY(ImGui::GetScrollMaxY() * (float)atof(scroll_test));
