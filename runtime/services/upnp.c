@@ -7,6 +7,7 @@
 // what to forward by hand. Nothing here is on a guest thread: a thread of its own polls the module every 2 s.
 // LARECOMP_LINKPLAY_UPNP=0 (or [net] upnp = false) turns it off.
 #include "linkplay.h"
+#include "linkplay_settings.h"
 #include "../rt.h"
 #include <pthread.h>
 #include <stdbool.h>
@@ -260,6 +261,7 @@ static void unmap_locked(void) {
     unmap_one(&g_igd, g_mapped, "TCP");
     unmap_one(&g_igd, g_mapped, "UDP");
     LOG("[linkplay] upnp: port %u forward taken back from the router\n", g_mapped);
+    linkplay_upnp_report(LINKPLAY_UPNP_CLOSED, g_mapped, 0, NULL, NULL);
     g_mapped = 0;
 }
 
@@ -281,10 +283,11 @@ static void *upnp_thread(void *arg) {
         if (port && !failed && (!g_mapped || time(NULL) >= renew_at)) {
             if (!tried) {
                 tried = true;
-                if (!igd_discover(&g_igd)) {
+                if (!g_igd.found && !igd_discover(&g_igd)) {
                     failed = true;
                     LOG("[linkplay] upnp: no router answered (UPnP off, or not offered): for friends outside this network, "
                         "forward port %u TCP and UDP to this PC in the router, or play through a relay ([net] relay)\n", port);
+                    linkplay_upnp_report(LINKPLAY_UPNP_NO_ROUTER, port, 0, NULL, NULL);
                     pthread_mutex_unlock(&g_mu);
                     continue;
                 }
@@ -297,6 +300,7 @@ static void *upnp_thread(void *arg) {
                 LOG("[linkplay] upnp: the router refused to forward port %u (error %d): forward it by hand (TCP and UDP to %s), "
                     "or play through a relay ([net] relay)\n", port, e1 ? e1 : e2, g_igd.local_ip);
                 if (!e1) unmap_one(&g_igd, port, "TCP");
+                linkplay_upnp_report(LINKPLAY_UPNP_REFUSED, port, e1 ? e1 : e2, NULL, g_igd.local_ip);
             } else {
                 bool first = !g_mapped;
                 g_mapped = port;
@@ -304,15 +308,47 @@ static void *upnp_thread(void *arg) {
                 if (first) {
                     char ext[64];
                     external_ip(&g_igd, ext, sizeof ext);
+                    // (the lease asked; a router may set its own, a Rogers XB7 gave a day: the room's close takes it back)
                     LOG("[linkplay] upnp: port %u forwarded to this PC (%s); friends join with mode = join:%s and the room code\n",
-                        port, lease ? "an hour's lease, renewed while the room is open" : "a permanent forward, taken back when the room closes",
+                        port, lease ? "a lease, renewed while the room is open" : "a permanent forward, taken back when the room closes",
                         ext[0] ? ext : "<this network's public address>");
+                    linkplay_upnp_report(LINKPLAY_UPNP_OPEN, port, 0, ext, g_igd.local_ip);
                 }
             }
         }
         pthread_mutex_unlock(&g_mu);
     }
     return NULL;
+}
+
+// The menu's public address, before any room (linkplay_settings.h): the same router search, no forward
+static bool g_lookup_started, g_lookup_tried;
+static void *lookup_thread(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&g_mu);
+    if (!g_igd.found && !g_lookup_tried) {
+        g_lookup_tried = true;
+        if (!igd_discover(&g_igd)) {
+            LOG("[linkplay] upnp: no router answered the public-address lookup\n");
+            linkplay_upnp_report(LINKPLAY_UPNP_NO_ROUTER, 0, 0, NULL, NULL);
+        }
+    }
+    if (g_igd.found) {
+        char ext[64];
+        external_ip(&g_igd, ext, sizeof ext);
+        linkplay_upnp_report(-1, 0, 0, ext, g_igd.local_ip);
+    }
+    pthread_mutex_unlock(&g_mu);
+    return NULL;
+}
+
+void linkplay_public_ip_lookup(void) {
+    pthread_mutex_lock(&g_mu);
+    bool go = !g_lookup_started;
+    g_lookup_started = true;
+    pthread_mutex_unlock(&g_mu);
+    pthread_t t;
+    if (go && !pthread_create(&t, NULL, lookup_thread, NULL)) pthread_detach(t);
 }
 
 void linkplay_upnp_start(coop_node *n) {

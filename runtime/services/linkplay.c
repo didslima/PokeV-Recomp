@@ -1,5 +1,6 @@
 // Link Play settings and the process's co-op node (runtime/services/linkplay.h).
 #include "linkplay.h"
+#include "linkplay_settings.h"
 #include "../ipc.h"
 #include "../kernel.h"
 #include "../paths.h"
@@ -10,6 +11,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#define strncasecmp _strnicmp
+#else
+#include <strings.h>
+#endif
 #ifdef _WIN32
 #include <stdlib.h>  // rand_s (_CRT_RAND_S)
 #endif
@@ -180,6 +186,20 @@ coop_node *linkplay_node(void) {
     ini_get("uid", uid, sizeof uid, "");
     ini_get("room", room, sizeof room, "");
     const bool inet = truthy(internet);
+    // the room code: a visitor's is the friend's ([net] room); a host's is its own, kept across sessions so a friend can
+    // save it ([net] host_room, made here the first time; a room = left from an older linkplay.ini still counts)
+    if (inet && strncmp(mode, "join:", 5) && !relay[0]) {
+        char hr[64];
+        ini_get("host_room", hr, sizeof hr, "");
+        if (hr[0]) snprintf(room, sizeof room, "%s", hr);
+        else if (!room[0]) {
+            LinkplaySettings st;
+            linkplay_settings_load(&st);
+            linkplay_new_room(st.host_room);
+            linkplay_settings_save(&st);
+            snprintf(room, sizeof room, "%s", st.host_room);
+        }
+    }
     // A relay needs mode auto (the module refuses join: with one): a join: left over from a LAN visit is not a choice then
     if (inet && relay[0] && !strncmp(mode, "join:", 5)) {
         LOG("[linkplay] mode = %s cannot be combined with relay = %s (a relay needs mode = auto): using auto\n", mode, relay);
@@ -238,4 +258,157 @@ coop_node *linkplay_node(void) {
     }
     pthread_mutex_unlock(&g_mu);
     return g_node;
+}
+
+// ---- the F1 menu's rows (linkplay_settings.h) ----
+void linkplay_settings_load(LinkplaySettings *s) {
+    char mode[128], internet[16], upnp[16];
+    memset(s, 0, sizeof *s);
+    ini_get("mode", mode, sizeof mode, "auto");
+    for (char *p = mode; *p; p++) *p = (char)tolower((unsigned char)*p);
+    ini_get("internet", internet, sizeof internet, "false");
+    ini_get("upnp", upnp, sizeof upnp, "true");
+    ini_get("room", s->friend_room, sizeof s->friend_room, "");
+    ini_get("host_room", s->host_room, sizeof s->host_room, "");
+    bool off = !strcmp(mode, "off") || !strcmp(mode, "0") || !mode[0];
+    s->kind = off ? LINKPLAY_OFF : truthy(internet) ? LINKPLAY_INTERNET : LINKPLAY_LAN;
+    if (!strncmp(mode, "join:", 5)) snprintf(s->join, sizeof s->join, "%s", mode + 5);
+    s->upnp = truthy(upnp);
+}
+
+bool linkplay_settings_save(const LinkplaySettings *s) {
+    char relay[128], uid[64], lcid[32];  // (kept: no rows for them)
+    ini_get("relay", relay, sizeof relay, "");
+    ini_get("uid", uid, sizeof uid, "");
+    ini_get("lcid", lcid, sizeof lcid, "");
+    char path[1024], tmp[1040];
+    snprintf(path, sizeof path, "%s/linkplay.ini", rt_data_root());
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *f = fopen(tmp, "w");
+    if (!f) return false;
+    char join[64];
+    snprintf(join, sizeof join, "%s", s->join);
+    trim(join);
+    fprintf(f, "; Link Play (F1 > Game > Link Play); keys in runtime/services/linkplay.h\n[net]\n");
+    if (s->kind == LINKPLAY_OFF) fprintf(f, "mode = off\n");
+    else if (join[0]) fprintf(f, "mode = join:%s\n", join);
+    else fprintf(f, "mode = auto\n");
+    fprintf(f, "internet = %s\nroom = %s\nhost_room = %s\nupnp = %s\n", s->kind == LINKPLAY_INTERNET ? "true" : "false",
+            s->friend_room, s->host_room, s->upnp ? "true" : "false");
+    if (relay[0]) fprintf(f, "relay = %s\n", relay);
+    if (uid[0]) fprintf(f, "uid = %s\n", uid);
+    if (lcid[0]) fprintf(f, "lcid = %s\n", lcid);
+    bool ok = !ferror(f);
+    ok = !fclose(f) && ok;
+    if (!ok) { remove(tmp); return false; }
+#ifdef _WIN32
+    remove(path);  // (rename does not replace on Windows)
+#endif
+    return !rename(tmp, path);
+}
+
+void linkplay_new_room(char out[24]) {
+    char norm[COOP_ROOM_LEN + 1], shown[COOP_ROOM_SHOWN];
+    coop_room_new(norm);
+    coop_room_format(norm, shown);
+    snprintf(out, 24, "%s", shown);
+}
+
+static pthread_mutex_t g_status_mu = PTHREAD_MUTEX_INITIALIZER;
+static LinkplayStatus g_status;
+
+void linkplay_upnp_report(int upnp, int port, int error, const char *public_ip, const char *local_ip) {
+    pthread_mutex_lock(&g_status_mu);
+    if (upnp >= 0) g_status.upnp = upnp, g_status.port = port, g_status.error = error;  // (-1: the address only)
+    if (public_ip && public_ip[0]) snprintf(g_status.public_ip, sizeof g_status.public_ip, "%s", public_ip);
+    if (local_ip && local_ip[0]) snprintf(g_status.local_ip, sizeof g_status.local_ip, "%s", local_ip);
+    pthread_mutex_unlock(&g_status_mu);
+}
+
+void linkplay_status(LinkplayStatus *st) {
+    pthread_mutex_lock(&g_status_mu);
+    *st = g_status;
+    pthread_mutex_unlock(&g_status_mu);
+}
+
+// ---- invites (linkplay_settings.h): [IPv4 4][port 2][room 10][check 1] = 17 bytes, 136 bits = 28 base32 symbols ----
+static const char k_b32[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";  // Crockford's (no I L O U)
+
+static int b32_val(char c) {
+    c = (char)toupper((unsigned char)c);
+    if (c == 'O') c = '0';
+    if (c == 'I' || c == 'L') c = '1';
+    const char *p = strchr(k_b32, c);
+    return c && p ? (int)(p - k_b32) : -1;
+}
+
+static uint8_t invite_check(const uint8_t *b, int n) {  // (a typo or a cut-off paste: not a stranger's address)
+    uint32_t h = 0x50;  // 'P': the format's tag, a later format starts from another
+    for (int i = 0; i < n; i++) h = h * 31 + b[i];
+    return (uint8_t)(h ^ h >> 8 ^ h >> 16);
+}
+
+bool linkplay_invite_make(const char *public_ip, int port, const char *room, char *out, size_t n) {
+    unsigned a, b, c, d;
+    if (!public_ip || sscanf(public_ip, "%u.%u.%u.%u", &a, &b, &c, &d) != 4 || a > 255 || b > 255 || c > 255 || d > 255)
+        return false;
+    char norm[COOP_ROOM_LEN + 1];
+    if (!coop_room_normalize(room, norm)) return false;
+    uint8_t by[17] = {(uint8_t)a, (uint8_t)b, (uint8_t)c, (uint8_t)d, (uint8_t)(port >> 8), (uint8_t)port};
+    for (int i = 0; i < COOP_ROOM_LEN; i++) {  // 16 symbols of 5 bits into bytes 6..15
+        int v = b32_val(norm[i]), bit = i * 5;
+        for (int k = 4; k >= 0; k--, bit++)
+            if (v >> k & 1) by[6 + bit / 8] |= (uint8_t)(0x80 >> bit % 8);
+    }
+    by[16] = invite_check(by, 16);
+    char sym[29];
+    for (int i = 0; i < 28; i++) {
+        int v = 0;
+        for (int k = 0; k < 5; k++) {
+            int bit = i * 5 + k;
+            v = v << 1 | (bit < 136 && by[bit / 8] & 0x80 >> bit % 8 ? 1 : 0);
+        }
+        sym[i] = k_b32[v];
+    }
+    sym[28] = 0;
+    size_t o = (size_t)snprintf(out, n, "PKV");
+    for (int i = 0; i < 28 && o + 6 < n; i += 4) o += (size_t)snprintf(out + o, n - o, "-%.4s", sym + i);
+    return true;
+}
+
+bool linkplay_invite_parse(const char *code, LinkplaySettings *s) {
+    if (!code) return false;
+    while (*code && isspace((unsigned char)*code)) code++;
+    if (!strncasecmp(code, "PKV", 3)) code += 3;
+    int vals[28], nv = 0;
+    for (const char *p = code; *p; p++) {
+        if (*p == '-' || isspace((unsigned char)*p)) continue;
+        int v = b32_val(*p);
+        if (v < 0 || nv == 28) return false;
+        vals[nv++] = v;
+    }
+    if (nv != 28) return false;
+    uint8_t by[18] = {0};
+    for (int i = 0; i < 28; i++)
+        for (int k = 4; k >= 0; k--) {
+            int bit = i * 5 + (4 - k);
+            if (vals[i] >> k & 1 && bit < 136) by[bit / 8] |= (uint8_t)(0x80 >> bit % 8);
+        }
+    if (by[16] != invite_check(by, 16)) return false;
+    int port = by[4] << 8 | by[5];
+    if (!port || !by[0]) return false;
+    char room[COOP_ROOM_LEN + 1], shown[COOP_ROOM_SHOWN];
+    for (int i = 0; i < COOP_ROOM_LEN; i++) {
+        int v = 0;
+        for (int k = 0; k < 5; k++) {
+            int bit = i * 5 + k;
+            v = v << 1 | (by[6 + bit / 8] & 0x80 >> bit % 8 ? 1 : 0);
+        }
+        room[i] = k_b32[v];
+    }
+    room[COOP_ROOM_LEN] = 0;
+    coop_room_format(room, shown);
+    snprintf(s->join, sizeof s->join, "%u.%u.%u.%u:%d", by[0], by[1], by[2], by[3], port);
+    snprintf(s->friend_room, sizeof s->friend_room, "%s", shown);
+    return true;
 }

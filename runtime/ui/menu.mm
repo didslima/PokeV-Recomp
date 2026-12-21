@@ -35,6 +35,7 @@ extern "C" {
 #include "../perfmon.h"
 extern int g_game_is_la;  // runtime/kernel.c: Link's Awakening (its own tabs: randomizer, warp, cheats...)
 #include "menu.h"
+#include "../services/linkplay_settings.h"
 void input_reset(void);
 void save_editor_draw(float scale);  // save_editor.mm
 extern "C" int game_in_play(void);  // hle/warp.c
@@ -1146,6 +1147,116 @@ static void tab_quit(float scale, bool in_game) {
     opt_end();
 }
 
+// Link Play (beta): the game's local connection (Union Circle, trades, battles) between PokeV-Recomp copies, on the
+// network or over the internet (runtime/services/linkplay.h). Saved to linkplay.ini at once; the game reads it when it
+// starts, so a change in game waits for the next Play. No relay server: over the internet the host's router must let
+// friends in (UPnP opens the port while a room is open, or the player forwards it by hand).
+static void link_play_rows(bool in_game) {
+    static LinkplaySettings st;
+    static bool loaded;
+    if (!loaded) linkplay_settings_load(&st), loaded = true;
+    bool changed = false;
+    opt_section(TR("Link Play (beta)", "Link Play (beta)"));
+    const char *kinds[] = {TR("Off", "Desligado"), TR("Local network", "Rede local"), TR("Internet", "Internet")};
+    changed |= opt_choice(TR("Link Play", "Link Play"), &st.kind, kinds, 3, LINKPLAY_LAN,
+                          TR("The game's local connection (Union Circle, Link Trade, Link Battle) with friends on other "
+                             "PokeV-Recomp copies. Local network: players on the same network. Internet: the host's "
+                             "router must let friends in (UPnP below, or the port forwarded by hand). Beta: tell us how it "
+                             "goes. Applies from the next Play.",
+                             "A conexão local do jogo (Union Circle, troca e batalha) com amigos em outras cópias do "
+                             "PokeV-Recomp. Rede local: jogadores na mesma rede. Internet: o roteador de quem hospeda precisa "
+                             "deixar os amigos entrarem (UPnP abaixo, ou a porta aberta à mão). Beta: conte como foi. Vale a "
+                             "partir do próximo Jogar."));
+    if (st.kind == LINKPLAY_LAN) {
+        opt_indent(1);
+        changed |= opt_text(TR("Host's address", "Endereço de quem hospeda"), st.join, sizeof st.join,
+                            TR("none: found by itself", "nenhum: acha sozinho"),
+                            TR("Only to join a room on Linux or macOS, which don't find rooms by themselves: the host's "
+                               "address on your network (e.g. 192.168.0.20). Empty: host your own room, or find rooms "
+                               "(Windows).",
+                               "Só para entrar numa sala no Linux ou no macOS, que não acham salas sozinhos: o endereço de "
+                               "quem hospeda na sua rede (ex.: 192.168.0.20). Vazio: hospedar a própria sala, ou achar salas "
+                               "(Windows)."));
+        opt_indent(-1);
+    } else if (st.kind == LINKPLAY_INTERNET) {
+        opt_indent(1);
+        static double copied_at = -10, pasted_at = -10;
+        static bool paste_bad;
+        double now = ImGui::GetTime();
+        bool joining = st.join[0] && st.friend_room[0];
+        if (!joining) {  // hosting: the invite to send
+            if (!st.host_room[0]) linkplay_new_room(st.host_room), changed = true;
+            linkplay_public_ip_lookup();  // (once a session, in the background)
+            LinkplayStatus ls;
+            linkplay_status(&ls);
+            char invite[64];
+            bool have = linkplay_invite_make(ls.public_ip, ls.port ? ls.port : 47600, st.host_room, invite, sizeof invite);
+            bool no_router = ls.upnp == LINKPLAY_UPNP_NO_ROUTER || ls.upnp == LINKPLAY_UPNP_REFUSED;
+            if (!have) opt_disable_next();
+            if (opt_action(TR("Copy my invite", "Copiar meu convite"),
+                           !have ? (no_router ? TR("unavailable", "indisponível") : TR("finding...", "buscando..."))
+                                 : now - copied_at < 3 ? TR("copied!", "copiado!") : TR("copy", "copiar"),
+                           TR("Copies your invite: paste it to the friends you play with (a chat, a message). Then host a "
+                              "room in the game (Union Circle: invite others). Share it with friends only: it lets them "
+                              "reach your PC.",
+                              "Copia o seu convite: cole para os amigos com quem vai jogar (num chat, numa mensagem). Depois "
+                              "hospede uma sala no jogo (Union Circle: convidar outros). Mande só para amigos: ele permite "
+                              "chegar ao seu PC.")) && have) {
+                ImGui::SetClipboardText(invite);
+                copied_at = now;
+            }
+            if (no_router) opt_warn_next();
+            const char *state, *desc;
+            switch (ls.upnp) {
+            case LINKPLAY_UPNP_OPEN:
+                state = TR("room open", "sala aberta");
+                desc = TR("Your room is open and the router lets friends in.", "A sua sala está aberta e o roteador deixa os amigos entrarem.");
+                break;
+            case LINKPLAY_UPNP_NO_ROUTER:
+                state = TR("no UPnP", "sem UPnP");
+                desc = TR("The router did not answer UPnP: turn UPnP on in the router's settings (often under Advanced), "
+                          "or forward port 47600 TCP and UDP to this PC by hand. Then restart the game.",
+                          "O roteador não respondeu ao UPnP: ligue o UPnP nas configurações do roteador (muitas vezes em "
+                          "Avançado), ou encaminhe a porta 47600 TCP e UDP para este PC à mão. Depois reinicie o jogo.");
+                break;
+            case LINKPLAY_UPNP_REFUSED:
+                state = TR("refused", "recusado");
+                desc = TR("The router refused to open the port: forward port 47600 TCP and UDP to this PC by hand.",
+                          "O roteador recusou abrir a porta: encaminhe a porta 47600 TCP e UDP para este PC à mão.");
+                break;
+            default:
+                state = have ? TR("ready", "pronto") : TR("finding...", "buscando...");
+                desc = TR("The router opens the port by itself (UPnP) while you host a room, and closes it after.",
+                          "O roteador abre a porta sozinho (UPnP) enquanto você hospeda uma sala, e fecha depois.");
+            }
+            opt_action(TR("Router", "Roteador"), state, desc);
+            if (opt_action(TR("New invite", "Novo convite"), "",
+                           TR("A new room code: invites sent before stop working.",
+                              "Um novo código de sala: convites mandados antes deixam de funcionar.")))
+                linkplay_new_room(st.host_room), changed = true;
+        }
+        // joining: the friend's invite from the clipboard
+        if (!joining && now - pasted_at < 3 && paste_bad) opt_warn_next();
+        if (opt_action(joining ? TR("Friend's invite", "Convite do amigo") : TR("Paste a friend's invite", "Colar convite de amigo"),
+                       joining ? TR("set", "definido") : now - pasted_at < 3 && paste_bad ? TR("not an invite", "não é convite") : TR("paste", "colar"),
+                       TR("Copy the invite your friend sent, then press here: the game joins their room when you search "
+                          "for one (Union Circle). Applies from the next Play.",
+                          "Copie o convite que o amigo mandou e aperte aqui: o jogo entra na sala dele quando você procurar "
+                          "uma (Union Circle). Vale a partir do próximo Jogar.")) && !joining) {
+            const char *clip = ImGui::GetClipboardText();
+            paste_bad = !linkplay_invite_parse(clip, &st);
+            pasted_at = now;
+            if (!paste_bad) changed = true;
+        }
+        if (joining && opt_action(TR("Host instead", "Hospedar em vez disso"), "",
+                                  TR("Forgets the friend's invite: you host your own room again.",
+                                     "Esquece o convite do amigo: você volta a hospedar a sua sala.")))
+            st.join[0] = 0, st.friend_room[0] = 0, changed = true;
+        opt_indent(-1);
+    }
+    if (changed) linkplay_settings_save(&st);
+}
+
 // Pokémon Z-A's Game page: its text language, and how to reach this menu
 static void tab_game(bool in_game) {
     opt_begin("##game", ImGui::GetFontSize() / 34);
@@ -1175,6 +1286,7 @@ static void tab_game(bool in_game) {
                       "outros em metros e quilos). Vale a partir do próximo Jogar.")))
             g_settings.units_asked = true;  // (chosen here: the start screen's one-time question has its answer)
     }
+    link_play_rows(in_game);
     opt_section(TR("This menu", "Este menu"));
     opt_button(TR("Shortcuts", "Atalhos"),
                TR("Open / close: F1, Esc, the controller's Home / Xbox / PlayStation button, or Back + Start.\n"
