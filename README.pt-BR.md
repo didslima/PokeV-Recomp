@@ -211,6 +211,43 @@ Cada correção e o estado da sua validação ficam registrados em
 
 ---
 
+## Link Play (beta)
+
+Union Circle, troca e batalha funcionam entre cópias do PokeV-Recomp, na mesma rede ou pela internet. Não há servidor:
+um jogador hospeda e os outros se conectam direto a ele.
+
+**Para ligar.** F1 (ou Configurações na tela inicial) > aba **Link Play** > Link Play: **Ligado**. Vem desligado e vale
+a partir do próximo Jogar.
+
+**Para hospedar.**
+1. Aba Link Play > **Copiar meu convite**, e cole para os amigos (Discord, WhatsApp...).
+2. No jogo, abra a Union Circle e convide outros, com um Link Code como sempre.
+
+Enquanto a sua sala está aberta, o jogo pede ao roteador para deixar os amigos entrarem (UPnP) e fecha a porta quando a
+sala fecha. A linha **Roteador** mostra se deu certo.
+
+**Para entrar.**
+1. Copie o convite que o amigo mandou.
+2. Aba Link Play > **Colar convite de amigo**.
+3. Aperte Jogar e procure o grupo na Union Circle com o mesmo Link Code.
+
+Na mesma rede, o convite acha quem hospeda sozinho, sem configuração extra.
+
+**Bom saber**
+
+- Só entre cópias do PokeV-Recomp (não com um Switch nem com outros emuladores). Testado Violet com Violet; Scarlet
+  com Violet ainda não foi testado.
+- Se a linha Roteador mostrar **sem UPnP**, ligue o UPnP nas configurações do roteador, ou encaminhe a porta **47600 TCP
+  e UDP** para o PC de quem hospeda. Sem isso, amigos fora da sua rede não conseguem chegar até você. Quem está atrás de
+  CGNAT (comum na internet móvel) não consegue hospedar, mas pode entrar.
+- O convite contém o endereço de quem hospeda: mande só para amigos. As conexões comprovam um código de sala, mas o
+  tráfego do jogo não é criptografado. **Novo convite** invalida os convites mandados antes.
+- É um beta: [conte](../../issues) como foi, com o `logs/play.log` dos dois jogadores.
+- Configurações avançadas (um modo só de rede local sem convites, um relay) ficam no `linkplay.ini` da pasta de dados:
+  `runtime/services/linkplay.h` lista todas.
+
+---
+
 ## Versões suportadas
 
 | Jogo | Title ID | Versão | Build ID (`main`) | Estado |
@@ -320,6 +357,7 @@ Relatos e pull requests são bem-vindos: veja o [CONTRIBUTING.md](CONTRIBUTING.m
   sistema do Switch e o suporte à engine de Pokémon.
 - **fabioschmidt01 & Antigravity**: arquitetura, multi-threading para Intel Xeon, ajustes para a Intel Arc B580,
   integração do Intel XeSS e os ports de Pokémon Violet e Arceus.
+- **[pokopia-native](https://github.com/xFractals/pokopia-native)**: o módulo de co-op (MIT) em que o Link Play roda (`third_party/pokopia-coop`, como incluído no [Recompia](https://github.com/Dittobyte/Recompia)).
 - **Projeto Ryujinx**: referência de comportamento para o kernel do Switch e a GPU NVN.
 - **[PKG Traduções](https://pkgtraducoes.com.br/)**: o mod de tradução para português do Brasil (distribuído por eles).
 - **Bibliotecas open-source**: SDL3, FFmpeg, Dear ImGui, Vulkan Memory Allocator, Shaderc, XeGTAO, LibHac, Intel XeSS SDK.

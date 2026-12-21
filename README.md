@@ -199,6 +199,43 @@ Every fix and its validation state is logged in
 
 ---
 
+## Link Play (beta)
+
+Union Circle, Link Trade and Link Battle work between PokeV-Recomp copies, on the same network or over the internet.
+There is no server: one player hosts and the others connect straight to them.
+
+**Turning it on.** F1 (or Settings on the start screen) > **Link Play** tab > Link Play: **On**. It is off by
+default. It applies from the next Play.
+
+**Hosting.**
+1. Link Play tab > **Copy my invite**, then paste it to your friends (Discord, WhatsApp...).
+2. In the game, open the Union Circle and invite others, with a Link Code as usual.
+
+While your room is open, the game asks your router to let friends in (UPnP), and closes the port again when the room
+closes. The **Router** row says if that worked.
+
+**Joining.**
+1. Copy the invite your friend sent.
+2. Link Play tab > **Paste a friend's invite**.
+3. Press Play, then search for the group in the Union Circle with the same Link Code.
+
+On the same network the invite finds the host by itself, no extra setting.
+
+**Good to know**
+
+- Only between PokeV-Recomp copies (not with a Switch or other emulators). Tested Violet with Violet; Scarlet with
+  Violet has not been tried yet.
+- If the Router row shows **no UPnP**, turn UPnP on in the router's settings, or forward port **47600 TCP and UDP** to
+  the host's PC. Without that, friends outside your network can't reach you. Players behind carrier-grade NAT (common on
+  mobile internet) can't host; they can still join.
+- The invite has the host's address in it: send it to friends only. Links prove a room code, but the game's traffic is
+  not encrypted. **New invite** retires every invite sent before.
+- It's a beta: please [report](../../issues) how it went, with `logs/play.log` from both players.
+- Advanced settings (a LAN-only mode without invites, a relay) are in `linkplay.ini` in the data folder:
+  `runtime/services/linkplay.h` lists them.
+
+---
+
 ## Supported versions
 
 | Game | Title ID | Version | `main` build ID | Status |
@@ -304,6 +341,7 @@ Reports and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
   services and the Pokémon engine support.
 - **fabioschmidt01 & Antigravity**: architecture, Intel Xeon multi-threading, Intel Arc B580 tuning, Intel XeSS
   integration, and the Pokémon Violet & Arceus ports.
+- **[pokopia-native](https://github.com/xFractals/pokopia-native)**: the co-op module (MIT) Link Play runs on (`third_party/pokopia-coop`, as vendored by [Recompia](https://github.com/Dittobyte/Recompia)).
 - **Ryujinx project**: behavioural reference for the Switch kernel and the NVN GPU.
 - **[PKG Traduções](https://pkgtraducoes.com.br/)**: the Brazilian Portuguese translation mod (distributed by them).
 - **Open-source libraries**: SDL3, FFmpeg, Dear ImGui, Vulkan Memory Allocator, Shaderc, XeGTAO, LibHac, Intel XeSS SDK.
