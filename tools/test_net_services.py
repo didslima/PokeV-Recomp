@@ -87,9 +87,11 @@ def main():
             "runtime/services/am.c",
             "runtime/services/bcat.c",
             "runtime/services/ldn.c",
+            "runtime/services/linkplay.c",  # (ldn.c / bsd.c: Link Play, off here - no linkplay.ini in the test's data root)
+            "runtime/services/upnp.c",
             "runtime/services/misc.c",
             "tools/test_net_services.c",
-        ]
+        ] + sorted(str(p.relative_to(ROOT)) for p in (ROOT / "third_party/pokopia-coop").glob("*.c"))
         cmd = (
             shlex.split(cc)
             + ["-std=gnu11", "-Wall", "-Wextra", "-Iruntime", "-DNET_SERVICES_TESTING"]

@@ -1184,7 +1184,7 @@ static void coop_trace(Service *s, IpcReq *req, IpcResp *resp) {
         LOG("[bsd] %s cmd %u fd %d (virtual) -> ret %d errno %d\n", s->name, req->cmd, IN(int32_t, 0), ret, err);
         return;
     }
-    uint64_t now = (uint64_t)coop_now_ms(), due = atomic_load(&next_ms);
+    unsigned long long now = coop_now_ms(), due = atomic_load(&next_ms);
     if (now >= due && atomic_compare_exchange_strong(&next_ms, &due, now + 5000) && due)
         LOG("[bsd] virtual sockets, last 5 s: %u datagrams read, %u sent, %u empty reads\n", atomic_exchange(&rx, 0),
             atomic_exchange(&tx, 0), atomic_exchange(&rx_empty, 0));
