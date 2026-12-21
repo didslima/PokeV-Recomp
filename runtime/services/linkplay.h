@@ -10,6 +10,7 @@
 //   relay =
 //   room =                 ; internet play's room code (XXXX-XXXX-XXXX-XXXX): a visitor needs the host's; a host without
 //                          ; one gets a new one each session, written to the log ("this session's room code is ...")
+//   upnp = true            ; internet play hosting without a relay: ask the router (UPnP) to forward the port while a room is open
 //   uid =                  ; 32 hex digits; default: linkplay-uid.txt in the data folder, made once from the OS random source
 #pragma once
 #include "../../third_party/pokopia-coop/coop.h"
@@ -22,3 +23,5 @@ coop_node *linkplay_node(void);
 coop_node *linkplay_node_active(void);
 // The state-change hook's target: ldn.c's AttachStateChangeEvent event (NULL: none attached yet).
 void linkplay_set_state_event(void *kevent);
+// Internet play hosting without a relay: forwards the module's port on the router while a room is open (upnp.c)
+void linkplay_upnp_start(coop_node *n);

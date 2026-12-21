@@ -229,6 +229,12 @@ coop_node *linkplay_node(void) {
             else LOG("[linkplay] internet play: room code %s\n", shown);
             LOG("[linkplay] internet play: every link proves the room code, but nothing is encrypted\n");
         }
+        char upnp[16];
+        ini_get("upnp", upnp, sizeof upnp, "true");
+        if (c.auth && !c.relay_ip && c.role != COOP_ROLE_JOIN && c.scope == COOP_SCOPE_INTERNET) {
+            if (truthy(upnp)) linkplay_upnp_start(g_node);
+            else LOG("[linkplay] upnp = off: friends outside this network need port %u (TCP and UDP) forwarded by hand\n", c.port);
+        }
     }
     pthread_mutex_unlock(&g_mu);
     return g_node;
