@@ -13,6 +13,8 @@ typedef struct {
     int kind;             // LINKPLAY_*
     char join[64];        // a friend's address, <IPv4>[:<port>]: join only that host; empty: host, and find LAN hosts
     char friend_room[24]; // the friend's room code (internet play, joining)
+    char join_lan[64];    // the friend's address on their own network (from the invite): used instead of join when both
+                          // players turn out to be behind the same router (no router lets a PC reach its own public address)
     char host_room[24];   // this player's own room code (internet play, hosting): made once, kept
     bool upnp;            // forward the port on the router while hosting (internet play)
 } LinkplaySettings;
@@ -21,12 +23,17 @@ void linkplay_settings_load(LinkplaySettings *s);
 bool linkplay_settings_save(const LinkplaySettings *s);
 // A new room code into out (XXXX-XXXX-XXXX-XXXX)
 void linkplay_new_room(char out[24]);
-// Internet play's invite: the host's public address, port and room code in one code to paste (PKV-XXXX-... 28 symbols,
-// Crockford base32, with a check byte). It hides the numbers from the screen, not from the friend: a direct link always
-// tells the visitor the host's address. make: false without a public address. parse: true when the code is whole; fills
-// s->join (<IPv4>:<port>) and s->friend_room.
-bool linkplay_invite_make(const char *public_ip, int port, const char *room, char *out, size_t n);
+// Internet play's invite: the host's public address, port, room code and address on its own network in one code to
+// paste (PKV-XXXX-... 34 symbols, Crockford base32, with a check byte). It hides the numbers from the screen, not from
+// the friend: a direct link always tells the visitor the host's address. make: false without a public address
+// (local_ip may be empty). parse: true when the code is whole; fills s->join (<IPv4>:<port>), s->join_lan and
+// s->friend_room.
+bool linkplay_invite_make(const char *public_ip, const char *local_ip, int port, const char *room, char *out, size_t n);
 bool linkplay_invite_parse(const char *code, LinkplaySettings *s);
+// This PC's address on its network (the route to the internet's interface; nothing is sent). False: none
+bool linkplay_local_ip(char *out, size_t n);
+// The public address from the router (UPnP), waiting at most ~3 s the first time; cached. False: no router answered
+bool linkplay_public_ip_sync(char *out, size_t n);
 // Asks the router for the public address in the background (UPnP; no forward made): linkplay_status's public_ip, and
 // upnp NO_ROUTER when nothing answers. Once a session (a second call does nothing)
 void linkplay_public_ip_lookup(void);

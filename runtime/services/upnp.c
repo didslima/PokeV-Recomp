@@ -6,6 +6,10 @@
 // home routers that answer those answer UPnP as well. A router without UPnP (or with it off) gets one log line with
 // what to forward by hand. Nothing here is on a guest thread: a thread of its own polls the module every 2 s.
 // LARECOMP_LINKPLAY_UPNP=0 (or [net] upnp = false) turns it off.
+#ifdef _WIN32
+#include <winsock2.h>  // (before anything that brings windows.h)
+#include <ws2tcpip.h>
+#endif
 #include "linkplay.h"
 #include "linkplay_settings.h"
 #include "../rt.h"
@@ -17,8 +21,6 @@
 #include <string.h>
 #include <time.h>
 #ifdef _WIN32
-#include <winsock2.h>
-#include <ws2tcpip.h>
 typedef SOCKET usock;
 #define strncasecmp _strnicmp
 #define USOCK_BAD INVALID_SOCKET
@@ -340,6 +342,38 @@ static void *lookup_thread(void *arg) {
     }
     pthread_mutex_unlock(&g_mu);
     return NULL;
+}
+
+bool linkplay_public_ip_sync(char *out, size_t n) {
+    static char cached[64];
+    pthread_mutex_lock(&g_mu);
+    if (!g_igd.found && !g_lookup_tried) {
+        g_lookup_tried = true;
+        igd_discover(&g_igd);
+    }
+    if (g_igd.found && !cached[0]) external_ip(&g_igd, cached, sizeof cached);
+    snprintf(out, n, "%s", cached);
+    pthread_mutex_unlock(&g_mu);
+    return out[0] != 0;
+}
+
+bool linkplay_local_ip(char *out, size_t n) {
+    usock s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == USOCK_BAD) return false;
+    struct sockaddr_in a = {0};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(53);
+    inet_pton(AF_INET, "1.1.1.1", &a.sin_addr);  // (a UDP connect only picks the route: nothing is sent)
+    bool ok = false;
+    if (!connect(s, (struct sockaddr *)&a, sizeof a)) {
+        struct sockaddr_in me;
+        socklen_t ml = sizeof me;
+        char buf[INET_ADDRSTRLEN];
+        if (!getsockname(s, (struct sockaddr *)&me, &ml) && me.sin_addr.s_addr && inet_ntop(AF_INET, &me.sin_addr, buf, sizeof buf))
+            snprintf(out, n, "%s", buf), ok = true;
+    }
+    uclose(s);
+    return ok;
 }
 
 void linkplay_public_ip_lookup(void) {

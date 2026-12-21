@@ -1222,7 +1222,10 @@ static void link_play_rows(bool in_game) {
             LinkplayStatus ls;
             linkplay_status(&ls);
             char invite[64];
-            bool have = linkplay_invite_make(ls.public_ip, ls.port ? ls.port : 47600, st.host_room, invite, sizeof invite);
+            static char lan[48];  // (this PC's address on the network: looked up once, not every frame)
+            if (ls.local_ip[0]) snprintf(lan, sizeof lan, "%s", ls.local_ip);
+            else if (!lan[0]) linkplay_local_ip(lan, sizeof lan);
+            bool have = linkplay_invite_make(ls.public_ip, lan, ls.port ? ls.port : 47600, st.host_room, invite, sizeof invite);
             bool no_router = ls.upnp == LINKPLAY_UPNP_NO_ROUTER || ls.upnp == LINKPLAY_UPNP_REFUSED;
             if (!have) opt_disable_next();
             if (opt_action(TR("Copy my invite", "Copiar meu convite"),
@@ -1288,7 +1291,7 @@ static void link_play_rows(bool in_game) {
         if (joining && opt_action(TR("Host instead", "Hospedar em vez disso"), "",
                                   TR("Forgets the friend's invite: you host your own room again.",
                                      "Esquece o convite do amigo: você volta a hospedar a sua sala.")))
-            st.join[0] = 0, st.friend_room[0] = 0, changed = true;
+            st.join[0] = 0, st.friend_room[0] = 0, st.join_lan[0] = 0, changed = true;
         opt_indent(-1);
     }
     if (changed) linkplay_settings_save(&st);
