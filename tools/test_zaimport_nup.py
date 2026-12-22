@@ -93,7 +93,7 @@ def main():
             shutil.copy(f, tp / f.name)
         (tp / "nup_tests.csproj").write_text(
             '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType>'
-            "<TargetFramework>net8.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>"
+            "<TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>"
             "</PropertyGroup><ItemGroup>"
             f'<PackageReference Include="LibHac" Version="{vers["LibHac"]}" />'
             f'<PackageReference Include="ZstdSharp.Port" Version="{vers["ZstdSharp.Port"]}" />'

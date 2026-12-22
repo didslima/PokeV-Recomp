@@ -23,7 +23,8 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/src" -w /src za-linux-build bash -euo pipefail -c '
             apt-get update
-            apt-get install -y --no-install-recommends dotnet-sdk-8.0 python3-venv
+            apt-get install -y --no-install-recommends python3-venv
+            tools/linux/dotnet_sdk.sh
             git config --global --add safe.directory /src
             # (the Makefile shader steps call a bare python, as build-all.yml provides; the image only has python3)
             ln -sf "$(command -v python3.12)" /usr/local/bin/python

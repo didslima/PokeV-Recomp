@@ -41,6 +41,7 @@ extern "C" {
 #include "paths.h"
 #include "path_overlap.h"
 #include "game_identity.h"
+#include "save_lock.h"
 #include "build_cache.h"
 #include "gamebuild.h"
 #include "gamelib.h"
@@ -1112,6 +1113,22 @@ static void ensure_save_root(const std::string &root) {
     mkdir("save", 0755);
     if (root != "save") mkdir(root.c_str(), 0755);
 }
+// Held while the start screen rewrites a save (import, restore, cheats): refused while a copy of the game runs on it
+// (save_lock.h; game_in_play() knows only Link's Awakening, and only this process). Without locks (NONE) it goes on as
+// it always did.
+struct SaveEditGuard {
+    SaveLock l = {};
+    SaveLockResult r;
+    explicit SaveEditGuard(const std::string &root) { ensure_save_root(root); r = save_lock_edit(root.c_str(), &l); }
+    ~SaveEditGuard() { if (r == SAVE_LOCK_OK) save_lock_release(&l); }
+    SaveEditGuard(const SaveEditGuard &) = delete;
+    SaveEditGuard &operator=(const SaveEditGuard &) = delete;
+    bool busy() const { return r == SAVE_LOCK_BUSY; }
+};
+static const char *save_busy_text(void) {
+    return TR("The game is open on this save: close it first. Nothing was changed.",
+              "O jogo está aberto com este save: feche-o primeiro. Nada foi alterado.");
+}
 static std::string g_saves_slot;  // independent game selected in Saves ("violet" / "scarlet")
 static std::string g_files_slot;  // independent game selected in Files ("violet" / "scarlet")
 static std::string g_cheats_slot; // independent game selected in Cheats ("violet" / "scarlet")
@@ -1135,7 +1152,8 @@ static void import_save() {
     if (pick.empty()) return;
     g_save_failed = true;
     std::string sr = save_root_for_slot(saves_slot_name()), s0 = sr + "/save_0";
-    ensure_save_root(sr);
+    SaveEditGuard guard(sr);
+    if (guard.busy()) { g_save_msg = save_busy_text(); return; }
     std::string tmp;
     if (!is_dir(pick)) {  // a file: a .zip of the save (JKSV can zip its backups), opened into <save_root>/.import
         tmp = sr + "/.import";
@@ -1540,6 +1558,8 @@ static bool save_set_aside(std::string &backup) {
 static void save_restore(const std::string &dir) {
     std::string backup;
     g_save_failed = true;
+    SaveEditGuard guard(save_root_for_slot(saves_slot_name()));
+    if (guard.busy()) { g_save_msg = save_busy_text(); return; }
     if (!save_set_aside(backup)) { g_save_msg = TR("The current save couldn't be moved aside: nothing changed.",
                                                    "Não deu para guardar o save atual: nada mudou."); return; }
     std::string sr = save_root_for_slot(saves_slot_name()), s0 = sr + "/save_0";
@@ -1822,6 +1842,8 @@ static bool cheats_apply(const char *slot, const std::vector<int> &indices, cons
                          "O utilitário de edição de save (zaimport) não foi encontrado nesta build.");
         return false;
     }
+    SaveEditGuard guard(sr);
+    if (guard.busy()) { g_cheat_msg = save_busy_text(); return false; }
     std::string backup_dir;
     if (!cheat_backup_save(slot, backup_dir)) {
         g_cheat_msg = TR("Could not create automatic save backup: nothing was modified.",

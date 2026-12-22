@@ -748,7 +748,7 @@ Console.WriteLine("ZaImportLogic C# checks passed");
         )
         (tmp / "test.csproj").write_text(
             "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType>"
-            "<TargetFramework>net8.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings>"
+            "<TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings>"
             "<Nullable>enable</Nullable></PropertyGroup></Project>",
             encoding="utf-8",
         )

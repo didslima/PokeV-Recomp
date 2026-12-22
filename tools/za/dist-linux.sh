@@ -6,7 +6,7 @@
 # Built against this machine's glibc: the AppImage runs on distributions at least as new (Linux Mint 22 / Ubuntu 24.04
 # here). tools/linux/appimage.sh (podman, Ubuntu 22.04) is upstream's portable way for LAS Recomp.
 #
-# Needs: what tools/za/build-linux.sh checks, the .NET 8 SDK (dotnet-sdk-8.0: the importer, self-contained so players
+# Needs: what tools/za/build-linux.sh checks, the .NET 10 SDK (tools/linux/dotnet_sdk.sh: the importer, self-contained so players
 # need no .NET) and patchelf. Downloads once, pinned and hash-checked where the tools allow: zig (tools/fetch_zig.sh),
 # appimagetool and its runtime (as tools/linux/package.sh), the helpers' Python packages (PyPI), LibHac (NuGet).
 # ZAIMPORT=0: no importer (a test build: extracted game files only).
@@ -26,7 +26,7 @@ for t in patchelf llvm-strip readelf; do
     command -v $t >/dev/null || { echo "dist-linux: $t missing (sudo apt install patchelf llvm)"; exit 1; }
 done
 if [ "$ZAIMPORT" = 1 ] && ! command -v dotnet >/dev/null; then
-    echo "dist-linux: the .NET 8 SDK is missing (sudo apt install dotnet-sdk-8.0), or ZAIMPORT=0 for a test build"
+    echo "dist-linux: the .NET 10 SDK is missing (sudo tools/linux/dotnet_sdk.sh), or ZAIMPORT=0 for a test build"
     exit 1
 fi
 

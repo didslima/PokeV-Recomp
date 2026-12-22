@@ -78,7 +78,9 @@ Este documento reúne os próximos passos planejados para o **PokeV-Recomp**, in
    - Pesquisar protocolo local/LAN (`ldn` / `lan-play` / troca local ou manipulação compatível de protocolo) para viabilizar trocas entre um console Switch real e o PokeV-Recomp.
 
 6. **Cheats (Master Ball, All TMs, Rare Candies, etc.)** *(seção **Cheats** no launcher implementada)*
-   - Seção **Cheats** (`TAB_CHEATS` em `runtime/ui/launcher.mm` + `tools/zaimport/SaveCheatEngine.cs` via `PKHeX.Core 24.7.27`): edição segura de saves `SAV9SV` (Pokémon Violet e Scarlet) com backup automático antes de cada alteração, validação pré/pós-escrita, troca atômica de arquivo, categorias, busca, quantidades configuráveis e aplicação individual ou por categoria (`Master Balls`, `Golden Bottle Caps`, `Rare Candies`, `Ability Capsules`, `Ability Patches`, `All TMs`).
+   - Seção **Cheats** (`TAB_CHEATS` em `runtime/ui/launcher.mm` + `tools/zaimport/SaveCheatEngine.cs` via `PKHeX.Core 26.12.2`): edição segura de saves `SAV9SV` (Pokémon Violet e Scarlet) com backup automático antes de cada alteração, validação pré/pós-escrita, troca atômica de arquivo, categorias, busca, quantidades configuráveis e aplicação individual ou por categoria (`Master Balls`, `Golden Bottle Caps`, `Rare Candies`, `Ability Capsules`, `Ability Patches`, `All TMs`).
+   - Editor de Pokémon (party e boxes): motor pronto em `tools/zaimport/PokemonEditEngine.cs` (`zaimport --pokemon --catalog | --list | --check | --apply`, testes em `tools/test_pokemon_editor.py`). Pendente: a tela no launcher e os ícones do jogo.
+   - Trava do save (`runtime/save_lock.c`): o launcher não edita, importa nem restaura um save com o jogo aberto.
    - Pendente para etapas futuras: cheats em tempo real via HLE/memória. O modificador de taxa de shiny é a próxima feature planejada: ver [Próxima Feature Planejada: Shiny Rate Cheat](#próxima-feature-planejada-shiny-rate-cheat).
 
 ---

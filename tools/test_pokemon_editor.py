@@ -1,0 +1,253 @@
+"""zaimport --pokemon (tools/zaimport/PokemonEditEngine.cs): listing, checking and editing the Pokémon of a Scarlet /
+Violet save, driven through its command line on saves made here (no game data needed).
+REQUIRE_DOTNET=1 (CI): fails, never skips, without the .NET SDK."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parent.parent
+
+# Makes <out>/violet and <out>/scarlet: Pokémon PKHeX itself generates from the game's encounters (so they are legal),
+# two in the party and four in the boxes, plus an egg.
+FIXTURE = r'''
+using System.Buffers.Binary;
+using System.Reflection;
+using PKHeX.Core;
+
+static SCBlock MakeBlock(uint key, SCTypeCode type, byte[] data)
+{
+    int head = type == SCTypeCode.Object ? 9 : 5;
+    byte[] buf = new byte[head + data.Length];
+    BinaryPrimitives.WriteUInt32LittleEndian(buf, key);
+    buf[4] = (byte)type;
+    if (head == 9) BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(5), data.Length);
+    data.CopyTo(buf, head);
+    var rng = new SCXorShift32(key);
+    for (int i = 4; i < buf.Length; i++) buf[i] ^= rng.Next();
+    int off = 0;
+    return SCBlock.ReadFromOffset(buf, ref off);
+}
+
+static PK9 Make(SAV9SV sav, ushort species, byte level)
+{
+    var blank = new PK9 { Species = species, CurrentLevel = level };
+    foreach (var enc in EncounterMovesetGenerator.GenerateEncounters(blank, sav, ReadOnlyMemory<ushort>.Empty, sav.Version))
+    {
+        if (enc.IsEgg || enc.LevelMin > level) continue;
+        if (enc.ConvertToPKM(sav) is not PK9 pk || pk.Species != species) continue;
+        // (generated at random: never with a value the tests are about to set, or that edit would change nothing)
+        for (int i = 0; i < 100 && (pk.IsShiny || pk.Nature is Nature.Adamant or Nature.Jolly || pk.TeraTypeOriginal == MoveType.Fire); i++)
+            pk = (PK9)enc.ConvertToPKM(sav);
+        if (pk.IsShiny || pk.Nature is Nature.Adamant or Nature.Jolly || !new LegalityAnalysis(pk).Valid) continue;
+        pk.ResetPartyStats();
+        pk.RefreshChecksum();
+        return pk;
+    }
+    throw new Exception($"no legal encounter for species {species}");
+}
+
+foreach (var (name, ver) in new[] { ("violet", GameVersion.VL), ("scarlet", GameVersion.SL) })
+{
+    var sizes = new Dictionary<uint, int>
+    {
+        [0x21C9BD44u] = 0xBB80, [0xE3E89BD1u] = 0x68, [0x3AA1A9ADu] = 6 * 0x158 + 8, [0x0D66012Cu] = 32 * 30 * 0x158,
+        [0x19722C89u] = 0x600, [0x4F35D0DDu] = 4, [0x0DEAAEBDu] = 0x20 * 2048, [0xF5D7C0E2u] = 0x18 * 2048,
+        [0xEDAFF794u] = 4, [0xCAAC8800u] = 0x20000, [0x100B93DAu] = 0x20000, [0x0C62D416u] = 0x20000,
+    };
+    var seen = new HashSet<uint>();
+    var blocks = new List<SCBlock>();
+    foreach (var f in typeof(SaveBlockAccessor9SV).GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static))
+    {
+        if (f.FieldType != typeof(uint)) continue;
+        uint key = (uint)f.GetValue(null)!;
+        if (!seen.Add(key)) continue;
+        var data = new byte[sizes.GetValueOrDefault(key, 0x2000)];
+        blocks.Add(MakeBlock(key, key == 0x4F35D0DDu ? SCTypeCode.UInt32 : SCTypeCode.Object, data));
+    }
+    blocks.Sort((a, b) => a.Key.CompareTo(b.Key));
+    var sav = new SAV9SV(SwishCrypto.Encrypt(blocks)) { Version = ver, OT = "Tester", TID16 = 1234, SID16 = 4321 };
+    sav.Accessor.GetBlock(0xE3E89BD1u).Data[0x07] = 2;  // (English)
+    void Set(PK9 pk, int box, int slot)
+    {
+        if (box < 0) sav.SetPartySlotAtIndex(pk, slot, EntityImportSettings.Verbatim);
+        else sav.SetBoxSlotAtIndex(pk, box, slot, EntityImportSettings.Verbatim);
+    }
+    var hurt = Make(sav, 906, 5);    // Sprigatito
+    hurt.Stat_HPCurrent = 1;
+    Set(hurt, -1, 0);
+    Set(Make(sav, 25, 20), -1, 1);   // Pikachu
+    Set(Make(sav, 915, 10), 0, 0);   // Lechonk
+    Set(Make(sav, 25, 20), 0, 7);
+    Set(Make(sav, 1017, 20), 3, 29); // Ogerpon
+    Set(Make(sav, 921, 10), 31, 29); // Pawmi
+    var egg = Make(sav, 915, 10);
+    egg.IsEgg = true;
+    egg.RefreshChecksum();
+    Set(egg, 1, 0);
+    File.WriteAllBytes(Path.Combine(args[0], name), sav.Write().ToArray());
+}
+'''
+
+PROJECT = '''<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType>
+<TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+<ItemGroup><Reference Include="PKHeX.Core"><HintPath>{}</HintPath></Reference></ItemGroup></Project>'''
+
+
+class Tool:
+    def __init__(self, dll, tmp): self.dll, self.tmp = dll, tmp
+
+    def run(self, *a, ok=True):
+        r = subprocess.run(['dotnet', str(self.dll), '--pokemon', *map(str, a)], capture_output=True)
+        out = json.loads(r.stdout.decode('utf-8'))  # (one JSON object whatever happens)
+        assert out['ok'] == ok and (r.returncode == 0) == ok, (a, out if len(r.stdout) < 3000 else r.returncode)
+        return out
+
+    def list(self, save, game): return {(m['box'], m['slot']): m for m in self.run('--save', save, '--game', game, '--list')['pokemon']}
+
+    def edits(self, items):
+        p = self.tmp / 'edits.json'
+        p.write_text(json.dumps(items, ensure_ascii=False), encoding='utf-8')
+        return p
+
+    def edit(self, save, game, items, mode='--apply', ok=True):
+        return self.run('--save', save, '--game', game, mode, self.edits({'edits': items}), ok=ok)
+
+
+def edit_of(mon, **values): return {'box': mon['box'], 'slot': mon['slot'], 'fingerprint': mon['fingerprint'], 'set': values}
+
+
+def check_game(t, src, game):
+    save = t.tmp / f'{game}_work'
+
+    def fresh():
+        shutil.copyfile(src, save)
+        return t.list(save, game)
+    mons = fresh()
+    orig = src.read_bytes()
+    assert save.read_bytes() == orig, 'listing wrote to the save'
+    assert sorted(mons) == [(-1, 0), (-1, 1), (0, 0), (0, 7), (1, 0), (3, 29), (31, 29)]
+    assert all(m['legal'] and not m['issues'] for m in mons.values() if not m['egg']), mons
+    other = 'scarlet' if game == 'violet' else 'violet'
+    assert 'slot was selected' in t.run('--save', save, '--game', other, '--list', ok=False)['error']
+
+    # a legal edit of every kind at once, in the party and in a box: --check says what --apply then does
+    want = dict(nickname='Zé', level=50, statNature=3, evs=[4, 252, 0, 0, 0, 252], teraType=9, shiny=False, heldItem=236,
+                moves=[85, 98, 86])  # (Light Ball; Thunderbolt from its TM, Quick Attack, Thunder Wave)
+    for at in ((-1, 1), (0, 7)):
+        mons = fresh()
+        e = [edit_of(mons[at], **want)]
+        dry = t.edit(save, game, e, '--check')
+        assert dry['written'] is False and dry['changed'] == 1 and save.read_bytes() == orig, '--check wrote to the save'
+        done = t.edit(save, game, e)
+        assert done['written'] is True and done['pokemon'] == dry['pokemon']
+        after = t.list(save, game)
+        m = after.pop(at)
+        assert m == done['pokemon'][0]
+        for k, v in want.items(): assert m[k] == (v + [0] if k == 'moves' else v), (k, m[k])
+        assert m['nicknamed'] and m['nature'] == mons[at]['nature'] and m['stats'] != mons[at]['stats']
+        assert m['legal'], m['issues']
+        mons.pop(at)
+        assert after == mons, 'another Pokémon changed'
+        # the edit above again: nothing to do, nothing written
+        before = save.read_bytes()
+        assert t.edit(save, game, [edit_of(m, **want)]) == dict(ok=True, written=False, changed=0, pokemon=[m])
+        assert save.read_bytes() == before
+
+    # a hurt party Pokémon given the values it already has stays hurt: only a real change recomputes its stats
+    mons = fresh()
+    keep = {k: mons[-1, 0][k] for k in ('level', 'nature', 'statNature', 'abilitySlot', 'ivs', 'evs', 'moves', 'heldItem',
+                                        'teraType', 'shiny', 'ball', 'nickname')}
+    assert t.edit(save, game, [edit_of(mons[-1, 0], **keep)])['changed'] == 0 and save.read_bytes() == orig
+
+    # several at once; the rest of the values
+    mons = fresh()
+    r = t.edit(save, game, [edit_of(mons[0, 0], shiny=True, ivs=[31, 30, 29, 28, 27, 26], ball=11, abilitySlot=2),
+                            edit_of(mons[31, 29], nature=13), edit_of(mons[-1, 0], level=100)])
+    a, b, c = r['pokemon']
+    assert r['changed'] == 3, [(m['name'], m['nature'], m['level']) for m in (*mons.values(), *r['pokemon'])]
+    assert a['shiny'] and a['ivs'] == [31, 30, 29, 28, 27, 26] and a['ball'] == 11
+    assert a['abilitySlot'] == 2 and a['ability'] == a['abilities'][2]['id']
+    assert b['nature'] == b['statNature'] == 13, 'without a mint the two natures go together'
+    assert c['level'] == 100 and c['stats'][0] > mons[-1, 0]['stats'][0]
+    # and back to not shiny; "" = the species' own name
+    m = t.edit(save, game, [edit_of(a, shiny=False, nickname='')])['pokemon'][0]
+    assert not m['shiny'] and not m['nicknamed'] and m['nickname'] == 'Lechonk'
+
+    # a held item that is the form
+    mons = fresh()
+    og = t.edit(save, game, [edit_of(mons[3, 29], heldItem=2407)], '--check')['pokemon'][0]  # (Wellspring / a mask)
+    assert og['form'] != 0 and og['heldItem'] == 2407, og
+    assert not og['teraEditable']
+
+    # an illegal but storable value is told, not refused
+    m = t.edit(save, game, [edit_of(mons[0, 0], moves=[295])], '--check')['pokemon'][0]  # (Luster Purge)
+    assert not m['legal'] and m['issues']
+
+    # refused, and the save left alone: all of the edits or none
+    good, pika = edit_of(mons[0, 0], level=20), mons[0, 7]
+    for bad, why in ((dict(level=0), 'level'), (dict(level=101), 'level'), (dict(evs=[252, 252, 252, 0, 0, 0]), '510'),
+                     (dict(evs=[253, 0, 0, 0, 0, 0]), 'EV'), (dict(ivs=[32, 0, 0, 0, 0, 0]), 'IV'), (dict(ivs=[1, 2]), 'six'),
+                     (dict(moves=[]), 'at least one'), (dict(moves=[33, 33]), 'twice'), (dict(moves=[9999]), "doesn't exist"),
+                     (dict(moves=[-1]), "doesn't exist"), (dict(moves=[1, 2, 3, 4, 5]), 'four'), (dict(nature=25), 'nature'),
+                     (dict(statNature=-1), 'statNature'), (dict(abilitySlot=3), 'abilitySlot'), (dict(teraType=18), 'Tera'),
+                     (dict(heldItem=632), "can't be held"), (dict(heldItem=70000), "can't be held"), (dict(ball=0), 'ball'),
+                     (dict(ball=200), 'ball'), (dict(nickname='ABCDEFGHIJKLM'), '12'), (dict(nickname='a\nb'), 'characters'),
+                     (dict(nickname='   '), 'characters')):
+        err = t.edit(save, game, [good, edit_of(pika, **bad)], ok=False)['error']
+        assert why in err and 'edit 2' in err, (bad, err)
+    for items, why in (([edit_of(mons[1, 0], level=5)], 'eggs'), ([edit_of(dict(pika, slot=8), level=5)], 'empty'),
+                       ([edit_of(dict(pika, box=32), level=5)], 'no such slot'), ([edit_of(dict(pika, box=-1, slot=2), level=5)], 'no such slot'),
+                       ([edit_of(dict(pika, fingerprint='0' * 16), level=5)], 'has changed'), ([good, good], 'twice'),
+                       ([edit_of(mons[3, 29], teraType=1)], "can't change"),
+                       ([], 'no edits'), ([dict(box=0, slot=7)], 'needed')):
+        err = t.edit(save, game, items, ok=False)['error']
+        assert why in err, (items, err)
+    assert 'valid' in t.edit(save, game, [edit_of(pika, levle=5)], ok=False)['error'], 'a misspelt field must be refused'
+    assert save.read_bytes() == orig, 'a refused edit changed the save'
+    assert [p.name for p in t.tmp.iterdir() if '.tmp.' in p.name] == []
+    print(f'ok   {game}: list, check, apply, refusals')
+
+
+def main():
+    if not shutil.which('dotnet'):
+        if os.environ.get('REQUIRE_DOTNET') == '1': raise SystemExit('FAIL: dotnet is required here (REQUIRE_DOTNET=1)')
+        print('SKIP: dotnet not available for the Pokémon editor tests')
+        return
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        shutil.copytree(ROOT / 'tools/zaimport', tmp / 'src', ignore=shutil.ignore_patterns('bin', 'obj'))
+        subprocess.run(['dotnet', 'build', str(tmp / 'src'), '-c', 'Release', '-o', str(tmp / 'zi'), '-v', 'quiet'], check=True)
+        (tmp / 'fx').mkdir()
+        (tmp / 'fx/Program.cs').write_text(FIXTURE, encoding='utf-8')
+        (tmp / 'fx/fx.csproj').write_text(PROJECT.format(tmp / 'zi/PKHeX.Core.dll'), encoding='utf-8')
+        (tmp / 'saves').mkdir()
+        subprocess.run(['dotnet', 'run', '--project', str(tmp / 'fx'), '-v', 'quiet', '--', str(tmp / 'saves')], check=True)
+        t = Tool(tmp / 'zi/zaimport.dll', tmp)
+
+        cat = t.run('--catalog')
+        names = {k: {e['id']: e['name'] for e in cat[k]} for k in ('species', 'moves', 'items', 'abilities', 'natures', 'types', 'balls')}
+        assert names['species'][25] == 'Pikachu' and names['moves'][85] == 'Thunderbolt' and names['items'][236] == 'Light Ball'
+        assert names['natures'][3] == 'Adamant' and names['types'][99] == 'Stellar' and names['balls'][11] == 'Luxury Ball'
+        assert len(names['types']) == 19 and len(names['natures']) == 25
+        assert t.run('--catalog', '--lang', 'es')['natures'][3]['name'] == 'Firme'
+        assert 'language' in t.run('--catalog', '--lang', 'xx', ok=False)['error']
+        print('ok   catalog')
+
+        for game in ('violet', 'scarlet'): check_game(t, tmp / 'saves' / game, game)
+
+        junk = tmp / 'junk'
+        junk.write_bytes(os.urandom(4096))
+        for a in (('--save', junk, '--list'), ('--save', tmp / 'missing', '--list'), ('--list',), (), ('--nope',),
+                  ('--save', junk, '--list', '--check', junk)):
+            assert t.run(*a, ok=False)['error']
+        (tmp / 'bad.json').write_text('{"edits": [')
+        assert 'valid' in t.run('--save', tmp / 'saves/violet', '--apply', tmp / 'bad.json', ok=False)['error']
+        print('ok   bad input')
+    print('test_pokemon_editor: OK')
+
+
+if __name__ == '__main__':
+    main()

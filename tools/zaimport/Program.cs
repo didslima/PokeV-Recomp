@@ -49,6 +49,8 @@ static int Run(string[] args)
 {
     if (args.Length > 0 && args[0] == "--cheat")
         return SaveCheatEngine.Run(args[1..]);
+    if (args.Length > 0 && args[0] == "--pokemon")
+        return PokemonEditEngine.Run(args[1..]);
     string? titleKeys = null;  // (--title-keys: the launcher found it by its contents, whatever its name)
     bool aocOnly = false;      // (--aoc-only: incremental DLC import into <out dir>/aoc/ without base game)
     bool nup = false;          // (--nup: the packages are .nup files - unencrypted, so no keys argument)

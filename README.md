@@ -345,9 +345,11 @@ Reports and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
 - **[pokopia-native](https://github.com/xFractals/pokopia-native)**: the co-op module (MIT) Link Play runs on (`third_party/pokopia-coop`, as vendored by [Recompia](https://github.com/Dittobyte/Recompia)).
 - **Ryujinx project**: behavioural reference for the Switch kernel and the NVN GPU.
 - **[PKG Traduções](https://pkgtraducoes.com.br/)**: the Brazilian Portuguese translation mod (distributed by them).
-- **Open-source libraries**: SDL3, FFmpeg, Dear ImGui, Vulkan Memory Allocator, Shaderc, XeGTAO, LibHac, Intel XeSS SDK.
+- **Open-source libraries**: SDL3, FFmpeg, Dear ImGui, Vulkan Memory Allocator, Shaderc, XeGTAO, LibHac, PKHeX.Core, Intel XeSS SDK.
 
 PokeV-Recomp's own code is under the [MIT license](LICENSE); the components in `third_party/` keep their own licenses.
+The bundled `zaimport` helper uses [PKHeX.Core](https://github.com/kwsch/PKHeX) and is therefore distributed under the
+[GPL v3 or later](https://www.gnu.org/licenses/gpl-3.0.html); it is a separate program the launcher runs, and its complete source is `tools/zaimport/`.
 
 ---
 
