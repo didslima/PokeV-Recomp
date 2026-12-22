@@ -115,9 +115,9 @@ static byte[] MakeSav(GameVersion ver, (ushort species, byte level, string name)
             Nickname = nm,
         };
         pk.RefreshChecksum();
-        sav.SetPartySlotAtIndex(pk, i, PKMImportSetting.Skip, PKMImportSetting.Skip);
+        sav.SetPartySlotAtIndex(pk, i, EntityImportSettings.Verbatim);
     }
-    return sav.Write();
+    return sav.Write().ToArray();
 }
 
 string outDir = args[0];
@@ -242,14 +242,14 @@ int main(int argc, char **argv) {
         tmp = Path(td)
         subprocess.run(['dotnet', 'build', 'tools/zaimport', '-c', 'Release', '--verbosity', 'quiet'],
                        cwd=ROOT, check=True)
-        za_out = ROOT / 'tools/zaimport/bin/Release/net8.0'
+        za_out = ROOT / 'tools/zaimport/bin/Release/net10.0'
         gen_dir = tmp / 'gen'
         gen_dir.mkdir()
         (gen_dir / 'Program.cs').write_text(cs_gen)
         (gen_dir / 'gen.csproj').write_text(f'''<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>

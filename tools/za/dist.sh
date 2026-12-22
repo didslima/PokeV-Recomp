@@ -2,7 +2,7 @@
 # PokeV-Recomp release for Windows: build/dist-za/PokeV-Recomp/ (ZIP=1: + PokeV-Recomp-windows.zip). No game code or game files:
 # the start screen reads the player's own .xci / .nsp with their prod.keys (zaimport/) and recompiles the game on their
 # machine (lasgen/ = tools/gen.py frozen by PyInstaller, zig/ = the compiler, gamelib-src/ = the headers it includes).
-# Run from Git Bash with MSYS2 (UCRT64) installed, Python 3.12 (py launcher) and the .NET 8 SDK. Downloads once: zig
+# Run from Git Bash with MSYS2 (UCRT64) installed, Python 3.12 (py launcher) and the .NET 10 SDK. Downloads once: zig
 # (ziglang.org, hash checked), the generator's Python packages (PyPI), LibHac (NuGet).
 # FFmpeg: the LGPL build from tools/build_deps_windows.sh (build/deps-win, made here once; MSYS2's is GPL).
 set -euo pipefail

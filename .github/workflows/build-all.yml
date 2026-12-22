@@ -87,7 +87,7 @@ jobs:
       - name: Setup .NET SDK
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '8.0.x'
+          dotnet-version: '10.0.x'
 
       - name: Cache Windows Dependencies
         uses: actions/cache@v4
@@ -411,7 +411,8 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/src" -w /src za-linux-build bash -euo pipefail -c '
             apt-get update
-            apt-get install -y --no-install-recommends dotnet-sdk-8.0 python3-venv
+            apt-get install -y --no-install-recommends python3-venv
+            tools/linux/dotnet_sdk.sh
             git config --global --add safe.directory /src
             ln -sf "$(command -v python3.12)" /usr/local/bin/python
             PYTHON=python3.12 tools/za/dist-linux.sh'

@@ -9,6 +9,7 @@
 #include "gamelib.h"
 #include "paths.h"
 #include "game_identity.h"
+#include "save_lock.h"
 #include "settings.h"
 #include "hle.h"
 #include "kernel.h"
@@ -249,6 +250,14 @@ static void boot(const char *root) {
         fs_set_save_root(game_identity_save_root(gid, save_root, sizeof save_root));
         fs_set_game_slot(gid && gid->slot ? gid->slot : "violet");
         if (gid) LOG("[main] game: %s %s (save root: %s)\n", gid->game, gid->version, save_root);
+        // the save folder is in use from here to the end of the process: the start screen of another copy won't edit,
+        // import or restore over it meanwhile (save_lock.h). Never a reason not to play: only logged.
+        const char *sd = getenv("LARECOMP_SAVE_DIR");  // (as services/fs.c)
+        if (!sd || !*sd) { mkdir("save", 0755); sd = save_root; }
+        mkdir(sd, 0755);
+        SaveLockResult lk = save_lock_game(sd, 10000);
+        if (lk != SAVE_LOCK_OK)
+            LOG("[main] save folder %s: %s\n", sd, lk == SAVE_LOCK_BUSY ? "still being edited by another program" : "can't be locked");
     }
     if (!gamelib_load(root, why, sizeof why)) FATAL("%s\n", why);
     loader_load(exefs);

@@ -186,7 +186,7 @@ does not package the Z-A helpers yet.
 
 ### Dependencies
 
-    sudo apt install clang lld cmake ninja-build nasm pkg-config python3-venv curl git patchelf dotnet-sdk-8.0 \
+    sudo apt install clang lld cmake ninja-build nasm pkg-config python3-venv curl git patchelf \
         libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxfixes-dev libxtst-dev \
         libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libdrm-dev libgbm-dev \
         libpulse-dev libasound2-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev libibus-1.0-dev libvulkan-dev
@@ -194,8 +194,8 @@ does not package the Z-A helpers yet.
 SDL3 3.4, an LGPL-only FFmpeg, shaderc and the Vulkan / VMA headers are not taken from the system: `build-linux.sh`
 builds them once from pinned, hash-checked sources into `build/linux/x86_64/deps` (`tools/linux/build_deps.sh`).
 The system packages above are what SDL3's backends are compiled against; `build-linux.sh` checks them first and
-prints the `apt install` line for whatever is missing. `dotnet-sdk-8.0` is only needed for the AppImage (zaimport is
-published self-contained, so players need no .NET); `patchelf` likewise.
+prints the `apt install` line for whatever is missing. The .NET 10 SDK (`sudo tools/linux/dotnet_sdk.sh`) is
+only needed for the AppImage (zaimport is published self-contained, so players need no .NET); `patchelf` likewise.
 
 ### Building
 

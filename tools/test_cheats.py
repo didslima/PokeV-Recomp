@@ -284,7 +284,8 @@ static byte[] MakeValidSave(GameVersion ver, uint money, bool dlc = true)
 
     var sav = new SAV9SV(raw);
     sav.Version = ver;
-    var pouches = sav.Inventory;
+    var bag = sav.Inventory;
+    var pouches = bag.Pouches;
     var med = pouches.First(p => p.Type == InventoryType.Medicine);
     med.Items[0].Index = 17; // Potion
     med.Items[0].Count = 5;
@@ -292,8 +293,8 @@ static byte[] MakeValidSave(GameVersion ver, uint money, bool dlc = true)
     // Exp. Candy M already owned, to check SET (not add) semantics. SV pouches hold one fixed entry per permitted
     // item (overwriting another entry's Index is dropped on write), so set the count on 1126's own entry.
     items.Items.First(i => i.Index == 1126).Count = 3;
-    sav.Inventory = pouches;
-    return sav.Write();
+    bag.CopyTo(sav);
+    return sav.Write().ToArray();
 }
 
 string tmp = args[0];
@@ -304,7 +305,7 @@ foreach (var (slot, ver) in new[] { ("violet", GameVersion.VL), ("scarlet", Game
 {
     string savePath = Path.Combine(tmp, $"{slot}_main");
     File.WriteAllBytes(savePath, MakeValidSave(ver, 123456));
-    Assert(new SAV9SV(File.ReadAllBytes(savePath)).Inventory.First(p => p.Type == InventoryType.Items)
+    Assert(new SAV9SV(File.ReadAllBytes(savePath)).Inventory.Pouches.First(p => p.Type == InventoryType.Items)
                .Items.First(i => i.Index == 1126).Count == 3, $"{slot} fixture must start with Exp. Candy M x3");
 
     var res = SaveCheatEngine.ApplyToFile(savePath, slot, new[]
@@ -330,14 +331,14 @@ foreach (var (slot, ver) in new[] { ("violet", GameVersion.VL), ("scarlet", Game
 
     // Verify requested quantities
     int GetCount(InventoryType pt, int id) =>
-        reloaded.Inventory.First(p => p.Type == pt).Items.First(i => i.Index == id).Count;
+        reloaded.Inventory.Pouches.First(p => p.Type == pt).Items.First(i => i.Index == id).Count;
 
     Assert(GetCount(InventoryType.Balls, 1) == 99, $"{slot} Master Ball != 99");
     Assert(GetCount(InventoryType.Items, 50) == 50, $"{slot} Rare Candy != 50");
     Assert(GetCount(InventoryType.Items, 1124) == 1, $"{slot} Exp. Candy XS != 1");
     Assert(GetCount(InventoryType.Items, 1125) == 5, $"{slot} Exp. Candy S != 5");
     Assert(GetCount(InventoryType.Items, 1126) == 25, $"{slot} Exp. Candy M != 25 (pre-existing 3 must be replaced)");
-    Assert(reloaded.Inventory.First(p => p.Type == InventoryType.Items).Items.Count(i => i.Index == 1126) == 1,
+    Assert(reloaded.Inventory.Pouches.First(p => p.Type == InventoryType.Items).Items.Count(i => i.Index == 1126) == 1,
            $"{slot} Exp. Candy M duplicated");
     Assert(GetCount(InventoryType.Items, 1127) == 100, $"{slot} Exp. Candy L != 100");
     Assert(GetCount(InventoryType.Items, 1128) == 999, $"{slot} Exp. Candy XL != 999");
@@ -345,7 +346,7 @@ foreach (var (slot, ver) in new[] { ("violet", GameVersion.VL), ("scarlet", Game
     Assert(GetCount(InventoryType.Items, 645) == 10, $"{slot} Ability Capsule != 10");
     Assert(GetCount(InventoryType.Items, 1606) == 15, $"{slot} Ability Patch != 15");
 
-    var tmPouch = reloaded.Inventory.First(p => p.Type == InventoryType.TMHMs);
+    var tmPouch = reloaded.Inventory.Pouches.First(p => p.Type == InventoryType.TMHMs);
     var legalTMs = tmPouch.GetAllItems();
     Assert(legalTMs.Length >= 200, $"{slot} expected >=200 TMs, got {legalTMs.Length}");
     foreach (ushort tmId in legalTMs)
@@ -397,7 +398,7 @@ foreach (var id in new[] { "exp_candy_xs", "exp_candy_s", "exp_candy_m", "exp_ca
     var bytes = MakeValidSave(GameVersion.VL, 1);
     var r = SaveCheatEngine.ApplyToBytes(bytes, "violet", new[] { new SaveCheatEngine.CheatSpec("rare_candy", 7) }, out var outB);
     Assert(r.Success && outB != null, $"rare_candy only failed: {r.Message}");
-    var it = new SAV9SV(outB!).Inventory.First(p => p.Type == InventoryType.Items).Items;
+    var it = new SAV9SV(outB!).Inventory.Pouches.First(p => p.Type == InventoryType.Items).Items;
     Assert(it.First(i => i.Index == 50).Count == 7, "Rare Candy != 7");
     Assert(it.First(i => i.Index == 1126).Count == 3, "Exp. Candy M changed by an unrelated cheat");
 }
@@ -421,28 +422,29 @@ static Dictionary<string, string> Q(byte[] bytes, string slot)
 static byte[] MakeShinySave(GameVersion ver, bool dlc, bool owned, bool dexComplete)
 {
     var sav = new SAV9SV(MakeValidSave(ver, 4242, dlc));
-    var pouches = sav.Inventory;
+    var bag = sav.Inventory;
+    var pouches = bag.Pouches;
     var key = pouches.First(p => p.Type == InventoryType.KeyItems);
     foreach (var it in key.Items)
     {
         if (it.Index == Charm) { if (owned) it.Count = 1; else { it.Index = 0; it.Count = 0; } }
         else if (it.Index == Oval) it.Count = 1;
     }
-    sav.Inventory = pouches;
+    bag.CopyTo(sav);
     sav.Zukan.CaughtAll();
     if (!dexComplete)
         sav.Zukan.ClearDexEntryAll(Sprigatito);
-    return sav.Write();
+    return sav.Write().ToArray();
 }
 
 static int KeyCount(byte[] bytes, int id)
 {
-    var key = new SAV9SV((byte[])bytes.Clone()).Inventory.First(p => p.Type == InventoryType.KeyItems);
+    var key = new SAV9SV((byte[])bytes.Clone()).Inventory.Pouches.First(p => p.Type == InventoryType.KeyItems);
     return key.Items.Where(i => i.Index == id).Sum(i => i.Count);
 }
 
 static int KeyEntries(byte[] bytes, int id) =>
-    new SAV9SV((byte[])bytes.Clone()).Inventory.First(p => p.Type == InventoryType.KeyItems).Items.Count(i => i.Index == id && i.Count > 0);
+    new SAV9SV((byte[])bytes.Clone()).Inventory.Pouches.First(p => p.Type == InventoryType.KeyItems).Items.Count(i => i.Index == id && i.Count > 0);
 
 // Every block other than the item block, as key -> (type, data): event flags and the Pokédex must not change.
 static Dictionary<uint, string> NonItemBlocks(byte[] bytes)
@@ -455,7 +457,7 @@ static Dictionary<uint, string> NonItemBlocks(byte[] bytes)
 static string Inv(byte[] bytes, bool skipCharm)
 {
     var sav = new SAV9SV((byte[])bytes.Clone());
-    return string.Join(";", sav.Inventory.Select(p => p.Type + "=" + string.Join(",",
+    return string.Join(";", sav.Inventory.Pouches.Select(p => p.Type + "=" + string.Join(",",
         p.Items.Where(i => i.Index != 0 && i.Count > 0 && !(skipCharm && i.Index == Charm))
                .OrderBy(i => i.Index).Select(i => $"{i.Index}x{i.Count}"))));
 }
@@ -599,10 +601,10 @@ Console.WriteLine("ok   Shiny Charm toggle (Violet, Scarlet, with and without DL
 
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
-        # Build tools/zaimport first so we can reference its bin/Release/net8.0/zaimport.dll and PKHeX.Core.dll
+        # Build tools/zaimport first so we can reference its bin/Release/net10.0/zaimport.dll and PKHeX.Core.dll
         subprocess.run(['dotnet', 'build', 'tools/zaimport', '-c', 'Release', '--verbosity', 'quiet'],
                        cwd=ROOT, check=True)
-        za_out = ROOT / 'tools/zaimport/bin/Release/net8.0'
+        za_out = ROOT / 'tools/zaimport/bin/Release/net10.0'
 
         harness_dir = tmp / 'harness'
         harness_dir.mkdir()
@@ -610,7 +612,7 @@ Console.WriteLine("ok   Shiny Charm toggle (Violet, Scarlet, with and without DL
         (harness_dir / 'harness.csproj').write_text(f'''<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>

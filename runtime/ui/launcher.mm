@@ -41,6 +41,7 @@ extern "C" {
 #include "paths.h"
 #include "path_overlap.h"
 #include "game_identity.h"
+#include "save_lock.h"
 #include "build_cache.h"
 #include "gamebuild.h"
 #include "gamelib.h"
@@ -1112,6 +1113,22 @@ static void ensure_save_root(const std::string &root) {
     mkdir("save", 0755);
     if (root != "save") mkdir(root.c_str(), 0755);
 }
+// Held while the start screen rewrites a save (import, restore, cheats): refused while a copy of the game runs on it
+// (save_lock.h; game_in_play() knows only Link's Awakening, and only this process). Without locks (NONE) it goes on as
+// it always did.
+struct SaveEditGuard {
+    SaveLock l = {};
+    SaveLockResult r;
+    explicit SaveEditGuard(const std::string &root) { ensure_save_root(root); r = save_lock_edit(root.c_str(), &l); }
+    ~SaveEditGuard() { if (r == SAVE_LOCK_OK) save_lock_release(&l); }
+    SaveEditGuard(const SaveEditGuard &) = delete;
+    SaveEditGuard &operator=(const SaveEditGuard &) = delete;
+    bool busy() const { return r == SAVE_LOCK_BUSY; }
+};
+static const char *save_busy_text(void) {
+    return TR("The game is open on this save: close it first. Nothing was changed.",
+              "O jogo está aberto com este save: feche-o primeiro. Nada foi alterado.");
+}
 static std::string g_saves_slot;  // independent game selected in Saves ("violet" / "scarlet")
 static std::string g_files_slot;  // independent game selected in Files ("violet" / "scarlet")
 static std::string g_cheats_slot; // independent game selected in Cheats ("violet" / "scarlet")
@@ -1135,7 +1152,8 @@ static void import_save() {
     if (pick.empty()) return;
     g_save_failed = true;
     std::string sr = save_root_for_slot(saves_slot_name()), s0 = sr + "/save_0";
-    ensure_save_root(sr);
+    SaveEditGuard guard(sr);
+    if (guard.busy()) { g_save_msg = save_busy_text(); return; }
     std::string tmp;
     if (!is_dir(pick)) {  // a file: a .zip of the save (JKSV can zip its backups), opened into <save_root>/.import
         tmp = sr + "/.import";
@@ -1540,6 +1558,8 @@ static bool save_set_aside(std::string &backup) {
 static void save_restore(const std::string &dir) {
     std::string backup;
     g_save_failed = true;
+    SaveEditGuard guard(save_root_for_slot(saves_slot_name()));
+    if (guard.busy()) { g_save_msg = save_busy_text(); return; }
     if (!save_set_aside(backup)) { g_save_msg = TR("The current save couldn't be moved aside: nothing changed.",
                                                    "Não deu para guardar o save atual: nada mudou."); return; }
     std::string sr = save_root_for_slot(saves_slot_name()), s0 = sr + "/save_0";
@@ -1822,6 +1842,8 @@ static bool cheats_apply(const char *slot, const std::vector<int> &indices, cons
                          "O utilitário de edição de save (zaimport) não foi encontrado nesta build.");
         return false;
     }
+    SaveEditGuard guard(sr);
+    if (guard.busy()) { g_cheat_msg = save_busy_text(); return false; }
     std::string backup_dir;
     if (!cheat_backup_save(slot, backup_dir)) {
         g_cheat_msg = TR("Could not create automatic save backup: nothing was modified.",
@@ -2358,7 +2380,7 @@ static SDL_Window *g_launcher_win;
 static bool g_files_deleted;
 
 // ---- the pages
-enum Tab { TAB_PLAY, TAB_MODS, TAB_SAVES, TAB_CHEATS, TAB_SETTINGS, TAB_FILES, TAB_ABOUT, N_TABS };
+enum Tab { TAB_PLAY, TAB_MODS, TAB_SAVES, TAB_POKEMON, TAB_CHEATS, TAB_SETTINGS, TAB_FILES, TAB_ABOUT, N_TABS };
 static int g_tab = TAB_PLAY;
 static bool g_changing_folder;  // Play page: "Change game folder" pressed on a set-up copy
 static bool g_focus_play;       // put the controller's cursor on PLAY (opening, back from a page)
@@ -2784,6 +2806,8 @@ static float party_panel(ImDrawList *dl, float x, float y, float w) {
     return 26 + ch;
 }
 
+#include "pokemon_tab.h"  // (the Pokémon page)
+
 extern "C" void launcher_run(char *root, size_t root_cap) {
     g_root = root;
     g_start_screen = 1;
@@ -2877,7 +2901,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     g_mods_changed = true, g_save_scanned = false;
     bool play = false;
     // LARECOMP_LAUNCHER_SHOT=<frame>[:<page>] (test): save build/launcher.png at that frame and exit; page: mods /
-    // saves / about / cheats / settings[:<tab>] / askdelete / hdask (the HD textures' question) / setup / extracting /
+    // saves / about / pokemon / cheats / settings[:<tab>] / askdelete / hdask (the HD textures' question) / setup / extracting /
     // fail<1-8> / tip / aspect / video / units; :pt or :en after it picks the language
     long shot_at = getenv("LARECOMP_LAUNCHER_SHOT") ? atol(getenv("LARECOMP_LAUNCHER_SHOT")) : 0, frame = 0;
     bool test_busy = false;
@@ -2891,6 +2915,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         if (pg && !strncmp(pg + 1, "mods", 4)) g_tab = TAB_MODS;
         if (pg && !strncmp(pg + 1, "saves", 5)) g_tab = TAB_SAVES;
         if (pg && !strncmp(pg + 1, "about", 5)) g_tab = TAB_ABOUT;
+        if (pg && !strncmp(pg + 1, "pokemon", 7)) g_tab = TAB_POKEMON;
         if (pg && !strncmp(pg + 1, "cheats", 6)) g_tab = TAB_CHEATS, g_cheat_cat = CHEAT_CAT_ITEMS;
         if (pg && (!strncmp(pg + 1, "files", 5) || !strcmp(pg + 1, "askdelete") || !strncmp(pg + 1, "hdask", 5))) g_tab = TAB_FILES;
         if (pg && !strncmp(pg + 1, "settings", 8)) g_tab = TAB_SETTINGS, menu_tabs_focus(true);
@@ -3074,6 +3099,22 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     if (p) p++;
                 }
             }
+            // LARECOMP_LAUNCHER_PAD=<button>@<frame>[;...] (test, likewise): a controller button held for 3 frames
+            if (const char *pd = shot_at ? getenv("LARECOMP_LAUNCHER_PAD") : NULL) {
+                static const struct { const char *name; ImGuiKey key; } B[] = {{"south", ImGuiKey_GamepadFaceDown}, {"east", ImGuiKey_GamepadFaceRight},
+                    {"north", ImGuiKey_GamepadFaceUp}, {"start", ImGuiKey_GamepadStart}, {"up", ImGuiKey_GamepadDpadUp},
+                    {"down", ImGuiKey_GamepadDpadDown}, {"left", ImGuiKey_GamepadDpadLeft}, {"right", ImGuiKey_GamepadDpadRight}};
+                io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+                for (const char *p = pd; p && *p;) {
+                    char nm[16];
+                    long pf = 0;
+                    if (sscanf(p, "%15[a-z]@%ld", nm, &pf) == 2 && (frame == pf || frame == pf + 3))
+                        for (auto &b : B)
+                            if (!strcmp(b.name, nm)) io.AddKeyEvent(b.key, frame == pf);
+                    p = strchr(p, ';');
+                    if (p) p++;
+                }
+            }
             ImGui::NewFrame();
 
             ImVec2 ds = io.DisplaySize;
@@ -3113,7 +3154,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
             float lx = 64 + text(dl, F_H2, 20, 64, 32 - text_size(F_H2, 20, "POKEV-RECOMP").y / 2, C_TEXT, "POKEV-RECOMP").x;
             text(dl, F_SMALL, 13, lx + 8, 32 - text_size(F_SMALL, 13, "v").y / 2 + 1, C_MUTED, LARECOMP_VERSION);
             const char *tab_names[N_TABS] = {TR("Play", "Jogar"), TR("Mods", "Mods"), TR("Saves", "Saves"),
-                                             TR("Cheats", "Cheats"), TR("Settings", "Configurações"),
+                                             "Pokémon", TR("Cheats", "Cheats"), TR("Settings", "Configurações"),
                                              TR("Files", "Arquivos"), TR("About", "Sobre")};
             float tx = lx + 64;
             int prev_tab = g_tab;
@@ -3123,7 +3164,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 bool cur = g_tab == i;
                 ImGui::SetCursorScreenPos(P(tx, 12));
                 ImGui::PushID(i);
-                bool en = !busy || (i != TAB_SETTINGS && i != TAB_FILES && i != TAB_CHEATS);  // (stay put while a game is being set up)
+                bool en = !busy || (i != TAB_SETTINGS && i != TAB_FILES && i != TAB_CHEATS && i != TAB_POKEMON);  // (stay put while a game is being set up)
                 ImGui::BeginDisabled(!en);
                 if (ui_invisible_button("##tab", S(tw, 40), ImGuiButtonFlags_EnableNav)) g_tab = i;
                 ImGui::EndDisabled();
@@ -3759,6 +3800,11 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
             }
 
             // ================= Cheats: safe save-backed cheats (PKHeX.Core via zaimport --cheat)
+            if (g_tab == TAB_POKEMON) {
+                pokemon_page(dl, bar);
+                if (back_key) g_tab = TAB_PLAY, g_focus_play = true;
+            }
+
             if (g_tab == TAB_CHEATS) {
                 float x = 36, y = 84, w = W_ - 72, h = H_ - 134;
                 panel(dl, x, y, w, h);

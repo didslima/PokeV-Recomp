@@ -13,7 +13,7 @@ public static class SaveCheatEngine
     // MaxQuantity: the pouch's own limit where it is lower than 999 (Key Items hold 1; PKHeX ItemStorage9SV.GetMax).
     private sealed record ItemCheatDef(string Id, InventoryType Pouch, int ItemId, int MaxQuantity = MaxStackCount);
 
-    // The Shiny Charm (item 632, Key Items, PKHeX 24.7.27 ItemStorage9SV.Pouch_Event_SV) is a toggle: it can be added
+    // The Shiny Charm (item 632, Key Items, PKHeX ItemStorage9SV.Pouch_Event_SV) is a toggle: it can be added
     // any time, but removed only while the Paldea Pokédex is known to be incomplete (a charm the player may have earned
     // from Jacq is never taken away; when the Pokédex can't be read with certainty, nothing is removed). Only the item is
     // touched: no event flag (FSYS_POKEDEX_SYOUJOU_ENABLE 0xF0D246CC / _EVENT 0xF7900D11, Jacq's diploma) is written,
@@ -206,7 +206,7 @@ public static class SaveCheatEngine
 
     public static bool HasItem(SAV9SV sav, InventoryType pouchType, int itemId)
     {
-        var pouch = sav.Inventory.FirstOrDefault(p => p.Type == pouchType);
+        var pouch = sav.Inventory.Pouches.FirstOrDefault(p => p.Type == pouchType);
         return pouch is not null && pouch.Items.Any(x => x.Index == itemId && x.Count > 0);
     }
 
@@ -285,6 +285,13 @@ public static class SaveCheatEngine
         if (!res.Success || updatedBytes is null)
             return res;
 
+        string? writeErr = WriteAtomic(savePath, updatedBytes);
+        return writeErr is null ? res : new ApplyResult(false, writeErr);
+    }
+
+    // The whole file written beside the save, flushed, then renamed over it. Null, or what went wrong (the save is as it was).
+    internal static string? WriteAtomic(string savePath, byte[] updatedBytes)
+    {
         string dir = Path.GetDirectoryName(Path.GetFullPath(savePath)) ?? ".";
         string tmpPath = Path.Combine(dir, $".{Path.GetFileName(savePath)}.tmp.{Environment.ProcessId}.{Guid.NewGuid():N}");
         try
@@ -298,7 +305,7 @@ public static class SaveCheatEngine
         }
         catch (Exception e)
         {
-            return new ApplyResult(false, $"failed to write save atomically: {e.Message}");
+            return $"failed to write save atomically: {e.Message}";
         }
         finally
         {
@@ -313,19 +320,16 @@ public static class SaveCheatEngine
             }
         }
 
-        return res;
+        return null;
     }
 
-    private static SAV9SV? TryLoadSAV9SV(byte[] bytes)
+    internal static SAV9SV? TryLoadSAV9SV(byte[] bytes)
     {
-        // Note: PKHeX's SAV9SV(byte[]) / SaveUtil.GetVariantSAV(byte[]) may decrypt the buffer in-place via SwishCrypto.Decrypt,
+        // Note: PKHeX's SAV9SV(Memory<byte>) / SaveUtil.TryGetSaveFile(Memory<byte>) may decrypt the buffer in-place via SwishCrypto.Decrypt,
         // so always validate on a clone to keep the caller's buffer untouched.
         byte[] copy = (byte[])bytes.Clone();
-        var rawSav = SaveUtil.GetVariantSAV(copy);
-        if (rawSav is SAV9SV sv)
-            return sv;
-        if (rawSav is not null)
-            return null; // Valid save of a different Pokémon generation/title
+        if (SaveUtil.TryGetSaveFile(copy, out var rawSav))
+            return rawSav as SAV9SV; // (null: a valid save of a different Pokémon generation/title)
 
         if (!SwishCrypto.GetIsHashValid(copy))
             return null;
@@ -350,7 +354,8 @@ public static class SaveCheatEngine
             return new ApplyResult(false, loadErr);
 
         var boolsBefore = GetBoolBlocks(sav);
-        var pouches = sav.Inventory;
+        var bag = sav.Inventory;
+        var pouches = bag.Pouches;
         foreach (var spec in specs)
         {
             if (spec.Remove)
@@ -398,8 +403,8 @@ public static class SaveCheatEngine
         }
 
         // Persist modified pouches back into SCBlocks and export with recalculated checksums/footer.
-        sav.Inventory = pouches;
-        byte[] candidate = sav.Write();
+        bag.CopyTo(sav);
+        byte[] candidate = sav.Write().ToArray();
 
         // Post-write verification on an independent reload before touching disk.
         SAV9SV? verified;
@@ -430,7 +435,7 @@ public static class SaveCheatEngine
             }
             if (spec.Id == "all_tms")
             {
-                var tmPouch = verified.Inventory.FirstOrDefault(p => p.Type == InventoryType.TMHMs);
+                var tmPouch = verified.Inventory.Pouches.FirstOrDefault(p => p.Type == InventoryType.TMHMs);
                 if (tmPouch is null)
                     return new ApplyResult(false, "post-write TM pouch missing");
 
@@ -444,7 +449,7 @@ public static class SaveCheatEngine
             else
             {
                 var def = ItemCheats[spec.Id];
-                var pouch = verified.Inventory.FirstOrDefault(p => p.Type == def.Pouch);
+                var pouch = verified.Inventory.Pouches.FirstOrDefault(p => p.Type == def.Pouch);
                 var found = pouch?.Items.FirstOrDefault(x => x.Index == def.ItemId);
                 if (found is null || found.Count != spec.Quantity)
                     return new ApplyResult(false, $"post-write verification failed for '{spec.Id}'");
@@ -455,7 +460,7 @@ public static class SaveCheatEngine
         return new ApplyResult(true, $"applied {specs.Count} cheat(s) and verified save integrity");
     }
 
-    private static (SAV9SV? Sav, string Error) LoadChecked(byte[] bytes, string? expectedGameSlot)
+    internal static (SAV9SV? Sav, string Error) LoadChecked(byte[] bytes, string? expectedGameSlot)
     {
         SAV9SV? sav;
         try

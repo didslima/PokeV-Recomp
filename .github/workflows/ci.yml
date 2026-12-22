@@ -254,12 +254,12 @@ jobs:
         shell: bash
         run: ccache -s
 
-      # tools/test_zaimport_nup.py (and test_zaimport_aoc_only_logic) build C#: the .NET 8 SDK is installed here, not
+      # tools/test_zaimport_nup.py (and test_zaimport_aoc_only_logic) build C#: the .NET 10 SDK is installed here, not
       # taken from whatever the runner image happens to carry
       - name: Setup .NET SDK
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '8.0.x'
+          dotnet-version: '10.0.x'
 
       # ---- Automated Tests ----
       - name: Run Automated Tests
@@ -322,6 +322,9 @@ jobs:
             tools/test_xbox_attack_prepare.py
             tools/test_zaprompts_font.py
             tools/test_zaimport_nup.py
+            tools/test_pokemon_editor.py
+            tools/test_pokemon_tab.py
+            tools/test_edit_lock.py
           )
           if [ "${{ matrix.platform }}" = "linux" ]; then
             tests+=(
