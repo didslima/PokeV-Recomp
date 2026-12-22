@@ -56,6 +56,7 @@ uint32_t rt_frame_steps(uint32_t interval) {
 // (fps60_lock): 60, no backing off - for players who'd rather have some slow motion than 30 fps.
 // Seconds spent building shaders count neither way (#22: an RX 9070 XT with a cold pipeline cache had three 1-2 s
 // shader stalls in a battle and went back to 30 for the session, holding 60 otherwise).
+#include "../fast_forward.h"
 #include "../settings.h"
 #include "../platform.h"
 #define FPS60_MIN 50
@@ -111,6 +112,7 @@ int32_t rt_za_frame_cfg(int32_t cfg) {
 // fps60_holds, while the slots still stepped 1/60 s - Arceus never needed it).
 bool rt_pla_is_60fps(void) {
     g_za_frame_hook = true;
+    if (ff_factor() > 1) return true;  // (fast forward: more steps a second, not longer ones - fast_forward.c)
     const char *e = ENV("LARECOMP_FPS");
     if (e) return atoi(e) >= 60;
     return g_settings.fps60;
@@ -127,6 +129,7 @@ bool rt_sv_slot_dt(void) {
     return on;
 }
 
+static uint64_t g_real_dt_ns;   // (the frame's own time, smoothed: the one below without fast forward)
 static uint64_t g_frame_dt_ns;  // (rt_pla_frame_dt_ns: the frame time handed out this frame, smoothed; 0 before the first)
 bool rt_sv_slot_dt(void);
 // Pokémon Legends: Arceus & Pokémon Scarlet & Violet dynamic frame delta-time:
@@ -136,6 +139,7 @@ static volatile uint32_t g_game_frame;  // (game frames begun: rt_sv_lua_frame_t
 uint64_t rt_pla_frame_dt_ns(uint32_t slot, uint64_t default_ns) {
     if (slot == 0) {  // (once a game frame, on the game's thread: Scarlet / Violet's npc_shown.c, npc_detail.c)
         g_game_frame++;
+        ff_frame();
         extern void rt_sv_npc_shown(void);
         rt_sv_npc_shown();
         extern void rt_sv_npc_detail(void);
@@ -144,7 +148,7 @@ uint64_t rt_pla_frame_dt_ns(uint32_t slot, uint64_t default_ns) {
     bool fps60 = rt_pla_is_60fps();
     uint64_t target_ns = fps60 ? 0x00fe502bull : (default_ns ? default_ns : 0x01fca056ull);
     static uint64_t last_ns;
-    uint64_t cur_dt_ns = g_frame_dt_ns;
+    uint64_t cur_dt_ns = g_real_dt_ns;
     static int logged_mode = -1;
     if (logged_mode != (int)fps60) {
         logged_mode = (int)fps60;
@@ -153,6 +157,7 @@ uint64_t rt_pla_frame_dt_ns(uint32_t slot, uint64_t default_ns) {
     }
     if (!fps60) {
         last_ns = 0;
+        g_real_dt_ns = 0;
         g_frame_dt_ns = target_ns;
         return target_ns;
     }
@@ -172,8 +177,8 @@ uint64_t rt_pla_frame_dt_ns(uint32_t slot, uint64_t default_ns) {
             cur_dt_ns = cur_dt_ns ? (cur_dt_ns * 3 + real_ns) / 4 : real_ns;
         }
     }
-    g_frame_dt_ns = cur_dt_ns;
-    return cur_dt_ns;
+    g_real_dt_ns = cur_dt_ns;
+    return g_frame_dt_ns = ff_step_ns(cur_dt_ns, ff_factor());
 }
 
 // Scarlet / Violet's SetSlotMode (sv_patches.py _sv_slot_mode): the 60 fps mode's duration (16.67 ms, table entry 0)

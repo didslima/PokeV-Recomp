@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../fast_forward.h"
 #include "../hle.h"
 #include "../nvn/nvn.h"
 #include "../nvn/renderer.h"
@@ -189,6 +190,11 @@ static void recompute_keyboard(void) {
     for (int i = 0; i < BIND_PAD_COUNT; i++)
         if (held_key(g_bind_key[i])) b |= 1ull << i;
     key_buttons = b;
+    {   // fast forward's key; Alt + Tab switches windows, whatever is on Tab (SDL's modifiers: never left stuck)
+        static bool was;
+        bool ff = held_key(g_bind_ff[BIND_DEV_KEY]) && (was || !(SDL_GetModState() & (SDL_KMOD_ALT | SDL_KMOD_GUI)));
+        ff_input(BIND_DEV_KEY, was = ff);
+    }
     key_lx = (held_key(g_bind_key[BIND_LS_RIGHT]) - held_key(g_bind_key[BIND_LS_LEFT])) * 32767;
     key_ly = (held_key(g_bind_key[BIND_LS_UP]) - held_key(g_bind_key[BIND_LS_DOWN])) * 32767;
     key_rx = (held_key(g_bind_key[BIND_RS_RIGHT]) - held_key(g_bind_key[BIND_RS_LEFT])) * 32767;
@@ -217,6 +223,8 @@ static void recompute_pad(void) {
         if (h >= 0 && h < PADB_HOST_COUNT && (host >> h & 1)) b |= 1ull << i;
     }
     pad_buttons = b;
+    int ff = g_bind_ff[BIND_DEV_PAD];
+    if (ff != BIND_FF_STICKS) ff_input(BIND_DEV_PAD, ff >= 0 && ff < PADB_HOST_COUNT && (host >> ff & 1));  // (else fill_state)
     int32_t lx, ly, rx, ry;
     if (!pad || host_test) lx = test_lx, ly = test_ly, rx = test_rx, ry = test_ry;
     else {
@@ -528,6 +536,7 @@ void input_handle_event(const SDL_Event *e) {
         if (pad && SDL_GetGamepadID(pad) == e->gdevice.which) {
             SDL_RumbleGamepad(pad, 0, 0, 0);
             SDL_CloseGamepad(pad); pad = NULL; note_family();
+            if (g_settings.ff_toggle[BIND_DEV_PAD]) ff_switch_off();  // (nothing left to switch it off with)
             led_forget();  // (gone: it shows its own colour when it comes back)
             rumble_clear(); rumble_last_lo = rumble_last_hi = 0; rumble_warned = false;
         }
@@ -954,6 +963,12 @@ static void fill_state(Cpu *c) {
             tap |= t, tap_frame = f;
             if (getenv("LARECOMP_INPUT")) LOG("[input] short press %#llx\n", (unsigned long long)t);
         } else if (f > tap_frame) tap = 0;
+    }
+    if (!menu) {  // (both sticks pressed: fast forward's, not the game's - the controller's presses only)
+        const uint64_t sticks = 1ull << BIND_LSTICK | 1ull << BIND_RSTICK, other = key_buttons | mouse_buttons;
+        uint64_t mine = (pad_buttons | tap) & ~other & sticks;
+        uint64_t seen = ff_sticks(mine, 1ull << BIND_LSTICK, 1ull << BIND_RSTICK, plat_now_ns());
+        held = (held & ~mine) | seen, tap &= ~mine;
     }
     uint64_t b = menu ? script_buttons : held | tap | script_buttons;
     {   // injected Plus: held for ~10 presented frames (the game polls several times per frame)

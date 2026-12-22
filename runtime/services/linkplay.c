@@ -182,6 +182,13 @@ coop_node *linkplay_node_active(void) {
     return n && coop_ldn_state(n) != COOP_LS_NONE ? n : NULL;
 }
 
+// A room open or joined (runtime/hle/fast_forward.c); not just nn::ldn initialized
+bool linkplay_in_room(void) {
+    coop_node *n = linkplay_node_active();
+    int s = n ? coop_ldn_state(n) : COOP_LS_NONE;
+    return s >= COOP_LS_AP && s <= COOP_LS_STATION_CONNECTED;
+}
+
 // A TCP link to <IPv4>:<port> that connects within ms (an invite's LAN address, when UPnP cannot tell)
 static bool tcp_reaches(const char *addr, int ms) {
     char host[64];
