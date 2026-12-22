@@ -134,7 +134,7 @@ static inline bool json_parse(const std::string &s, Json &out) {
     return r.p == r.end;
 }
 
-struct Named { int id; std::string name; int type = -1, pp = 0; };  // (type, pp: moves only)
+struct Named { int id; std::string name; int type = -1, pp = 0, category = -1; };  // (moves only; category: 0 status, 1 physical, 2 special)
 // for searching and sorting: lower case, Latin-1 letters without their accents ("Flabébé": "flabebe")
 static inline std::string fold(const std::string &s) {
     static const char *const L = "aaaaaaaceeeeiiiidnooooo*ouuuuypsaaaaaaaceeeeiiiidnooooo/ouuuuypy";  // (U+00C0 to U+00FF)
@@ -150,10 +150,14 @@ struct Catalog {
     std::vector<Named> species, moves, items, abilities, natures, types, balls;
     bool ok() const { return !moves.empty() && !items.empty() && natures.size() == 25; }
 };
-static inline const char *name_of(const std::vector<Named> &v, int id) {
+static inline const Named *entry_of(const std::vector<Named> &v, int id) {
     for (auto &n : v)
-        if (n.id == id) return n.name.c_str();
+        if (n.id == id) return &n;
     return NULL;
+}
+static inline const char *name_of(const std::vector<Named> &v, int id) {
+    const Named *n = entry_of(v, id);
+    return n ? n->name.c_str() : NULL;
 }
 
 // what the page can change
@@ -257,7 +261,7 @@ static inline bool read_catalog(const Json &j, Catalog &c) {
         {"abilities", &c.abilities}, {"natures", &c.natures}, {"types", &c.types}, {"balls", &c.balls}};
     for (auto &e : f) {
         e.v->clear();
-        for (auto &i : j[e.k].items) e.v->push_back({i["id"].i(), i["name"].str, i["type"].i(-1), i["pp"].i()});
+        for (auto &i : j[e.k].items) e.v->push_back({i["id"].i(), i["name"].str, i["type"].i(-1), i["pp"].i(), i["category"].i(-1)});
     }
     std::sort(c.moves.begin(), c.moves.end(), [](const Named &a, const Named &b) { return fold(a.name) < fold(b.name); });
     return j["ok"].b() && c.ok();

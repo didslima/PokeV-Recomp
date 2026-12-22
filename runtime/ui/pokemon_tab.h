@@ -284,10 +284,34 @@ static ImU32 pk_type_color(int t) {
     uint32_t c = t >= 0 && t < 18 ? C[t] : 0xFFFFFF;
     return IM_COL32(c >> 16, c >> 8 & 255, c & 255, 255);
 }
+// A move's category as the game tells them apart, drawn here: physical a burst on red, special rings on blue, status a
+// split disc on grey. p: its top left, h: its height (in pixels); 1.7 times as wide
+static void pk_category_icon(ImDrawList *dl, ImVec2 p, float h, int category) {
+    if (category < 0 || category > 2) return;
+    static const ImU32 BACK[3] = {IM_COL32(128, 134, 146, 255), IM_COL32(205, 62, 36, 255), IM_COL32(58, 92, 190, 255)};
+    ImVec2 c(p.x + h * 0.85f, p.y + h / 2);
+    dl->AddRectFilled(p, ImVec2(p.x + h * 1.7f, p.y + h), BACK[category], h * 0.28f);
+    if (category == 1) {
+        ImVec2 pts[16];
+        for (int k = 0; k < 16; k++) {
+            float a = k * 0.39269908f, r = h * (k & 1 ? 0.19f : 0.43f);
+            pts[k] = ImVec2(c.x + cosf(a) * r * 1.25f, c.y + sinf(a) * r);
+        }
+        dl->AddConcavePolyFilled(pts, 16, IM_COL32(255, 214, 92, 255));
+    } else if (category == 2) {
+        dl->AddCircleFilled(c, h * 0.13f, IM_COL32(255, 255, 255, 255), 16);
+        dl->AddCircle(c, h * 0.27f, IM_COL32(225, 234, 255, 255), 24, h * 0.09f);
+        dl->AddEllipse(c, ImVec2(h * 0.56f, h * 0.41f), IM_COL32(190, 208, 255, 255), 0, 28, h * 0.08f);
+    } else {
+        dl->AddCircle(c, h * 0.34f, IM_COL32(255, 255, 255, 255), 24, h * 0.09f);
+        dl->PathArcTo(c, h * 0.34f, 2.3561945f, 5.4977871f, 16);
+        dl->PathFillConvex(IM_COL32(255, 255, 255, 255));
+    }
+}
 // A value from a list: a field that opens the list under it (with a search box when it is long). True when changed.
-// shown: the current value's name when the list may not have it; bad: in red
+// shown: the current value's entry when the list may not have it; bad: in red
 static bool pk_pick(ImDrawList *dl, const char *id, const char *label, float x, float y, float w, int *v,
-                    const std::vector<pk::Named> &opts, const char *none, bool enabled, const char *shown = NULL,
+                    const std::vector<pk::Named> &opts, const char *none, bool enabled, const pk::Named *shown = NULL,
                     bool bad = false) {
     static char find[48];
     const float h = 28;
@@ -300,10 +324,12 @@ static bool pk_pick(ImDrawList *dl, const char *id, const char *label, float x, 
     ImGui::EndDisabled();
     bool hot = enabled && item_hot(), changed = false;
     pk_box_frame(dl, x, fy, w, h, hot, enabled);
-    const char *cur = shown ? shown : pk::name_of(opts, *v);
+    const char *cur = shown ? shown->name.c_str() : pk::name_of(opts, *v);
     std::string odd = "#" + std::to_string(*v);
     if (!cur) cur = none && *v == 0 ? none : odd.c_str();
-    pk_clipped(dl, 13, x + 9, fy, w - 30, h, !enabled ? C_MUTED : bad ? C_RED : C_TEXT, cur);
+    bool category = shown && shown->category >= 0;
+    if (category) pk_category_icon(dl, P(x + w - 50, fy + 7), 14 * g_s, shown->category);
+    pk_clipped(dl, 13, x + 9, fy, w - (category ? 63 : 30), h, !enabled ? C_MUTED : bad ? C_RED : C_TEXT, cur);
     if (enabled) icon(dl, IC_CHEV_DOWN, x + w - 13, fy + h / 2, 12, C_MUTED);
 
     // the controller's keyboard, opened from the search box, closes the list (one popup at a time): open again after it
@@ -313,7 +339,7 @@ static bool pk_pick(ImDrawList *dl, const char *id, const char *label, float x, 
     if (again == me && !osk_is_open()) again = 0, ImGui::OpenPopup("##list");
     if (listed == me && listed_at == ImGui::GetFrameCount() - 1 && osk_is_open()) again = me;
     bool search = opts.size() > 30;
-    float lw = fmaxf(w, 190), lh = fminf(300, 16 + (search ? 38 : 0) + 25 * (float)(opts.size() + (none ? 1 : 0)));
+    float lw = fmaxf(w, !opts.empty() && opts[0].type >= 0 ? 290 : 190), lh = fminf(300, 16 + (search ? 38 : 0) + 25 * (float)(opts.size() + (none ? 1 : 0)));
     float ly = fy + h + 3 + lh > H_ - 8 ? fmaxf(8, fy - 3 - lh) : fy + h + 3;
     ImGui::SetNextWindowPos(P(fminf(x, W_ - lw - 8), ly));
     ImGui::SetNextWindowSize(S(lw, lh));
@@ -360,11 +386,13 @@ static bool pk_pick(ImDrawList *dl, const char *id, const char *label, float x, 
                     const char *ty = pk::name_of(g_pk.cat.types, m.type);
                     std::string pp = std::to_string(m.pp) + " PP";
                     ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-                    float ppw = ImGui::CalcTextSize("88 PP").x, ty_x = b.x - ppw - 12 * g_s - ImGui::CalcTextSize(ty ? ty : "").x;
+                    // columns from the right: PP, type (as wide as the widest), category
+                    float ty_x = b.x - ImGui::CalcTextSize("88 PP").x - 10 * g_s - ImGui::CalcTextSize("Fighting").x;
                     float ty_y = (a.y + b.y - ImGui::GetTextLineHeight()) / 2;
                     ImDrawList *wl = ImGui::GetWindowDrawList();
                     wl->AddText(ImVec2(b.x - ImGui::CalcTextSize(pp.c_str()).x - 2 * g_s, ty_y), C_MUTED, pp.c_str());
                     if (ty) wl->AddText(ImVec2(ty_x, ty_y), pk_type_color(m.type), ty);
+                    pk_category_icon(wl, ImVec2(ty_x - 32 * g_s, (a.y + b.y) / 2 - 7 * g_s), 14 * g_s, m.category);
                 }
                 if (k == at && ImGui::IsWindowAppearing()) ImGui::SetScrollHereY(), ImGui::SetItemDefaultFocus();
                 ImGui::PopID();
@@ -529,7 +557,7 @@ static void pk_editor(ImDrawList *dl, float x, float y, float w, float h) {
             for (int i = 0; i < 4; i++) other |= i != k && v.moves[i] == m.id;
             if (!other && (g_pk.illegal_moves || now.can_learn(m.id))) moves.push_back(m);
         }
-        const char *cur = pk::name_of(g_pk.cat.moves, v.moves[k]);
+        const pk::Named *cur = pk::entry_of(g_pk.cat.moves, v.moves[k]);
         pk_pick(dl, id, NULL, k & 1 ? X2 : L, cy + (k / 2) * 33, c2, &v.moves[k], moves, "—", en, cur,
                 v.moves[k] && !waiting && !base->egg && !now.can_learn(v.moves[k]));
     }

@@ -248,6 +248,10 @@ def main():
         assert names['species'][25] == 'Pikachu' and names['moves'][85] == 'Thunderbolt' and names['items'][236] == 'Light Ball'
         assert names['natures'][3] == 'Adamant' and names['types'][99] == 'Stellar' and names['balls'][11] == 'Luxury Ball'
         assert len(names['types']) == 19 and len(names['natures']) == 25
+        category = {m['name']: m['category'] for m in cat['moves']}  # 0 status, 1 physical, 2 special
+        assert set(category.values()) == {0, 1, 2}
+        for name, want in {'Growl': 0, 'Will-O-Wisp': 0, 'Tackle': 1, 'Thunder Punch': 1, 'Body Press': 1, 'Surf': 2, 'Psyshock': 2}.items():
+            assert category[name] == want, name
         assert t.run('--catalog', '--lang', 'es')['natures'][3]['name'] == 'Firme'
         assert 'language' in t.run('--catalog', '--lang', 'xx', ok=False)['error']
         print('ok   catalog')

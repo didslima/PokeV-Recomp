@@ -56,9 +56,9 @@ int main(int, char **a) {
     pk::Catalog c;
     std::string nat;
     for (int i = 0; i < 25; i++) nat += std::string(i ? "," : "") + "{\"id\":" + std::to_string(i) + ",\"name\":\"n\"}";
-    assert(pk::json_parse("{\"ok\":true,\"moves\":[{\"id\":5,\"name\":\"Surf\",\"type\":10,\"pp\":15},{\"id\":9,\"name\":\"Acid\",\"type\":3,\"pp\":30}],"
+    assert(pk::json_parse("{\"ok\":true,\"moves\":[{\"id\":5,\"name\":\"Surf\",\"type\":10,\"pp\":15,\"category\":2},{\"id\":9,\"name\":\"Acid\",\"type\":3,\"pp\":30}],"
                           "\"items\":[{\"id\":1,\"name\":\"Orb\"}],\"natures\":[" + nat + "]}", j) && pk::read_catalog(j, c));
-    assert(c.moves[0].id == 9 && c.moves[1].id == 5 && c.moves[1].type == 10 && c.moves[1].pp == 15 && c.items[0].type == -1);
+    assert(c.moves[0].id == 9 && c.moves[1].id == 5 && c.moves[1].type == 10 && c.moves[1].pp == 15 && c.moves[1].category == 2 && c.moves[0].category == -1 && c.items[0].type == -1);
     // natures: Modest 15 (+SpA -Atk), Adamant 3 (+Atk -SpA), Jolly 13 (+Spe -SpA), Bold 5 (+Def -Atk), Serious 12
     assert(pk::nature_label({15, "Modest"}) == "Modest (+SpA/-Atk)" && pk::nature_label({13, "Jolly"}) == "Jolly (+Spe/-SpA)");
     assert(pk::nature_label({12, "Serious"}) == "Serious" && pk::nature_up(12) == 0 && pk::nature_up(-1) == 0);

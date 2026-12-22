@@ -443,7 +443,7 @@ public static class PokemonEditEngine
 
     // ---- names
     public sealed record Named(int Id, string Name);
-    public sealed record MoveEntry(int Id, string Name, int Type, int Pp);
+    public sealed record MoveEntry(int Id, string Name, int Type, int Pp, int Category);
     public sealed record CatalogResult(bool Ok, string Language, List<Named> Species, List<MoveEntry> Moves, List<Named> Items,
         List<Named> Abilities, List<Named> Natures, List<Named> Types, List<Named> Balls);
 
@@ -459,7 +459,8 @@ public static class PokemonEditEngine
         return new CatalogResult(true, lang,
             Names(Enumerable.Range(1, sav.MaxSpeciesID).Where(i => sav.Personal.IsSpeciesInGame((ushort)i)), s.Species),
             Enumerable.Range(1, sav.MaxMoveID).Where(i => MoveInfo.IsMoveKnowable((ushort)i) && !MoveInfo.IsDummiedMove(probe, (ushort)i))
-                .Select(i => new MoveEntry(i, s.Move[i], MoveInfo.GetType((ushort)i, EntityContext.Gen9), probe.GetMovePP((ushort)i, 0))).ToList(),
+                .Select(i => new MoveEntry(i, s.Move[i], MoveInfo.GetType((ushort)i, EntityContext.Gen9), probe.GetMovePP((ushort)i, 0),
+                    MoveCategories.Get(i))).ToList(),
             Names(sav.HeldItems.ToArray().Where(i => i != 0).Select(i => (int)i).Distinct().Order(), s.itemlist),
             Names(Enumerable.Range(1, sav.MaxAbilityID), s.Ability), Names(Enumerable.Range(0, 25), s.natures), types,
             Names(Enumerable.Range(1, sav.MaxBallID), s.balllist));
