@@ -314,6 +314,7 @@ jobs:
             tools/test_save.py
             tools/test_scratchpromote.py
             tools/test_settings.py
+            tools/test_fast_forward.py
             tools/test_tex_hash.py
             tools/test_sw_water.py
             tools/test_updater.py

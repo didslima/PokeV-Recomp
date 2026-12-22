@@ -20,7 +20,8 @@ enum {
     BIND_PAD_COUNT,                                      // controller: the 16 buttons (its sticks stay the sticks)
     BIND_LS_UP = BIND_PAD_COUNT, BIND_LS_DOWN, BIND_LS_LEFT, BIND_LS_RIGHT,
     BIND_RS_UP, BIND_RS_DOWN, BIND_RS_LEFT, BIND_RS_RIGHT,
-    BIND_KEY_COUNT                                       // keyboard: buttons + both sticks
+    BIND_KEY_COUNT,                                      // keyboard: buttons + both sticks
+    BIND_FF = BIND_KEY_COUNT                             // fast forward, on both devices: not a Switch input (g_bind_ff)
 };
 enum { BIND_DEV_PAD, BIND_DEV_KEY };
 // Controller binding values: an SDL_GamepadButton, or the analog triggers as buttons
@@ -28,6 +29,11 @@ enum { PADB_LTRIGGER = 26 /* SDL_GAMEPAD_BUTTON_COUNT */, PADB_RTRIGGER, PADB_HO
 
 extern int16_t g_bind_pad[BIND_PAD_COUNT];  // PADB value per Switch button
 extern int16_t g_bind_key[BIND_KEY_COUNT];  // SDL_Scancode per input (0 = none)
+// Fast forward's PADB value / SDL_Scancode, by BIND_DEV_* (-1 / 0 = none). The game uses every controller button, so the
+// default there is both sticks pressed together, BIND_FF_STICKS (fast_forward.c ff_sticks). It never takes a button from a game input nor swaps with one: on a shared one, both happen.
+enum { BIND_FF_STICKS = 100 };
+extern int16_t g_bind_ff[2];
+int bind_host(int dev, int slot);              // what drives `slot` (BIND_FF too)
 // Mouse buttons -> Switch button (BIND_A..BIND_DOWN, -1 none): the other way round from the tables above, so a mouse
 // button adds to the keyboard's key instead of taking its place. Only while the mouse camera holds the cursor.
 enum { MOUSEB_LEFT, MOUSEB_RIGHT, MOUSEB_MIDDLE, MOUSEB_X1, MOUSEB_X2, MOUSEB_COUNT };

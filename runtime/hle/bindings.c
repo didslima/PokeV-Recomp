@@ -27,6 +27,9 @@ _Static_assert(PADB_LTRIGGER == SDL_GAMEPAD_BUTTON_COUNT, "trigger pseudo-button
     SDL_SCANCODE_KP_4, SDL_SCANCODE_KP_6}
 static const int16_t k_def_pad[BIND_PAD_COUNT] = DEF_PAD, k_def_key[BIND_KEY_COUNT] = DEF_KEY;
 int16_t g_bind_pad[BIND_PAD_COUNT] = DEF_PAD, g_bind_key[BIND_KEY_COUNT] = DEF_KEY;
+static const int16_t k_def_ff[2] = {BIND_FF_STICKS, SDL_SCANCODE_TAB};
+int16_t g_bind_ff[2] = {BIND_FF_STICKS, SDL_SCANCODE_TAB};
+int bind_host(int dev, int slot) { return slot == BIND_FF ? g_bind_ff[dev] : dev == BIND_DEV_PAD ? g_bind_pad[slot] : g_bind_key[slot]; }
 // mouse: left ZR (Pokémon Z-A throws the ball), right ZL (aims / locks on)
 #define DEF_MOUSE {BIND_ZR, BIND_ZL, -1, -1, -1}
 static const int16_t k_def_mouse[MOUSEB_COUNT] = DEF_MOUSE;
@@ -67,14 +70,14 @@ static const char *const k_pad_ini[PADB_HOST_COUNT] = {
 
 int bind_slot_from_name(const char *name) {
     for (int i = 0; i < BIND_KEY_COUNT; i++) if (!strcmp(name, k_ini[i])) return i;
-    return -1;
+    return !strcmp(name, "ff") ? BIND_FF : -1;
 }
 int bind_pad_from_name(const char *name) {
     for (int i = 0; i < PADB_HOST_COUNT; i++) if (!strcmp(name, k_pad_ini[i])) return i;
     return -1;
 }
 
-const char *bind_input_name(int slot) { return slot >= 0 && slot < BIND_KEY_COUNT ? k_names[slot] : "?"; }
+const char *bind_input_name(int slot) { return slot == BIND_FF ? "Fast forward" : slot >= 0 && slot < BIND_KEY_COUNT ? k_names[slot] : "?"; }
 
 // fam: 0 Nintendo, 1 Xbox (and pads SDL labels like one), 2 PlayStation
 const char *bind_pad_label(int host, int fam) {
@@ -93,6 +96,7 @@ const char *bind_pad_label(int host, int fam) {
         "D-pad Up", "D-pad Down", "D-pad Left", "D-pad Right", "Mute", "Right back button", "Left back button",
         "Right Fn", "Left Fn", "Touchpad", "Misc 2", "Misc 3", "Misc 4", "Misc 5", "Misc 6", "L2", "R2",
     };
+    if (host == BIND_FF_STICKS) return fam == 1 ? "LS + RS (press)" : fam == 2 ? "L3 + R3" : "Both sticks press";
     if (host < 0 || host >= PADB_HOST_COUNT) return "(none)";
     return fam == 1 ? xb[host] : fam == 2 ? ps[host] : nin[host];
 }
@@ -132,15 +136,18 @@ static void result(int kind, int dev, int slot, int other);
 void bind_reset(int dev) {
     if (dev == BIND_DEV_PAD) memcpy(g_bind_pad, k_def_pad, sizeof g_bind_pad);
     else memcpy(g_bind_key, k_def_key, sizeof g_bind_key);
+    g_bind_ff[dev] = k_def_ff[dev];
     LOG("[input] %s bindings reset to the defaults\n", dev == BIND_DEV_PAD ? "controller" : "keyboard");
     result(5, dev, -1, -1);
 }
 
 bool bind_is_default(int dev) {
+    if (g_bind_ff[dev] != k_def_ff[dev]) return false;
     return dev == BIND_DEV_PAD ? !memcmp(g_bind_pad, k_def_pad, sizeof g_bind_pad) : !memcmp(g_bind_key, k_def_key, sizeof g_bind_key);
 }
 
 bool bind_is_default_slot(int dev, int slot) {
+    if (slot == BIND_FF) return g_bind_ff[dev] == k_def_ff[dev];
     return dev == BIND_DEV_PAD ? g_bind_pad[slot] == k_def_pad[slot] : g_bind_key[slot] == k_def_key[slot];
 }
 
@@ -158,7 +165,7 @@ static void result(int kind, int dev, int slot, int other) {
 }
 
 void bind_capture_begin(int dev, int slot) {
-    if (slot < 0 || slot >= (dev == BIND_DEV_PAD ? BIND_PAD_COUNT : BIND_KEY_COUNT)) return;
+    if (slot != BIND_FF && (slot < 0 || slot >= (dev == BIND_DEV_PAD ? BIND_PAD_COUNT : BIND_KEY_COUNT))) return;
     cap_deadline = SDL_GetTicks() + BIND_CAPTURE_MS;
     cap_slot = slot;
     cap_dev = dev;
@@ -189,6 +196,13 @@ int bind_last_result(int *dev, int *slot, int *other, int *serial) {
 
 // Bind `host` to `slot`; an input already on `host` takes the slot's old binding (swap).
 static void assign(int dev, int slot, int host) {
+    if (slot == BIND_FF) {  // (no swap: input_bind.h; its own button again: none)
+        g_bind_ff[dev] = (int16_t)(host == g_bind_ff[dev] ? dev == BIND_DEV_PAD ? -1 : 0 : host);
+        LOG("[input] %s fast forward -> %s\n", dev == BIND_DEV_PAD ? "controller" : "keyboard",
+            dev == BIND_DEV_KEY ? bind_key_label(g_bind_ff[dev]) : g_bind_ff[dev] < 0 ? "(none)" : k_pad_ini[g_bind_ff[dev]]);
+        result(1, dev, slot, -1);
+        return;
+    }
     int16_t *t = dev == BIND_DEV_PAD ? g_bind_pad : g_bind_key;
     int n = dev == BIND_DEV_PAD ? BIND_PAD_COUNT : BIND_KEY_COUNT, other = -1;
     for (int i = 0; i < n; i++)
@@ -248,6 +262,12 @@ bool bind_settings_load(const char *key, const char *val) {
     }
     bool pad = !strncmp(key, "bind_pad_", 9), kb = !strncmp(key, "bind_key_", 9);
     if (!pad && !kb) return false;
+    if (!strcmp(key + 9, "ff")) {
+        int sc = kb && strcmp(val, "none") ? SDL_GetScancodeFromName(val) : 0;
+        if (pad) g_bind_ff[BIND_DEV_PAD] = (int16_t)(!strcmp(val, "sticks") ? BIND_FF_STICKS : bind_pad_from_name(val));  // ("none": -1)
+        else if (sc || !strcmp(val, "none")) g_bind_ff[BIND_DEV_KEY] = (int16_t)sc;
+        return true;
+    }
     for (int i = 0; i < (pad ? BIND_PAD_COUNT : BIND_KEY_COUNT); i++) {
         if (strcmp(key + 9, k_ini[i])) continue;
         if (pad) {
@@ -256,6 +276,9 @@ bool bind_settings_load(const char *key, const char *val) {
         } else {
             SDL_Scancode sc = strcmp(val, "none") ? SDL_GetScancodeFromName(val) : SDL_SCANCODE_UNKNOWN;
             if (sc != SDL_SCANCODE_UNKNOWN || !strcmp(val, "none")) g_bind_key[i] = (int16_t)sc;
+            // (a file from before fast forward whose player put a game input on its default key: theirs stays alone
+            // there. A file with a bind_key_ff line has it after these.)
+            if (sc != SDL_SCANCODE_UNKNOWN && sc == (SDL_Scancode)g_bind_ff[BIND_DEV_KEY]) g_bind_ff[BIND_DEV_KEY] = 0;
         }
     }
     return true;
@@ -268,6 +291,9 @@ void bind_settings_save(FILE *f) {
     for (int i = 0; i < BIND_KEY_COUNT; i++)
         if (g_bind_key[i] != k_def_key[i])
             fprintf(f, "bind_key_%s = %s\n", k_ini[i], g_bind_key[i] ? SDL_GetScancodeName((SDL_Scancode)g_bind_key[i]) : "none");
+    int fp = g_bind_ff[BIND_DEV_PAD];
+    fprintf(f, "bind_pad_ff = %s\n", fp == BIND_FF_STICKS ? "sticks" : fp >= 0 && fp < PADB_HOST_COUNT ? k_pad_ini[fp] : "none");
+    fprintf(f, "bind_key_ff = %s\n", g_bind_ff[BIND_DEV_KEY] ? SDL_GetScancodeName((SDL_Scancode)g_bind_ff[BIND_DEV_KEY]) : "none");
     for (int m = 0; m < MOUSEB_COUNT; m++)
         if (g_bind_mouse[m] != k_def_mouse[m])
             fprintf(f, "bind_mouse_%s = %s\n", k_mouse_ini[m], g_bind_mouse[m] >= 0 ? k_ini[g_bind_mouse[m]] : "none");

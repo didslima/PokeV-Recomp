@@ -48,6 +48,7 @@ extern "C" void difficulty_draw(float scale);  // difficulty.mm
 void controls_tab_draw(float scale);  // controls_ui.mm
 bool controls_ui_took_back(void);
 bool rando_tab_took_back(void);  // rando_tab.mm: B went back from the Triforce hunt's count
+#include "../fast_forward.h"
 #include "../input_bind.h"
 #include "../paths.h"
 extern "C" bool vk_dlaa_wanted(void);  // (runtime/nvn/vulkan/dlaa.c: F1 > Temporal anti-aliasing DLAA)
@@ -1331,6 +1332,35 @@ static void tab_game(bool in_game) {
                       "outros em metros e quilos). Vale a partir do próximo Jogar.")))
             g_settings.units_asked = true;  // (chosen here: the start screen's one-time question has its answer)
     }
+    extern bool g_za_frame_hook;
+    if (!in_game || g_za_frame_hook) {  // (runtime/hle/fast_forward.c)
+        opt_section(TR("Fast forward", "Avanço rápido"));
+        int ff = g_settings.ff_speed > 1 ? g_settings.ff_speed - 1 : 0;
+        const char *speeds[] = {TR("Off", "Desligado"), "2x", "3x"};
+        const bool pt = settings_ui_portuguese(), pad = g_bind_ff[BIND_DEV_PAD] >= 0,
+                   key = g_bind_ff[BIND_DEV_KEY] > 0;
+        const char *kn = key ? bind_key_label(g_bind_ff[BIND_DEV_KEY]) : pt ? "(nenhuma tecla)" : "(no key)",
+                   *pn = pad ? bind_pad_label(g_bind_ff[BIND_DEV_PAD], bind_label_family()) : pt ? "(nenhum botão)" : "(no button)";
+        const char *how[2][2] = {{"hold", "press to turn on / off"}, {"segure", "aperte para ligar / desligar"}};
+        static char desc[900];  // (what to press, as bound now)
+        snprintf(desc, sizeof desc,
+                 pt ? "Controle: %s (%s)\nTeclado: %s (%s)\n\nPara mudar o botão: Controles > Configurar comandos > "
+                      "PokeV-Recomp.\n\nPrecisa de um PC que alcance 60 fps: a 30 fps chega a cerca de 1,5x. A música e as "
+                      "vozes mantêm a velocidade. Desligado ao jogar com outras pessoas."
+                    : "Controller: %s (%s)\nKeyboard: %s (%s)\n\nTo change the button: Controls > Configure inputs > "
+                      "PokeV-Recomp.\n\nIt needs a PC that reaches 60 fps: at 30 fps it gets to about 1.5x. Music and "
+                      "voices keep their speed. Off while playing with others.",
+                 pn, how[pt][g_settings.ff_toggle[BIND_DEV_PAD]], kn, how[pt][g_settings.ff_toggle[BIND_DEV_KEY]]);
+        const char *modes[] = {TR("Hold", "Segurar"), TR("On / off", "Ligar / desligar")};
+        if (opt_choice(TR("Speed", "Velocidade"), &ff, speeds, 3, 1, desc))
+            g_settings.ff_speed = ff ? ff + 1 : 0;
+        for (int d = 0; d < 2 && ff; d++) {
+            int m = g_settings.ff_toggle[d];
+            if (opt_choice(d == BIND_DEV_PAD ? TR("On the controller", "No controle") : TR("On the keyboard", "No teclado"), &m, modes,
+                           2, d == BIND_DEV_PAD, desc))
+                g_settings.ff_toggle[d] = m != 0;
+        }
+    }
     opt_section(TR("This menu", "Este menu"));
     opt_button(TR("Shortcuts", "Atalhos"),
                TR("Open / close: F1, Esc, the controller's Home / Xbox / PlayStation button, or Back + Start.\n"
@@ -1887,7 +1917,8 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     bool notice = SDL_GetTicks() < g_notice_until.load();  // (menu_notice: a line at the bottom for a few seconds)
     bool race = race_overlay_wanted();  // (run timer, race seed hash: race_overlay.mm)
     bool flyin = pickup_flyin_wanted() && !open;  // (a silent pickup's card)
-    if (!render_needed(open, kbd, inv, trk, trkd, chaos, race, flyin) && !notice) {
+    const int ff = open ? 1 : ff_factor();  // (fast forward held: its mark in the corner)
+    if (!render_needed(open, kbd, inv, trk, trkd, chaos, race, flyin) && !notice && ff <= 1) {
         if (g_inited) { pthread_mutex_lock(&q_lock); q_events.clear(); pthread_mutex_unlock(&q_lock); }
         g_ov_same = 0;  // (shown again: built afresh first)
         return;
@@ -1921,7 +1952,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
                 perfmon_snapshot(&ps);
                 fps_pill_text(ps, pill, sizeof pill);
             }
-            if (!events) snprintf(key, sizeof key, "%.0fx%.0f %s | %s", tw, th, pill, rk);
+            if (!events) snprintf(key, sizeof key, "%.0fx%.0f %d %s | %s", tw, th, ff, pill, rk);
         }
         ImDrawData *dd = ImGui::GetDrawData();
         if (key[0] && g_ov_same >= 3 && !strcmp(key, g_ov_key) && dd && dd->Valid) {
@@ -1974,6 +2005,20 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     ImGui::NewFrame();
 
     perfmon_draw(io.DisplaySize, scale);
+
+    if (ff > 1) {  // fast forward: two triangles and the speed, top left (drawn: the font has no such sign)
+        ImDrawList *dl = ImGui::GetForegroundDrawList();
+        char t[8];
+        snprintf(t, sizeof t, "%dx", ff);
+        ImVec2 ts = ImGui::CalcTextSize(t);
+        float p = 6 * scale, h = ts.y * 0.6f, w = h * 0.85f, x = 12 * scale, y = 12 * scale, cy = y + p + ts.y / 2;
+        dl->AddRectFilled(ImVec2(x, y), ImVec2(x + p * 4 + w * 2 + ts.x, y + p * 2 + ts.y), IM_COL32(0, 0, 0, 150), 6 * scale);
+        for (int i = 0; i < 2; i++) {
+            float l = x + p * 1.5f + w * i;
+            dl->AddTriangleFilled(ImVec2(l, cy - h / 2), ImVec2(l + w, cy), ImVec2(l, cy + h / 2), IM_COL32_WHITE);
+        }
+        dl->AddText(ImVec2(x + p * 2.5f + w * 2, y + p), IM_COL32_WHITE, t);
+    }
 
     if (notice) {  // menu_notice: a line at the bottom for a few seconds
         char text[sizeof g_notice_text];

@@ -303,6 +303,7 @@ alterados no menu F1.
 |---|---|
 | F1 | Menu de configurações |
 | F9 | Grava os passes de renderização do próximo quadro em `build/` (diagnóstico) |
+| Tab (segurar) / os dois analógicos apertados (liga / desliga) | Avanço rápido, 2x (F1 > Jogo; outra tecla ou botão: Controles > Configurar comandos > PokeV-Recomp) |
 | F10 | Painel de desempenho |
 | F11 | Alternar tela cheia |
 | F12 | Salvar captura de tela em `screenshots/` |

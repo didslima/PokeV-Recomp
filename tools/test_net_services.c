@@ -22,6 +22,7 @@ pthread_mutex_t g_klock = PTHREAD_MUTEX_INITIALIZER;
 static KObject *g_handles[256];
 static uint32_t g_next_handle = 1;
 
+void ff_note_peer_data(void) {}  // (runtime/hle/fast_forward.c)
 bool bind_settings_load(const char *key, const char *val) { (void)key; (void)val; return false; }
 void bind_settings_save(FILE *file) { (void)file; }
 const char *g_romfs_dir = "";  // services/misc.c (aoc): unused here

@@ -6,6 +6,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "../fast_forward.h"
 #include "../hle.h"
 #include "../ipc.h"
 #include "net_common.h"
@@ -858,6 +859,7 @@ static void bsd_recvmmsg(BsdSocket *bs, IpcReq *req, IpcResp *resp) {
         struct sockaddr_storage ss;
         socklen_t slen = sizeof ss;
         int r = (int)recvfrom(bs->sock, data, (int)m[i].total, f, (struct sockaddr *)&ss, &slen);
+        if (r > 0 && (bs->type & 0xff) == 2 /* SOCK_DGRAM */) ff_note_peer_data();
         int e = r < 0 ? net_last_bsd_errno(false) : 0;
         if (tmp_nb) apply_host_nonblocking(bs->sock, false);
         if (r < 0 && zr && e == BSD_EAGAIN) r = 0, e = 0, slen = 0;  // (no room, nothing there: 0 bytes, as Horizon)
@@ -1468,6 +1470,7 @@ static void bsd_handler(Service *s, IpcReq *req, IpcResp *resp) {
         if (tmp_nb) apply_host_nonblocking(bs->sock, true);
 #endif
         int r = (int)recvfrom(bs->sock, (char *)(uintptr_t)b->addr, (int)b->size, hf, (struct sockaddr *)&ss, &slen);
+        if (r > 0 && (bs->type & 0xff) == 2 /* SOCK_DGRAM */) ff_note_peer_data();
         int err = r < 0 ? net_last_bsd_errno(false) : 0;
         if (tmp_nb) apply_host_nonblocking(bs->sock, false);
         if (r < 0 && zr && err == BSD_EAGAIN) r = 0, err = 0, slen = 0;

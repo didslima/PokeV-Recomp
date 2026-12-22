@@ -290,6 +290,7 @@ changed in the F1 menu.
 |---|---|
 | F1 | Settings menu |
 | F9 | Dump the next frame's render passes into `build/` (diagnostics) |
+| Tab (hold) / both sticks pressed (on / off) | Fast forward, 2x (F1 > Game; other key or button: Controls > Configure inputs > PokeV-Recomp) |
 | F10 | Performance overlay |
 | F11 | Toggle fullscreen |
 | F12 | Save a screenshot to `screenshots/` |

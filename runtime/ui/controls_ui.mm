@@ -25,16 +25,17 @@ bool menu_la_rows(void);  // runtime/ui/menu.mm: Link's Awakening's rows shown (
 #define TR(en, pt) UI_TR(en, pt)  // (runtime/settings.h: the start screen's PT | EN)
 
 // ------------------------------------------------------------------ Configure inputs: what's on it
-enum { CAT_BUTTONS, CAT_TRIGGERS, CAT_STICKS, CAT_DPAD, N_CAT };
+enum { CAT_BUTTONS, CAT_TRIGGERS, CAT_STICKS, CAT_DPAD, CAT_EXTRA, N_CAT };
 static const char *cat_name(int c) {
     switch (c) {
     case CAT_BUTTONS: return TR("Buttons", "Botões");
     case CAT_TRIGGERS: return TR("Triggers", "Gatilhos");
     case CAT_STICKS: return TR("Sticks", "Analógicos");
-    default: return TR("D-pad", "Direcional");
+    case CAT_DPAD: return TR("D-pad", "Direcional");
+    default: return "PokeV-Recomp";
     }
 }
-static const char *const k_cat_hook[N_CAT] = {"buttons", "triggers", "sticks", "dpad"};  // (LARECOMP_CONTROLS_SUB)
+static const char *const k_cat_hook[N_CAT] = {"buttons", "triggers", "sticks", "dpad", "extra"};  // (LARECOMP_CONTROLS_SUB)
 
 struct Bind { int slot; const char *label; const char *section; };  // section: a header before this row
 static int cat_rows(int cat, bool pad, Bind *out) {
@@ -55,6 +56,7 @@ static int cat_rows(int cat, bool pad, Bind *out) {
         if (!pad) add(BIND_RS_UP, up), add(BIND_RS_DOWN, down), add(BIND_RS_LEFT, left), add(BIND_RS_RIGHT, right);
         break;
     case CAT_DPAD: add(BIND_UP, up), add(BIND_DOWN, down), add(BIND_LEFT, left), add(BIND_RIGHT, right); break;
+    case CAT_EXTRA: add(BIND_FF, TR("Fast forward", "Avanço rápido")); break;
     }
     return n;
 }
@@ -288,12 +290,14 @@ static void configure_inputs(float scale) {
             char val[64];
             if (waiting) snprintf(val, sizeof val, "%s...  %d", g_dev_pad ? TR("Press a button", "Aperte um botão")
                                                                           : TR("Press a key", "Aperte uma tecla"), (ms + 999) / 1000);
-            else snprintf(val, sizeof val, "%s", g_dev_pad ? bind_pad_label(g_bind_pad[b.slot], fam) : bind_key_label(g_bind_key[b.slot]));
+            else snprintf(val, sizeof val, "%s", g_dev_pad ? bind_pad_label(bind_host(dev, b.slot), fam) : bind_key_label(bind_host(dev, b.slot)));
             // the same button / key on two inputs (a hand-edited larecomp.ini): red
+            // (or fast forward on a game input's: both happen)
             const int16_t *t = g_dev_pad ? g_bind_pad : g_bind_key;
-            bool dup = false;
+            const int host = bind_host(dev, b.slot), none = g_dev_pad ? -1 : 0;
+            bool dup = b.slot != BIND_FF && host > none && g_bind_ff[dev] == host;
             for (int j = 0, m = g_dev_pad ? BIND_PAD_COUNT : BIND_KEY_COUNT; j < m; j++)
-                dup |= j != b.slot && t[j] == t[b.slot] && t[b.slot] > (g_dev_pad ? -1 : 0);
+                dup |= j != b.slot && t[j] == host && host > none;
             if (dup && !waiting) opt_warn_next();
             ImGui::PushID(b.slot);
             bool hit = opt_action(b.label, val, NULL, true, waiting || !bind_is_default_slot(dev, b.slot));
@@ -309,6 +313,14 @@ static void configure_inputs(float scale) {
         g_in_right = in_right;
         if (cd == dev) ImGui::TextDisabled("%s", TR("Esc cancels.", "Esc cancela."));
         else if (msg[0]) ImGui::TextDisabled("%s", msg);
+        if (g_cat == CAT_EXTRA) {
+            ImGui::PushTextWrapPos(0);
+            ImGui::TextDisabled("%s", TR("Hold or switch: Game tab. Choose its current button again to remove it. In red: a game input uses it too, and "
+                                         "both happen.",
+                                         "Segurar ou alternar: aba Jogo. Escolha o botão atual de novo para remover. Em vermelho: um comando do jogo também "
+                                         "usa o botão, e os dois acontecem."));
+            ImGui::PopTextWrapPos();
+        }
     }
     opt_split_end();
 }
@@ -318,7 +330,7 @@ extern "C" void controls_tab_draw(float scale) {
     int frame = ImGui::GetFrameCount();
     if (frame - g_last_frame > 1) g_sub = false, g_focus = FOCUS_NONE, g_in_right = false;  // (back on the tab)
     g_last_frame = frame;
-    // (test) LARECOMP_CONTROLS_SUB=<buttons|triggers|sticks|dpad>[:right][:key]: on that page, the cursor on the category
+    // (test) LARECOMP_CONTROLS_SUB=<buttons|triggers|sticks|dpad|extra>[:right][:key]: on that page, the cursor on the category
     // (right: on its first binding; key: the keyboard's) - for a few frames, past the menu putting it on the tab bar
     static bool hook_done;
     static int hook_frames, hook_focus;

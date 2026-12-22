@@ -18,6 +18,8 @@
 //   uid =                  ; 32 hex digits; default: linkplay-uid.txt in the data folder, made once from the OS random source
 //   lcid =                 ; hex: the LocalCommunicationId told to the game (default: Scarlet's or Violet's)
 #pragma once
+#include <stdbool.h>
+
 #include "../../third_party/pokopia-coop/coop.h"
 
 // The process's co-op node, made on first use from the settings; NULL when Link Play is off or the settings are invalid
@@ -26,6 +28,8 @@ coop_node *linkplay_node(void);
 // The node when ldn:u already made it and the game's LDN is initialized (bsd.c: the game's UDP sockets go to the virtual
 // network then), else NULL. Never makes it.
 coop_node *linkplay_node_active(void);
+// A room open or joined: other players' games follow this one (fast_forward.c)
+bool linkplay_in_room(void);
 // The state-change hook's target: ldn.c's AttachStateChangeEvent event (NULL: none attached yet).
 void linkplay_set_state_event(void *kevent);
 // Internet play hosting without a relay: forwards the module's port on the router while a room is open (upnp.c)
