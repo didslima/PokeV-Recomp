@@ -5105,6 +5105,11 @@ static bool guest_heap_dmabuf(void) {
     if (gmem_buf || !g_vk.dev || !(g_vk.dmabuf || g_vk.map_placed) || getenv("LARECOMP_VK_NO_GMEM")) return false;
     const char *e = getenv("LARECOMP_VK_HEAP_DMABUF");
     if (e ? !atoi(e) : !strstr(g_vk.props.deviceName, "RADV")) return false;
+    // A game without a heap (Pokémon Scarlet / Violet, Z-A: gwin's physical memory) keeps nothing at HEAP_BASE: this
+    // buffer became gmem_buf all the same, and draws read their vertices from its zeros - no world, only the sky
+    // (Radeon 610M, RADV; a Steam Deck's 3 GB system heap is too small for it, so it was spared).
+    extern bool game_files_are_la(const char *game_dir);
+    if (!g_game_is_la || !game_files_are_la("extracted")) return false;
     const uint64_t size = HEAP_MAX;
     VkPhysicalDeviceMemoryProperties mp;
     vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &mp);
