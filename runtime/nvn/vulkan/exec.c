@@ -4884,11 +4884,13 @@ static void gmem_window_init(void) {
 // the window (no dialogue text, every character overexposed). It gets the top 1 GB (unless LARECOMP_VK_GMEM_WINDOW
 // says otherwise). Not the whole pool: the import makes the driver keep all of it resident, and the whole 3.2 GB on a
 // 7.4 GB machine pushed the rest into swap - vkQueueSubmit2 stalled 20-30 s, twice in half an hour of play.
+// Pokémon Scarlet / Violet, with no heap at all, needs the same: with 256, 512 and 768 MB its characters, trees and
+// text weren't drawn (Radeon 610M, the first field), with 1 GB everything is.
 static void gmem_window_get(uint64_t *lo, uint64_t *len) {
     static pthread_once_t once = PTHREAD_ONCE_INIT;  // (the translator and the render thread - run_queued_now - both ask)
     pthread_once(&once, gmem_window_init);
     uint64_t w = gmem_window;
-    if (w && w < (1ull << 30) && !ENV("LARECOMP_VK_GMEM_WINDOW") && kernel_heap_size()) w = 1ull << 30;
+    if (w && w < (1ull << 30) && !ENV("LARECOMP_VK_GMEM_WINDOW")) w = 1ull << 30;
     if (!w || !gwin()->phys || gwin_max <= w) { *lo = 0; *len = gwin_max; return; }
     *lo = (gwin_max - w) & ~0xFFFFFull;
     *len = gwin_max - *lo;
