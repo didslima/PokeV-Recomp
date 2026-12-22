@@ -8,7 +8,7 @@
 
 **A native PC port and static recompiler for *Pokémon Violet* and *Pokémon Scarlet* (v4.0.0), running directly on Vulkan.**
 
-[![Release v0.22.0](https://img.shields.io/badge/release-v0.22.0-f5c84c?style=flat-square)](https://github.com/didslima/PokeV-Recomp/releases/tag/v0.22.0)
+[![Release v0.22.1](https://img.shields.io/badge/release-v0.22.1-f5c84c?style=flat-square)](https://github.com/didslima/PokeV-Recomp/releases/tag/v0.22.1)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20x64%20%7C%20Linux%20x86__64-2563eb?style=flat-square)](#downloads)
 [![License: MIT](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](LICENSE)
 
@@ -34,24 +34,24 @@
 >
 > I inherited this project from [fabioschmidt01](https://github.com/fabioschmidt01), since he was going to focus on Legends Arceus. Big thanks @fabioschmidt01, it has been a great project.
 
-## What's New — v0.22.0
+## What's New — v0.22.1
 
-**PokeV-Recomp v0.22.0** ([release notes](docs/releases/v0.22.0.md)) is the stable release on top of [`v0.21.1`](docs/releases/v0.21.1.md):
+**PokeV-Recomp v0.22.1** ([release notes](docs/releases/v0.22.1.md)) is the stable release on top of [`v0.22.0`](docs/releases/v0.22.0.md):
 
-- **Fast forward** ([#162](../../pull/162)): the game at 2x or 3x speed. On a controller, press both sticks (L3 + R3) to turn it on and off; on the keyboard, hold Tab. Speed and mode are in F1 > Game. It needs a PC that reaches 60 fps, and turns off while you play with other people.
+- **Pokémon icons** ([#163](../../pull/163)): in the Pokémon tab, many Generation 9 species had another Pokémon's icon (Clodsire looked like Walking Wake), and Alolan, Galarian, Hisuian and Paldean forms had the original form's. The icons are made again by themselves, once.
 
-Updating from `v0.21.1` does **not** rebuild the game library (`GAMELIB_ID` is unchanged). Saves, settings, and mods are not touched.
+Updating from `v0.22.0` does **not** rebuild the game library (`GAMELIB_ID` is unchanged). Saves, settings, and mods are not touched.
 
-*(Includes everything from [`v0.21.1`](docs/releases/v0.21.1.md) — integrated graphics fixes [#160](../../pull/160) — and earlier releases.)*
+*(Includes everything from [`v0.22.0`](docs/releases/v0.22.0.md) — fast forward [#162](../../pull/162) — and earlier releases.)*
 
 ## Downloads
 
 | Platform | Package | Notes |
 |---|---|---|
-| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.22.0/PokeV-Recomp-linux-x86_64.AppImage) | Portable AppImage (`GLIBC_2.35` baseline), includes `zaimport` & `zaprompts` |
-| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.22.0/PokeV-Recomp-windows-x64.zip) | Portable ZIP built with MSYS2 UCRT64 & .NET 10 |
-| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.22.0/SHA256SUMS) | Verify download integrity |
-| **Release Notes** | [`docs/releases/v0.22.0.md`](docs/releases/v0.22.0.md) | Full changelog, compatibility notes & known limitations |
+| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.22.1/PokeV-Recomp-linux-x86_64.AppImage) | Portable AppImage (`GLIBC_2.35` baseline), includes `zaimport` & `zaprompts` |
+| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.22.1/PokeV-Recomp-windows-x64.zip) | Portable ZIP built with MSYS2 UCRT64 & .NET 10 |
+| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.22.1/SHA256SUMS) | Verify download integrity |
+| **Release Notes** | [`docs/releases/v0.22.1.md`](docs/releases/v0.22.1.md) | Full changelog, compatibility notes & known limitations |
 
 > [!NOTE]
 > Release downloads are published for **Linux x86_64** and **Windows x64**. macOS (Apple Silicon) builds are validated in CI, but no downloadable macOS release package is published yet.
