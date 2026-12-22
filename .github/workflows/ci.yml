@@ -323,6 +323,7 @@ jobs:
             tools/test_zaprompts_font.py
             tools/test_zaimport_nup.py
             tools/test_pokemon_editor.py
+            tools/test_pokemon_tab.py
             tools/test_edit_lock.py
           )
           if [ "${{ matrix.platform }}" = "linux" ]; then
