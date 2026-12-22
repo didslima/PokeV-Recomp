@@ -3,6 +3,7 @@ compiled and run, and how the page is wired (backup, lock, one job at a time). N
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -86,7 +87,22 @@ def test_wiring():
     print('ok   the page: locked and backed up before it writes')
 
 
+def test_ids():
+    # two controls with one ImGui id: neither works right, and ImGui puts a red message over the page (the HP EVs' field
+    # and the "Clear" button were both ##ev0)
+    tab = (ROOT / 'runtime/ui/pokemon_tab.h').read_text(encoding='utf-8')
+    editor = tab[tab.index('static void pk_editor('):tab.index('static void pokemon_page(')]
+    ids = re.findall(r'(?:button|toggle|pk_text|pk_number|BeginChild)\("(##\w+)"', editor)
+    ids += re.findall(r'pk_pick\(dl, "(\w+)"', editor)
+    for fmt in re.findall(r'snprintf\(id, sizeof id, "([^"]*%d)"', editor): ids += [fmt % k for k in range(6)]
+    assert len(ids) > 25 and '##ev0' in ids, 'the ids are found'
+    twice = {i for i in ids if ids.count(i) > 1}
+    assert not twice, f'ids used twice in the editor: {twice}'
+    print('ok   the editor: every control has an id of its own')
+
+
 if __name__ == '__main__':
     test_data()
     test_wiring()
+    test_ids()
     print('test_pokemon_tab: OK')

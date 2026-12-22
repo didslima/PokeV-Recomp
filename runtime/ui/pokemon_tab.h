@@ -457,9 +457,9 @@ static void pk_editor(ImDrawList *dl, float x, float y, float w, float h) {
     text(dl, F_LABEL, 12, L, cy + 20, C_SOFT, "IVs");
     text(dl, F_LABEL, 12, L, cy + 51, C_SOFT, "EVs");
     text(dl, F_LABEL, 12, L, cy + 77, C_SOFT, TR("Stats", "Status"));
-    if (button("##iv31", TR("Max", "Máx"), L + CW - 58, cy + 15, 58, 27, BTN_SECONDARY, en, IC_NONE, F_LABEL, 12))
+    if (button("##max_ivs", TR("Max", "Máx"), L + CW - 58, cy + 15, 58, 27, BTN_SECONDARY, en, IC_NONE, F_LABEL, 12))
         for (int &i : v.ivs) i = 31;
-    if (button("##ev0", TR("Clear", "Zerar"), L + CW - 58, cy + 46, 58, 27, BTN_SECONDARY, en, IC_NONE, F_LABEL, 12))
+    if (button("##clear_evs", TR("Clear", "Zerar"), L + CW - 58, cy + 46, 58, 27, BTN_SECONDARY, en, IC_NONE, F_LABEL, 12))
         for (int &i : v.evs) i = 0;
     char tot[24];
     snprintf(tot, sizeof tot, "%d/510", evs);
