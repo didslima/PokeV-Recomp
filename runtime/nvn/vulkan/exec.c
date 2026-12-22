@@ -4884,11 +4884,13 @@ static void gmem_window_init(void) {
 // the window (no dialogue text, every character overexposed). It gets the top 1 GB (unless LARECOMP_VK_GMEM_WINDOW
 // says otherwise). Not the whole pool: the import makes the driver keep all of it resident, and the whole 3.2 GB on a
 // 7.4 GB machine pushed the rest into swap - vkQueueSubmit2 stalled 20-30 s, twice in half an hour of play.
+// Pokémon Scarlet / Violet, with no heap at all, needs the same: with 256, 512 and 768 MB its characters, trees and
+// text weren't drawn (Radeon 610M, the first field), with 1 GB everything is.
 static void gmem_window_get(uint64_t *lo, uint64_t *len) {
     static pthread_once_t once = PTHREAD_ONCE_INIT;  // (the translator and the render thread - run_queued_now - both ask)
     pthread_once(&once, gmem_window_init);
     uint64_t w = gmem_window;
-    if (w && w < (1ull << 30) && !ENV("LARECOMP_VK_GMEM_WINDOW") && kernel_heap_size()) w = 1ull << 30;
+    if (w && w < (1ull << 30) && !ENV("LARECOMP_VK_GMEM_WINDOW")) w = 1ull << 30;
     if (!w || !gwin()->phys || gwin_max <= w) { *lo = 0; *len = gwin_max; return; }
     *lo = (gwin_max - w) & ~0xFFFFFull;
     *len = gwin_max - *lo;
@@ -5105,6 +5107,11 @@ static bool guest_heap_dmabuf(void) {
     if (gmem_buf || !g_vk.dev || !(g_vk.dmabuf || g_vk.map_placed) || getenv("LARECOMP_VK_NO_GMEM")) return false;
     const char *e = getenv("LARECOMP_VK_HEAP_DMABUF");
     if (e ? !atoi(e) : !strstr(g_vk.props.deviceName, "RADV")) return false;
+    // A game without a heap (Pokémon Scarlet / Violet, Z-A: gwin's physical memory) keeps nothing at HEAP_BASE: this
+    // buffer became gmem_buf all the same, and draws read their vertices from its zeros - no world, only the sky
+    // (Radeon 610M, RADV; a Steam Deck's 3 GB system heap is too small for it, so it was spared).
+    extern bool game_files_are_la(const char *game_dir);
+    if (!g_game_is_la || !game_files_are_la("extracted")) return false;
     const uint64_t size = HEAP_MAX;
     VkPhysicalDeviceMemoryProperties mp;
     vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &mp);

@@ -166,8 +166,10 @@ void settings_resolve_defaults(bool integrated) {
 // ---- recommended video settings (settings.h VideoRec)
 // Players with a modest PC started at the release's 1.5x and 60 fps and got a slow 30 fps game. The profile comes from
 // the GPU first (integrated or dedicated, video memory, the model number in its name), then the CPU's threads (the game
-// code's speed is what 60 fps needs) and the RAM (the game takes 6-8 GB) can only lower it. Light: 75% of the display,
-// 30 fps, plain texture filtering; Medium: 1x (the Switch's 1080p), 30 fps; High: 1x, 60 fps; Ultra: 1.5x, 60 fps.
+// code's speed is what 60 fps needs) and the RAM (the game takes 6-8 GB) can only lower it. Light: 30 fps, plain texture
+// filtering, and 50% of the display where the GPU is the weak part (integrated, under 4 GB: 75% took 44 ms of GPU a
+// frame in an open field on a Radeon 610M, 50% 22-25 ms), 75% where only the CPU or the RAM is; Medium: 1x (the
+// Switch's 1080p), 30 fps; High: 1x, 60 fps; Ultra: 1.5x, 60 fps.
 // 60 fps is recommended as "60 fps (always)": the experimental mode that falls back to 30 by itself stays the player's
 // own choice (F1), not a recommendation.
 // LARECOMP_VIDEO_PROFILE=light/medium/high/ultra: that profile (tests).
@@ -215,6 +217,7 @@ void settings_video_recommend(unsigned vendor, bool integrated, uint64_t vram, c
     settings_load();
     int threads = SDL_GetNumLogicalCPUCores(), ram_gb = (SDL_GetSystemRAM() + 512) / 1024;
     int p = gpu_profile(vendor, integrated, vram, gpu_name ? gpu_name : "");
+    bool weak_gpu = p == VPROF_LIGHT;
     if (threads < 8 && p > VPROF_MEDIUM) p = VPROF_MEDIUM;  // (60 fps needs the game code's speed)
     if (threads < 6 || ram_gb < 12) p = VPROF_LIGHT;
     else if (ram_gb < 16 && p > VPROF_HIGH) p = VPROF_HIGH;
@@ -224,7 +227,7 @@ void settings_video_recommend(unsigned vendor, bool integrated, uint64_t vram, c
             if (!strcasecmp(e, video_profile_name(i, false))) p = i;
     VideoRec *r = &g_video_rec;
     r->profile = p;
-    r->res_mode = p == VPROF_LIGHT ? RES_Q75 : p == VPROF_ULTRA ? RES_X15 : 1;
+    r->res_mode = p == VPROF_LIGHT ? (weak_gpu ? RES_Q50 : RES_Q75) : p == VPROF_ULTRA ? RES_X15 : 1;
     r->fps60 = p >= VPROF_HIGH;
     r->aniso16 = p != VPROF_LIGHT;
     snprintf(r->gpu, sizeof r->gpu, "%s", gpu_name ? gpu_name : "");
