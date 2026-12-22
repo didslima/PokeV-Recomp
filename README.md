@@ -8,14 +8,14 @@
 
 **A native PC port and static recompiler for *Pokémon Violet* and *Pokémon Scarlet* (v4.0.0), running directly on Vulkan.**
 
-[![Release v0.21.0](https://img.shields.io/badge/release-v0.21.0-f5c84c?style=flat-square)](https://github.com/didslima/PokeV-Recomp/releases/tag/v0.21.0)
+[![Release v0.21.1](https://img.shields.io/badge/release-v0.21.1-f5c84c?style=flat-square)](https://github.com/didslima/PokeV-Recomp/releases/tag/v0.21.1)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20x64%20%7C%20Linux%20x86__64-2563eb?style=flat-square)](#downloads)
 [![License: MIT](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](LICENSE)
 
 **English** · [Português (Brasil)](README.pt-BR.md)
 
 [Downloads](#downloads) ·
-[What's New](#whats-new--v0210) ·
+[What's New](#whats-new--v0211) ·
 [Features](#features) ·
 [Getting Started](#quick-start) ·
 [Report an issue](../../issues) ·
@@ -34,25 +34,25 @@
 >
 > I inherited this project from [fabioschmidt01](https://github.com/fabioschmidt01), since he was going to focus on Legends Arceus. Big thanks @fabioschmidt01, it has been a great project.
 
-## What's New — v0.21.0
+## What's New — v0.21.1
 
-**PokeV-Recomp v0.21.0** ([release notes](docs/releases/v0.21.0.md)) is the stable release on top of [`v0.20.0`](docs/releases/v0.20.0.md):
+**PokeV-Recomp v0.21.1** ([release notes](docs/releases/v0.21.1.md)) is the stable release on top of [`v0.21.0`](docs/releases/v0.21.0.md):
 
-- **Pokémon editor** ([#158](../../pull/158)): the new **Pokémon** tab on the start screen shows your party and boxes, and edits nickname, level, nature, ability, IVs, EVs, moves, held item, Tera Type, ball and shiny. Legality is checked as you edit, with `PKHeX.Core`; it warns and never blocks. A backup is made before every save.
-- **Save lock** ([#158](../../pull/158)): the editor, the cheats and save import / restore refuse to change a save while the game is open on it.
+- **Integrated graphics fixes** ([#160](../../pull/160)): characters, trees and text that weren't drawn on integrated GPUs are back, and so is the game's world on Linux with AMD graphics, where only the sky was drawn.
+- **Lighter Light profile** ([#160](../../pull/160)): 50% resolution is now recommended on integrated GPUs and on GPUs with less than 4 GB. Existing settings are not changed: F1 sets it.
 
-Updating from `v0.20.0` does **not** rebuild the game library (`GAMELIB_ID` is unchanged). Saves, settings, and mods are not touched.
+Updating from `v0.21.0` does **not** rebuild the game library (`GAMELIB_ID` is unchanged). Saves, settings, and mods are not touched.
 
-*(Includes everything from [`v0.20.0`](docs/releases/v0.20.0.md) — Link Play beta [#155](../../pull/155) — and earlier releases.)*
+*(Includes everything from [`v0.21.0`](docs/releases/v0.21.0.md) — Pokémon editor and save lock [#158](../../pull/158) — and earlier releases.)*
 
 ## Downloads
 
 | Platform | Package | Notes |
 |---|---|---|
-| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.21.0/PokeV-Recomp-linux-x86_64.AppImage) | Portable AppImage (`GLIBC_2.35` baseline), includes `zaimport` & `zaprompts` |
-| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.21.0/PokeV-Recomp-windows-x64.zip) | Portable ZIP built with MSYS2 UCRT64 & .NET 10 |
-| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.21.0/SHA256SUMS) | Verify download integrity |
-| **Release Notes** | [`docs/releases/v0.21.0.md`](docs/releases/v0.21.0.md) | Full changelog, compatibility notes & known limitations |
+| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.21.1/PokeV-Recomp-linux-x86_64.AppImage) | Portable AppImage (`GLIBC_2.35` baseline), includes `zaimport` & `zaprompts` |
+| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.21.1/PokeV-Recomp-windows-x64.zip) | Portable ZIP built with MSYS2 UCRT64 & .NET 10 |
+| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.21.1/SHA256SUMS) | Verify download integrity |
+| **Release Notes** | [`docs/releases/v0.21.1.md`](docs/releases/v0.21.1.md) | Full changelog, compatibility notes & known limitations |
 
 > [!NOTE]
 > Release downloads are published for **Linux x86_64** and **Windows x64**. macOS (Apple Silicon) builds are validated in CI, but no downloadable macOS release package is published yet.
