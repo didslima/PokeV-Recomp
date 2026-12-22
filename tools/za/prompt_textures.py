@@ -249,9 +249,11 @@ def decode_bc5(data, w, h, bh, fmt=0x1e01):  # -> float32 HxWx2 (label, shape) 0
 
 
 # ------------------------------------------------------------------ party icons (--party-icons)
-# The start screen's "Your team" (runtime/ui/launcher.mm): the game's own box icons, pm<model>_<form>_00_00_<0|1>
-# (0 normal, 1 shiny; 160x160 BC7, top-level BNTX files in the packs), as small PNGs. <model> is the game's model
-# number: the National Dex one up to Gen 5, Kalos in X / Y's development order (0701...) - the start screen maps it.
+# The start screen's "Your team" and Pokémon page (runtime/ui/launcher.mm): the game's own box icons,
+# pm<model>_<form>_<region>_00_<0|1> (region: 00, or a regional form's 11 Alola, 31 Galar, 41 Hisui, 51 Paldea - some
+# species only have that one, Clodsire's is 51; 0 normal, 1 shiny; 160x160 BC7, top-level BNTX files in the packs), as
+# small PNGs. <model> is the game's model number: the National Dex one up to Gen 5, Kalos in X / Y's development order
+# (0701...) - the start screen maps it.
 def deswizzle_np(src, wb, hb, bpb, bh_log2):  # deswizzle() with numpy: the same offsets, one gather
     gob_h, row = 8 << bh_log2, wb * bpb
     y, x = np.mgrid[0:hb, 0:row]
@@ -308,7 +310,7 @@ def _try_parse_trpmcatalog(d):
         cnt, vp = cfb.vec(rt[1])
         if not (400 <= cnt <= 3000):
             return None
-        rx_mdl = re.compile(r'^pm(\d{4})/pm\d{4}_(\d{2})_(\d{2})/')
+        rx_mdl = re.compile(r'^pm(\d{4})/pm\d{4}_(\d{2})_(\d{2})/')  # (model, form, region)
         out = []
         for k in range(cnt):
             e = vp + 4 * k
@@ -322,7 +324,7 @@ def _try_parse_trpmcatalog(d):
             s = bytes(d[sp + 4:sp + 4 + cfb.u32(sp)]).decode('utf-8', 'ignore')
             m_mdl = rx_mdl.match(s)
             if species and m_mdl:
-                out.append((species, form, int(m_mdl.group(1)), int(m_mdl.group(2))))
+                out.append((species, form, int(m_mdl.group(1)), int(m_mdl.group(2)), int(m_mdl.group(3))))
         return out if len(out) >= 400 else None
     except Exception:
         return None
@@ -330,8 +332,9 @@ def _try_parse_trpmcatalog(d):
 if args.party_icons:
     import texture2ddecoder
     os.makedirs(args.party_icons, exist_ok=True)
-    rx_za = re.compile(r'^pm(\d{4})_(\d{2})_00_00_([01])$')
-    rx_sv = re.compile(r'^pm(\d{4})_(\d{2})_00_0([01])(_big)?$')
+    rx_za = re.compile(r'^pm(\d{4})_(\d{2})_(\d{2})_00_([01])$')
+    rx_sv = re.compile(r'^pm(\d{4})_(\d{2})_(\d{2})_0([01])(_big)?$')
+    rx_mask = re.compile(r'^pm(1120)_(1[2-4])_99_0[1-3]$')  # (Ogerpon's other masks: their only icons)
     saved_prio, species_map = {}, {}
     for romfs in args.romfs:
         m = open_game(romfs)[0]
@@ -356,21 +359,23 @@ if args.party_icons:
                     if not species_map and 100000 <= len(d) <= 1000000:
                         cat = _try_parse_trpmcatalog(d)
                         if cat:
-                            for sp, fm, mdl, mfm in cat:
-                                species_map.setdefault((sp, fm), (mdl, mfm))
+                            for sp, fm, mdl, mfm, reg in cat:
+                                species_map.setdefault((sp, fm), (mdl, mfm, reg))
                     continue
                 for name, w, h, fmt, bh, data in bntx_textures(d):
                     name = name.split('^')[0]
-                    mz = rx_za.match(name)
-                    if mz:
+                    mz, mk = rx_za.match(name), rx_mask.match(name)
+                    if mk:
+                        out_name, prio = f'pm{mk.group(1)}_{mk.group(2)}_00_00_0', 0
+                    elif mz:
                         out_name = name
                         prio = 2
                     else:
                         ms = rx_sv.match(name)
                         if not ms:
                             continue
-                        out_name = f'pm{ms.group(1)}_{ms.group(2)}_00_00_{ms.group(3)}'
-                        prio = 0 if ms.group(4) else 1
+                        out_name = f'pm{ms.group(1)}_{ms.group(2)}_{ms.group(3)}_00_{ms.group(4)}'
+                        prio = 0 if ms.group(5) else 1
                     if prio <= saved_prio.get(out_name, -1):
                         continue
                     fmt_hi = fmt >> 8
@@ -399,11 +404,11 @@ if args.party_icons:
     made = len(saved_prio)
     if species_map:
         with open(os.path.join(args.party_icons, 'species_map.txt'), 'w') as f:
-            for (sp, fm), (mdl, mfm) in sorted(species_map.items()):
-                f.write('%d %d %d %d\n' % (sp, fm, mdl, mfm))
+            for (sp, fm), (mdl, mfm, reg) in sorted(species_map.items()):
+                f.write('%d %d %d %d %d\n' % (sp, fm, mdl, mfm, reg))
     print('party icons:', made, 'species_map:', len(species_map), flush=True)
     if made:
-        with open(os.path.join(args.party_icons, '.made'), 'w') as f: f.write('%d\n' % made)
+        with open(os.path.join(args.party_icons, '.made.v3'), 'w') as f: f.write('%d\n' % made)
     sys.exit(0 if made else 1)
 
 

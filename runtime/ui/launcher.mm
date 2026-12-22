@@ -2513,6 +2513,20 @@ static time_t file_mtime(const std::string &path) {
     return stat(path.c_str(), &st) == 0 ? st.st_mtime : 0;
 }
 
+// Scarlet / Violet and Legends: Z-A number the Gen 9 species their own way (917 - 1025: 960 is Squawkabilly, Wiglett in the
+// National Dex), in their saves and in their model catalog. PartyMon.species is always the National Dex number, as the
+// Pokémon page's (PKHeX) are: what comes from the game goes through this (PKHeX's SpeciesConverter.GetNational9).
+static int party_national(int internal) {
+    static const short gen9[109] = {  // 917 ... 1025
+        982, 917, 918, 919, 920, 953, 954, 971, 972, 955, 956, 981, 960, 961, 977, 976, 963, 964, 928, 929, 930,
+        951, 952, 938, 939, 965, 966, 968, 924, 925, 974, 975, 996, 997, 998, 978, 967, 921, 922, 923, 940, 941,
+        962, 931, 973, 950, 932, 933, 934, 969, 970, 944, 945, 926, 927, 942, 943, 946, 947, 999, 1000, 984, 986,
+        1009, 989, 985, 987, 988, 1005, 990, 1010, 994, 992, 993, 995, 991, 1006, 1003, 1002, 1001, 1004, 1007,
+        1008, 957, 958, 959, 935, 936, 937, 948, 949, 983, 980, 979, 1017, 1011, 1019, 1014, 1015, 1016, 1020, 1021,
+        1023, 1022, 1024, 1025, 1018, 1012, 1013};
+    return internal >= 917 && internal <= 1025 ? gen9[internal - 917] : internal;
+}
+
 static int party_model(int species);
 static void party_load(const std::string &main_path, time_t mtime) {
     g_party.clear();
@@ -2539,7 +2553,7 @@ static void party_load(const std::string &main_path, time_t mtime) {
         if (!rd32(d)) continue;  // (an empty slot)
         party_decrypt(d);
         PartyMon m;
-        m.species = d[8] | d[9] << 8, m.form = d[0x24], m.level = d[0x148];
+        m.species = party_national(d[8] | d[9] << 8), m.form = d[0x24], m.level = d[0x148];
         m.egg = rd32(d + 0x8C) >> 30 & 1;
         uint32_t pid = rd32(d + 0x1C), id = rd32(d + 0x0C);
         m.shiny = ((pid >> 16) ^ (pid & 0xFFFF) ^ (id >> 16) ^ (id & 0xFFFF)) < 16;
@@ -2559,7 +2573,7 @@ static void party_load(const std::string &main_path, time_t mtime) {
                 m.form, party_model(m.species), m.shiny ? " shiny" : "", m.level);
 }
 
-// The icons: the game's own (pm<model>_<form>_00_00_<0|1>, 0 normal / 1 shiny), drawn from the player's romfs.bin into
+// The icons: the game's own (pm<model>_<form>_<region>_00_<0|1>, 0 normal / 1 shiny), drawn from the player's romfs.bin into
 // cache/party_icons/ by zaprompts --party-icons (tools/za/prompt_textures.py: ~10 s, in the background, once; never
 // shipped). The model numbers are the National Dex ones up to Gen 5 and the game's own after that: Kalos in X / Y's
 // development order, the later ones in theirs (matched by eye to the game's icons).
@@ -2572,10 +2586,10 @@ static int party_model(int species) {
     static const short later[][2] = {
         {739, 859}, {740, 860}, {767, 866}, {768, 867}, {769, 822}, {770, 823}, {778, 819}, {780, 856}, {801, 882},
         {802, 883}, {807, 888}, {808, 891}, {809, 892}, {821, 918}, {822, 919}, {823, 920}, {827, 901}, {828, 902},
-        {848, 921}, {849, 922}, {850, 923}, {851, 923}, {852, 964}, {853, 965}, {876, 942}, {877, 941}, {920, 1002},
+        {848, 921}, {849, 922}, {850, 923}, {851, 923}, {852, 964}, {853, 965}, {876, 942}, {877, 941}, {920, 1025},
         {926, 1074}, {927, 1075}, {931, 1064}, {932, 1067}, {933, 1068}, {934, 1069}, {935, 1107}, {936, 1108},
         {937, 1109}, {942, 1076}, {943, 1077}, {951, 1042}, {952, 1043}, {957, 1104}, {958, 1105}, {959, 1106},
-        {965, 1072}, {966, 1073}, {967, 1057}, {969, 1070}, {970, 1071}, {971, 1028}, {972, 1029}, {973, 1065},
+        {965, 1046}, {966, 1047}, {967, 1057}, {969, 1070}, {970, 1071}, {971, 1028}, {972, 1029}, {973, 1065},
         {977, 1035}, {978, 1056}, {979, 1114}, {996, 1053}, {997, 1054}, {998, 1055}, {999, 1080}, {1000, 1081}};
     if (species < 650) return species;
     if (species <= 721) return kalos[species - 650];
@@ -2584,7 +2598,7 @@ static int party_model(int species) {
     return -1;
 }
 
-struct PartySpeciesEntry { int species, form, model, mform; };
+struct PartySpeciesEntry { int species, form, model, mform, region; };
 static std::vector<PartySpeciesEntry> g_party_species_map;
 static bool g_party_species_map_loaded;
 static void party_species_map_load(void) {
@@ -2593,17 +2607,22 @@ static void party_species_map_load(void) {
     g_party_species_map.clear();
     FILE *f = fopen(PARTY_ICONS "/species_map.txt", "rb");
     if (!f) return;
-    int sp = 0, fm = 0, mdl = 0, mfm = 0;
-    while (fscanf(f, "%d %d %d %d", &sp, &fm, &mdl, &mfm) == 4)
-        g_party_species_map.push_back({sp, fm, mdl, mfm});
+    char line[96];
+    while (fgets(line, sizeof line, f)) {
+        int sp = 0, fm = 0, mdl = 0, mfm = 0, reg = 0;  // (no region: a file from before v3, until it's made again)
+        if (sscanf(line, "%d %d %d %d %d", &sp, &fm, &mdl, &mfm, &reg) < 4) continue;
+        g_party_species_map.push_back({party_national(sp), fm, mdl, mfm, reg});  // (the catalog has the game's own numbers)
+    }
     fclose(f);
 }
-static bool party_resolve_icon_model(int species, int form, int *out_model, int *out_form) {
+static bool party_resolve_icon_model(int species, int form, int *out_model, int *out_form, int *out_region) {
     party_species_map_load();
+    *out_region = 0;
     for (const auto &e : g_party_species_map) {
         if (e.species == species && e.form == form) {
             *out_model = e.model;
             *out_form = e.mform;
+            *out_region = e.region;
             return true;
         }
     }
@@ -2626,21 +2645,21 @@ static bool party_resolve_icon_model(int species, int form, int *out_model, int 
 }
 
 static PlatProc g_party_icons_proc;
-static void party_icons_kick(void) {  // made when missing (3 tries: cache/party_icons.v2.tried)
+static void party_icons_kick(void) {  // made when missing (3 tries: cache/party_icons.v3.tried)
     static std::string last_root;  // (once per game root)
     char tool[1100];
     if (last_root == g_root) return;
     last_root = g_root;
     // (the game's data: the RomFS image the setup makes, else a romfs/ folder extracted by the player)
     std::string romfs = file_exists(g_root + "/romfs.bin") ? g_root + "/romfs.bin" : g_root + "/romfs";
-    if (file_exists(PARTY_ICONS "/.made") || !file_exists(romfs + (is_dir(romfs) ? "/arc/data.trpfs" : "")) ||
+    if (file_exists(PARTY_ICONS "/.made.v3") || !file_exists(romfs + (is_dir(romfs) ? "/arc/data.trpfs" : "")) ||
         !rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool))
         return;
     int tries = 0;
-    if (FILE *f = fopen(PARTY_ICONS ".v2.tried", "rb")) tries = fscanf(f, "%d", &tries) == 1 ? tries : 0, fclose(f);
+    if (FILE *f = fopen(PARTY_ICONS ".v3.tried", "rb")) tries = fscanf(f, "%d", &tries) == 1 ? tries : 0, fclose(f);
     if (tries >= 3) return;
     mkdir("cache", 0755);
-    if (FILE *f = fopen(PARTY_ICONS ".v2.tried", "wb")) fprintf(f, "%d", tries + 1), fclose(f);
+    if (FILE *f = fopen(PARTY_ICONS ".v3.tried", "wb")) fprintf(f, "%d", tries + 1), fclose(f);
     const char *argv[] = {tool, "--romfs", romfs.c_str(), "--party-icons", PARTY_ICONS, NULL};
     g_party_icons_proc = plat_spawn(argv, PARTY_ICONS ".log", false);
     fprintf(stderr, "[launcher] team icons: %s\n", g_party_icons_proc ? "being made (" PARTY_ICONS ".log)" : "zaprompts didn't start");
@@ -2710,25 +2729,29 @@ static uint64_t party_texture(const void *rgba, int w, int h) { return vk_imgui_
 
 static std::vector<std::pair<std::string, uint64_t>> g_party_icons;  // (mon -> texture, 0 = none: emptied when made)
 static uint64_t party_icon(const PartyMon &m) {  // 0: none (yet)
-    int model = 0, mform = 0;
-    if (!m.egg && !party_resolve_icon_model(m.species, m.form, &model, &mform)) return 0;
+    int model = 0, mform = 0, region = 0;
+    if (!m.egg && !party_resolve_icon_model(m.species, m.form, &model, &mform, &region)) return 0;
     char name[64];
-    snprintf(name, sizeof name, "%d/%d/%d/%d", model, mform, m.form, m.shiny);
+    snprintf(name, sizeof name, "%d/%d/%d/%d/%d", model, mform, region, m.form, m.shiny);
     std::string key = name;
     for (auto &l : g_party_icons)
         if (l.first == key) return l.second;
     // the form's own icon (catalog form, raw form number, or 11 + it for species whose base form is 11: Vivillon, Furfrou...),
     // else the base form's; the shiny one, else the normal one. An all-grey icon is the game's own placeholder ball (no art
-    // for that shiny form: Zygarde's 14 / 15, a grey ball on a shiny Zygarde's card): the next one is used instead
+    // for that shiny form: Zygarde's 14 / 15, a grey ball on a shiny Zygarde's card): the next one is used instead. A
+    // regional form's (Alola 11, Galar 31, Hisui 41, Paldea 51) come first, shiny or not: the others are another form's
     uint64_t tex = 0;
     int forms[5] = {m.egg ? 0 : mform, m.egg ? 0 : m.form, m.egg ? 0 : 11 + m.form, 0, 11};
-    for (int sh = m.shiny && !m.egg ? 1 : 0; sh >= 0 && !tex; sh--)
-        for (int fi = 0; fi < 5; fi++) {
+    int shiny = m.shiny && !m.egg ? 1 : 0;
+    for (int k = region ? 0 : 2; k < 4 && !tex; k++) {  // (its region's shiny, normal; then the plain shiny, normal)
+        int sh = !(k & 1), reg = k < 2 ? region : 0;
+        if (sh && !shiny) continue;
+        for (int fi = 0; fi < (reg ? 1 : 5); fi++) {
             int form = forms[fi];
             bool dup = false;
             for (int pj = 0; pj < fi && !dup; pj++) dup = forms[pj] == form;
             if (dup) continue;
-            snprintf(name, sizeof name, PARTY_ICONS "/pm%04d_%02d_00_00_%d.png", model, form, sh);
+            snprintf(name, sizeof name, PARTY_ICONS "/pm%04d_%02d_%02d_00_%d.png", model, form, reg, sh);
             SDL_Surface *s0 = file_exists(name) ? SDL_LoadPNG(name) : NULL;
             if (!s0) continue;
             if (SDL_Surface *s = SDL_ConvertSurface(s0, SDL_PIXELFORMAT_ABGR8888)) {  // (R, G, B, A bytes)
@@ -2743,6 +2766,7 @@ static uint64_t party_icon(const PartyMon &m) {  // 0: none (yet)
             SDL_DestroySurface(s0);
             if (tex) break;
         }
+    }
     g_party_icons.push_back({key, tex});
     return tex;
 }

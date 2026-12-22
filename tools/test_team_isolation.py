@@ -281,14 +281,15 @@ def test_party_sprite_lookup_and_fallbacks():
         'party_species_map_load',
         'party_resolve_icon_model',
         'species_map.txt',
-        'party_icons.v2.tried',
+        'party_icons.v3.tried',
         'g_party_species_map_loaded = false',
     ]:
         assert needle in launcher, f'missing {needle!r} in runtime/ui/launcher.mm'
 
     s_start = launcher.index('static int party_model(int species) {')
     s_end = launcher.index('static PlatProc g_party_icons_proc;')
-    model_code = launcher[s_start:s_end]
+    n_start = launcher.index('static int party_national(int internal) {')
+    model_code = launcher[n_start:launcher.index('static int party_model(int species);', n_start)] + launcher[s_start:s_end]
 
     i_start = launcher.index('static std::vector<std::pair<std::string, uint64_t>> g_party_icons;')
     i_end = launcher.index('// the panel: up to six cards', i_start)
@@ -303,11 +304,17 @@ def test_party_sprite_lookup_and_fallbacks():
             '25 1 25 11\n'
             '909 0 1013 0\n'
             '954 0 1058 0\n'
+            '941 0 1045 0\n958 0 1062 0\n'
+            '929 0 1033 0\n960 0 1064 11\n'
+            '980 0 1084 0 0\n1009 0 1113 0 51\n'  # (v3: the region too)
+            '194 0 194 0 0\n194 1 194 0 51\n'
         )
         # Minimal valid markers; our mock SDL_LoadPNG reads 1 byte ('C' = colored, 'G' = all-grey)
         (icons_dir / 'pm1013_00_00_00_0.png').write_bytes(b'C')
         (icons_dir / 'pm0025_11_00_00_0.png').write_bytes(b'C')
         (icons_dir / 'pm1058_00_00_00_0.png').write_bytes(b'G')
+        for n in ('pm1113_00_51_00_0', 'pm0194_00_00_00_0', 'pm0194_00_00_00_1', 'pm0194_00_51_00_0'):
+            (icons_dir / f'{n}.png').write_bytes(b'C')
 
         model_code = model_code.replace('PARTY_ICONS', f'"{icons_dir}"')
         icon_code = icon_code.replace('PARTY_ICONS', f'"{icons_dir}"')
@@ -331,6 +338,7 @@ struct PartyMon {{
 struct SDL_Surface {{ int w, h, pitch; uint8_t *pixels; }};
 #define SDL_PIXELFORMAT_ABGR8888 1
 static int g_load_calls = 0;
+static std::string g_last;
 static uint64_t g_next_tex = 100;
 static bool file_exists(const char *p) {{
     FILE *f = fopen(p, "rb");
@@ -343,7 +351,7 @@ static SDL_Surface *SDL_LoadPNG(const char *p) {{
     if (!f) return nullptr;
     int ch = fgetc(f);
     fclose(f);
-    g_load_calls++;
+    g_load_calls++, g_last = strrchr(p, '/') + 1;
     auto *s = new SDL_Surface{{2, 2, 8, new uint8_t[16]}};
     for (int i = 0; i < 4; i++) {{
         if (ch == 'C') {{
@@ -368,10 +376,22 @@ static uint64_t party_texture(const void *, int, int) {{ return ++g_next_tex; }}
 {icon_code}
 
 int main() {{
-    int mdl = -1, mfm = -1;
-    assert(party_resolve_icon_model(909, 0, &mdl, &mfm) && mdl == 1013 && mfm == 0);
-    assert(party_resolve_icon_model(25, 1, &mdl, &mfm) && mdl == 25 && mfm == 11);
-    assert(!party_resolve_icon_model(9999, 0, &mdl, &mfm));
+    int mdl = -1, mfm = -1, reg = -1;
+    assert(party_resolve_icon_model(909, 0, &mdl, &mfm, &reg) && mdl == 1013 && mfm == 0);
+    assert(party_resolve_icon_model(25, 1, &mdl, &mfm, &reg) && mdl == 25 && mfm == 11);
+    assert(!party_resolve_icon_model(9999, 0, &mdl, &mfm, &reg));
+
+    // The catalog's species are the game's own numbers, the lookup's the National Dex ones
+    auto model = [&](int national) {{ return party_resolve_icon_model(national, 0, &mdl, &mfm, &reg) ? mdl : -1; }};
+    assert(model(960) == 1033 && model(931) == 1064);   // Wiglett, Squawkabilly
+    assert(model(941) == 1062 && model(939) == 1045);   // Kilowattrel, Bellibolt
+    assert(model(980) == 1113 && model(1009) == 1084);  // Clodsire, Walking Wake
+    // each number is converted to exactly one other
+    std::vector<int> seen(1026);
+    for (int i = 1; i <= 1025; i++) {{
+        int n = party_national(i);
+        assert(n >= 1 && n <= 1025 && !seen[n]++ && (i >= 917 || n == i));
+    }}
 
     // Fuecoco loads and caches
     PartyMon fuecoco{{909, 0, 5, false, false, "Fuecoco"}};
@@ -387,7 +407,7 @@ int main() {{
     assert(t2 == 102);
 
     // All-grey placeholder falls back to 0 (Poké Ball)
-    PartyMon pawmi_grey{{954, 0, 8, false, false, "Pawmi"}};
+    PartyMon pawmi_grey{{921, 0, 8, false, false, "Pawmi"}};
     assert(party_icon(pawmi_grey) == 0);
 
     // Unknown species / missing egg falls back to 0
@@ -395,6 +415,12 @@ int main() {{
     assert(party_icon(unk) == 0);
     PartyMon egg{{909, 0, 1, false, true, "Egg"}};
     assert(party_icon(egg) == 0);
+
+    // Regional icons: Clodsire only has a Paldean one; a shiny Paldean Wooper isn't drawn as the shiny Johto one
+    assert(party_icon(PartyMon{{980, 0, 1, false, false, ""}}) && g_last == "pm1113_00_51_00_0.png");
+    assert(party_icon(PartyMon{{194, 1, 1, true, false, ""}}) && g_last == "pm0194_00_51_00_0.png");
+    assert(party_icon(PartyMon{{194, 0, 1, false, false, ""}}) && g_last == "pm0194_00_00_00_0.png");
+    assert(party_icon(PartyMon{{194, 0, 1, true, false, ""}}) && g_last == "pm0194_00_00_00_1.png");
     return 0;
 }}
 '''
