@@ -8,14 +8,14 @@
 
 **Port nativo para PC e recompilador estático de *Pokémon Violet* e *Pokémon Scarlet* (v4.0.0), rodando diretamente sobre Vulkan.**
 
-[![Release v0.21.1](https://img.shields.io/badge/release-v0.21.1-f5c84c?style=flat-square)](https://github.com/didslima/PokeV-Recomp/releases/tag/v0.21.1)
+[![Release v0.22.0](https://img.shields.io/badge/release-v0.22.0-f5c84c?style=flat-square)](https://github.com/didslima/PokeV-Recomp/releases/tag/v0.22.0)
 [![Plataformas](https://img.shields.io/badge/plataformas-Windows%20x64%20%7C%20Linux%20x86__64-2563eb?style=flat-square)](#downloads)
 [![Licença: MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-10b981?style=flat-square)](LICENSE)
 
 [English](README.md) · **Português (Brasil)**
 
 [Downloads](#downloads) ·
-[Novidades](#novidades--v0211) ·
+[Novidades](#novidades--v0220) ·
 [Recursos](#recursos) ·
 [Como jogar](#como-jogar) ·
 [Relatar um problema](../../issues) ·
@@ -35,25 +35,24 @@
 > **O desenvolvimento vai andar mais devagar por um tempo**, porque meu foco principal agora é o
 > [PokeL-ARecomp](https://github.com/fabioschmidt01/PokeL-ARecomp).
 
-## Novidades — v0.21.1
+## Novidades — v0.22.0
 
-O **PokeV-Recomp v0.21.1** ([notas da release](docs/releases/v0.21.1.md)) é a release estável sobre a [`v0.21.0`](docs/releases/v0.21.0.md):
+O **PokeV-Recomp v0.22.0** ([notas da release](docs/releases/v0.22.0.md)) é a release estável sobre a [`v0.21.1`](docs/releases/v0.21.1.md):
 
-- **Correções para vídeo integrado** ([#160](../../pull/160)): personagens, árvores e textos que não apareciam em GPUs integradas voltaram, assim como o mundo do jogo no Linux com vídeo AMD, onde só o céu aparecia.
-- **Perfil Leve mais leve** ([#160](../../pull/160)): a resolução de 50% passa a ser a recomendada em GPUs integradas e com menos de 4 GB. Quem já tem configurações não muda sozinho: ajuste no F1.
+- **Avanço rápido** ([#162](../../pull/162)): o jogo a 2x ou 3x da velocidade. No controle, aperte os dois analógicos (L3 + R3) para ligar e desligar; no teclado, segure Tab. A velocidade e o modo ficam em F1 > Jogo. Precisa de um PC que alcance 60 fps e desliga ao jogar com outras pessoas.
 
-Atualizar da `v0.21.0` **não** exige recompilar o código do jogo (`GAMELIB_ID` inalterado). Saves, configurações e mods não são tocados.
+Atualizar da `v0.21.1` **não** exige recompilar o código do jogo (`GAMELIB_ID` inalterado). Saves, configurações e mods não são tocados.
 
-*(Inclui todas as melhorias da [`v0.21.0`](docs/releases/v0.21.0.md) — editor de Pokémon e trava de save [#158](../../pull/158) — e versões anteriores.)*
+*(Inclui todas as melhorias da [`v0.21.1`](docs/releases/v0.21.1.md) — correções para vídeo integrado [#160](../../pull/160) — e versões anteriores.)*
 
 ## Downloads
 
 | Plataforma | Pacote | Observações |
 |---|---|---|
-| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.21.1/PokeV-Recomp-linux-x86_64.AppImage) | AppImage portátil (base `GLIBC_2.35`), inclui `zaimport` e `zaprompts` |
-| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.21.1/PokeV-Recomp-windows-x64.zip) | ZIP portátil compilado com MSYS2 UCRT64 e .NET 10 |
-| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.21.1/SHA256SUMS) | Verificação de integridade dos downloads |
-| **Notas da Release** | [`docs/releases/v0.21.1.md`](docs/releases/v0.21.1.md) | Changelog completo, compatibilidade e limitações conhecidas |
+| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.22.0/PokeV-Recomp-linux-x86_64.AppImage) | AppImage portátil (base `GLIBC_2.35`), inclui `zaimport` e `zaprompts` |
+| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.22.0/PokeV-Recomp-windows-x64.zip) | ZIP portátil compilado com MSYS2 UCRT64 e .NET 10 |
+| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.22.0/SHA256SUMS) | Verificação de integridade dos downloads |
+| **Notas da Release** | [`docs/releases/v0.22.0.md`](docs/releases/v0.22.0.md) | Changelog completo, compatibilidade e limitações conhecidas |
 
 > [!NOTE]
 > Os downloads oficiais são publicados para **Linux x86_64** e **Windows x64**. Compilações de macOS (Apple Silicon) são validadas no CI, mas ainda não há pacote de release para macOS.
