@@ -67,6 +67,7 @@ public static class PokemonEditEngine
         bool Nicknamed, bool Egg, int Level, int Gender, bool Shiny, int Nature, int StatNature, int Ability, int AbilitySlot,
         AbilityOption[] Abilities, int[] Ivs, int[] Evs, int[] Stats, int[] Moves, int HeldItem, int TeraType, int TeraOriginal,
         bool TeraEditable, int Ball, string Trainer, uint TrainerId, int MaxNickname, bool Locked, bool Legal, string[] Issues,
+        int[] Types,  // (one or two, of its form)
         int[] LegalMoves);  // (what it can have learnt, as it is: species, level, origin)
 
     public sealed record ListResult(bool Ok, string Game, int Boxes, int SlotsPerBox, string[] BoxNames, List<Mon> Pokemon);
@@ -222,6 +223,7 @@ public static class PokemonEditEngine
             TeraTypeUtil.CanChangeTeraType(pk.Species), pk.Ball, pk.OriginalTrainerName, pk.DisplayTID,
             Legal.GetMaxLengthNickname(9, (LanguageID)pk.Language),
             box != PartyBox && sav.IsBoxSlotLocked(box, slot), la.Valid, issues,
+            pi.Type1 == pi.Type2 ? [pi.Type1] : [pi.Type1, pi.Type2],
             Enumerable.Range(1, sav.MaxMoveID).Where(m => learn.CanLearn((ushort)m) && !MoveInfo.IsDummiedMove(pk, (ushort)m)).ToArray());
     }
 

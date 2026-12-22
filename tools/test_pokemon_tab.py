@@ -15,7 +15,7 @@ MON = dict(box=0, slot=3, fingerprint='ab12', species=25, form=0, name='Pikachu'
            abilities=[dict(slot=0, id=9), dict(slot=1, id=9), dict(slot=2, id=31)], ivs=[1, 2, 3, 4, 5, 6], evs=[0] * 6,
            stats=[50, 40, 30, 20, 10, 60], moves=[84, 98, 0, 0], heldItem=0, teraType=12, teraOriginal=12, teraEditable=True,
            ball=4, trainer='レッド', trainerId=1, maxNickname=12, locked=False, legal=False, issues=['a', 'b'],
-           legalMoves=[33, 84, 98])
+           types=[12], legalMoves=[33, 84, 98])
 
 CPP = r'''
 #include "ui/pokemon_data.h"
@@ -35,7 +35,30 @@ int main(int, char **a) {
     assert(m && !s.at(0, 4) && !s.at(-1, 3) && m->species == 25 && m->v.nickname == "Z\xC3\xA9 \"P\"\\" && !m->legal);
     assert(m->issues.size() == 2 && m->abilities[2] == 31 && m->v.ivs[5] == 6 && m->stats[0] == 50 && m->tera_editable);
     assert(pk::drawable(m->v.nickname) && !pk::drawable(m->trainer) && !pk::drawable(""));
+    assert(m->types.size() == 1 && m->types[0] == 12);
     assert(m->can_learn(98) && !m->can_learn(99));
+    // searching: accents and case don't matter; the edited and the saved values both count
+    assert(pk::fold("Flab\xC3\xA9" "b\xC3\xA9 \xC3\x89") == "flabebe e" && pk::fold("\xC3") == "\xC3" && pk::fold("\xC3\xB1\xC3\x91\xC3\xBC\xC3\x87") == "nnuc");
+    {
+        pk::Find f;
+        assert(!f.on() && pk::found(f, *m, NULL, NULL));
+        pk::Values e = m->v;
+        pk::Mon ok = *m, egg = *m, legal = *m;
+        e.shiny = true, e.nickname = "Bolt", ok.legal = legal.legal = true, egg.egg = true;
+        f.text = "pika"; assert(f.on() && pk::found(f, *m, NULL, NULL) && !pk::found(f, egg, NULL, NULL));
+        f.text = "ze"; assert(pk::found(f, *m, NULL, NULL));
+        f.text = "bolt"; assert(!pk::found(f, *m, NULL, NULL) && pk::found(f, *m, &e, NULL));
+        f = pk::Find(), f.shiny = true; assert(!pk::found(f, *m, NULL, NULL) && pk::found(f, *m, &e, NULL));
+        f = pk::Find(), f.illegal = true;
+        assert(pk::found(f, *m, NULL, NULL) && pk::found(f, *m, &e, &ok) && !pk::found(f, legal, NULL, NULL) && pk::found(f, legal, &e, m) && !pk::found(f, egg, NULL, NULL));
+    }
+    // the catalog: moves in alphabetical order, with their type and PP
+    pk::Catalog c;
+    std::string nat;
+    for (int i = 0; i < 25; i++) nat += std::string(i ? "," : "") + "{\"id\":" + std::to_string(i) + ",\"name\":\"n\"}";
+    assert(pk::json_parse("{\"ok\":true,\"moves\":[{\"id\":5,\"name\":\"Surf\",\"type\":10,\"pp\":15},{\"id\":9,\"name\":\"Acid\",\"type\":3,\"pp\":30}],"
+                          "\"items\":[{\"id\":1,\"name\":\"Orb\"}],\"natures\":[" + nat + "]}", j) && pk::read_catalog(j, c));
+    assert(c.moves[0].id == 9 && c.moves[1].id == 5 && c.moves[1].type == 10 && c.moves[1].pp == 15 && c.items[0].type == -1);
     // natures: Modest 15 (+SpA -Atk), Adamant 3 (+Atk -SpA), Jolly 13 (+Spe -SpA), Bold 5 (+Def -Atk), Serious 12
     assert(pk::nature_label({15, "Modest"}) == "Modest (+SpA/-Atk)" && pk::nature_label({13, "Jolly"}) == "Jolly (+Spe/-SpA)");
     assert(pk::nature_label({12, "Serious"}) == "Serious" && pk::nature_up(12) == 0 && pk::nature_up(-1) == 0);
@@ -114,9 +137,12 @@ def test_ids():
     ids += re.findall(r'pk_pick\(dl, "(\w+)"', editor)
     for fmt in re.findall(r'snprintf\(id, sizeof id, "([^"]*%d)"', editor): ids += [fmt % k for k in range(6)]
     assert len(ids) > 25 and '##ev0' in ids, 'the ids are found'
+    page = tab[tab.index('static void pokemon_page('):]
+    ids += re.findall(r'(?:button|pk_chip|pk_text)\((?:dl, )?"(##\w+)"', page) + re.findall(r'pk_pick\(dl, "(\w+)"', page)
+    assert '##find_shiny' in ids and '##box_prev' in ids
     twice = {i for i in ids if ids.count(i) > 1}
-    assert not twice, f'ids used twice in the editor: {twice}'
-    print('ok   the editor: every control has an id of its own')
+    assert not twice, f'ids used twice: {twice}'
+    print('ok   the page: every control has an id of its own')
 
 
 if __name__ == '__main__':

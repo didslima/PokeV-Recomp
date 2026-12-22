@@ -3099,6 +3099,22 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     if (p) p++;
                 }
             }
+            // LARECOMP_LAUNCHER_PAD=<button>@<frame>[;...] (test, likewise): a controller button held for 3 frames
+            if (const char *pd = shot_at ? getenv("LARECOMP_LAUNCHER_PAD") : NULL) {
+                static const struct { const char *name; ImGuiKey key; } B[] = {{"south", ImGuiKey_GamepadFaceDown}, {"east", ImGuiKey_GamepadFaceRight},
+                    {"north", ImGuiKey_GamepadFaceUp}, {"start", ImGuiKey_GamepadStart}, {"up", ImGuiKey_GamepadDpadUp},
+                    {"down", ImGuiKey_GamepadDpadDown}, {"left", ImGuiKey_GamepadDpadLeft}, {"right", ImGuiKey_GamepadDpadRight}};
+                io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+                for (const char *p = pd; p && *p;) {
+                    char nm[16];
+                    long pf = 0;
+                    if (sscanf(p, "%15[a-z]@%ld", nm, &pf) == 2 && (frame == pf || frame == pf + 3))
+                        for (auto &b : B)
+                            if (!strcmp(b.name, nm)) io.AddKeyEvent(b.key, frame == pf);
+                    p = strchr(p, ';');
+                    if (p) p++;
+                }
+            }
             ImGui::NewFrame();
 
             ImVec2 ds = io.DisplaySize;

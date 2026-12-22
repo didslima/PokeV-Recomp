@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <algorithm>
 #include <string>
 #include <utility>
 #include <vector>
@@ -133,7 +134,18 @@ static inline bool json_parse(const std::string &s, Json &out) {
     return r.p == r.end;
 }
 
-struct Named { int id; std::string name; };
+struct Named { int id; std::string name; int type = -1, pp = 0; };  // (type, pp: moves only)
+// for searching and sorting: lower case, Latin-1 letters without their accents ("Flabébé": "flabebe")
+static inline std::string fold(const std::string &s) {
+    static const char *const L = "aaaaaaaceeeeiiiidnooooo*ouuuuypsaaaaaaaceeeeiiiidnooooo/ouuuuypy";  // (U+00C0 to U+00FF)
+    std::string o;
+    for (size_t i = 0; i < s.size(); i++) {
+        unsigned char c = (unsigned char)s[i], d = i + 1 < s.size() ? (unsigned char)s[i + 1] : 0;
+        if (c == 0xC3 && d >= 0x80 && d <= 0xBF) o += L[d - 0x80], i++;
+        else o += c >= 'A' && c <= 'Z' ? (char)(c + 32) : (char)c;
+    }
+    return o;
+}
 struct Catalog {
     std::vector<Named> species, moves, items, abilities, natures, types, balls;
     bool ok() const { return !moves.empty() && !items.empty() && natures.size() == 25; }
@@ -164,7 +176,7 @@ struct Mon {
     bool egg = false, locked = false, legal = false, tera_editable = false;
     int abilities[3] = {}, stats[6] = {};
     std::vector<std::string> issues;
-    std::vector<int> legal_moves;
+    std::vector<int> legal_moves, types;
     Values v;
     bool can_learn(int move) const {
         for (int k : legal_moves)
@@ -183,6 +195,23 @@ struct Save {
     }
 };
 
+// what the page looks for among all the Pokémon
+struct Find {
+    std::string text;               // (in the species' name or the nickname; folded)
+    bool shiny = false, illegal = false;
+    bool on() const { return !text.empty() || shiny || illegal; }
+};
+// A Pokémon being edited is found by what it was as well as by what it is now, so it doesn't vanish while it is changed.
+// edited, preview: NULL without edits
+static inline bool found(const Find &f, const Mon &m, const Values *edited, const Mon *preview) {
+    if (f.shiny && (m.egg || !(m.v.shiny || (edited && edited->shiny)))) return false;
+    if (f.illegal && (m.egg || (m.legal && !(preview && !preview->legal)))) return false;
+    if (f.text.empty()) return true;
+    auto has = [&](const std::string &s) { return fold(s).find(f.text) != std::string::npos; };
+    if (m.egg) return has("Egg") || has("Ovo");  // (what is in it stays a surprise)
+    return has(m.name) || has(m.v.nickname) || (edited && has(edited->nickname));
+}
+
 static inline bool read_ints(const Json &j, int *out, int n) {
     if (j.type != Json::ARR || (int)j.items.size() != n) return false;
     for (int k = 0; k < n; k++) out[k] = j.items[(size_t)k].i();
@@ -199,6 +228,7 @@ static inline bool read_mon(const Json &j, Mon &m) {
     }
     for (auto &i : j["issues"].items) m.issues.push_back(i.str);
     for (auto &i : j["legalMoves"].items) m.legal_moves.push_back(i.i());
+    for (auto &i : j["types"].items) m.types.push_back(i.i(-1));
     Values &v = m.v;
     v.nickname = j["nickname"].str, v.level = j["level"].i(), v.nature = j["nature"].i(), v.stat_nature = j["statNature"].i();
     v.ability_slot = j["abilitySlot"].i(), v.item = j["heldItem"].i(), v.tera = j["teraType"].i(), v.ball = j["ball"].i();
@@ -227,8 +257,9 @@ static inline bool read_catalog(const Json &j, Catalog &c) {
         {"abilities", &c.abilities}, {"natures", &c.natures}, {"types", &c.types}, {"balls", &c.balls}};
     for (auto &e : f) {
         e.v->clear();
-        for (auto &i : j[e.k].items) e.v->push_back({i["id"].i(), i["name"].str});
+        for (auto &i : j[e.k].items) e.v->push_back({i["id"].i(), i["name"].str, i["type"].i(-1), i["pp"].i()});
     }
+    std::sort(c.moves.begin(), c.moves.end(), [](const Named &a, const Named &b) { return fold(a.name) < fold(b.name); });
     return j["ok"].b() && c.ok();
 }
 

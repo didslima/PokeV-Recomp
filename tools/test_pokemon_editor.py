@@ -133,6 +133,10 @@ def check_game(t, src, game):
     other = 'scarlet' if game == 'violet' else 'violet'
     assert 'slot was selected' in t.run('--save', save, '--game', other, '--list', ok=False)['error']
 
+    # types, in the catalog's numbers: Pikachu Electric, Sprigatito Grass, Ogerpon Grass and, with a mask, the mask's too
+    names = {t['id']: t['name'] for t in t.run('--catalog')['types']}
+    assert [[names[k] for k in mons[at]['types']] for at in ((0, 7), (-1, 0), (3, 29))] == [['Electric'], ['Grass'], ['Grass']]
+
     # what it can learn: moves on the list leave it legal, others don't, and a higher level only adds to it
     pika = mons[(0, 7)]
     can = pika['legalMoves']

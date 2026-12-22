@@ -32,6 +32,9 @@ static struct {
     bool msg_bad;
     int box;
     bool illegal_moves;         // (the moves' lists: every move, not only what the Pokémon can learn)
+    char find[48];              // the search: every box at once, instead of one
+    bool find_shiny, find_illegal;
+    int find_page;
     PkSlot sel;
     bool has_sel;
     std::map<PkSlot, pk::Values> edits;
@@ -230,6 +233,10 @@ static void pk_icon(ImDrawList *dl, const pk::Mon &m, bool shiny, float x, float
     dl->AddLine(ImVec2(c.x - r, c.y), ImVec2(c.x + r, c.y), IM_COL32(255, 255, 255, 60), 2 * g_s);
     dl->AddCircle(c, r * 0.3f, IM_COL32(255, 255, 255, 60), 16, 2 * g_s);
 }
+static std::string pk_box_name(int b) {
+    const std::string &n = g_pk.save.box_names[(size_t)b];
+    return pk::drawable(n) ? n : "Box " + std::to_string(b + 1);
+}
 static void pk_cell(ImDrawList *dl, int box, int slot, float x, float y, float w, float h) {
     const pk::Mon *m = g_pk.save.at(box, slot);
     PkSlot at(box, slot);
@@ -257,7 +264,8 @@ static void pk_cell(ImDrawList *dl, int box, int slot, float x, float y, float w
     if (e != g_pk.edits.end()) dl->AddCircleFilled(P(x + w - 9, y + h - 9), 4 * g_s, C_GOLD);
     if (hot && ImGui::IsItemHovered()) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        ImGui::SetTooltip("%s · %s %d", pk_shown_name(*m, m->v.nickname), TR("Lv.", "Nv."), m->v.level);
+        ImGui::SetTooltip("%s · %s %d · %s", pk_shown_name(*m, m->v.nickname), TR("Lv.", "Nv."), m->v.level,
+                          box < 0 ? TR("Party", "Time") : pk_box_name(box).c_str());
     }
 }
 
@@ -269,6 +277,12 @@ static void pk_clipped(ImDrawList *dl, float size, float x, float y, float w, fl
     dl->PushClipRect(P(x, y), P(x + w, y + h), true);
     text(dl, F_BODY, size, x, y + (h - text_size(F_BODY, size, t).y) / 2, col, t);
     dl->PopClipRect();
+}
+static ImU32 pk_type_color(int t) {
+    static const uint32_t C[18] = {0xB8B8A0, 0xE0605A, 0xA9B8F5, 0xC07AD0, 0xDDB868, 0xC8B070, 0xB4C840, 0xA090D0, 0xA8B4C8,
+                                   0xF59050, 0x6CA8F5, 0x7CCB66, 0xF7D548, 0xF880A8, 0x8EDCE0, 0x8C78F8, 0xA89080, 0xF4A0D0};
+    uint32_t c = t >= 0 && t < 18 ? C[t] : 0xFFFFFF;
+    return IM_COL32(c >> 16, c >> 8 & 255, c & 255, 255);
 }
 // A value from a list: a field that opens the list under it (with a search box when it is long). True when changed.
 // shown: the current value's name when the list may not have it; bad: in red
@@ -292,6 +306,12 @@ static bool pk_pick(ImDrawList *dl, const char *id, const char *label, float x, 
     pk_clipped(dl, 13, x + 9, fy, w - 30, h, !enabled ? C_MUTED : bad ? C_RED : C_TEXT, cur);
     if (enabled) icon(dl, IC_CHEV_DOWN, x + w - 13, fy + h / 2, 12, C_MUTED);
 
+    // the controller's keyboard, opened from the search box, closes the list (one popup at a time): open again after it
+    static ImGuiID listed, again;
+    static int listed_at;
+    ImGuiID me = ImGui::GetID("##list");
+    if (again == me && !osk_is_open()) again = 0, ImGui::OpenPopup("##list");
+    if (listed == me && listed_at == ImGui::GetFrameCount() - 1 && osk_is_open()) again = me;
     bool search = opts.size() > 30;
     float lw = fmaxf(w, 190), lh = fminf(300, 16 + (search ? 38 : 0) + 25 * (float)(opts.size() + (none ? 1 : 0)));
     float ly = fy + h + 3 + lh > H_ - 8 ? fmaxf(8, fy - 3 - lh) : fy + h + 3;
@@ -302,19 +322,23 @@ static bool pk_pick(ImDrawList *dl, const char *id, const char *label, float x, 
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, S(8, 3));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, S(6, 4));
     if (ImGui::BeginPopup("##list")) {
+        listed = me, listed_at = ImGui::GetFrameCount();
         ImGui::SetWindowFontScale(1.15f);
         std::string needle;
         if (search) {
             if (ImGui::IsWindowAppearing() && !GImGui->NavCursorVisible) ImGui::SetKeyboardFocusHere();
             ImGui::SetNextItemWidth(-1);
             ui_input_text("##find", find, sizeof find, 0, TR("Search...", "Buscar..."), TR("Search", "Buscar"));
-            needle = lower(find);
+            needle = pk::fold(find);
         }
         ImGui::BeginChild("##rows", ImVec2(0, 0), 0, ImGuiWindowFlags_NavFlattened);  // (takes the popup's font scale)
+        static std::string last;
+        if (needle != last && !needle.empty()) ImGui::SetScrollY(0);  // (a new search: from its first)
+        last = needle;
         std::vector<int> rows;  // (indices; -1: none)
         if (none && needle.empty()) rows.push_back(-1);
         for (size_t i = 0; i < opts.size(); i++)
-            if (needle.empty() || lower(opts[i].name).find(needle) != std::string::npos) rows.push_back((int)i);
+            if (needle.empty() || pk::fold(opts[i].name).find(needle) != std::string::npos) rows.push_back((int)i);
         int at = -1;
         for (size_t k = 0; k < rows.size(); k++)
             if ((rows[k] < 0 ? 0 : opts[(size_t)rows[k]].id) == *v) { at = (int)k; break; }
@@ -331,6 +355,17 @@ static bool pk_pick(ImDrawList *dl, const char *id, const char *label, float x, 
                     ImGui::CloseCurrentPopup();
                 }
                 if (k == at) ImGui::PopStyleColor();
+                if (rows[(size_t)k] >= 0 && opts[(size_t)rows[(size_t)k]].type >= 0) {  // (a move: its type and PP at the right)
+                    const pk::Named &m = opts[(size_t)rows[(size_t)k]];
+                    const char *ty = pk::name_of(g_pk.cat.types, m.type);
+                    std::string pp = std::to_string(m.pp) + " PP";
+                    ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+                    float ppw = ImGui::CalcTextSize("88 PP").x, ty_x = b.x - ppw - 12 * g_s - ImGui::CalcTextSize(ty ? ty : "").x;
+                    float ty_y = (a.y + b.y - ImGui::GetTextLineHeight()) / 2;
+                    ImDrawList *wl = ImGui::GetWindowDrawList();
+                    wl->AddText(ImVec2(b.x - ImGui::CalcTextSize(pp.c_str()).x - 2 * g_s, ty_y), C_MUTED, pp.c_str());
+                    if (ty) wl->AddText(ImVec2(ty_x, ty_y), pk_type_color(m.type), ty);
+                }
                 if (k == at && ImGui::IsWindowAppearing()) ImGui::SetScrollHereY(), ImGui::SetItemDefaultFocus();
                 ImGui::PopID();
             }
@@ -344,14 +379,24 @@ static bool pk_pick(ImDrawList *dl, const char *id, const char *label, float x, 
     ImGui::PopID();
     return changed;
 }
-static bool pk_text(const char *id, float x, float y, float w, char *buf, size_t n, bool digits, bool enabled, const char *title) {
+static bool pk_text(const char *id, float x, float y, float w, char *buf, size_t n, bool digits, bool enabled, const char *title,
+                    const char *hint = NULL) {
     ImGui::SetCursorScreenPos(P(x, y));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, S(8, 4));
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 7 * g_s);
     ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(1, 1, 1, enabled ? 0.07f : 0.03f));
     ImGui::SetNextItemWidth(w * g_s);
     ImGui::BeginDisabled(!enabled);
-    bool r = ui_input_text(id, buf, n, digits ? ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_AutoSelectAll : 0, NULL, title);
+    // The controller's keyboard (osk.mm) keeps the text's address and writes there when it's done, frames later: a place
+    // of the field's own, not the caller's (often a local). Different from what was left there: its answer.
+    struct Kept { char now[64], left[64]; };
+    static std::map<ImGuiID, Kept> kept;
+    Kept &k = kept[ImGui::GetID(id)];
+    if (n > sizeof k.now) n = sizeof k.now;
+    if (!strcmp(k.now, k.left)) snprintf(k.now, n, "%s", buf);
+    bool r = ui_input_text(id, k.now, n, digits ? ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_AutoSelectAll : 0, hint, title);
+    snprintf(k.left, sizeof k.left, "%s", k.now);
+    snprintf(buf, n, "%s", k.now);
     ImGui::EndDisabled();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(2);
@@ -370,6 +415,19 @@ static bool pk_number(const char *id, float x, float y, float w, int *v, int lo,
     return true;
 }
 
+// a filter: a small button that stays pressed. Returns its left edge
+static float pk_chip(ImDrawList *dl, const char *id, const char *label, int n, bool *v, float right, float y, ImU32 col) {
+    std::string t = n < 0 ? label : std::string(label) + "  " + std::to_string(n);
+    // (n: how many there are; -1: not said)
+    float w = text_size(F_SMALL, 11, t.c_str()).x + 20, h = 19, x = right - w;
+    ImGui::SetCursorScreenPos(P(x, y));
+    if (ui_invisible_button(id, S(w, h), ImGuiButtonFlags_EnableNav)) *v = !*v, g_pk.find_page = 0;
+    bool hot = item_hot();
+    dl->AddRectFilled(P(x, y), P(x + w, y + h), IM_COL32(255, 255, 255, *v ? 40 : hot ? 28 : 12), h / 2 * g_s);
+    dl->AddRect(P(x, y), P(x + w, y + h), *v ? col : IM_COL32(255, 255, 255, 36), h / 2 * g_s, 0, 1.1f * g_s);
+    text(dl, F_SMALL, 11, x + 10, y + h / 2 - text_size(F_SMALL, 11, t.c_str()).y / 2, *v ? col : hot ? C_TEXT : C_SOFT, t.c_str());
+    return x;
+}
 static void pk_editor(ImDrawList *dl, float x, float y, float w, float h) {
     panel(dl, x, y, w, h);
     const pk::Mon *base = g_pk.has_sel ? g_pk.save.at(g_pk.sel.first, g_pk.sel.second) : NULL;
@@ -388,8 +446,19 @@ static void pk_editor(ImDrawList *dl, float x, float y, float w, float h) {
     // header: icon, name, species, legality
     pk_icon(dl, *base, v.shiny, L - 4, y + 10, 72);
     text(dl, F_H2, 21, L + 80, y + 14, C_TEXT, pk_shown_name(*base, v.nickname));
+    float tx = L + 80 + text_size(F_H2, 21, pk_shown_name(*base, v.nickname)).x + 12;
+    for (size_t k = 0; k < now.types.size() && !base->egg; k++) {  // (an egg's would give it away)
+        const char *t = pk::name_of(g_pk.cat.types, now.types[k]);
+        if (!t) continue;
+        ImVec2 ts = text_size(F_LABEL, 11, t);
+        dl->AddRectFilled(P(tx, y + 20), P(tx + ts.x + 18, y + 39), pk_type_color(now.types[k]), 9.5f * g_s);
+        text(dl, F_LABEL, 11, tx + 9, y + 29.5f - ts.y / 2, IM_COL32(16, 20, 28, 255), t);
+        tx += ts.x + 24;
+    }
     char sub[160];
-    snprintf(sub, sizeof sub, "%s · %s %d", base->name.c_str(), TR("Lv.", "Nv."), v.level);
+    std::string where = TR("Party", "Time");
+    if (base->box >= 0) where = pk_box_name(base->box);
+    snprintf(sub, sizeof sub, "%s · %s %d · %s", base->name.c_str(), TR("Lv.", "Nv."), v.level, where.c_str());
     if (pk::drawable(base->trainer)) {
         size_t n = strlen(sub);
         snprintf(sub + n, sizeof sub - n, " · %s %s", TR("OT", "TO"), base->trainer.c_str());
@@ -492,6 +561,15 @@ static void pk_editor(ImDrawList *dl, float x, float y, float w, float h) {
         pk_number(id, sx, cy + 15, sw - 6, &v.ivs[k], 0, 31, en, "IV");
         snprintf(id, sizeof id, "##ev%d", k);
         pk_number(id, sx, cy + 46, sw - 6, &v.evs[k], 0, pk::ev_cap(v.evs, k), en, "EV");
+        ImVec2 e0 = P(sx, cy + 46), e1 = P(sx + sw - 6, cy + 73);
+        if (en && ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(e0, e1)) {
+            int cap = pk::ev_cap(v.evs, k);
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) && v.evs[k] != cap) {
+                v.evs[k] = cap;
+                if (ImGuiInputTextState *s = ImGui::GetInputTextState(ImGui::GetID(id))) s->ReloadUserBufAndSelectAll();
+            }
+            if (v.evs[k] != cap) ImGui::SetTooltip(TR("Right click: %d, the most that fits", "Botão direito: %d, o máximo que cabe"), cap);
+        }
         evs += v.evs[k];
         snprintf(st, sizeof st, "%d", now.stats[k]);
         text(dl, F_LABEL, 13, sx + 8, cy + 76, now.stats[k] != base->stats[k] ? C_GOLD_HI : C_TEXT, st);
@@ -573,7 +651,7 @@ static void pokemon_page(ImDrawList *dl, Status &bar) {
         ImGui::BeginDisabled(g_pkj.state != 0 && g_pkj.kind == PKJ_APPLY);
         if (ui_invisible_button(games[i].slot, S(bw, 30), ImGuiButtonFlags_EnableNav) && !on) {
             g_pk.slot = games[i].slot;
-            g_pk.loaded = g_pk.has_sel = false, g_pk.box = 0;
+            g_pk.loaded = g_pk.has_sel = false, g_pk.box = g_pk.find_page = 0;
             g_pk.key.clear(), g_pk.tried.clear(), g_pk.error.clear(), g_pk.msg.clear();
             pk_drop_edits();
             on = true;
@@ -592,11 +670,59 @@ static void pokemon_page(ImDrawList *dl, Status &bar) {
              g_pk.error.empty() ? TR("Reading the save...", "Lendo o save...") : g_pk.error.c_str(), lw - 48);
         return;
     }
+    // the search, over every box and the party
+    pk::Find find;
+    float fx = x + 132, fw = x + lw - 226 - fx;
+    bool was_on = g_pk.find[0] || g_pk.find_shiny || g_pk.find_illegal;
+    ImGui::PushFont(F_BODY);
+    ImGui::SetWindowFontScale(1.1f);
+    if (pk_text("##find_mon", fx, y + 18, fw, g_pk.find, sizeof g_pk.find, false, true, TR("Find a Pokémon", "Buscar Pokémon"),
+                TR("Search...", "Buscar..."))) g_pk.find_page = 0;
+    ImGui::SetWindowFontScale(1);
+    ImGui::PopFont();
+    int shinies = 0, illegals = 0;
+    for (auto &m : g_pk.save.mons) shinies += !m.egg && m.v.shiny, illegals += !m.egg && !m.legal;
+    float left = pk_chip(dl, "##find_illegal", TR("Not legal", "Ilegais"), illegals, &g_pk.find_illegal, x + lw - 22, y + 54, C_RED);
+    left = pk_chip(dl, "##find_shiny", "Shiny", shinies, &g_pk.find_shiny, left - 6, y + 54, C_GOLD_HI);
+    if (was_on) {
+        bool clear = false;
+        pk_chip(dl, "##find_clear", TR("Clear the search", "Limpar busca"), -1, &clear, left - 6, y + 54, C_TEXT);
+        if (clear) g_pk.find[0] = 0, g_pk.find_shiny = g_pk.find_illegal = false;
+    }
+    find.text = pk::fold(g_pk.find), find.shiny = g_pk.find_shiny, find.illegal = g_pk.find_illegal;
+    if (was_on && !find.on() && g_pk.has_sel && g_pk.sel.first >= 0) g_pk.box = g_pk.sel.first;  // (back to the boxes: the picked one's)
+
     float gap = 6, cw = (lw - 44 - gap * 5) / 6, cy = y + 58;
     text(dl, F_SMALL, 12, x + 22, cy, C_GOLD_HI, TR("PARTY", "TIME"));
     cy += 20;
     for (int i = 0; i < 6; i++) pk_cell(dl, -1, i, x + 22 + i * (cw + gap), cy, cw, 66);
     cy += 78;
+    float ch = (y + h - 18 - (cy + 42) - gap * 4) / 5;
+    if (find.on()) {
+        std::vector<PkSlot> hits;
+        for (auto &m : g_pk.save.mons) {
+            auto e = g_pk.edits.find({m.box, m.slot});
+            auto p = g_pk.preview.find({m.box, m.slot});
+            if (pk::found(find, m, e != g_pk.edits.end() ? &e->second : NULL, p != g_pk.preview.end() ? &p->second : NULL))
+                hits.push_back({m.box, m.slot});
+        }
+        int n = (int)hits.size(), pages = n ? (n + 29) / 30 : 1;
+        if (g_pk.find_page >= pages) g_pk.find_page = pages - 1;
+        if (button("##find_prev", "‹", x + 22, cy, 40, 32, BTN_SECONDARY, pages > 1, IC_NONE, F_LABEL, 18)) g_pk.find_page = (g_pk.find_page + pages - 1) % pages;
+        if (button("##find_next", "›", x + lw - 62, cy, 40, 32, BTN_SECONDARY, pages > 1, IC_NONE, F_LABEL, 18)) g_pk.find_page = (g_pk.find_page + 1) % pages;
+        std::string t = n ? std::to_string(n) + TR(" found", n == 1 ? " encontrado" : " encontrados") : TR("Nothing found", "Nada encontrado");
+        if (pages > 1) t += " · " + std::to_string(g_pk.find_page + 1) + "/" + std::to_string(pages);
+        ImVec2 ts = text_size(F_LABEL, 14, t.c_str());
+        text(dl, F_LABEL, 14, x + (lw - ts.x) / 2, cy + 16 - ts.y / 2, n ? C_TEXT : C_SOFT, t.c_str());
+        ImGui::PushID("found");  // (the party's are on the page twice)
+        for (int s = 0; s < 30 && g_pk.find_page * 30 + s < n; s++) {
+            PkSlot at = hits[(size_t)(g_pk.find_page * 30 + s)];
+            pk_cell(dl, at.first, at.second, x + 22 + (s % 6) * (cw + gap), cy + 42 + (s / 6) * (ch + gap), cw, ch);
+        }
+        ImGui::PopID();
+        pk_editor(dl, rx, y, rw, h);
+        return;
+    }
     int boxes = g_pk.save.boxes;
     if (button("##box_prev", "‹", x + 22, cy, 40, 32, BTN_SECONDARY, true, IC_NONE, F_LABEL, 18)) g_pk.box = (g_pk.box + boxes - 1) % boxes;
     if (button("##box_next", "›", x + lw - 62, cy, 40, 32, BTN_SECONDARY, true, IC_NONE, F_LABEL, 18)) g_pk.box = (g_pk.box + 1) % boxes;
@@ -604,14 +730,12 @@ static void pokemon_page(ImDrawList *dl, Status &bar) {
     for (int b = 0; b < boxes; b++) {
         int n = 0;
         for (auto &m : g_pk.save.mons) n += m.box == b;
-        const std::string &bn = g_pk.save.box_names[(size_t)b];
-        names.push_back({b, (pk::drawable(bn) ? bn : "Box " + std::to_string(b + 1)) + "  (" + std::to_string(n) + ")"});
+        names.push_back({b, pk_box_name(b) + "  (" + std::to_string(n) + ")"});
     }
     ImGui::PushFont(F_BODY);
     pk_pick(dl, "box", NULL, x + 72, cy + 2, lw - 144, &g_pk.box, names, NULL, true);
     ImGui::PopFont();
     cy += 42;
-    float ch = (y + h - 18 - cy - gap * 4) / 5;
     for (int s = 0; s < g_pk.save.slots; s++)
         pk_cell(dl, g_pk.box, s, x + 22 + (s % 6) * (cw + gap), cy + (s / 6) * (ch + gap), cw, ch);
     pk_editor(dl, rx, y, rw, h);
