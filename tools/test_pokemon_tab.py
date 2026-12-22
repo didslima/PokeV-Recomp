@@ -14,7 +14,8 @@ MON = dict(box=0, slot=3, fingerprint='ab12', species=25, form=0, name='Pikachu'
            level=20, gender=0, shiny=False, nature=1, statNature=1, ability=9, abilitySlot=0,
            abilities=[dict(slot=0, id=9), dict(slot=1, id=9), dict(slot=2, id=31)], ivs=[1, 2, 3, 4, 5, 6], evs=[0] * 6,
            stats=[50, 40, 30, 20, 10, 60], moves=[84, 98, 0, 0], heldItem=0, teraType=12, teraOriginal=12, teraEditable=True,
-           ball=4, trainer='レッド', trainerId=1, maxNickname=12, locked=False, legal=False, issues=['a', 'b'])
+           ball=4, trainer='レッド', trainerId=1, maxNickname=12, locked=False, legal=False, issues=['a', 'b'],
+           legalMoves=[33, 84, 98])
 
 CPP = r'''
 #include "ui/pokemon_data.h"
@@ -34,6 +35,23 @@ int main(int, char **a) {
     assert(m && !s.at(0, 4) && !s.at(-1, 3) && m->species == 25 && m->v.nickname == "Z\xC3\xA9 \"P\"\\" && !m->legal);
     assert(m->issues.size() == 2 && m->abilities[2] == 31 && m->v.ivs[5] == 6 && m->stats[0] == 50 && m->tera_editable);
     assert(pk::drawable(m->v.nickname) && !pk::drawable(m->trainer) && !pk::drawable(""));
+    assert(m->can_learn(98) && !m->can_learn(99));
+    // natures: Modest 15 (+SpA -Atk), Adamant 3 (+Atk -SpA), Jolly 13 (+Spe -SpA), Bold 5 (+Def -Atk), Serious 12
+    assert(pk::nature_label({15, "Modest"}) == "Modest (+SpA/-Atk)" && pk::nature_label({13, "Jolly"}) == "Jolly (+Spe/-SpA)");
+    assert(pk::nature_label({12, "Serious"}) == "Serious" && pk::nature_up(12) == 0 && pk::nature_up(-1) == 0);
+    assert(pk::nature_click(15, 3, true) == 12 && pk::nature_click(15, 1, false) == 12);  // (its own halves: neutral)
+    assert(pk::nature_click(15, 1, true) == 3 && pk::nature_click(3, 3, true) == 15);     // (the other half: swapped)
+    assert(pk::nature_click(15, 2, true) == 5 && pk::nature_click(12, 3, true) == 15 && pk::nature_click(12, 1, true) == 3);
+    for (int n = 0; n < 25; n++)
+        for (int st = 1; st < 6; st++) {
+            int a = pk::nature_click(n, st, true), b = pk::nature_click(n, st, false);
+            assert(a == 12 ? pk::nature_up(n) == st : pk::nature_up(a) == st && pk::nature_down(a) && pk::nature_down(a) != st);
+            assert(b == 12 ? pk::nature_down(n) == st : pk::nature_down(b) == st && pk::nature_up(b) && pk::nature_up(b) != st);
+        }
+    int ev[6] = {0, 252, 252, 10, 0, 0}, full[6] = {252, 252, 252, 0, 0, 0};
+    assert(pk::ev_cap(ev, 3) == 6 && pk::ev_cap(ev, 1) == 248 && pk::ev_cap(full, 4) == 0);
+    ev[2] = 0;
+    assert(pk::ev_cap(ev, 0) == 248 && pk::ev_cap(ev, 1) == 252);
     // every truncation of the answer is refused, never read past its end
     std::string t = slurp(a[1]);
     while (!t.empty() && t.back() != '}') t.pop_back();

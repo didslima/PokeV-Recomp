@@ -31,6 +31,7 @@ static struct {
     std::string msg;
     bool msg_bad;
     int box;
+    bool illegal_moves;         // (the moves' lists: every move, not only what the Pokémon can learn)
     PkSlot sel;
     bool has_sel;
     std::map<PkSlot, pk::Values> edits;
@@ -144,7 +145,10 @@ static void pk_update(void) {
         PkJob &j = g_pkj;
         bool mine = j.slot == g_pk.slot;
         if (j.kind == PKJ_LIST) {
-            if (j.ok && j.want_catalog) g_pk.cat = std::move(j.cat);
+            if (j.ok && j.want_catalog) {
+                g_pk.cat = std::move(j.cat);
+                for (auto &n : g_pk.cat.natures) n.name = pk::nature_label(n);
+            }
             if (mine) {
                 g_pk.loaded = j.ok, g_pk.error = j.ok ? "" : j.error;
                 if (j.ok) g_pk.save = std::move(j.save), g_pk.key = j.key;
@@ -267,8 +271,10 @@ static void pk_clipped(ImDrawList *dl, float size, float x, float y, float w, fl
     dl->PopClipRect();
 }
 // A value from a list: a field that opens the list under it (with a search box when it is long). True when changed.
+// shown: the current value's name when the list may not have it; bad: in red
 static bool pk_pick(ImDrawList *dl, const char *id, const char *label, float x, float y, float w, int *v,
-                    const std::vector<pk::Named> &opts, const char *none, bool enabled) {
+                    const std::vector<pk::Named> &opts, const char *none, bool enabled, const char *shown = NULL,
+                    bool bad = false) {
     static char find[48];
     const float h = 28;
     float fy = label ? y + 16 : y;
@@ -280,10 +286,10 @@ static bool pk_pick(ImDrawList *dl, const char *id, const char *label, float x, 
     ImGui::EndDisabled();
     bool hot = enabled && item_hot(), changed = false;
     pk_box_frame(dl, x, fy, w, h, hot, enabled);
-    const char *cur = pk::name_of(opts, *v);
+    const char *cur = shown ? shown : pk::name_of(opts, *v);
     std::string odd = "#" + std::to_string(*v);
     if (!cur) cur = none && *v == 0 ? none : odd.c_str();
-    pk_clipped(dl, 13, x + 9, fy, w - 30, h, enabled ? C_TEXT : C_MUTED, cur);
+    pk_clipped(dl, 13, x + 9, fy, w - 30, h, !enabled ? C_MUTED : bad ? C_RED : C_TEXT, cur);
     if (enabled) icon(dl, IC_CHEV_DOWN, x + w - 13, fy + h / 2, 12, C_MUTED);
 
     bool search = opts.size() > 30;
@@ -357,6 +363,8 @@ static bool pk_number(const char *id, float x, float y, float w, int *v, int lo,
     if (!pk_text(id, x, y, w, buf, sizeof buf, true, enabled, title) || !isdigit((unsigned char)buf[0])) return false;
     long n = strtol(buf, NULL, 10);
     int now = n < lo ? lo : n > hi ? hi : (int)n;
+    if (now != n)  // (past a limit: the field itself goes to it, not only the value)
+        if (ImGuiInputTextState *st = ImGui::GetInputTextState(ImGui::GetID(id))) st->ReloadUserBufAndMoveToEnd();
     if (now == *v) return false;
     *v = now;
     return true;
@@ -431,25 +439,59 @@ static void pk_editor(ImDrawList *dl, float x, float y, float w, float h) {
     pk_pick(dl, "ball", TR("Ball", "Bola"), X2, cy, c2, &v.ball, g_pk.cat.balls, NULL, en);
     cy += 50;
     text(dl, F_SMALL, 11, L, cy - 1, C_MUTED, TR("Moves", "Golpes"));
+    {   // a small switch at the line's end
+        const char *t = TR("Show illegal moves", "Mostrar golpes ilegais");
+        float tw = text_size(F_SMALL, 11, t).x, sx = L + CW - 28, sy = cy - 2;
+        ImGui::SetCursorScreenPos(P(sx - tw - 8, sy));
+        if (ui_invisible_button("##illegal_moves", S(tw + 36, 15), ImGuiButtonFlags_EnableNav)) g_pk.illegal_moves = !g_pk.illegal_moves;
+        bool hot = item_hot(), on = g_pk.illegal_moves;
+        text(dl, F_SMALL, 11, sx - tw - 8, cy - 1, hot || on ? C_TEXT : C_MUTED, t);
+        dl->AddRectFilled(P(sx, sy), P(sx + 28, sy + 15), on ? C_RED : IM_COL32(255, 255, 255, hot ? 70 : 46), 7.5f * g_s);
+        dl->AddCircleFilled(P(on ? sx + 20.5f : sx + 7.5f, sy + 7.5f), 5.5f * g_s, on ? IM_COL32(255, 255, 255, 255) : C_SOFT);
+    }
     cy += 16;
     for (int k = 0; k < 4; k++) {
         char id[8];
         snprintf(id, sizeof id, "move%d", k);
-        pk_pick(dl, id, NULL, k & 1 ? X2 : L, cy + (k / 2) * 33, c2, &v.moves[k], g_pk.cat.moves, "—", en);
+        // what it can learn as it is now (all of the game's with the switch on), less what the other three already are
+        std::vector<pk::Named> moves;
+        for (auto &m : g_pk.cat.moves) {
+            bool other = false;
+            for (int i = 0; i < 4; i++) other |= i != k && v.moves[i] == m.id;
+            if (!other && (g_pk.illegal_moves || now.can_learn(m.id))) moves.push_back(m);
+        }
+        const char *cur = pk::name_of(g_pk.cat.moves, v.moves[k]);
+        pk_pick(dl, id, NULL, k & 1 ? X2 : L, cy + (k / 2) * 33, c2, &v.moves[k], moves, "—", en, cur,
+                v.moves[k] && !waiting && !base->egg && !now.can_learn(v.moves[k]));
     }
     cy += 74;
     // IVs, EVs and the stats they give
-    static const char *STAT[6] = {"HP", "Atk", "Def", "SpA", "SpD", "Spe"};
     float lab = 42, sw = (CW - lab - 62) / 6;
     int evs = 0;
     for (int k = 0; k < 6; k++) {
         float sx = L + lab + k * sw;
         char id[8], st[12];
-        text(dl, F_SMALL, 11, sx + 2, cy - 1, C_MUTED, STAT[k]);
+        // the stat's name says what the nature does to it, and a click changes that (mouse only: the lists above do the same)
+        int up = pk::nature_up(v.stat_nature), down = pk::nature_down(v.stat_nature);
+        std::string nm = std::string(pk::STAT_NAMES[k]) + (k && k == up ? " +" : k && k == down ? " -" : "");
+        bool hot = false;
+        if (k && en) {
+            snprintf(id, sizeof id, "##st%d", k);
+            ImGui::SetCursorScreenPos(P(sx, cy - 4));
+            bool hit = ui_invisible_button(id, S(sw - 6, 18), ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+            hot = ImGui::IsItemHovered();
+            if (hit) v.stat_nature = pk::nature_click(v.stat_nature, k, !ImGui::IsMouseReleased(ImGuiMouseButton_Right));
+            if (hot) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                ImGui::SetTooltip("%s", TR("Left click: raise (+) · right click: lower (-)\nChanges the nature for stats (mint)",
+                                           "Botão esquerdo: aumenta (+) · direito: diminui (-)\nMuda a natureza dos status (mint)"));
+            }
+        }
+        text(dl, F_SMALL, 11, sx + 2, cy - 1, k && k == up ? C_GREEN : k && k == down ? C_RED : hot ? C_TEXT : C_MUTED, nm.c_str());
         snprintf(id, sizeof id, "##iv%d", k);
         pk_number(id, sx, cy + 15, sw - 6, &v.ivs[k], 0, 31, en, "IV");
         snprintf(id, sizeof id, "##ev%d", k);
-        pk_number(id, sx, cy + 46, sw - 6, &v.evs[k], 0, 252, en, "EV");
+        pk_number(id, sx, cy + 46, sw - 6, &v.evs[k], 0, pk::ev_cap(v.evs, k), en, "EV");
         evs += v.evs[k];
         snprintf(st, sizeof st, "%d", now.stats[k]);
         text(dl, F_LABEL, 13, sx + 8, cy + 76, now.stats[k] != base->stats[k] ? C_GOLD_HI : C_TEXT, st);
@@ -463,7 +505,7 @@ static void pk_editor(ImDrawList *dl, float x, float y, float w, float h) {
         for (int &i : v.evs) i = 0;
     char tot[24];
     snprintf(tot, sizeof tot, "%d/510", evs);
-    text(dl, F_SMALL, 11, L + CW - 56, cy + 78, evs > 510 ? C_RED : C_MUTED, tot);
+    text(dl, F_SMALL, 11, L + CW - 56, cy + 78, evs > 510 ? C_RED : evs == 510 ? C_GOLD_HI : C_MUTED, tot);
     cy += 102;
     ImGui::SetWindowFontScale(1);
     ImGui::PopFont();

@@ -66,7 +66,8 @@ public static class PokemonEditEngine
     public sealed record Mon(int Box, int Slot, string Fingerprint, int Species, int Form, string Name, string Nickname,
         bool Nicknamed, bool Egg, int Level, int Gender, bool Shiny, int Nature, int StatNature, int Ability, int AbilitySlot,
         AbilityOption[] Abilities, int[] Ivs, int[] Evs, int[] Stats, int[] Moves, int HeldItem, int TeraType, int TeraOriginal,
-        bool TeraEditable, int Ball, string Trainer, uint TrainerId, int MaxNickname, bool Locked, bool Legal, string[] Issues);
+        bool TeraEditable, int Ball, string Trainer, uint TrainerId, int MaxNickname, bool Locked, bool Legal, string[] Issues,
+        int[] LegalMoves);  // (what it can have learnt, as it is: species, level, origin)
 
     public sealed record ListResult(bool Ok, string Game, int Boxes, int SlotsPerBox, string[] BoxNames, List<Mon> Pokemon);
     public sealed record EditResult(bool Ok, bool Written, int Changed, List<Mon> Pokemon);
@@ -206,6 +207,8 @@ public static class PokemonEditEngine
         var la = new LegalityAnalysis(pk, sav.Personal, box == PartyBox ? StorageSlotType.Party : StorageSlotType.Box);
         string[] issues = la.Valid ? [] : la.Report(lang).Split('\n',
             StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var learn = new LegalMoveInfo();
+        learn.ReloadMoves(la);
         var pi = sav.Personal.GetFormEntry(pk.Species, pk.Form);
         var abilities = Enumerable.Range(0, 3).Select(i => new AbilityOption(i, pi.GetAbilityAtIndex(i))).ToArray();
         Span<ushort> st = stackalloc ushort[6];
@@ -218,7 +221,8 @@ public static class PokemonEditEngine
             [pk.Move1, pk.Move2, pk.Move3, pk.Move4], pk.HeldItem, (int)pk.TeraType, (int)pk.TeraTypeOriginal,
             TeraTypeUtil.CanChangeTeraType(pk.Species), pk.Ball, pk.OriginalTrainerName, pk.DisplayTID,
             Legal.GetMaxLengthNickname(9, (LanguageID)pk.Language),
-            box != PartyBox && sav.IsBoxSlotLocked(box, slot), la.Valid, issues);
+            box != PartyBox && sav.IsBoxSlotLocked(box, slot), la.Valid, issues,
+            Enumerable.Range(1, sav.MaxMoveID).Where(m => learn.CanLearn((ushort)m) && !MoveInfo.IsDummiedMove(pk, (ushort)m)).ToArray());
     }
 
     // ---- editing

@@ -164,7 +164,13 @@ struct Mon {
     bool egg = false, locked = false, legal = false, tera_editable = false;
     int abilities[3] = {}, stats[6] = {};
     std::vector<std::string> issues;
+    std::vector<int> legal_moves;
     Values v;
+    bool can_learn(int move) const {
+        for (int k : legal_moves)
+            if (k == move) return true;
+        return false;
+    }
 };
 struct Save {
     int boxes = 0, slots = 0;
@@ -192,6 +198,7 @@ static inline bool read_mon(const Json &j, Mon &m) {
         if (s >= 0 && s < 3) m.abilities[s] = a["id"].i();
     }
     for (auto &i : j["issues"].items) m.issues.push_back(i.str);
+    for (auto &i : j["legalMoves"].items) m.legal_moves.push_back(i.i());
     Values &v = m.v;
     v.nickname = j["nickname"].str, v.level = j["level"].i(), v.nature = j["nature"].i(), v.stat_nature = j["statNature"].i();
     v.ability_slot = j["abilitySlot"].i(), v.item = j["heldItem"].i(), v.tera = j["teraType"].i(), v.ball = j["ball"].i();
@@ -264,6 +271,37 @@ static inline std::string edit_json(const Mon &m, const Values &v) {
     num("ball", v.ball, o.ball);
     return "{\"box\": " + std::to_string(m.box) + ", \"slot\": " + std::to_string(m.slot) + ", \"fingerprint\": " +
            quoted(m.fingerprint) + ", \"set\": {" + set + "}}";
+}
+
+// ---- natures. Stats here go HP, Atk, Def, SpA, SpD, Spe; a nature's number is raised * 5 + lowered, in the game's order
+// (Atk, Def, Spe, SpA, SpD), the same one twice being no change
+static const char *const STAT_NAMES[6] = {"HP", "Atk", "Def", "SpA", "SpD", "Spe"};
+static inline int nature_up(int n) { static const int S[5] = {1, 2, 5, 3, 4}; return n < 0 || n > 24 || n / 5 == n % 5 ? 0 : S[n / 5]; }
+static inline int nature_down(int n) { static const int S[5] = {1, 2, 5, 3, 4}; return n < 0 || n > 24 || n / 5 == n % 5 ? 0 : S[n % 5]; }
+static inline std::string nature_label(const Named &n) {  // "Modest (+SpA/-Atk)"
+    if (!nature_up(n.id)) return n.name;
+    return n.name + " (+" + STAT_NAMES[nature_up(n.id)] + "/-" + STAT_NAMES[nature_down(n.id)] + ")";
+}
+// A click on a stat (1-5): the nature that raises it (or lowers it), the other half kept. On the half that is already
+// there: no change at all (Serious, the one neutral mint). The other half taken: they swap. From a neutral one: against
+// Atk, or SpA for Atk itself.
+static inline int nature_click(int n, int stat, bool raise) {
+    static const int N[6] = {-1, 0, 1, 3, 4, 2};
+    int up = nature_up(n), down = nature_down(n);
+    int &mine = raise ? up : down, &other = raise ? down : up;
+    if (stat < 1 || stat > 5) return n;
+    if (mine == stat) return 12;
+    if (other == stat) other = mine;
+    else if (!other) other = stat == 1 ? 3 : 1;
+    mine = stat;
+    return N[up] * 5 + N[down];
+}
+// the most a stat's EVs can be with the others as they are
+static inline int ev_cap(const int *evs, int k) {
+    int left = 510;
+    for (int i = 0; i < 6; i++)
+        if (i != k) left -= evs[i];
+    return left < 0 ? 0 : left > 252 ? 252 : left;
 }
 
 // the start screen's font has Latin-1 only: a name with anything else (Japanese...) would be a row of "?"

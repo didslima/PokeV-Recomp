@@ -133,6 +133,18 @@ def check_game(t, src, game):
     other = 'scarlet' if game == 'violet' else 'violet'
     assert 'slot was selected' in t.run('--save', save, '--game', other, '--list', ok=False)['error']
 
+    # what it can learn: moves on the list leave it legal, others don't, and a higher level only adds to it
+    pika = mons[(0, 7)]
+    can = pika['legalMoves']
+    known = [m['id'] for m in t.run('--catalog')['moves']]
+    assert set(filter(None, pika['moves'])) <= set(can) <= set(known) and 85 in can
+    assert all(set(filter(None, m['moves'])) <= set(m['legalMoves']) for m in mons.values() if not m['egg'])
+    cannot = [k for k in known if k not in can]
+    for moves, legal in ((can[:4], True), (can[-4:], True), (can[len(can) // 2:][:4], True), ([can[0], cannot[0]], False), ([cannot[-1]], False)):
+        got = t.edit(save, game, [edit_of(pika, moves=moves)], '--check')['pokemon'][0]
+        assert got['legal'] == legal, (moves, got['issues'])
+    assert set(can) <= set(t.edit(save, game, [edit_of(pika, level=100)], '--check')['pokemon'][0]['legalMoves'])
+
     # a legal edit of every kind at once, in the party and in a box: --check says what --apply then does
     want = dict(nickname='Zé', level=50, statNature=3, evs=[4, 252, 0, 0, 0, 252], teraType=9, shiny=False, heldItem=236,
                 moves=[85, 98, 86])  # (Light Ball; Thunderbolt from its TM, Quick Attack, Thunder Wave)
