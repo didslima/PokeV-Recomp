@@ -3,7 +3,8 @@
 Code: `runtime/hle/sv_nuzlocke.c` (rules, record), `sv_battle_tower.c` (switch question, bag), `services/ldn.c` (local
 play), `ui/menu.mm` (questions, game over, F1 > Nuzlocke), `tools/sv_patches.py` (`_sv_nuzlocke_hp`, `_sv_nuzlocke_exp`:
 changing either makes every player recompile the game). Tests: `tools/test_sv_nuzlocke.py`, `test_sv_battle_tower_c.py`,
-`test_net_services.py`.
+`test_net_services.py`, `test_sv_prologue.py`; `tools/za/sv_nuzlocke_data.py` checks the families and the bosses' levels against the
+player's own game files (not in CI: it needs the game).
 
 ## Rules
 
@@ -30,7 +31,13 @@ next save, so closing without saving loses the Pokémon and frees the area toget
 Level cap: the ace of the lowest-level boss not yet beaten, in whatever order they are fought. Levels from the game's own
 tables: Katy 15, Klawf 16, Brassius 17, Bombirdier 20, Giacomo 21, Iono 24, Mela 27, Orthworm 29, Kofu 30, Atticus 33, Larry 36,
 Ryme 42, Tulip 45, Great Tusk or Iron Treads 45, Grusha 48, Ortega 51, Eri 56, Dondozo 57; then 67 until the credits, then none.
-A Pokémon already past the cap keeps its level and gains nothing. If one of the 18 flags can't be read there is no cap.
+A Pokémon already past the cap keeps its level and gains nothing. If one of the 18 flags can't be read there is no cap. The bosses of
+the DLC don't count: before the credits the Teal Mask is under the main story's cap.
+
+Every way of gaining experience ends in one function (0x7000df07a4), which has the hook: battles, Let's Go, Exp. Candy and Rare
+Candy. **A candy is spent even if it does nothing**: the game's scripts only refuse one at level 100, and take it out of the bag
+before they give the experience. Seen in the game: a Rare Candy at the cap goes (20 -> 19), "Lv. Up!" shows for a moment and the level
+stays; an Exp. Candy XL (30,000) stops at the cap level's first point and the rest is lost.
 
 ## The Battle Tower is not part of the run
 
@@ -39,15 +46,22 @@ party's HP at the end of a battle about 1.4 s *before* the scripts read that res
 then. `tower_update` doesn't rely on that order: a battle that began in the tournament stays exempt until it closes, and 5 s
 longer. A battle that begins after the tournament ends counts at once. The state is kept in memory only: a restart clears it.
 
-With the Battle Tower option **off**, the Academy Ace Tournament is the game's own and its faints count.
+With the Battle Tower option **off**, the Academy Ace Tournament is the game's own and its faints count. So they do if the option is
+on but the Tower's teams aren't there: not made yet, or another mod changes the trainers' file.
+
+The 5 s are for battles only seen by their HP. A Let's Go faint has no battle of its own in the scripts, so one in those 5 s wouldn't
+count; the player is still inside the academy then, where there are no wild Pokémon.
 
 ## The record
 
 `save_0/nuzlocke.txt`, in the save's folder (backups carry it). Version 2: `nuzlocke 2`, `started`, `<EC> Lv.<n> <name>`,
 `area <label>`, `family <species> <name>`, `event <time> <kind> <text>`, `over`, `given up`, `check <FNV-1a of what is before it>`. It is written to
 `nuzlocke.txt.new`, synced and renamed. On loading: a damaged file gives way to a whole `.new`; without one, every line that can
-be read counts and the file is kept as `nuzlocke.txt.damaged`. Version 1 (test builds) had no first number and no check: its
+be read counts and the file is kept as `nuzlocke.txt.damaged`, once the new one is whole on the disk. Version 1 (test builds) had no first number and no check: its
 dead are kept, its areas are not (any battle used them up).
+
+A death is written at once; areas, families and events with each save of the game. The game's own backup save (Up + X + B on the title
+screen) doesn't bring an older record back: the dead stay dead and the areas used. The start screen's backups do carry it.
 
 ## The story's own catches
 
@@ -70,13 +84,20 @@ other members have Poké Balls off, dead or alive, wherever the first one went: 
 and the first partner aren't catches and register nothing.
 
 A family is the species its members' eggs hatch, from the game's own species table in memory (`avalon/data/personal_array.bin`,
-field 15), so there is no list to keep. Against the evolutions of the same file: 544 families, one hatched species for each,
-every branch and special evolution included; only Manaphy and Phione, which don't evolve into each other, come out as one. It
-goes by species, not by form: Wooper of Johto and of Paldea are one family, with Quagsire and Clodsire. If the table can't be read
+field 15), so there is no list to keep. Against the evolutions of the same file: the 733 species in the game make 381 lines and 380
+families, one hatched species for each line, every branch and special evolution included; only Manaphy and Phione, which don't
+evolve into each other, come out as one. Gimmighoul and Gholdengo alone have no hatched species there (0) and are a family by
+themselves. It goes by species, not by form: Wooper of Johto and of Paldea are one family, with Quagsire and Clodsire. If the table can't be read
 nothing is refused.
 
-`family` lines are written with the game's next save, as areas are. A record of a test build from before them has none: what
-was caught until then isn't known.
+`family` lines are written with the game's next save, as areas are. A record of a test build from before them has none, and none is
+made up: its events only have nicknames. The dead and the areas are kept; the families start with the next catch.
+
+## Scarlet and Violet
+
+Compared on 2026-12-23, version 4.0.0 with both DLCs: the 408,641 data files are the same, byte for byte, scripts, trainers, event
+battles and species included. The programs differ in one function (0x700149b9c8, four instructions: which of the two it is) and their
+build id. So addresses, flags, areas, bosses and families are the same. That is about the files: see below for what was played.
 
 ## To check by hand
 
@@ -86,15 +107,21 @@ Test saves only. `LARECOMP_NUZLOCKE_LOG=1` logs every HP and experience change o
    Expected: `in the Battle Tower: not a death`, F1 > Nuzlocke shows the same number of dead, no game over; 5 s later
    `faints count again`.
 2. **Let's Go**: send a Pokémon out with R until it is low; the log must show its HP written, and a faint `DIED`.
-3. **Rare Candy and Exp. Candy** at the cap: the level must not change (`level cap` in the log); is the candy spent?
+3. **Exp. Candy**, several at once (the quantity box) across the cap, and one on a Pokémon that could evolve.
 4. **Trainer battle**: a double knock-out, no switch question, no bag, a forced switch works.
 5. **Boss beaten**: the cap goes up with a line on the screen, first with one out of order.
 6. **Area**: catch one, change area, come back; a cave, a town, Kitakami and Blueberry.
 7. **Dupes Clause**: meet the evolution, or the regional form, of one caught before, dead and in a Box.
 8. **Story catch**: Ogerpon or Terapagos in a used area: the log says `the story's own catch, always allowed`, the ball is asked for
-   after the battle, the area count stays, and the next wild Pokémon there still has no Poké Balls.
+   after the battle, the area count stays, and the next wild Pokémon there still has no Poké Balls;
+   F1 > Nuzlocke has one more family. For each of the four:
+   - keep a copy of the save's folder from just before it, and use up the area first with an ordinary catch;
+   - lose the battle once: it can be tried again, nothing was caught in the log (`battle over ...: nothing caught`);
+   - win, throw the ball: `battle over ...: caught, area not used up`; save, close the game, open it: the family is still there;
+   - with one of the same family caught before (Ursaluna: a Teddiursa): caught all the same.
 9. **Link Play**: opening or joining a room is refused with a line on the screen.
 10. **Whole party dead** in a normal battle: game over at the Pokémon Center.
+11. **Second session**: load a save of the run, catch one, save, close, open: areas and families in F1 > Nuzlocke are the same.
 
 Test switches: `LARECOMP_NUZLOCKE=1` / `0`, `LARECOMP_NUZLOCKE_TEST=1` (any damage kills), `LARECOMP_NUZLOCKE_CAP=<level>`,
 `LARECOMP_TOWER_TEST=1` (every battle is the tournament's).
