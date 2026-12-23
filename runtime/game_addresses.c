@@ -98,7 +98,7 @@ bool game_version_select(const char *game_dir, char *why, size_t why_size) {
     }
     const GameVersion *v = game_version_by_build_id(id);
     if (!v && !is_la_program(exefs)) {
-        // Another game (Pokémon Legends Z-A): Link's Awakening's hooks stay off (g_game_is_la), and an address read
+        // Another game (Scarlet / Violet): Link's Awakening's hooks stay off (g_game_is_la), and an address read
         // anyway takes 1.0.0's, as the fixed addresses before these tables did - mapped memory, never address 0
         g_ga = versions[0].addrs;
         LOG("[game] not Link's Awakening (main build ID %02X%02X%02X%02X%02X%02X%02X%02X): no address table\n",

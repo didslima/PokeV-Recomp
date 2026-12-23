@@ -467,7 +467,7 @@ static void prescan(uint64_t handle, Fences *f, int depth) {
     }
 }
 
-// A call's lists as one item: translated in a row and submitted together (backend_execute_batch - Pokémon Z-A hands
+// A call's lists as one item: translated in a row and submitted together (backend_execute_batch - the game hands
 // ~100 small lists over a frame at a time; one submission each cost ~20% of the translating thread). Every fence in
 // them names this item, so a wait on any of them waits for the whole call's submission - later than its own list's
 // end at most, never earlier.

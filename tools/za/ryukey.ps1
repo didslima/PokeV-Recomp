@@ -21,7 +21,7 @@ public class RK {
   public static IntPtr Game(uint pid) {
     IntPtr best = IntPtr.Zero;
     EnumWindows((h, x) => { uint p; GetWindowThreadProcessId(h, out p); var sb = new StringBuilder(256); GetWindowText(h, sb, 256);
-      if (p == pid && IsWindowVisible(h) && sb.ToString().Contains("Z-A")) best = h; return true; }, IntPtr.Zero);
+      if (p == pid && IsWindowVisible(h) && (sb.ToString().Contains("Violet") || sb.ToString().Contains("Scarlet"))) best = h; return true; }, IntPtr.Zero);
     return best;
   }
   public static void Key(byte vk, bool down) {

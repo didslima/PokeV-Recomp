@@ -40,7 +40,7 @@ SERVICE("pctl:a", pctl_a) { pctl_root(s, req, resp); }
 SERVICE("pctl:r", pctl_r) { pctl_root(s, req, resp); }
 
 // ------------------------------------------------------------------ friend:u / friend:a
-// Pokémon Legends Arceus opens the friend service at boot (Z-A doesn't): an offline Switch with no friends. The
+// Some games open the friend service at boot: an offline Switch with no friends. The
 // logging stub returned no IFriendService, and the SDK read through the missing object (a crash at boot).
 static void friend_service(Service *s, IpcReq *req, IpcResp *resp) {
     (void)s;
@@ -68,8 +68,7 @@ SERVICE("friend:a", friend_a) { friend_root(s, req, resp); }
 SERVICE("friend:v", friend_v) { friend_root(s, req, resp); }
 
 // ------------------------------------------------------------------ prepo:u / prepo:a / prepo:m / prepo:s
-// Play report telemetry services (nn::prepo). Pokémon Legends Arceus periodically submits play reports
-// in Jubilife Village and Hisui areas. Stubbed safely so reports succeed without attempting Nintendo telemetry,
+// Play report telemetry services (nn::prepo). Games periodically submit play reports. Stubbed safely so reports succeed without attempting Nintendo telemetry,
 // preventing null-dereference crashes on background report threads.
 static void prepo_service(Service *s, IpcReq *req, IpcResp *resp) {
     (void)s;
@@ -171,7 +170,7 @@ SERVICE("ectx:aw", ectx_aw) { ectx_service(s, req, resp); }
 SERVICE("ectx:r", ectx_r) { ectx_service(s, req, resp); }
 
 // ------------------------------------------------------------------ csrng
-// GenerateRandomBytes (cmd 0) into the output buffer. Z-A asks it for the seeds of its rolls, hundreds of times a
+// GenerateRandomBytes (cmd 0) into the output buffer. The game asks it for the seeds of its rolls, hundreds of times a
 // session; the logging stub left the buffer as it was, so every roll came out the same - each ball caught (#61).
 SERVICE("csrng", csrng) {
     (void)s;

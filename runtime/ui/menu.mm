@@ -328,7 +328,7 @@ void menu_tabs_focus(bool first_tab) {
 }
 int g_tab_request_ext = -1;
 
-// ZA Recomp's look, as its start screen: night blue panels, gold for what's selected, teal for headings
+// PokeV-Recomp's look, as its start screen: night blue panels, gold for what's selected, teal for headings
 static void style_init(void) {
     ImGuiStyle &s = ImGui::GetStyle();
     ImGui::StyleColorsDark();
@@ -451,7 +451,7 @@ static void drain_events(ImGuiIO &io) {
     }
 }
 
-static bool menu_la_tabs = true;  // tabs_body: Link's Awakening's tabs and rows are shown (false: ZA Recomp's own set)
+static bool menu_la_tabs = true;  // tabs_body: Link's Awakening's tabs and rows are shown (false: PokeV-Recomp's own set)
 extern "C" bool menu_la_rows(void) { return menu_la_tabs; }  // (runtime/ui/controls_ui.mm)
 extern "C" void renderer_get_scale(float *sx, float *sy);
 extern "C" int input_pad_family(void);  // runtime/hle/input.c
@@ -476,7 +476,7 @@ static void tab_display(bool in_game) {
     }
     opt_toggle(TR("Show FPS", "Mostrar FPS"), &g_settings.show_fps, false,
                TR("Shows the frame rate in the top right corner.", "Mostra a taxa de quadros no canto superior direito."));
-    {   // Pokémon Z-A's frame mode (runtime/hle/framepace.c rt_za_frame_cfg): applies from the next frame. Two rows: the
+    {   // The game's frame mode (runtime/hle/framepace.c rt_za_frame_cfg): applies from the next frame. Two rows: the
         // rate, and whether 60 falls back to 30 by itself (fps60_lock off) - that fallback is the player's own choice,
         // the recommended settings (settings.c) set 60 without it. Shown on the start screen too (saved for the next
         // start); in game only with the frame hook (a supported game version).
@@ -566,7 +566,7 @@ static void tab_display(bool in_game) {
             g_settings.present_fifo = fp == 1;
     }
 #endif
-    {   // Pokémon Z-A's dynamic resolution (runtime/nvn/vulkan/exec.c vk_counter_mode)
+    {   // The game's dynamic resolution (runtime/nvn/vulkan/exec.c vk_counter_mode)
         extern bool g_za_frame_hook;
         if (g_za_frame_hook) {
             int dr = g_settings.game_drs ? 1 : 0;
@@ -733,7 +733,7 @@ static void tab_display(bool in_game) {
                       "Alta: sempre, mais forte a cada passo."));
     }
 #endif
-    {   // GTAO (vulkan/exec.c gtao_*): Pokémon Z-A has no ambient occlusion of its own
+    {   // GTAO (vulkan/exec.c gtao_*): The game has no ambient occlusion of its own
         const char *ao[] = {TR("Off", "Desligado"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
         opt_choice(TR("Ambient occlusion", "Oclusão ambiente"), &g_settings.gtao, ao, 4, 0,
                    TR("Soft shadows where things meet: the base of walls and lamp posts, under bushes and characters, in "
@@ -1322,7 +1322,7 @@ static void tab_link_play(bool in_game) {
     opt_end();
 }
 
-// Pokémon Z-A's Game page: its text language, and how to reach this menu
+// The Game page: its text language, and how to reach this menu
 static void tab_game(bool in_game) {
     opt_begin("##game", ImGui::GetFontSize() / 34);
     opt_section(TR("Game", "Jogo"));  // (its button icons: the Controls tab, with the rest of the controller)
@@ -1495,7 +1495,7 @@ extern "C" int menu_keyboard_run(const char *initial, int max_len, char *out, in
     g_kbd = 1;
     // (test) LARECOMP_KBD_AUTO=<text>: answer at once
     if (getenv("LARECOMP_KBD_AUTO")) { snprintf(g_kbd_text, sizeof g_kbd_text, "%s", getenv("LARECOMP_KBD_AUTO")); g_kbd = 2; }
-    // Re-present only while the game itself doesn't: a game with its own render thread (Pokémon Z-A) keeps presenting
+    // Re-present only while the game itself doesn't: a game with its own render thread (the game) keeps presenting
     // (its menu_render draws this dialog), and two threads in the backend at once break it (ImGui, Vulkan)
     extern uint64_t renderer_present_count(void);
     uint64_t seen = renderer_present_count(), quiet_since = SDL_GetTicks();
@@ -1662,7 +1662,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     struct Tab { const char *name; int id; bool on; };
     Tab tabs[12];
     int ntabs = 0;
-    // Pokémon Z-A (ZA Recomp's start screen, or the game loaded): Controls, Video, Audio, Game, Quit. Link's Awakening
+    // PokeV-Recomp (its start screen, or the game loaded): Controls, Video, Audio, Game, Quit. Link's Awakening
     // keeps its own set (randomizer, cheats, warp, save editor...). (ids stay: test hooks)
     menu_la_tabs = in_game && g_game_is_la;
     if (prelaunch) tabs[ntabs++] = {TR("Files", "Arquivos"), -1, true};
@@ -2183,7 +2183,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ImGui::PushFont(g_menu_font);
         // header as on the start screen's Settings: the title, and a close X in the corner (B / Esc too). ("Title
         // screen" - rt_request_reboot(RT_REBOOT_TITLE) - is to find a new home; user 2026-10-11.)
-        {   // PLA Recomp's mark (the golden Arceus ring with an A), then the title
+        {   // the project's mark (a golden ring with an A), then the title
             float u = ImGui::GetFontSize() * 1.15f / 30;
             ImVec2 o = ImGui::GetCursorScreenPos();
             o.y += ImGui::GetFontSize() * 0.35f;

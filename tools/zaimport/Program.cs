@@ -1,4 +1,4 @@
-// zaimport [--title-keys <file>] <prod.keys> <out dir> <package>...: the game files ZA Recomp runs from, made from the player's own Switch
+// zaimport [--title-keys <file>] <prod.keys> <out dir> <package>...: the game files PokeV-Recomp runs from, made from the player's own Switch
 // packages (.xci / .nsp: base game, update, DLC) and keys, as the console mounts them: <out>/exefs/ (the update's when
 // there is one), <out>/romfs.bin (the base RomFS with the update applied: BKTR) and <out>/aoc/<title id>.bin (each
 // DLC's RomFS). Title keys come from the packages' tickets, else --title-keys or title.keys next to prod.keys (also

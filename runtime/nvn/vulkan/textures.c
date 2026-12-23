@@ -211,15 +211,15 @@ static bool tex_scalable(const NvnTexture *t) {
     return a > 1.74f && a < 1.81f;
 }
 
-// Shadow maps (square depth render targets, also arrays: Pokemon Z-A's cascades are 1024x1024 x 3) keep the game's size
+// Shadow maps (square depth render targets, also arrays: the game's cascades are 1024x1024 x 3) keep the game's size
 // at any render scale, so their texels get bigger on screen as the image gets sharper: soft, blocky shadow edges at
 // 1.5x-4x. F1 > Shadow resolution (shadow_resolution in the ini; LARECOMP_SHADOW_SCALE=<1-4> overrides it): they're
 // drawn at that many times the size instead, from the next start (the size is taken once, before the first one is
 // made). Shaders sample them with normalized coordinates (texel-based reads get the scale like the HD pack's textures:
 // renderer_texture_scale), and their passes' viewports follow it as for the scaled targets. A colour target drawn in
-// the same pass must have the same size (Z-A's: an 8-bit 1024x1024 x 3 next to the cascades - left as it was, only a
+// the same pass must have the same size (the game's: an 8-bit 1024x1024 x 3 next to the cascades - left as it was, only a
 // quarter of the bigger map was drawn), so square render-target arrays of 2-4 layers are scaled too, depth or not.
-// Z-A at 4x: 4096x4096 x 3, ~240 MB of GPU memory for the two (15 MB at the game's size); RTX 4060, 1.5x, the shadow
+// The game at 4x: 4096x4096 x 3, ~240 MB of GPU memory for the two (15 MB at the game's size); RTX 4060, 1.5x, the shadow
 // passes 3.1-3.4 -> 3.7 ms a frame. 1 (the game's size) by default.
 static float tex_shadow_scale(const NvnTexture *t) {
     static int k = -1;
@@ -419,7 +419,7 @@ static void create_image(NvnTexture *t, TexBackend *b) {
     VkImageCreateFlags flags = 0;
     if (!depthfmt) flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;  // format views (NVN texture views, raw sRGB views)
     if (type == VK_IMAGE_TYPE_2D && layers >= 6 && tw == th && samples == 1) flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
-    // 3D render targets (Pokémon Z-A's colour grading LUT, one slice per instance): rendered through 2D array views
+    // 3D render targets (the game's colour grading LUT, one slice per instance): rendered through 2D array views
     if (type == VK_IMAGE_TYPE_3D && (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) flags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
     // g_vk.lean_usage (integrated GPUs): colour images may only be viewed as their own format and its sRGB / UNORM
     // twin, listed in a VkImageFormatListCreateInfo (no twin: not mutable at all). Mesa's AMD / Intel drivers keep
@@ -485,7 +485,7 @@ static void create_image(NvnTexture *t, TexBackend *b) {
             VkClearDepthStencilValue zero = {0.0f, 0};
             rec_CmdClearDepthStencilImage(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &rg);
             if (levels > 1 && (b->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) {
-                // Levels below 0 of a depth image (Pokémon Z-A's GPU culling tests small / distant objects against coarse
+                // Levels below 0 of a depth image (the game's GPU culling tests small / distant objects against coarse
                 // levels of its scene depth - a hierarchical-Z pyramid nothing here fills in): its depth is reversed, so
                 // 0 is far and hides nothing (1.0 culled the gate, lamp posts and planters). LARECOMP_HIZ_FAR=<value>.
                 static float far = -1;
@@ -1088,7 +1088,7 @@ static void upload_pending(TexBackend *b) {
 }
 
 // ---- texture data unpacked on several threads
-// A load's new textures (Pokémon Z-A starting a battle: 870 of them, 125 MB in one frame, 87 ms of the render thread)
+// A load's new textures (the game starting a battle: 870 of them, 125 MB in one frame, 87 ms of the render thread)
 // were each unpacked (block-linear -> linear rows) into the upload ring on the spot. The copy into the image is
 // recorded right away but runs on the GPU only after its submission, so the unpacking only has to be done by then: the
 // plain cases (no RGB expansion, ASTC decode or texture patch) are queued here, and vk_tex_unpack_finish (exec.c
@@ -1373,11 +1373,11 @@ bool vk_tex_quiet(NvnTexture *t) {
 }
 
 // (render thread, in queue order: rqueue.c IT_PREFETCH, from nvnTexturePoolRegisterTexture) A texture the game just
-// registered, uploaded now instead of at its first draw: Pokémon Z-A registers a battle's ~2000 textures as it starts
+// registered, uploaded now instead of at its first draw: the game registers a battle's ~2000 textures as it starts
 // loading it, ~5 s before the battle's first frame draws 870 of them (125 MB: a 135 ms frame), and meanwhile the
 // render thread waits through the game's loading (now a 57 ms frame). Its first use checks it again (upload_texture:
 // data the game wrote after registering it is uploaded then). Costs GPU memory for registered textures never drawn
-// (Z-A: ~950 MB of ours instead of ~600). LARECOMP_TEX_PREFETCH=0: off.
+// (the game: ~950 MB of ours instead of ~600). LARECOMP_TEX_PREFETCH=0: off.
 void backend_prefetch_texture(NvnTexture *t) {
     TexBackend *b = tex_backend(t);
     if (b->uploaded || b->gpu_owned) return;
@@ -1863,7 +1863,7 @@ VkSampler vk_sampler(NvnSamplerDesc *d) {
 
 // The game's own material textures: mipmapped, linearly filtered, tiled (repeat / mirrored repeat in u or v). Not the
 // post effects', the depth pyramid's or the UI's, which clamp at their edges - the first two read chosen levels
-// (textureLod), which a sampler's bias moves too. (Pokémon Z-A asks for no anisotropy anywhere: that can't tell them.)
+// (textureLod), which a sampler's bias moves too. (The game asks for no anisotropy anywhere: that can't tell them.)
 static bool sample_bias_ok(const NvnSamplerDesc *d) {
     bool tiled = d->wrap[0] == 1 || d->wrap[0] == 6 || d->wrap[1] == 1 || d->wrap[1] == 6;
     return (d->min_filter == 3 || d->min_filter == 5) && tiled && !d->compare_mode && !d->reduction;
@@ -1923,7 +1923,7 @@ static VkSampler sampler_make(const NvnSamplerDesc *d) {
             si.pNext = &cb;
         } else si.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
     }
-    // NVN reduction filter (AVERAGE 0, MIN 1, MAX 2 == VkSamplerReductionMode): Pokémon Z-A builds its hierarchical-Z
+    // NVN reduction filter (AVERAGE 0, MIN 1, MAX 2 == VkSamplerReductionMode): the game builds its hierarchical-Z
     // pyramid with a MIN-filtered linear fetch (the farthest of 4 reversed depths) - averaged, the coarse levels came
     // out too near and its GPU culling hid small props (planters) at mid range.
     VkSamplerReductionModeCreateInfo rm = {.sType = VK_STRUCTURE_TYPE_SAMPLER_REDUCTION_MODE_CREATE_INFO};

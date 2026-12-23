@@ -134,7 +134,7 @@ static void base_close(void) {
 static void base_open(void) {
     if (g_base_open) return;
     char path[1100], why[256] = "";
-    // (the folder: Link's Awakening's has region_common; Pokémon Z-A's, copied from extracted files, has no romfs.bin
+    // (the folder: Link's Awakening's has region_common; the game's, copied from extracted files, has no romfs.bin
     // beside it - the import from its packages writes only that)
     struct stat sb;
     snprintf(path, sizeof path, "%s.bin", g_romfs_dir);
@@ -263,7 +263,7 @@ static void rom_dir_path(const uint8_t *dmeta, uint32_t dsize, uint32_t dir, cha
 // (settings mods_order; the rest by name; a folder in mods_off, or whose name starts with '_' or '.', is off); the
 // first layer with a file wins. A file the game's RomFS has is replaced (rom_index: its file-meta entry pointed at data
 // past the image's end); a new one is added (add_new_files), with any directories it needs.
-// Pokémon Z-A keeps its files in packs (arc/data.trpfs) listed by arc/data.trpfd, and reads a file from the RomFS
+// The game keeps its files in packs (arc/data.trpfs) listed by arc/data.trpfd, and reads a file from the RomFS
 // only when the list doesn't have it: so the game's data.trpfd is served without the layered files' entries
 // (trpfd_unlist). A mod's own data.trpfd is never used (it's made for the mod's game version).
 static char layer_root[19][1100];  // seed + optional Xbox presentation + 15 user mods + Pokédex units + Battle Tower
@@ -592,7 +592,7 @@ static void add_new_files(const uint64_t *h, const uint8_t *dmeta, uint64_t dsz,
 
 static int u64_cmp(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
 
-// Pokémon Z-A: the game's arc/data.trpfd without the layered files (their FNV-1a 64 path hashes) - field 0 of its
+// The game's arc/data.trpfd without the layered files (their FNV-1a 64 path hashes) - field 0 of its
 // root table is the files' hashes, field 2 their pack entries (in step) - served in its place
 static void trpfd_unlist(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
     RomFile *rf = NULL;
@@ -659,7 +659,7 @@ static void trpfd_unlist(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
 }
 
 // Button prompts (runtime/hle/pl.c pl_prompt_set): textures/prompts/<style>/romfs.patch, made by
-// tools/za/prompt_textures.py - Pokémon Z-A's icon fonts relabelled, in their pack rebuilt to the same size. "ZAROMFS2",
+// tools/za/prompt_textures.py - the game's icon fonts relabelled, in their pack rebuilt to the same size. "ZAROMFS2",
 // a u32 count, then records (u8 kind = 0, u16 path length, path, u64 offset, u64 length, u64 FNV-1a 64 of the bytes
 // replaced, data): the bytes replace those at that offset in that RomFS file - only when the file has the bytes the
 // record was made for (one patch file covers several game versions; another version's records are left out).
@@ -1553,7 +1553,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
                 fd = open(p, O_RDONLY);  // (reads still see the committed file; -1 if even that can't be opened)
             }
         }
-        // (plat_open_file: renamable / deletable while open, as on the console - Pokémon Z-A renames its save files)
+        // (plat_open_file: renamable / deletable while open, as on the console - the game renames its save files)
         if (fd < 0 && !scratch) fd = plat_open_file(p, (mode & 2) ? O_RDWR : O_RDONLY);
         if (fd < 0 && !dropped) { resp->result = errno_result(); break; }
         HostFile *f = calloc(1, sizeof *f);
@@ -1599,7 +1599,7 @@ static Service *open_host_fs(const char *sub) {
     for (char *q = cmd + 1; *q; q++)
         if (*q == '/') { *q = 0; mkdir(cmd, 0755); *q = '/'; }
     mkdir(cmd, 0755);
-    // (Link's Awakening only: Pokémon Z-A renames its save files while they are open - a working copy wouldn't follow
+    // (Link's Awakening only: the game renames its save files while they are open - a working copy wouldn't follow
     // the rename - so its saves are written in place, as before the journal)
     fs->journaled = strcmp(sub, "sdcard") != 0 && g_game_is_la;
     pthread_mutex_lock(&g_mount_lock);

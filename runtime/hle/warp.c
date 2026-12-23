@@ -169,7 +169,7 @@ static void mem_dump_test(uint64_t frame) {
 
 // LARECOMP_TEST_CRASH=<frame>:<segv|terminate|fatal|break> (test): stop the way those crashes do, for the crash dialog's
 // explanations (runtime/crash_explain.c) - segv: a game-memory read at 0; terminate: the uncaught-exception line;
-// break: the game's own check failing (svcBreak, Pokémon Z-A's rare boot abort)
+// break: the game's own check failing (svcBreak, a rare boot abort)
 static void crash_test(uint64_t frame) {
     static const char *e;
     static int init;

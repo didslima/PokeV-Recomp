@@ -35,7 +35,7 @@ a bad frame pointer would fault again inside the handler.
   from its load base, so `base + offset` is the generator's `f_<addr>`) plus `(symbol+off)` when a function symbol
   *whose size covers the address* exists. Symbols come from each module's **dynamic symbol table only**
   (`DT_HASH`, `runtime/loader.c`): a function the NSO does not export has none, whatever the binary's other
-  symbol data. Whether a given Z-A module's table covers a given address has not been checked against the real
+  symbol data. Whether a given Scarlet/Violet module's table covers a given address has not been checked against the real
   binaries: with no symbol the line is just `module+offset`, which is always available inside a loaded module (outside
   every module, e.g. an HLE stub address, it says so). The nearest earlier symbol is deliberately never used.
 - **Result codes** print as `0xHEX (2XXX-YYYY, module M desc D)`. A name is added only for a result with a source in
@@ -85,7 +85,7 @@ a bad frame pointer would fault again inside the handler.
   `g_in_fault` clear - inside a SEGV handler - and a non-fault `FATAL` (svcBreak) builds it if the thread has not.
   A pc past the last function is named only within the largest gap between functions, not the old fixed 1 MiB.
 - Cost of the index: 16 bytes per recompiled function (a `{host, guest}` pair) held for the whole run, plus a sort on
-  a background thread at boot. The function count of the Z-A build has not been looked up and nothing was timed, so
+  a background thread at boot. The function count of the Scarlet/Violet build has not been looked up and nothing was timed, so
   there is no figure for either here.
 
 ## Service commands that nothing implements

@@ -1,21 +1,22 @@
-# ZA Recomp: notes for Claude
+# PokeV-Recomp: notes for Claude
 
-A static-recompilation PC port of Pokémon Legends: Z-A, forked from LAS Recomp (Zelda: Link's Awakening, by
+A static-recompilation PC port of Pokémon Scarlet and Violet, descended from LAS Recomp (Zelda: Link's Awakening, by
 Peiikai). The game's ARM64 code is turned into C ahead of time; the runtime re-implements the Switch's OS and its GPU
-(NVN -> Vulkan). Supported game versions: 1.0.0, 2.0.0, 2.0.2. Development branch: `pokemon-za`.
+(NVN -> Vulkan). Supported game version: 4.0.0 (Scarlet and Violet; build IDs in `tools/sv_patches.py`). Development
+branch: `main`. This project covers Scarlet/Violet only: other games' files are recognised only to be refused
+(`runtime/game_identity.h`).
 
 Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` when present.
 
 ## Where things are
 
-- `tools/gen.py`, `lifter.py`, `analyze.py`, `patches.py`, `simd_c.py`, `flagfuse.py`, `za_patches.py`: the generator,
+- `tools/gen.py`, `lifter.py`, `analyze.py`, `patches.py`, `simd_c.py`, `flagfuse.py`, `sv_patches.py`: the generator,
   which turns ARM64 into C. Players' machines run it from the start screen (`runtime/gamebuild.c`). `flagfuse.py`
-  fuses a compare with its branch when nothing else reads the flags (a flag-liveness pass; Z-A's battle-loading freeze
-  1.36 s -> 0.6 s); `regpromote.py` keeps x19..x28 in C locals (callee-saved: written back only at exits). (`tools/passes.py`
+  fuses a compare with its branch when nothing else reads the flags (a flag-liveness pass); `regpromote.py` keeps x19..x28 in C locals (callee-saved: written back only at exits). (`tools/passes.py`
   is a log summarizer, not part of the generator.)
 - Dev rebuild of the game code: `cd tools && PYTHONUTF8=1 ../build/gen-venv/Scripts/python.exe gen.py main
   ../testroot/extracted/exefs/main 0x7000000000 ../generated/main --simd c` (and `sdk ... 0x7008000000 ../generated/sdk
-  --hle ../runtime/hle/hle_symbols.txt`), then `make ... build/za-dist/lasgame.dll` (~20 min).
+  --hle ../runtime/hle/hle_symbols.txt`, and `subsdk0 ... 0x700a000000 ../generated/subsdk0`), then `make ... build/za-dist/lasgame.dll` (~20 min).
 - `runtime/kernel.c`: threads, mutexes and condvars, the address arbiter, the memory map, SVCs.
 - `runtime/services/fs.c`: the RomFS, the mod layers (`mods/<name>/romfs`, with `arc/data.trpfd` unlisting) and the
   save files (`save/save_0/`).
@@ -23,7 +24,7 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
   `rq_submit_lists`) and returns; the render thread translates them. Fences are item numbers.
 - `runtime/nvn/vulkan/exec.c`: command-list translation, per draw: pipeline key (with a memo), descriptor sets (reused
   while their contents repeat), uniforms. Also GMEM_FAST (compute-buffer copies with a merge copy-back,
-  `gfast_merge.comp`), the vertex cache, page-write tracking, and Z-A's guest window (`gwin`: Z-A has no heap).
+  `gfast_merge.comp`), the vertex cache, page-write tracking, and the guest window (`gwin`).
 - `runtime/nvn/vulkan/record.c`: the recorder thread. Every `vkCmd*` / descriptor / queue call goes through a `rec_*`
   wrapper - never call `vkCmd*` directly from translation code (a race with the recorder).
 - `runtime/nvn/vulkan/textures.c`: texture upload and change checks. Unpacking (deswizzle) is queued and done on a
@@ -31,10 +32,10 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
   uploaded when the game registers them (`backend_prefetch_texture`, a render-queue item from
   `nvnTexturePoolRegisterTexture`; `LARECOMP_TEX_PREFETCH=0` off): a battle's textures load during its loading
   freeze, not on its first frame. Costs ~350 MB more GPU memory.
-- `runtime/nvn/shader_prep.c` / `shader_seen.c`: shader preparation. Z-A records every variant it builds
+- `runtime/nvn/shader_prep.c` / `shader_seen.c`: shader preparation. The runtime records every variant it builds
   (`cache/shader_seen.txt`) and its shader code (`cache/shader_code.bin`, the player's own data, never shipped), and
   prepares them at its GPU device setup (`shader_prep_boot`, ~0.2 s warm; `LARECOMP_SHADER_PREP=0` off). Not from the
-  start screen: before boot the guest memory window is Zelda's and the translations would bake the wrong one in.
+  start screen: before boot the guest memory window isn't the game's and the translations would bake the wrong one in.
 - `runtime/crash_explain.c`: the crash dialog's plain-language explanation.
 - `runtime/diag.c`: crash-report formatting (svcBreak `[break]` lines, guest frames as module+offset, result codes,
   unhandled-service-command lines with a rate limit); pure, tested by `tools/test_diag.py`; `docs/CRASH-DIAGNOSTICS.md`.
@@ -43,17 +44,18 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
 - `runtime/ui/launcher.mm`: the start screen (game-file setup, save import, update check).
 - `runtime/ui/menu.mm`: the F1 settings menu.
 - `runtime/hle/*`: host-side function hooks. The Zelda-only ones (warp, souls, digs, rando, cheats...) read Zelda
-  addresses through `GA()` (`runtime/game_addresses.h`); for Z-A that table is Zelda 1.0.0's and the hooks are gated
+  addresses through `GA()` (`runtime/game_addresses.h`); for Scarlet/Violet that table is Zelda 1.0.0's and the hooks are gated
   off by `g_game_is_la`. Any new per-frame or per-draw code that reads or writes `GA()` must check it.
-- Merged from upstream LAS Recomp (`peiikai` remote) on 2026-10-26: Z-A-specific decisions are marked "Pokémon Z-A"
-  in comments (saves written in place, no heap chunks, pacer off, `tools/za_patches.py`).
+- Some runtime decisions were inherited from the ZA Recomp / PokeL-ARecomp forks this project descends from (saves
+  written in place, no heap chunks, pacer off); `tools/za_patches.py` and `tools/pla_patches.py` are their leftovers,
+  kept only so the generator and its tests stay unchanged (`GAMELIB_ID`).
 - Issue numbers in comments that came from upstream (`issue #205`, `#19`, ...) are LAS Recomp's
   (github.com/peiikai/LASRecomp/issues), not this repository's: kept as they are so upstream merges stay clean.
   Link's Awakening-only code (randomizer, cosmetics, hint sheet, LiveSplit, `runtime/nvn/shader_variants.txt`...) is
-  kept for the same reason; it is gated off for Pokémon Z-A (`g_game_is_la`, and the menus' `menu_la_rows()`).
-- `runtime/ui/launcher.mm` is ZA Recomp's own start screen (not upstream's): upstream launcher changes are ported by
-  hand. Never delete `romfs.bin` there - for Pokémon Z-A it is the game's only data (zaimport writes no romfs/).
-- `tools/za/`: Z-A scripts (perf runs, log watcher, stack symbolizer, texture and font tools).
+  kept for the same reason; it is gated off for Scarlet/Violet (`g_game_is_la`, and the menus' `menu_la_rows()`).
+- `runtime/ui/launcher.mm` is PokeV-Recomp's own start screen (not upstream's): upstream launcher changes are ported by
+  hand. Never delete `romfs.bin` there - it is the game's only data (zaimport writes no romfs/).
+- `tools/za/` (name kept from the fork): the game's scripts (perf runs, log watcher, stack symbolizer, texture and font tools).
 
 ## Building (Windows, Git Bash)
 
@@ -65,7 +67,7 @@ One-time setup: `tools/setup_windows.ps1` (MSYS2 UCRT64 toolchain). Fast exe reb
 
 - Keep the PATH change in a subshell: an exported MSYS PATH breaks `cmd` in later commands.
 - `build/za-dist/lasrecomp.exe` has no DLLs next to it, so it can't start from there. Copy `lasrecomp.exe` and
-  `lasrecomp.dll.a` into `build/dist-za/ZA Recomp/` (the test copy) and run that.
+  `lasrecomp.dll.a` into `build/dist-za/PokeV-Recomp/` (the test copy) and run that.
 - **`GAMELIB_ID`** (Makefile) hashes the generator sources, `cpu.h`, `simd*.h`, `gamelib.h`, `hle_symbols.txt` and the
   flags. Changing any of them makes every player recompile the game (10-30 min). Runtime, Vulkan and UI changes
   don't, so prefer them.
@@ -114,5 +116,5 @@ One-time setup: `tools/setup_windows.ps1` (MSYS2 UCRT64 toolchain). Fast exe reb
 - Mods from GameBanana etc. are not ours to bundle. They go in the player's `mods/` folder only.
 - Comments follow the existing style: dense, explaining *why*, with parenthetical asides and the env var that
   changes the behaviour. Match it.
-- Guest threads are real host threads, around 150 in Z-A. Any shared kernel state needs a lock (`g_klock`, or
+- Guest threads are real host threads, around 150. Any shared kernel state needs a lock (`g_klock`, or
   `g_mlock` for the memory map).

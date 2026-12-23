@@ -1,4 +1,4 @@
-# Pokémon Z-A HD texture pack, straight from your own game files (no playing through to dump them): every colour
+# HD texture pack, straight from your own game files (no playing through to dump them): every colour
 # texture (albedo, emissive, UI art) upscaled 2x by Real-ESRGAN and stored as BC7 with mipmaps in
 # textures/hd/<hash>.dds, which runtime/nvn/vulkan/textures.c draws in the game's texture's place (setting tex_hd /
 # F1 > Textures: Original / HD). Normal maps and masks (roughness, AO, ...) keep the game's own: an upscaler's
