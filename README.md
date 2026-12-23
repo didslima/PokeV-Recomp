@@ -243,59 +243,36 @@ before opening a pull request.
 
 ## Contributors
 
-Thank you to everyone who reported problems and sent fixes: without them these bugs would not have been found.
+Thank you to everyone who sent fixes, tested or reported a problem.
 
-- **[Atterax](https://github.com/Atterax)**: found and fixed the purple / cyan hair - the shader translator ignored
-  the condition code of branches, so the lighting took the wrong path for hair ([#4](../../pull/4)); reported that the
-  supported update is the game's 4.0.0, not 3.0.1 ([#3](../../issues/3)); added `LARECOMP_CLOCK` for repeatable tests.
-  In v0.0.28: NPC eyebrows / eyelashes ([#5](../../pull/5)), stick dead zone ([#6](../../pull/6)), banded sky
-  ([#7](../../pull/7)), crash entering a city ([#8](../../pull/8)), stretched triangles in sandstorm / fog
-  ([#9](../../pull/9)), black triangles following NPCs ([#10](../../pull/10)), UI animations at 60 fps
-  ([#11](../../pull/11)), NVIDIA DLAA ([#12](../../pull/12)), ambient occlusion and indirect light
-  ([#13](../../pull/13)), F1 > People shown ([#15](../../pull/15)) and People / Pokémon detail ([#16](../../pull/16)).
-  In v0.0.29: F1 > World detail and high-detail frame-rate work ([#17](../../pull/17), [#25](../../pull/25)), battle
-  black / see-through frames fixed ([#26](../../pull/26)), `hwopus` audio ([#28](../../pull/28)) and DLAA motion / UI
-  fixes ([#29](../../pull/29)). In v0.1.0: water reflections & F1 water options ([#44](../../pull/44)), long-session
-  frame-rate & DLAA mirror fixes ([#45](../../pull/45)), map text storage-overlap copies ([#46](../../pull/46)), and
-  Miraidon's 60 fps jump fix ([#48](../../pull/48)). In v0.2.0: Poké Ball ground depth clamp ([#57](../../pull/57)),
-  kernel wait-spin optimization ([#58](../../pull/58)), 60 fps catch & Tera Raid camera fixes ([#59](../../pull/59),
-  [#65](../../pull/65)), neutral-pose face fix ([#60](../../pull/60)), 60 fps indoor camera ([#61](../../pull/61)), and
-  Tera Raid boss DLAA motion-vector lines fix ([#66](../../pull/66)).
-- **[didslima](https://github.com/didslima)**: tested the Linux AppImage on Bazzite, reported that it shared Legends:
-  Arceus's data folder ([#1](../../issues/1)) and fixed it: PokeV-Recomp's own data folder, only Pokémon Violet's
-  files accepted, PokeV-Recomp names in the AppImage, with tests ([#2](../../pull/2)). In v0.0.28: 32:9 ultrawide
-  support - Hor+ camera and the HUD, menus and title art kept at 16:9 ([#14](../../pull/14)). In v0.0.29: standalone
-  `PokeV-Recomp` identity ([#30](../../pull/30), [#32](../../pull/32), [#34](../../pull/34)), resilient `lasgame.dll`
-  cache replacement ([#31](../../pull/31)), AMD GPU write & automatic slow-frame diagnostics ([#35](../../pull/35),
-  [#36](../../pull/36)), Metal/runtime fixes ([#39](../../pull/39)), and cross-platform CI + 57-run test suite
-  ([#33](../../pull/33), [#37](../../pull/37), [#38](../../pull/38), [#40](../../pull/40)). In v0.0.30: the Terastallized
-  Water move GPU-hang workaround ([#22](../../issues/22)) and distant-guard jump tables in the generator
-  ([#42](../../pull/42)). In v0.1.0: compute UBO staging from secondary guest memory pools ([#43](../../pull/43),
-  [#27](../../issues/27)) and RecompLauncher integration ([#50](../../pull/50)). In v0.1.1: async update checker &
-  release notes UX ([#54](../../pull/54), [#62](../../pull/62)), pre-release channel ([#56](../../pull/56)), and Linux
-  AppImage auto-updater ([#55](../../pull/55)). In v0.2.0: Windows ZIP auto-updater ([#63](../../pull/63)) and
-  ultrawide cinematic aspect preservation & pillarboxing ([#67](../../pull/67), [#69](../../pull/69)).
-- **Zacharias Xenakis** (`.nup` setup and RecompLauncher), **Primož Ocepek** (water reflections), **AzleKayn**, and
-  [everyone else who contributed](../../graphs/contributors) or reported a problem.
+<details>
+<summary><strong>Who worked on PokeV-Recomp</strong></summary>
 
-Reports and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
+- **[didslima](https://github.com/didslima)**: maintainer. Ultrawide, Linux, start screen, updaters and automated tests
+  ([pull requests](../../pulls?q=is%3Apr+author%3Adidslima)).
+- **[Atterax](https://github.com/Atterax)**: graphics fixes, 60 fps, DLAA, water reflections and performance
+  ([pull requests](../../pulls?q=is%3Apr+author%3AAtterax)).
+- **[fabioschmidt01](https://github.com/fabioschmidt01)**: started this port, with Intel Arc tuning and XeSS.
+- **Zacharias Xenakis**: `.nup` setup and RecompLauncher.
+- **Primož Ocepek**: water reflections.
+- **AzleKayn** and [everyone else who contributed](../../graphs/contributors).
+
+</details>
 
 ## Credits & acknowledgements
 
-- **Peiikai**: creator of [LAS Recomp](https://github.com/peiikai/LASRecomp) - the static recompiler, the runtime
-  architecture and the Maxwell shader translator this project is built on.
-- **Hexveil404**: creator of [PokeZ-ARecomp](https://github.com/Hexveil404/PokeZ-ARecomp), which brought the Switch OS
-  services and the Pokémon engine support.
-- **fabioschmidt01 & Antigravity**: architecture, Intel Xeon multi-threading, Intel Arc B580 tuning, Intel XeSS
-  integration, and the Pokémon Violet & Arceus ports.
-- **[pokopia-native](https://github.com/xFractals/pokopia-native)**: the co-op module (MIT) Link Play runs on (`third_party/pokopia-coop`, as vendored by [Recompia](https://github.com/Dittobyte/Recompia)).
-- **Ryujinx project**: behavioural reference for the Switch kernel and the NVN GPU.
-- **[PKG Traduções](https://pkgtraducoes.com.br/)**: the Brazilian Portuguese translation mod (distributed by them).
-- **Open-source libraries**: SDL3, FFmpeg, Dear ImGui, Vulkan Memory Allocator, Shaderc, XeGTAO, LibHac, PKHeX.Core, Intel XeSS SDK, Noto Sans CJK SC (font, SIL OFL 1.1).
+<details>
+<summary><strong>Projects this one is built on</strong></summary>
 
-PokeV-Recomp's own code is under the [MIT license](LICENSE); the components in `third_party/` keep their own licenses.
-The bundled `zaimport` helper uses [PKHeX.Core](https://github.com/kwsch/PKHeX) and is therefore distributed under the
-[GPL v3 or later](https://www.gnu.org/licenses/gpl-3.0.html); it is a separate program the launcher runs, and its complete source is `tools/zaimport/`.
+- **[LAS Recomp](https://github.com/peiikai/LASRecomp)**, by Peiikai: the recompiler, the runtime and the shader translator.
+- **[PokeZ-ARecomp](https://github.com/Hexveil404/PokeZ-ARecomp)**, by Hexveil404: system services and Pokémon engine support.
+- **[pokopia-native](https://github.com/xFractals/pokopia-native)**: the co-op module behind Link Play, as vendored by
+  [Recompia](https://github.com/Dittobyte/Recompia).
+- **Ryujinx**: a reference for how the Switch's kernel and GPU behave.
+- **[PKG Traduções](https://pkgtraducoes.com.br/)**: the Brazilian Portuguese translation mod, distributed by them.
+- **Open-source libraries**: listed under [License](#license).
+
+</details>
 
 ## License
 
