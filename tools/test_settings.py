@@ -176,4 +176,8 @@ with tempfile.TemporaryDirectory() as directory:
         saved = ini.read_text()
         assert f"units = {('auto', 'imperial', 'metric')[new]}\n" in saved and f'units_asked = {int(new != 0)}\n' in saved, saved
         count += 1
+    ini.write_text('battle_tower_mode = 9\n')  # Battle Tower: absent -> off, an unknown difficulty -> the climb
+    for want, new in ((('0', '0'), ('1', '4')), (('1', '4'), ('0', '2')), (('0', '2'), ('0', '0'))):
+        subprocess.run([str(exe), 'tower', *want, *new], env=env, check=True, capture_output=True)
+        count += 1
     print(f'{count} parser, locale, upscaler / resolution default and roundtrip cases passed (LF/CRLF, empty/nonempty seeds)')

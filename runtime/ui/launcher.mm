@@ -47,6 +47,7 @@ extern "C" {
 #include "gamelib.h"
 #include "romfs_build.h"
 #include "settings.h"
+#include "../hle/sv_battle_tower.h"
 #include "input_bind.h"
 #include "xbox_attack_layout.h"
 #include "../nvn/hd_read.h"  // (hd_pack_check: the pack's texture hash)
@@ -101,7 +102,7 @@ static const char *build_version(const uint8_t id[8]) { return game_identity_sup
 static bool build_is_za(const uint8_t id[8]) { return build_version(id) != NULL; }
 // The release tag this build is (also names the release files; Makefile / tools/bundle_macos.sh / make_dmg.sh read
 // it): PokeV-Recomp's v<major>.<minor>.<patch> (didslima/PokeV-Recomp releases).
-#define LARECOMP_VERSION "v0.22.1"
+#define LARECOMP_VERSION "v0.23.0"
 extern "C" const char *rt_version(void) { return LARECOMP_VERSION; }  // (runtime/main.c: the log's first line)
 extern "C" const char *larecomp_version(void) { return LARECOMP_VERSION; }  // (the shader caches' tag)
 
@@ -1683,6 +1684,7 @@ static bool *cheat_runtime_flag(const CheatEntry &c) {
 }
 static void raid_tables_kick(void);
 static void zukan_units_kick(void);
+static void battle_tower_kick(void);
 static int g_cheat_cat = CHEAT_CAT_ALL;
 static char g_cheat_search[64] = "";
 static std::string g_cheat_msg;
@@ -2714,6 +2716,41 @@ static void zukan_units_kick(void) {
     fprintf(stderr, "[launcher] Pokédex units: %s\n", g_zukan_units_proc ? "being made (" ZUKAN_UNITS ".log)" : "zaprompts didn't start");
 }
 
+// The Battle Tower's files (runtime/hle/sv_battle_tower.c): the game's trainer table and the teams' pool, drawn from the
+// player's romfs.bin into cache/battle_tower/<game>/ by zaprompts --battle-tower (tools/za/sv_battle_tower.py: a few
+// seconds, in the background; never shipped). Made once whatever the option says, as the units above; again when this
+// version makes them otherwise, or when the player's own sets (battle_tower_teams.txt) change (3 tries each).
+#define TOWER_TEAMS "battle_tower_teams.txt"
+static PlatProc g_battle_tower_proc;
+static void battle_tower_kick(void) {
+    static std::string last_root;  // (once per game root)
+    char tool[1100];
+    if (last_root == g_root) return;
+    std::string romfs = file_exists(g_root + "/romfs.bin") ? g_root + "/romfs.bin" : g_root + "/romfs";
+    std::string slot = active_slot_name(), out = std::string(TOWER_DIR "/") + slot;
+    if (!file_exists(romfs + (is_dir(romfs) ? "/arc/data.trpfs" : "")) ||
+        !rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool))
+        return;
+    last_root = g_root;
+    // (what it was made from: this version, and the player's file's size and date)
+    struct stat sb;
+    bool own = !stat(TOWER_TEAMS, &sb);
+    char want[96], got[96] = "";
+    snprintf(want, sizeof want, "%d-%lld-%lld", TOWER_VERSION, own ? (long long)sb.st_size : 0LL, own ? (long long)sb.st_mtime : 0LL);
+    int tries = 0;
+    if (FILE *f = fopen((out + ".tried").c_str(), "rb")) {
+        if (fscanf(f, "%95s %d", got, &tries) != 2) tries = 0;
+        fclose(f);
+    }
+    bool same = !strcmp(got, want);
+    if (same && (file_exists(out + "/.made") || tries >= 3)) return;
+    mkdir("cache", 0755), mkdir(TOWER_DIR, 0755);
+    if (FILE *f = fopen((out + ".tried").c_str(), "wb")) fprintf(f, "%s %d", want, same ? tries + 1 : 1), fclose(f);
+    const char *argv[] = {tool, "--romfs", romfs.c_str(), "--battle-tower", out.c_str(), own ? "--tower-teams" : NULL, TOWER_TEAMS, NULL};
+    g_battle_tower_proc = plat_spawn(argv, (out + ".log").c_str(), false);
+    fprintf(stderr, "[launcher] Battle Tower: %s\n", g_battle_tower_proc ? "being made" : "zaprompts didn't start");
+}
+
 #ifdef __APPLE__
 static uint64_t party_texture(const void *rgba, int w, int h) {
     id<MTLDevice> dev = (__bridge id<MTLDevice>)ui_metal_device();
@@ -3479,6 +3516,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     party_icons_kick();
                     raid_tables_kick();
                     zukan_units_kick();
+                    battle_tower_kick();
                     party_panel(dl, x, ty + 68 + 34, w);
                     if (launch_blocked) {
                         pressed = false;

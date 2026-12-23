@@ -89,6 +89,14 @@ int main(int argc, char **argv) {
         settings_save();
         return 0;
     }
+    if (argc == 6 && !strcmp(argv[1], "tower")) {  // Battle Tower: off by default; a mode out of range is the climb
+        settings_load();
+        assert(g_settings.battle_tower == (atoi(argv[2]) != 0) && g_settings.battle_tower_mode == atoi(argv[3]));
+        g_settings.battle_tower = atoi(argv[4]) != 0;
+        g_settings.battle_tower_mode = atoi(argv[5]);
+        settings_save();
+        return 0;
+    }
     if (argc == 4 && !strcmp(argv[1], "units")) {  // Pokédex units: auto / imperial / metric, anything else auto
         settings_load();
         assert(g_settings.units == atoi(argv[2]) && g_settings.units_asked == (atoi(argv[2]) != 0));

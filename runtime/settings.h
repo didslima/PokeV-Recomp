@@ -156,6 +156,8 @@ typedef struct {
     bool sv_higher_shiny_rate;  // Scarlet/Violet Higher Shiny Rate (launcher: Cheats > Shiny): wild encounters only, off
     bool sv_tera_raid_shiny;  // Scarlet/Violet Tera Raid Shiny Cheat (launcher: Cheats > Shiny): normal offline Paldea raids,
                               // a legal shiny seed in place of the den's at generation (runtime/hle/sv_tera_raid_shiny.c); off
+    bool battle_tower;      // Scarlet/Violet Battle Tower (runtime/hle/sv_battle_tower.c): the academy's tournament, from the next start
+    int battle_tower_mode;  // TOWER_*: climb (UU, OU, Ubers, AG) or one tier
     int sv_shiny_rate;  // its multiplier of the wild shiny draws while on (default 64, 1..4096; runtime/hle/sv_shiny_rate.c)
     int ui_lang;      // UI_LANG_*: the start screen's language (runtime/ui/launcher.mm); auto = the system's
     int active_game;  // ACTIVE_GAME_*: selected game in the launcher (auto / violet / scarlet)
