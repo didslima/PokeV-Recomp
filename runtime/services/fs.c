@@ -1560,7 +1560,12 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         ipc_return_object(resp, dsvc);
         break;
     }
-    case 10: commit(fs); break;  // Commit (always succeeds for the game: see save_failed)
+    case 10: {  // Commit (always succeeds for the game: see save_failed)
+        commit(fs);
+        extern void rt_sv_prologue_saved(const char *root, const char *slot);  // runtime/hle/sv_prologue.c
+        if (!fs->journaled) rt_sv_prologue_saved(fs->root, g_game_slot);  // (Scarlet / Violet write in place)
+        break;
+    }
     case 11: case 12: OUT(int64_t, 0) = 0x40000000; resp_size(resp, 8); break;
     case 13: rm_rf(p, true); break;
     case 14: memset(resp->data, 0, 0x20); resp_size(resp, 0x20); break;

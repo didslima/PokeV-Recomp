@@ -222,7 +222,7 @@ uint64_t rt_sv_slot_duration(uint64_t table_ns) {
 // global gets this frame's time once a frame: the frame time measured (rt_pla_frame_dt_ns) at 60 fps, 1/30 at 30.
 // Their own fixed-step loops keep working with it (one counts 1/30 s steps out of the time it is handed: a step every
 // other frame at 60). LARECOMP_SV_LUA_DT=0: left as the scripts set it.
-static const uint8_t *lua_find(uint64_t t, const char *name) {  // (Lua 5.4: t.name, a short string key, own hash part)
+const uint8_t *rt_lua_find(uint64_t t, const char *name) {  // (Lua 5.4: t.name, a short string key, own hash part)
     size_t len = strlen(name);
     uint8_t lsizenode = *(const uint8_t *)(uintptr_t)(t + 0xb);
     uint64_t node = *(const uint64_t *)(uintptr_t)(t + 0x18);  // (Node: value 0, value tag 8, key tag 9, key 16; 24 bytes)
@@ -233,6 +233,27 @@ static const uint8_t *lua_find(uint64_t t, const char *name) {  // (Lua 5.4: t.n
         if (*(const uint8_t *)(uintptr_t)(ts + 0xb) == len && !memcmp((const void *)(uintptr_t)(ts + 0x18), name, len)) return n;
     }
     return NULL;
+}
+// Once a game frame, on the scripts' thread, as the game enters them (sv_patches.py _sv_lua_call): the Nuzlocke mode's own
+// calls into them (sv_prologue.c)
+void rt_sv_lua_call(uint64_t L) {
+    static uint32_t frame = UINT32_MAX;
+    if (frame == g_game_frame) return;
+    frame = g_game_frame;
+    extern void rt_sv_nuzlocke_frame(void);
+    if (g_game_frame % 32 == 0) rt_sv_nuzlocke_frame();
+    extern bool rt_sv_prologue_wants_scripts(void), rt_sv_nuzlocke_wants_scripts(void);
+    bool prologue = rt_sv_prologue_wants_scripts(), nuzlocke = g_game_frame % 4 == 0 && rt_sv_nuzlocke_wants_scripts();
+    if (!prologue && !nuzlocke) return;
+    const uint8_t *reg = (const uint8_t *)(uintptr_t)(*(const uint64_t *)(uintptr_t)(L + 0x18) + 0x40);  // (as below)
+    if ((reg[8] & 0x0f) != 5) return;
+    uint64_t r = *(const uint64_t *)reg;
+    if (*(const uint32_t *)(uintptr_t)(r + 0xc) < 2) return;
+    const uint8_t *gl = (const uint8_t *)(uintptr_t)(*(const uint64_t *)(uintptr_t)(r + 0x10) + 16);
+    if ((gl[8] & 0x0f) != 5) return;
+    extern void rt_sv_prologue_script(uint64_t L, uint64_t globals), rt_sv_nuzlocke_script(uint64_t globals);
+    if (prologue) rt_sv_prologue_script(L, *(const uint64_t *)gl);
+    if (nuzlocke) rt_sv_nuzlocke_script(*(const uint64_t *)gl);
 }
 void rt_sv_lua_frame_time(uint64_t L) {
     static int on = -1;
@@ -258,9 +279,9 @@ void rt_sv_lua_frame_time(uint64_t L) {
     if (*(const uint32_t *)(uintptr_t)(r + 0xc) < 2) return;  // (alimit)
     const uint8_t *gl = (const uint8_t *)(uintptr_t)(*(const uint64_t *)(uintptr_t)(r + 0x10) + 16);
     if ((gl[8] & 0x0f) != 5) return;
-    const uint8_t *mod = lua_find(*(const uint64_t *)gl, "C075A638F130352C3");
+    const uint8_t *mod = rt_lua_find(*(const uint64_t *)gl, "C075A638F130352C3");
     if (!mod || (mod[8] & 0x0f) != 5) return;
-    uint8_t *dt = (uint8_t *)lua_find(*(const uint64_t *)mod, "S44460EB93267F798");
+    uint8_t *dt = (uint8_t *)rt_lua_find(*(const uint64_t *)mod, "S44460EB93267F798");
     if (!dt || dt[8] != 0x13) return;  // (a float)
     double v = rt_pla_is_60fps() && g_frame_dt_ns ? (double)g_frame_dt_ns / 1e9 : 1.0 / 30;
     static int logged;
@@ -298,10 +319,10 @@ static uint8_t *lua_index(uint64_t t, long i) {  // (Lua 5.4: t[i], array part, 
 }
 static const uint8_t *lua_method(uint64_t t, const char *name) {  // (t.name, through the metatables' __index tables)
     for (int depth = 0; t && depth < 8; depth++) {
-        const uint8_t *v = lua_find(t, name);
+        const uint8_t *v = rt_lua_find(t, name);
         if (v) return v;
         uint64_t mt = *(const uint64_t *)(uintptr_t)(t + 0x28);
-        const uint8_t *ix = mt ? lua_find(mt, "__index") : NULL;
+        const uint8_t *ix = mt ? rt_lua_find(mt, "__index") : NULL;
         if (!ix || (ix[8] & 0x0f) != 5) return NULL;
         t = *(const uint64_t *)ix;
     }

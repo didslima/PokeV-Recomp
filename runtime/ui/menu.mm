@@ -155,7 +155,13 @@ static std::atomic<int> g_kbd{0};  // 1 open, 2 confirmed, 3 cancelled
 static std::atomic<bool> g_last_pad{false};
 static char g_kbd_text[96];
 static int g_kbd_max = 8;
-static bool capturing() { return g_open.load() || g_kbd.load() == 1; }
+extern "C" bool rt_sv_nuzlocke_screen(void);  // runtime/hle/sv_nuzlocke.c: the Nuzlocke mode's game over screen is up
+extern "C" bool rt_sv_prologue_screen(void);  // runtime/hle/sv_prologue.c: asking whether to skip the prologue
+extern "C" bool rt_sv_prologue_busy(void);     // skipping: waiting for the save
+extern "C" int rt_sv_prologue_question(void);  // 1: normal or Nuzlocke, 2: skip the prologue
+extern "C" void rt_sv_prologue_choose(bool nuzlocke);
+extern "C" void rt_sv_prologue_answer(bool skip);
+static bool capturing() { return g_open.load() || g_kbd.load() == 1 || rt_sv_nuzlocke_screen() || rt_sv_prologue_screen(); }
 // The game's name limit counts characters as the console's keyboard does, in UTF-16 units (a character past U+FFFF
 // takes two); the text is UTF-8. Cuts s after max_units of them, only between characters (a character left incomplete
 // - a cut inside it, or bytes that are no character - goes too, with the rest), and returns how many units are left.
@@ -191,7 +197,8 @@ bool menu_handle_event(const SDL_Event *e) {
         return true;
     }
     // typing (a text field, the on-screen keyboard, the name entry): keys are text, not menu shortcuts
-    bool typing = g_kbd.load() == 1 || (g_open.load() && g_text_busy.load());
+    bool typing = g_kbd.load() == 1 || (g_open.load() && g_text_busy.load()) ||
+                  ((rt_sv_nuzlocke_screen() || rt_sv_prologue_screen()) && !g_open.load());  // (the game over screen: the menu doesn't open over it)
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN:
         if (!e->key.repeat && (e->key.scancode == SDL_SCANCODE_F1 ||
@@ -1434,6 +1441,147 @@ RT_ON_RESET(menu_reset) {
     pthread_mutex_unlock(&q_lock);
 }
 
+// ---- Nuzlocke mode (runtime/hle/sv_nuzlocke.c)
+extern "C" int rt_sv_nuzlocke_dead(int i, char *name, size_t n, int *level);
+extern "C" void rt_sv_nuzlocke_give_up(void);
+extern "C" void rt_request_new_game(void);  // runtime/main.c
+extern "C" void menu_nuzlocke_died(const char *name, int level) {
+    char t[160];
+    snprintf(t, sizeof t, TR("%s (Lv. %d) has died.", "%s (Nv. %d) morreu."), name[0] ? name : "Pokémon", level);
+    menu_notice(t, 6);
+}
+extern "C" void menu_nuzlocke_started(void) {
+    menu_notice(TR("Nuzlocke: from now on, a Pokémon that faints is dead.", "Nuzlocke: a partir de agora, o Pokémon que desmaiar morre."), 8);
+}
+extern "C" void menu_nuzlocke_area(bool spent) {
+    menu_notice(spent ? TR("Nuzlocke: this area's encounter is used up. No Poké Balls.", "Nuzlocke: o encontro desta área já foi usado. Sem Poké Bolas.")
+                      : TR("Nuzlocke: this area's only encounter. Catch it now or never!", "Nuzlocke: o único encontro desta área. É agora ou nunca!"), 6);
+}
+// The whole party died: the run's dead, and what now. It stays up until one of the two is picked.
+static void nuzlocke_draw(ImGuiIO &io, float scale) {
+    static int ask, was_ask;  // what is being confirmed: 0 nothing, 1 giving up, 2 a new game
+    static int last_frame = -2, up;
+    bool fresh = ImGui::GetFrameCount() != last_frame + 1;  // (just up)
+    up = fresh ? 0 : up + 1;
+    if (up == 2) ImGui::SetNavCursorVisible(true);  // (the button in focus shows, and a press works, from the start)
+    last_frame = ImGui::GetFrameCount();
+    if (fresh) ask = 0;
+    ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(12, 2, 4, 235));
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(fminf(io.DisplaySize.x * 0.9f, 1000 * scale), 0), ImGuiCond_Always);
+    if (fresh) ImGui::SetNextWindowFocus();
+    ImGui::Begin("##nuzlocke", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                                         ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::PushFont(g_font_big);
+    const char *title = "GAME OVER";
+    ImGui::SetCursorPosX((ImGui::GetWindowWidth() - ImGui::CalcTextSize(title).x) / 2);
+    ImGui::TextColored(ImVec4(0.90f, 0.22f, 0.20f, 1), "%s", title);
+    ImGui::PopFont();
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextUnformatted(TR("Your whole party has died. This Nuzlocke run is over.", "Seu time inteiro morreu. Esta jornada Nuzlocke acabou."));
+    ImGui::Spacing();
+    char name[48];
+    int level = 0, n = rt_sv_nuzlocke_dead(-1, name, sizeof name, &level), first = n > 12 ? n - 12 : 0;
+    ImGui::TextDisabled(TR("Lost on the way: %d", "Perdidos no caminho: %d"), n);
+    if (ImGui::BeginTable("##dead", 2, ImGuiTableFlags_SizingStretchSame)) {  // (the latest 12)
+        for (int i = first; i < n; i++) {
+            rt_sv_nuzlocke_dead(i, name, sizeof name, &level);
+            ImGui::TableNextColumn();
+            ImGui::Text(TR("%s  Lv. %d", "%s  Nv. %d"), name, level);
+        }
+        ImGui::EndTable();
+    }
+    ImGui::Spacing();
+    const ImVec2 wide(-FLT_MIN, 0);
+    if (ask && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))) ask = 0;
+    bool turned = ask != was_ask;
+    was_ask = ask;
+    if (!ask) {
+        if (ImGui::Button(TR("New game", "Novo jogo"), wide)) ask = 2;
+        if (fresh || turned) ImGui::SetKeyboardFocusHere(-1);
+        if (ImGui::Button(TR("Back to the start screen", "Voltar para a tela inicial"), wide)) rt_request_reboot(2);
+        if (ImGui::Button(TR("Give up the Nuzlocke and keep playing", "Desistir do Nuzlocke e continuar jogando"), wide)) ask = 1;
+    } else {
+        ImGui::TextUnformatted(ask == 2 ? TR("A new adventure starts from the beginning. This save becomes a backup: the start screen's "
+                                             "Saves tab can bring it back.",
+                                             "Uma nova aventura começa do zero. Este save vira um backup: a aba Saves da tela inicial "
+                                             "pode trazê-lo de volta.")
+                                        : TR("The adventure goes on as a normal game and the dead can be healed. This can't be undone.",
+                                             "A aventura continua como um jogo normal e os mortos podem ser curados. Não dá para desfazer."));
+        int what = ask;
+        if (ImGui::Button(TR("Cancel", "Cancelar"), wide)) ask = 0;
+        if (turned) ImGui::SetKeyboardFocusHere(-1);
+        if (ImGui::Button(what == 2 ? TR("Yes, start a new game", "Sim, começar um novo jogo") : TR("Yes, give up", "Sim, desistir"), wide)) {
+            if (what == 2) rt_request_new_game();
+            else rt_sv_nuzlocke_give_up(), input_reset();
+        }
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::End();
+}
+
+// A new adventure, the player enrolled (or its first save): normal or Nuzlocke? And for a Nuzlocke: skip the prologue?
+static void prologue_draw(ImGuiIO &io, float scale) {
+    static int last_frame = -2, up;
+    static uint64_t since;
+    static int was;
+    const int question = rt_sv_prologue_question();
+    bool fresh = ImGui::GetFrameCount() != last_frame + 1 || question != was;
+    was = question;
+    up = fresh ? 0 : up + 1;
+    if (fresh) since = SDL_GetTicks();
+    if (up == 2) ImGui::SetNavCursorVisible(true);  // (as nuzlocke_draw)
+    last_frame = ImGui::GetFrameCount();
+    ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 140));
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(fminf(io.DisplaySize.x * 0.9f, 900 * scale), 0), ImGuiCond_Always);
+    if (fresh) ImGui::SetNextWindowFocus();
+    ImGui::Begin("##prologue", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                                         ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::PushFont(g_font_big);
+    bool busy = rt_sv_prologue_busy();
+    ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s", busy ? TR("Skipping the prologue...", "Pulando o prólogo...")
+                                                                  : question == 1 ? TR("How do you want to play?", "Como você quer jogar?")
+                                                                                  : TR("Skip the prologue?", "Pular o prólogo?"));
+    ImGui::PopFont();
+    if (busy) { ImGui::End(); return; }
+    if (question == 1) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextUnformatted(TR("Nuzlocke: from your first Poké Balls on, a Pokémon that faints is dead for good, and nothing "
+                                  "revives it. If the whole party dies, it's game over. The choice is for this whole adventure.",
+                                  "Nuzlocke: a partir das primeiras Poké Balls, o Pokémon que desmaiar morre de vez, e nada o "
+                                  "revive. Se o time inteiro morrer, é game over. A escolha vale para esta aventura toda."));
+        ImGui::Spacing();
+        int mode = -1;
+        if (ImGui::Button("Normal", ImVec2(-FLT_MIN, 0))) mode = 0;
+        if (fresh) ImGui::SetKeyboardFocusHere(-1);
+        if (ImGui::Button("Nuzlocke", ImVec2(-FLT_MIN, 0))) mode = 1;
+        if (mode >= 0 && SDL_GetTicks() - since > 700) {  // (as below)
+            rt_sv_prologue_choose(mode == 1);
+            if (!mode) input_reset();
+        }
+        ImGui::PopTextWrapPos();
+        ImGui::End();
+        return;
+    }
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextUnformatted(TR("The adventure continues at Nemona's house, just before you choose your first Pokémon. The game restarts: "
+                              "continue from its title screen.",
+                              "A aventura continua na casa da Nemona, logo antes de escolher o primeiro Pokémon. O jogo reinicia: "
+                              "continue pela tela de título."));
+    ImGui::Spacing();
+    const ImVec2 wide(-FLT_MIN, 0);
+    int answer = -1;
+    if (ImGui::Button(TR("Skip", "Pular"), wide)) answer = 1;
+    if (fresh) ImGui::SetKeyboardFocusHere(-1);
+    if (ImGui::Button(TR("Play the prologue", "Jogar o prólogo"), wide)) answer = 0;
+    // (a press meant for the game, just as this comes up, answers nothing. By the clock: ImGui's frames stop while nothing
+    // changes on the screen)
+    if (answer >= 0 && SDL_GetTicks() - since > 700) rt_sv_prologue_answer(answer == 1), input_reset();
+    ImGui::PopTextWrapPos();
+    ImGui::End();
+}
+
 static void keyboard_draw(ImGuiIO &io, float scale) {
     ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 120));
     float w = fminf(io.DisplaySize.x * 0.9f, 1100 * scale);
@@ -1914,11 +2062,13 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     bool trkd = !open && tracker_dungeon_wanted();
     bool chaos = !open && chaos_overlay_wanted();
     bool kbd = g_kbd.load() == 1;
+    bool nuz = !open && rt_sv_nuzlocke_screen();
+    bool pro = !open && !nuz && rt_sv_prologue_screen();
     bool notice = SDL_GetTicks() < g_notice_until.load();  // (menu_notice: a line at the bottom for a few seconds)
     bool race = race_overlay_wanted();  // (run timer, race seed hash: race_overlay.mm)
     bool flyin = pickup_flyin_wanted() && !open;  // (a silent pickup's card)
     const int ff = open ? 1 : ff_factor();  // (fast forward held: its mark in the corner)
-    if (!render_needed(open, kbd, inv, trk, trkd, chaos, race, flyin) && !notice && ff <= 1) {
+    if (!render_needed(open, kbd, inv, trk, trkd, chaos, race, flyin) && !notice && !nuz && !pro && ff <= 1) {
         if (g_inited) { pthread_mutex_lock(&q_lock); q_events.clear(); pthread_mutex_unlock(&q_lock); }
         g_ov_same = 0;  // (shown again: built afresh first)
         return;
@@ -1942,7 +2092,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     if (g_ov_cache) {
         char rk[64];
         // (only the FPS counter and the run timer; input only reaches ImGui while the menu or the name entry is up)
-        if (!open && !kbd && !inv && !trk && !trkd && !chaos && !flyin && !perfmon_get_mode() && race_overlay_key(rk, sizeof rk)) {
+        if (!open && !kbd && !nuz && !inv && !trk && !trkd && !chaos && !flyin && !perfmon_get_mode() && race_overlay_key(rk, sizeof rk)) {
             pthread_mutex_lock(&q_lock);
             bool events = !q_events.empty();
             pthread_mutex_unlock(&q_lock);
@@ -2106,6 +2256,8 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         osk_draw(g_font_big, scale);  // (a text field activated with the controller)
     }
 
+    if (nuz) nuzlocke_draw(io, scale);
+    if (pro) prologue_draw(io, scale);
     if (kbd) keyboard_draw(io, scale);
     ImGui::Render();
     g_text_busy = open && ui_text_busy();
