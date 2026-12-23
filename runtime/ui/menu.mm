@@ -1852,8 +1852,8 @@ static void tab_nuzlocke(void) {
     else if (st.cap) snprintf(b, sizeof b, TR("Lv. %d", "Nv. %d"), st.cap);
     else snprintf(b, sizeof b, "-");
     opt_action(TR("Level cap", "Limite de nível"), b,
-               TR("The strongest Pokémon of the lowest-level Gym, Titan or Team Star boss you haven't beaten. No experience past it.",
-                  "O Pokémon mais forte do chefe de menor nível (Ginásio, Titã ou Equipe Estrela) que você ainda não venceu. Acima dele não se ganha experiência."), false);
+               TR("The strongest Pokémon of the lowest-level Gym, Titan or Team Star boss you haven't beaten. No experience past it, and candies are spent all the same.",
+                  "O Pokémon mais forte do chefe de menor nível (Ginásio, Titã ou Equipe Estrela) que você ainda não venceu. Acima dele não se ganha experiência, e os doces são gastos mesmo assim."), false);
     opt_section(TR("Rules", "Regras"));
     const char *on = TR("on", "ligado");
     opt_action(TR("Permanent death", "Morte permanente"), on,

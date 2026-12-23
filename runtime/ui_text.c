@@ -1049,7 +1049,7 @@ static const struct { const char *en, *zh, *es; } T[] = {
     {"Evolutionary families you have caught a Pokémon of, Tera Raids and shiny ones too. They count even if it died or left.", "你已捕捉过其成员的进化家族，包括太晶团体战和异色宝可梦。即使它已死亡或离开也计算在内。", "Familias evolutivas de las que ya atrapaste un Pokémon, también en Teraincursiones y variocolor. Cuentan aunque haya muerto o ya no esté."},
     {"Lv. %d (%s)", "Lv. %d（%s）", "Nv. %d (%s)"},
     {"Level cap", "等级上限", "Límite de nivel"},
-    {"The strongest Pokémon of the lowest-level Gym, Titan or Team Star boss you haven't beaten. No experience past it.", "尚未击败的道馆馆主、宝主或天星队头目中等级最低者的最强宝可梦的等级。超过后不再获得经验值。", "El Pokémon más fuerte del jefe de menor nivel (Gimnasio, Dominante o Team Star) que aún no has vencido. Por encima no se gana experiencia."},
+    {"The strongest Pokémon of the lowest-level Gym, Titan or Team Star boss you haven't beaten. No experience past it, and candies are spent all the same.", "尚未击败的道馆馆主、宝主或天星队头目中等级最低者的最强宝可梦的等级。超过后不再获得经验值，但糖果仍会被消耗。", "El Pokémon más fuerte del jefe de menor nivel (Gimnasio, Dominante o Team Star) que aún no has vencido. Por encima no se gana experiencia, y los caramelos se gastan igual."},
     {"Rules", "规则", "Reglas"},
     {"Permanent death", "永久死亡", "Muerte permanente"},
     {"A Pokémon that faints can't be healed again: wild Pokémon, trainers and Tera Raids alike.", "陷入濒死的宝可梦无法再恢复：野生对战、训练家对战和太晶团体战都一样。", "Un Pokémon debilitado no se puede volver a curar: con salvajes, entrenadores y Teraincursiones por igual."},
