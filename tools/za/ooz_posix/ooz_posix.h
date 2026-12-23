@@ -3,7 +3,15 @@
 #pragma once
 #include <stdint.h>
 #include <time.h>
+#if defined(__aarch64__) || defined(__arm64__)
+#include "sse2neon.h"  // (Apple Silicon: the same SSE2 calls on NEON; fetched, pinned, by tools/za/dist-macos.sh)
+#ifndef _rotl
+static inline uint32_t ooz_rotl(uint32_t x, int n) { return (x << (n & 31)) | (x >> (-n & 31)); }
+#define _rotl ooz_rotl
+#endif
+#else
 #include <x86intrin.h>  // (SSE2, _rotl, __rdtsc)
+#endif
 
 #define __forceinline inline __attribute__((always_inline))
 #define __int64 long long

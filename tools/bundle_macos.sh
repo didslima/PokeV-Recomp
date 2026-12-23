@@ -4,8 +4,9 @@
 # paths rewritten to @rpath; Contents/Resources: the icon, the seed generator helper (build/helper/rando-gen, when
 # built: runtime/ui/rando_tab.mm generator_cmd) and what the start screen builds the game code with on the player's
 # machine (runtime/gamebuild.c): the generator helper (build/helper/lasgen), the compiler (build/zig, tools/fetch_zig.sh)
-# and the headers the code is compiled against (gamelib-src/). Ad-hoc signed. No game files, game code or fonts: the
-# app keeps those in ~/Library/Application Support/<bundle id> (runtime/paths.h).
+# and the headers the code is compiled against (gamelib-src/). For Scarlet / Violet, when built (tools/za/dist-macos.sh
+# builds them all): zaimport (packages, saves), zaprompts (button icons, Battle Tower) and za-default.ini. Ad-hoc
+# signed. No game files, game code or fonts: the app keeps those in ~/Library/Application Support/<bundle id> (runtime/paths.h).
 # MACOS_MIN=<x.y>: LSMinimumSystemVersion, and every Mach-O inside must be built for it or older (else it fails and
 # lists them); without it the newest minimum found inside is used.
 set -euo pipefail
@@ -39,6 +40,17 @@ strip -S "$C/MacOS/PokeV-Recomp"  # (debug-map entries only: the symbols crash r
 if [ -x "$HELPER/rando-gen" ]; then cp -R "$HELPER" "$C/Resources/rando-gen"; else echo "note: no $HELPER (make rando-helper)"; fi
 cp -R "$GEN_HELPER" "$C/Resources/lasgen"
 cp -R "$ZIG" "$C/Resources/zig"
+# (separate GPLv3 programs, as in the Windows and Linux packages: runtime/paths.c rt_resource finds them in Resources)
+if [ -x build/zaimport/zaimport ]; then
+    mkdir "$C/Resources/zaimport" && cp build/zaimport/zaimport "$C/Resources/zaimport/"
+else echo "note: no build/zaimport (tools/za/dist-macos.sh): no .nup / .xci / .nsp setup, no save tools"; fi
+if [ -x build/helper/zaprompts/zaprompts ]; then
+    cp -R build/helper/zaprompts "$C/Resources/zaprompts"
+    cp third_party/ooz/COPYING "$C/Resources/zaprompts/COPYING-GPLv3.txt"
+    cp third_party/ooz/README.ZARecomp.md "$C/Resources/zaprompts/README-ooz.md"
+else echo "note: no build/helper/zaprompts (tools/za/dist-macos.sh): no button icons, no Battle Tower"; fi
+cp tools/za/za-default.ini "$C/Resources/za-default.ini"  # (first run's settings: runtime/paths.c)
+cp README.md LICENSE "$C/Resources/"  # (licenses and source links of the bundled components: README "License")
 mkdir "$C/Resources/gamelib-src"
 cp runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h tools/gamelib_entry.c runtime/hle/hle_symbols.txt \
    "$C/Resources/gamelib-src/"
@@ -48,6 +60,8 @@ cp third_party/fonts/Baloo2/Baloo2-SemiBold.ttf "$C/Resources/Baloo2-SemiBold.tt
 cp third_party/fonts/Baloo2/OFL.txt "$C/Resources/Baloo2-OFL.txt"
 cp third_party/fonts/NotoSansSC/NotoSansSC-Medium.otf "$C/Resources/"  # (its Chinese text, OFL)
 cp third_party/fonts/NotoSansSC/OFL.txt "$C/Resources/NotoSansSC-OFL.txt"
+cp third_party/fonts/BIZUDPGothic/BIZUDPGothic-Regular.ttf "$C/Resources/"  # (game text font without the player's own, OFL)
+cp third_party/fonts/BIZUDPGothic/OFL.txt "$C/Resources/BIZUDPGothic-OFL.txt"
 cp third_party/fonts/DejaVu/DejaVuSans.ttf third_party/fonts/DejaVu/DejaVuSans-Bold.ttf "$C/Resources/"  # (last-resort fonts)
 cp third_party/fonts/DejaVu/LICENSE "$C/Resources/DejaVu-LICENSE.txt"
 

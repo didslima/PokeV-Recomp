@@ -1,4 +1,4 @@
-name: Build PokeV-Recomp (Windows & Linux)
+name: Build PokeV-Recomp (Windows, Linux & macOS)
 
 on:
   push:
@@ -458,6 +458,73 @@ jobs:
           path: build/dist/PokeV-Recomp-linux-x86_64.AppImage
           if-no-files-found: error
 
+  # The macOS disk image (tools/za/dist-macos.sh). Never holds the release back: GitHub often has no Apple Silicon
+  # machine free and drops the job after ~15 minutes in the queue. "release" below doesn't need it; release-macos adds
+  # the .dmg to the published release when this one succeeds ("Re-run failed jobs" on the tag's run tries again).
+  macos:
+    name: macOS Apple Silicon DMG
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Install Build Tools
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          for t in cmake ninja; do command -v $t >/dev/null || brew install --quiet $t; done
+
+      - name: Cache macOS Dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/deps
+            !build/deps/src
+            build/zig-dl/*.tar.xz
+          key: macos-dmg-deps-${{ runner.arch }}-${{ hashFiles('tools/build_deps_macos.sh', 'tools/fetch_zig.sh', 'tools/za/dist-macos.sh') }}
+
+      - name: Build macOS DMG
+        run: tools/za/dist-macos.sh
+
+      - name: Validate macOS DMG
+        run: |
+          set -euo pipefail
+          MNT="$RUNNER_TEMP/dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$MNT" build/dist/PokeV-Recomp-macos-arm64.dmg
+          trap 'hdiutil detach "$MNT" -force' EXIT
+          APP="$MNT/PokeV Recomp.app"
+          codesign --verify --deep --strict "$APP"
+          R="$APP/Contents/Resources"
+          for f in zaimport/zaimport zaprompts/zaprompts lasgen/lasgen zig/zig; do test -x "$R/$f"; done
+          for f in za-default.ini gamelib-src/gamelib_entry.c gamelib-src/hle_symbols.txt BIZUDPGothic-Regular.ttf; do test -s "$R/$f"; done
+          if ls "$APP/Contents/Frameworks" | grep -iE 'x264|x265|xvid|postproc'; then echo "GPL library in the app"; exit 1; fi
+          # the importer starts: with no arguments it prints its usage (exit 1)
+          "$R/zaimport/zaimport" > "$RUNNER_TEMP/zaimport.txt" 2>&1 || true
+          cat "$RUNNER_TEMP/zaimport.txt"
+          grep -q 'usage: zaimport' "$RUNNER_TEMP/zaimport.txt"
+          # the app starts (every library found), makes its settings, and stops at the start screen it may not show
+          rc=0
+          env LARECOMP_FORCE_LAUNCHER=1 LARECOMP_NO_LAUNCHER=1 LARECOMP_DATA_ROOT="$RUNNER_TEMP/data" \
+            "$APP/Contents/MacOS/PokeV-Recomp" > "$RUNNER_TEMP/app.txt" 2>&1 < /dev/null || rc=$?
+          # (no terminal: the app moves its output to lasrecomp.log in its data folder)
+          cat "$RUNNER_TEMP/app.txt" "$RUNNER_TEMP/data/lasrecomp.log" || true
+          [ "$rc" = 3 ] || { echo "expected exit 3, got $rc"; exit 1; }
+          test -f "$RUNNER_TEMP/data/larecomp.ini"
+
+      - name: Upload macOS Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PokeV-Recomp-macos-arm64
+          path: build/dist/PokeV-Recomp-macos-arm64.dmg
+          if-no-files-found: error
+
   release:
     name: Publish GitHub Release
     needs: [windows, linux]
@@ -512,7 +579,8 @@ jobs:
           ### Files
           - **Windows x64**: \`PokeV-Recomp-windows-x64.zip\`
           - **Linux x86-64**: \`PokeV-Recomp-linux-x86_64.AppImage\`
-          - **Checksums**: \`SHA256SUMS\`
+          - **macOS (Apple Silicon, experimental)**: \`PokeV-Recomp-macos-arm64.dmg\`, added after the others when its build succeeds
+          - **Checksums**: \`SHA256SUMS\` (the .dmg has its own \`.sha256\`)
 
           No game code or game files are included: you need your own copy of the game.
 
@@ -532,3 +600,30 @@ jobs:
           draft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
           make_latest: ${{ !contains(github.ref_name, '-') }}
+
+  # Its own .sha256 rather than a line in SHA256SUMS: the Windows and Linux updaters read that file, and replacing it
+  # in a published release would leave them without one for a moment.
+  release-macos:
+    name: Add macOS DMG to Release
+    needs: [release, macos]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download macOS Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: PokeV-Recomp-macos-arm64
+          path: dist-release
+
+      - name: Upload to Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd dist-release
+          test -s PokeV-Recomp-macos-arm64.dmg
+          sha256sum PokeV-Recomp-macos-arm64.dmg > PokeV-Recomp-macos-arm64.dmg.sha256
+          cat PokeV-Recomp-macos-arm64.dmg.sha256
+          gh release upload "$GITHUB_REF_NAME" PokeV-Recomp-macos-arm64.dmg PokeV-Recomp-macos-arm64.dmg.sha256 \
+            --clobber --repo "$GITHUB_REPOSITORY"

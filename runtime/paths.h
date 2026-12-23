@@ -8,7 +8,8 @@
 //      extracted`, the test scripts) - used as is
 //   3. the folder named in data_root.txt in the platform's folder (4), chosen on the start screen (never inside the
 //      app); asks to try again / use the default when it's missing (a drive not connected)
-//   4. macOS: ~/Library/Application Support/com.peiikai.lasrecomp (the .app bundle itself is never written to)
+//   4. macOS: ~/Library/Application Support/io.github.didslima.pokev-recomp (the .app bundle itself is never written to;
+//      PokeV-Recomp's own, not LAS Recomp's com.peiikai.lasrecomp, whose saves and extracted/ it would share)
 //      Windows: the folder of the .exe (portable, no installer); refuses to start, with a message, if not writable
 //      Linux: $XDG_DATA_HOME/pokev-recomp (~/.local/share/pokev-recomp, RT_LINUX_DATA_DIR): PokeV-Recomp's own - not
 //      LAS Recomp's lasrecomp/, ZA Recomp's zarecomp/ or PokeL-ARecomp's plarecomp/ (their saves, larecomp.ini and
@@ -25,7 +26,7 @@
 extern "C" {
 #endif
 
-#define RT_BUNDLE_ID "com.peiikai.lasrecomp"
+#define RT_BUNDLE_ID "io.github.didslima.pokev-recomp"
 #define RT_LINUX_DATA_DIR "pokev-recomp"  // (under $XDG_DATA_HOME, else ~/.local/share)
 
 void rt_paths_init(void);         // first thing in main(), after plat_init
