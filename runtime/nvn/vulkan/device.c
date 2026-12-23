@@ -15,6 +15,7 @@
 #include "../../ui/menu.h"
 #include "../rqueue.h"
 #include "gpu_trace.h"
+#include "../../session_log.h"
 #include "vk.h"
 #include "record.h"
 #include "vk_dlaa.h"
@@ -2383,6 +2384,7 @@ void backend_quit(void) {
 // teardown (driver / validation-layer threads can stall it for minutes while the game's threads still run).
 static void quick_exit_handler(void) {
     backend_quit();
+    slog_end("the program closed");  // (its own exit handler never runs after this one)
     if (validating) validation_exit();
     fflush(stdout);
     fflush(stderr);

@@ -630,7 +630,7 @@ static char dl_ring[DL_N][128];
 static unsigned dl_n;
 static int dl_on = -1;
 static void dl_note(const char *fmt, ...) {
-    if (dl_on < 0) dl_on = !gt_wanted() ? 0 : ENV("LARECOMP_VK_DEVLOST_TRACE") ? atoi(ENV("LARECOMP_VK_DEVLOST_TRACE")) : 1;
+    if (dl_on < 0) dl_on = !gt_notes() ? 0 : ENV("LARECOMP_VK_DEVLOST_TRACE") ? atoi(ENV("LARECOMP_VK_DEVLOST_TRACE")) : 1;
     if (!dl_on) return;
     va_list ap;
     va_start(ap, fmt);

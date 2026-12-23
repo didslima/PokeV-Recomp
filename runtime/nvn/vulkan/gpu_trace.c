@@ -41,6 +41,11 @@ static void note_loss(void) {
     if (f) fprintf(f, "%d\n", losses + 1), fclose(f);
 }
 
+bool gt_notes(void) {
+    const char *e = getenv("LARECOMP_VK_DEVLOST_TRACE");
+    return !e || atoi(e) != 0;
+}
+
 bool gt_wanted(void) {
     static int want = -1;
     if (want >= 0) return want;
@@ -54,7 +59,7 @@ bool gt_wanted(void) {
         if (!test) remove(LOST_FILE);  // (one traced run, then back to normal)
     }
     want = e ? atoi(e) != 0 : test || losses;
-    if (want) LOG("[gputrace] on: %s\n", e ? "LARECOMP_VK_DEVLOST_TRACE" : test ? "a test version" : "the GPU stopped in the last run");
+    if (want) LOG("[gputrace] checkpoints wanted: %s\n", e ? "LARECOMP_VK_DEVLOST_TRACE" : test ? "a test version" : "the GPU stopped in the last run");
     if (want && test) {
         int t = losses % NTRIES;
         if (tries[t].var) setenv(tries[t].var, tries[t].val, 0);
@@ -186,13 +191,14 @@ static void *watch(void *arg) {
 }
 
 void gt_start(void) {
-    if (gt_on || !gt_wanted()) return;
+    gt_wanted();  // (what it logs, and the options it sets)
+    if (gt_on || !gt_notes()) return;
     ring = calloc(GT_N, sizeof *ring);
     if (!ring) return;
     gt_on = true;
     pthread_t th;
     if (!pthread_create(&th, NULL, watch, NULL)) pthread_detach(th);
-    LOG("[gputrace] the last %d commands are kept; checkpoints %s\n", GT_N, vk_checkpoints_on() ? "on" : "not offered by this driver");
+    LOG("[gputrace] the last %d commands are kept; checkpoints %s\n", GT_N, vk_checkpoints_on() ? "on" : gt_wanted() ? "not offered by this driver" : "off");
 }
 
 void gt_gave_up(void) {

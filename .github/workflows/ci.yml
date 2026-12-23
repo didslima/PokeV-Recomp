@@ -287,6 +287,7 @@ jobs:
             tools/test_diag.py
             tools/test_rec_trace.py
             tools/test_gpu_trace.py
+            tools/test_session_log.py
             tools/test_dynres.py
             tools/test_fence_sequence.py
             tools/test_field_regions.py

@@ -10,6 +10,7 @@
 // AttachStateChangeEvent, Initialize, Finalize, Initialize2) so nn::ldn::Initialize() succeeds without
 // crashing on a null service pointer, while rejecting active Local Wireless operations with controlled
 // module-203 LDN errors (no fake networks, lobbies, or peers).
+#include <stdatomic.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -342,7 +343,12 @@ static void ldn_user_handler(Service *s, IpcReq *req, IpcResp *resp) {
     case 301:  // CloseStation
     case 304:  // Disconnect
         resp->result = LDN_RESULT_BAD_STATE;
-        LOG("[ldn] IUserLocalCommunicationService cmd %u -> 0x%x (bad state=%u)\n", req->cmd, resp->result, st->state);
+        {   // (the game asks ~80 times a second while it isn't in a session: over half of a log. The first few, then each doubling)
+            static _Atomic uint32_t asked[512];
+            uint32_t k = ++asked[req->cmd & 511];
+            if (k <= 3 || !(k & (k - 1)))
+                LOG("[ldn] IUserLocalCommunicationService cmd %u -> 0x%x (bad state=%u), time %u\n", req->cmd, resp->result, st->state, k);
+        }
         break;
     default:  // Includes unhandled cmds such as 104/105 (not imported by Violet 4.0.0)
         resp->result = LDN_RESULT_DISABLED;

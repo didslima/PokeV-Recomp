@@ -7,8 +7,8 @@
 // one each pipeline stage had reached. A thread of its own reports a submission the GPU hasn't finished for 2 s while
 // it hangs, which needs neither the extension nor a device loss.
 //
-// On in test versions (a "-" in the version), after a run that lost the GPU, and with LARECOMP_VK_DEVLOST_TRACE=1
-// (=0: off). It needs the recorder thread: with LARECOMP_VK_RECORDER=0 nothing is noted.
+// Always on: noting costs the recorder thread under 0.1 ms a frame. The checkpoints, which are commands of their own, only
+// in test versions (a "-" in the version), after a run that lost the GPU, and with LARECOMP_VK_DEVLOST_TRACE=1 (=0: neither). It needs the recorder thread: with LARECOMP_VK_RECORDER=0 nothing is noted.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -24,7 +24,8 @@ typedef struct {
     union { uint64_t a[GT_ARGS]; char text[GT_TEXT]; } u;
 } GtEntry;
 
-bool gt_wanted(void);                 // (device.c, before the device exists) decided once
+bool gt_wanted(void);                 // the checkpoints (device.c, before the device exists): decided once
+bool gt_notes(void);                  // the trace itself
 void gt_start(void);                  // (rec_init, the recorder runs) the trace and its watch thread
 extern bool gt_on;                    // set by gt_start, before the recorder's first packet
 void gt_stop(void);                   // quitting: the watch thread makes no more Vulkan calls
