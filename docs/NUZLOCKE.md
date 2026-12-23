@@ -49,6 +49,20 @@ With the Battle Tower option **off**, the Academy Ace Tournament is the game's o
 be read counts and the file is kept as `nuzlocke.txt.damaged`. Version 1 (test builds) had no first number and no check: its
 dead are kept, its areas are not (any battle used them up).
 
+## The story's own catches
+
+Ogerpon and Terapagos have to be caught for the story to go on (Bloodmoon Ursaluna and Pecharunt, of side stories, work the same).
+They are never refused, whatever the area or the family, and use no area up; the family is registered.
+
+The game marks them itself. Their battles are set up with Poké Balls off (field 51 of the setup, as in a Tera Raid) and, when they
+are won, the game asks which ball to use; field 124 makes that question ignore the cancel button. The scripts set 124 for these four
+battles only, and the scripts and the table of event battles are the same files in Scarlet and Violet. As the balls were already off in
+them, the area rule never got in the way; reading 124 makes sure of it.
+
+`eventEncount` of `eventBattlePokemon_array.bin` is not that mark: optional legendaries have it and Terapagos doesn't.
+Optional one-time Pokémon (the Treasures of Ruin, the Loyal Three, the Snacksworth legendaries, Meloetta...) are ordinary catches: they are refused in a used
+area. No scene of the main story waits for one of them to be caught.
+
 ## The Dupes Clause
 
 A family is registered by any catch: in the wild, shiny or in a Tera Raid (whose catches are never refused). From then on its
@@ -77,8 +91,10 @@ Test saves only. `LARECOMP_NUZLOCKE_LOG=1` logs every HP and experience change o
 5. **Boss beaten**: the cap goes up with a line on the screen, first with one out of order.
 6. **Area**: catch one, change area, come back; a cave, a town, Kitakami and Blueberry.
 7. **Dupes Clause**: meet the evolution, or the regional form, of one caught before, dead and in a Box.
-8. **Link Play**: opening or joining a room is refused with a line on the screen.
-9. **Whole party dead** in a normal battle: game over at the Pokémon Center.
+8. **Story catch**: Ogerpon or Terapagos in a used area: the log says `the story's own catch, always allowed`, the ball is asked for
+   after the battle, the area count stays, and the next wild Pokémon there still has no Poké Balls.
+9. **Link Play**: opening or joining a room is refused with a line on the screen.
+10. **Whole party dead** in a normal battle: game over at the Pokémon Center.
 
 Test switches: `LARECOMP_NUZLOCKE=1` / `0`, `LARECOMP_NUZLOCKE_TEST=1` (any damage kills), `LARECOMP_NUZLOCKE_CAP=<level>`,
 `LARECOMP_TOWER_TEST=1` (every battle is the tournament's).

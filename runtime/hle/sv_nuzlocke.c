@@ -37,6 +37,10 @@
 // be, and meeting one leaves the area free: Poké Balls are off as in an area used up. Only a shiny one still may be caught.
 // The families are the record's own list, so where the Pokémon went since (Boxes, dead, released) makes no difference.
 //
+// The story's own catches (Ogerpon, Terapagos; also Bloodmoon Ursaluna and Pecharunt, of side stories) are never refused and
+// use nothing up, as a Tera Raid's: no Poké Balls during the battle, and after it the game asks for one. The game marks
+// the battles whose question can't be declined (MUST_CATCH), so there is no list of species here.
+//
 // Level cap: experience stops at the level of the strongest Pokémon of the next boss (BOSSES), whatever gives it: the game
 // stores it in one place too, f_7000df07a4 (hook 0x7000df0938), and works the level out from it.
 //
@@ -668,18 +672,23 @@ static int family_of(uint64_t core) {
     return 0;
 }
 
+// A field of the battle's setup, from the game's scripts (the same file in Scarlet and Violet): set, the question of which Poké
+// Ball to use after the battle doesn't listen to the cancel button. Off in every battle but the four its scripts set it for
+// (F1B0A36067FF65EE8, F3D5DCC0345B8B9A4, FBBDC581299AD6FCE, F593041F55EF1C9B7), which have Poké Balls off until then as well
+#define MUST_CATCH 124
 static void battle_begins(uint64_t globals, uint64_t view, bool allowed) {
     battle.view = view;
     area_now(globals, battle.area);
     uint64_t mon = opponent(view);
     if (mon) battle.shiny = is_shiny(mon), mon_name(mon, battle.name, sizeof battle.name), battle.level = core_level(mon), battle.family = family_of(mon);
-    battle.counts = allowed && !battle.shiny;
+    bool must = lua_true(lua_at(lua_table(lua_at(view, 13)), MUST_CATCH));
+    battle.counts = allowed && !battle.shiny && !must;
     battle.dupe = battle.counts && family_caught(battle.family);
     battle.blocked = battle.counts && (battle.dupe || area_spent(battle.area));
     LOG("[nuzlocke] battle in %s, %s Lv.%d, family %d: %s\n", battle.area, battle.name[0] ? battle.name : "opponent not read", battle.level, battle.family,
-        !allowed ? "no Poké Balls in it" : battle.shiny ? "shiny, may be caught" : !battle.blocked ? "may be caught" :
+        must ? "the story's own catch, always allowed" : !allowed ? "no Poké Balls in it" : battle.shiny ? "shiny, may be caught" : !battle.blocked ? "may be caught" :
         area_spent(battle.area) ? "area used up, Poké Balls off" : "family caught before, Poké Balls off, the area stays free");
-    if (allowed) menu_nuzlocke_area(battle.shiny ? 2 : area_spent(battle.area) ? 1 : battle.dupe ? 3 : 0);
+    if (allowed && !must) menu_nuzlocke_area(battle.shiny ? 2 : area_spent(battle.area) ? 1 : battle.dupe ? 3 : 0);
 }
 static void battle_over(void) {
     if (battle.caught) {

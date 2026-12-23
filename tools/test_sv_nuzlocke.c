@@ -149,6 +149,8 @@ static void at(uint64_t t, uint32_t i, uint8_t tag, uint64_t v) { val(lua_at(t, 
 
 static uint64_t G, area_params, counts, flags, field_id, ui, result;
 static uint64_t wild_party[32], holder[2];
+static uint64_t setup;
+static void must_catch(bool on) { at(setup, 124, on ? LUA_TRUE : LUA_FALSE, 0); }
 static void make_world(void) {
     G = tab(0, 3);
     uint64_t list = tab(2, 0), slot = tab(4, 0), area = tab(0, 1);
@@ -167,8 +169,9 @@ static void make_world(void) {
         at(views[i], 12, 0x45, u), at(views[i], 14, 0x45, r), at(u, 5, LUA_FALSE, 0), at(u, 13, LUA_TRUE, 0), at(r, 6, LUA_FALSE, 0);
         if (i == 1) ui = u, result = r;
     }
-    uint64_t setup = tab(8, 0), parties = tab(2, 0), ud = take(64);
-    at(views[1], 13, 0x45, setup), at(setup, 5, 0x45, parties), at(parties, 1, 0x47, ud);
+    setup = tab(8, 1);
+    uint64_t parties = tab(2, 0), ud = take(64);
+    at(views[1], 13, 0x45, setup), at(setup, 5, 0x45, parties), ((uint8_t *)(uintptr_t)rd64(setup + 0x18))[9] = 0x03, *(uint64_t *)(uintptr_t)(rd64(setup + 0x18) + 16) = 124, must_catch(false), at(parties, 1, 0x47, ud);
     *(uint64_t *)(uintptr_t)(ud + 32) = U(holder), holder[1] = U(wild_party);
     wild_party[0] = PARTY_VTABLE, ((uint8_t *)wild_party)[0x90] = 1;
 }
@@ -347,6 +350,35 @@ static void rules(void) {
     again(), hp(A, 80, 80, 0), assert(nfamilies == 1 && ndead == 1 && nareas == 3 && MEET(134, 0, true, false, false) && !MEET(916, 0, true, false, false));
     free(f), remove("save/save_0/nuzlocke.txt.damaged"), keep_damaged = false;
     member(1, B, false, false), wild_species = 300, wild_form = 0;
+
+    // ---- the story's own catches: after the battle, Poké Balls off during it (as the game has them), or even on
+    make_species(7), area_said = -1;
+    rt_sv_nuzlocke_saved();
+    char *before = record();
+    for (int balls = 0; balls < 2; balls++) {
+        again(), remove("save/save_0/nuzlocke.txt"), put_record("save/save_0/nuzlocke.txt", "nuzlocke 2\nstarted\n"), again(), hp(A, 80, 80, 0);
+        place("PLACENAME_s1"), assert(!nareas && !nfamilies);
+        must_catch(true), assert(MEET(133, 0, balls, false, false) == balls && !nareas && !nfamilies);  // lost: nothing
+        assert(MEET(133, 0, balls, false, true) == balls && !nareas && family_caught(133));  // a free area stays free
+        must_catch(false), assert(MEET(915, 0, true, false, true) && nareas == 1);           // for one ordinary catch
+        must_catch(true), area_said = -1;
+        assert(MEET(1, 0, balls, false, true) == balls && nareas == 1 && family_caught(1));  // in a used area
+        assert(MEET(134, 0, balls, false, true) == balls && nareas == 1 && area_said == -1); // of a family caught before, too
+        assert(MEET(25, 0, balls, true, true) == balls && nareas == 1);                      // shiny
+        must_catch(false);
+        assert(!MEET(128, 0, true, false, false) && area_said == 1);                         // right after: refused as before
+        assert(MEET(128, 0, true, true, true) && area_said == 2 && nareas == 1);             // (the Shiny Clause)
+        assert(!MEET(194, 0, false, false, true) && nareas == 1 && family_caught(194));      // (a raid)
+        place("PLACENAME_s2");
+        assert(!MEET(2, 0, true, false, false) && area_said == 3 && nareas == 1);            // its family is caught (the Dupes Clause)
+        must_catch(true), battle_opens(), assert(battle.view && !battle.counts && !battle.blocked);
+        must_catch(false), battle_closes(), assert(!battle.view && !battle.counts && nareas == 1);  // nothing left of it
+        rt_sv_nuzlocke_saved(), f = record();
+        assert(strstr(f, "nuzlocke 2\n") && strstr(f, "area PLACENAME_s1\n") && !strstr(f, "PLACENAME_s2") && strstr(f, "family 1 ")), free(f);
+        again(), hp(A, 80, 80, 0), place("PLACENAME_s1"), assert(nareas == 1 && !MEET(300, 0, true, false, false) && area_said == 1);  // and after a restart
+    }
+    put_record("save/save_0/nuzlocke.txt", before), free(before), again(), hp(A, 80, 80, 0);
+    wild_species = 300, wild_form = 0;
 
     // ---- the level cap
     frames(16);
