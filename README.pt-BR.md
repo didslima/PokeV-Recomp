@@ -35,24 +35,25 @@
 > **O desenvolvimento vai andar mais devagar por um tempo**, porque meu foco principal agora é o
 > [PokeL-ARecomp](https://github.com/fabioschmidt01/PokeL-ARecomp).
 
-## Novidades — v0.24.1
+## Novidades — v0.24.2
 
-O **PokeV-Recomp v0.24.1** ([notas da release](docs/releases/v0.24.1.md)) é a release estável sobre a [`v0.24.0`](docs/releases/v0.24.0.md):
+O **PokeV-Recomp v0.24.2** ([notas da release](docs/releases/v0.24.2.md)) é a release estável sobre a [`v0.24.1`](docs/releases/v0.24.1.md):
 
-- **Novo ícone** ([#167](../../pull/167)): um V dividido entre os dois jogos, metade escarlate com escamas e samambaias (o passado), metade violeta com circuitos (o futuro).
+- **Giro suave a 60 fps** ([#168](../../pull/168), por @Atterax): o personagem vira em todos os quadros, não mais em um sim, outro não. Aparecia mais ao andar em círculos na montaria.
+- **Menos atraso do controle a 60 fps** ([#170](../../pull/170), por @Atterax): com o Frame pacing em Smooth, as imagens prontas não se acumulam mais antes de aparecer (de 61–82 ms para cerca de 44 ms no PC em que foi medido).
 
-Atualizar da `v0.24.0` **não** exige recompilar o código do jogo (`GAMELIB_ID` inalterado). Saves, configurações e mods não são tocados.
+Atualizar da `v0.24.1` **recompila parte do código do jogo** na primeira abertura (`GAMELIB_ID` mudou); as partes que não mudaram são reaproveitadas. Saves, configurações e mods não são tocados.
 
-*(Inclui todas as melhorias da [`v0.24.0`](docs/releases/v0.24.0.md) — chinês simplificado e espanhol [#166](../../pull/166) — e versões anteriores.)*
+*(Inclui todas as melhorias da [`v0.24.1`](docs/releases/v0.24.1.md) — novo ícone [#167](../../pull/167) — e versões anteriores.)*
 
 ## Downloads
 
 | Plataforma | Pacote | Observações |
 |---|---|---|
-| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.24.1/PokeV-Recomp-linux-x86_64.AppImage) | AppImage portátil (base `GLIBC_2.35`), inclui `zaimport` e `zaprompts` |
-| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.24.1/PokeV-Recomp-windows-x64.zip) | ZIP portátil compilado com MSYS2 UCRT64 e .NET 10 |
-| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.24.1/SHA256SUMS) | Verificação de integridade dos downloads |
-| **Notas da Release** | [`docs/releases/v0.24.1.md`](docs/releases/v0.24.1.md) | Changelog completo, compatibilidade e limitações conhecidas |
+| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.24.2/PokeV-Recomp-linux-x86_64.AppImage) | AppImage portátil (base `GLIBC_2.35`), inclui `zaimport` e `zaprompts` |
+| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.24.2/PokeV-Recomp-windows-x64.zip) | ZIP portátil compilado com MSYS2 UCRT64 e .NET 10 |
+| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.24.2/SHA256SUMS) | Verificação de integridade dos downloads |
+| **Notas da Release** | [`docs/releases/v0.24.2.md`](docs/releases/v0.24.2.md) | Changelog completo, compatibilidade e limitações conhecidas |
 
 > [!NOTE]
 > Os downloads oficiais são publicados para **Linux x86_64** e **Windows x64**. Compilações de macOS (Apple Silicon) são validadas no CI, mas ainda não há pacote de release para macOS.
