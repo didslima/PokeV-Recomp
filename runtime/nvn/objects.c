@@ -1093,6 +1093,13 @@ static int low_latency(void) {
     return on;
 }
 
+#ifndef __APPLE__
+extern _Atomic int64_t g_q60_move;  // (vulkan/device.c)
+extern _Atomic bool g_q60_on;
+#else
+static _Atomic int64_t g_q60_move;
+static _Atomic bool g_q60_on;
+#endif
 static void present_pace(int interval) {
     static int forced = -2;
     static uint64_t next;
@@ -1108,7 +1115,19 @@ static void present_pace(int interval) {
     if (interval > 4) interval = 1;  // (not a sane interval: the console's default)
     uint64_t period = 16666667ull * (uint64_t)interval, now = plat_now_ns();
     if (interval == 2) { uint64_t p = plock_period30(); if (p) period = p; }
-    if (next > now && next - now <= period) plat_sleep_until_ns(next);
+    // (the 60 fps display queue: queue60.c, by device.c - a hair later or earlier a frame, or a period left out)
+    uint64_t room = period;
+    if (interval == 1 && next) {
+        int64_t mv = atomic_exchange_explicit(&g_q60_move, 0, memory_order_relaxed);
+        next += (uint64_t)mv;
+        if (mv > 0) room += (uint64_t)mv;
+    }
+    if (next > now && next - now <= room) plat_sleep_until_ns(next);
+    else if (interval == 1 && atomic_load_explicit(&g_q60_on, memory_order_relaxed) && next && next <= now && now - next < period)
+        // (a frame a few ms late, with the queue kept short: the next ones, made faster than a period, get it back -
+        // the schedule starting over at it would leave every later image that much closer to missing its vsync. A part
+        // of the lateness is let go, so a display a hair slower than 60 Hz does not leave the pacer always behind)
+        next += (now - next) / 16;
     else { next = now; if (interval == 2) plock_rephase(); }  // (first frame, or more than a period late: no catching up)
     next += period;
 }
@@ -1118,12 +1137,28 @@ static void present_pace(int interval) {
 // image go. The backend carries them to the image's vkQueuePresentKHR and the vsync it was shown on.
 _Atomic uint64_t g_lat_poll_first;
 uint64_t g_lat_poll, g_lat_done, g_lat_go;  // (this present's: the game thread's, taken by backend_present on it)
+// At 60 fps the next step's read comes within a ms of the present of the image before it, on either side of it: "the
+// first since the last present" then took that one for this image about half the time (a game frame of 0.3 ms in the
+// line). So there: the times the steps began - a read 8 ms or more after the last one's -, and an image's is the newest
+// that is at least 5 ms old at its present.
+static _Atomic uint64_t lat_step[2];  // (the newest, the one before)
+void lat_step_read(void) {  // (input.c: each of the game's controller reads)
+    uint64_t now = plat_now_ns(), t = atomic_load_explicit(&lat_step[0], memory_order_relaxed);
+    if (now - t < 8000000ull) return;
+    if (atomic_compare_exchange_strong(&lat_step[0], &t, now)) atomic_store_explicit(&lat_step[1], t, memory_order_relaxed);
+}
+static uint64_t lat_step_of(uint64_t done) {
+    uint64_t a = atomic_load_explicit(&lat_step[0], memory_order_relaxed), b = atomic_load_explicit(&lat_step[1], memory_order_relaxed);
+    uint64_t t = a + 5000000ull <= done ? a : b;
+    return t && done - t < 100000000ull ? t : 0;
+}
 NVN(nvnQueuePresentTexture) {
     NvnWindow *w = HOST(NvnWindow, A(1));
     int i = (int)A(2);
     if (i >= 0 && i < w->num) {
         g_lat_done = plat_now_ns();
         g_lat_poll = atomic_exchange_explicit(&g_lat_poll_first, 0, memory_order_relaxed);
+        { extern int g_out_present_interval; if (g_out_present_interval == 1) g_lat_poll = lat_step_of(g_lat_done); }
         static uint64_t returned;  // (when this thread's last present call returned: low latency, the pacer's wait in it)
         late_read_steer(returned && low_latency() ? g_lat_done - returned : 0, w->interval);
         atomic_store_explicit(&main_read_done, false, memory_order_relaxed);
