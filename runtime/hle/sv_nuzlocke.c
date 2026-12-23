@@ -33,6 +33,10 @@
 // turned off, as in a battle against a trainer. A shiny Pokémon may always be caught and uses nothing up. An area is
 // written down with the game's next save: without it the caught Pokémon is lost as well.
 //
+// Dupes Clause (family_of): once one is caught, in the wild, shiny or in a Tera Raid, no other of its evolutionary family may
+// be, and meeting one leaves the area free: Poké Balls are off as in an area used up. Only a shiny one still may be caught.
+// The families are the record's own list, so where the Pokémon went since (Boxes, dead, released) makes no difference.
+//
 // Level cap: experience stops at the level of the strongest Pokémon of the next boss (BOSSES), whatever gives it: the game
 // stores it in one place too, f_7000df07a4 (hook 0x7000df0938), and works the level out from it.
 //
@@ -65,6 +69,7 @@
 
 #define MAX_DEAD 4096
 #define MAX_AREAS 512
+#define MAX_FAMILIES 1024  // (the game has 544)
 #define MAX_EVENTS 200
 #define STATE_FILE "nuzlocke.txt"
 #define TOWER_TAIL_NS 5000000000ull
@@ -93,6 +98,12 @@
 #define MOVE_TABLE 0x7004742568ull
 #endif
 #define MOVE_F_PP 7
+// The species in memory (avalon/data/personal_array.bin), as f_7000b860e0 looks one up: **PERSONAL_TABLE is a hash map like the
+// moves', by species * 10000 + form. A row's field 15 is what hatches from its eggs, a species first.
+#ifndef PERSONAL_TABLE
+#define PERSONAL_TABLE 0x70046d7438ull
+#endif
+#define PERSONAL_F_HATCH 15
 #define REVIVAL_BLESSING 863
 // The bag, found as the game finds it (f_7001a6c1e0 looks for another one so): *SAVE_OWNER has the list of the save's
 // parts, pointers from +0x1c0 to +0x1c8, and the bag is the one of its class. At +0x40 it is as in the save (block
@@ -138,9 +149,11 @@ static struct { uint8_t level; char name[40]; } dead_info[MAX_DEAD];
 static int ndead;
 static struct { char label[64]; bool unsaved; } areas[MAX_AREAS];  // used up
 static int nareas;
+static struct { uint16_t id; bool unsaved; char name[40]; } families[MAX_FAMILIES];  // caught; name: the first one's
+static int nfamilies;
 static struct { long long when; char kind[8], text[80]; bool unsaved; } events[MAX_EVENTS];  // the latest, oldest first
 static int nevents;
-static struct { uint64_t view; bool counts, blocked, shiny, caught, tower; char area[64], name[40]; int level; } battle;  // the one being fought
+static struct { uint64_t view; bool counts, blocked, dupe, shiny, caught, tower; char area[64], name[40]; int level, family; } battle;  // the one being fought
 static struct { bool on; uint64_t end; } tower;  // the exemption; end: when it stops (0: not known yet)
 static int cap, cap_boss = -1;  // the level cap (0: none), whose it is
 static bool cap_known;
@@ -174,8 +187,19 @@ static bool area_spent(const char *label) {
     return false;
 }
 
+static bool family_caught(int id) {
+    for (int i = 0; i < nfamilies; i++) if (families[i].id == id) return true;
+    return false;
+}
+static void family_add(int id, const char *name, bool unsaved) {
+    if (id <= 0 || id > 0xffff || nfamilies == MAX_FAMILIES || family_caught(id)) return;
+    families[nfamilies].id = (uint16_t)id, families[nfamilies].unsaved = unsaved;
+    snprintf(families[nfamilies++].name, sizeof families[0].name, "%.39s", name);
+}
+
 // ---- the run's record, in the save's own folder, so that a backup of the save, or another save put in its place, brings
-// its own. Lines of text: "nuzlocke 2", "started", "<EC> Lv.<level> <name>" (a dead one), "area <label>", "event <time> <kind>
+// its own. Lines of text: "nuzlocke 2", "started", "<EC> Lv.<level> <name>" (a dead one), "area <label>", "family <number>
+// <name>" (the species its eggs hatch, the first one caught), "event <time> <kind>
 // <text>", "over", "given up", and last "check <FNV-1a of all before it>". It is written whole to STATE_FILE.new, which
 // then takes the old one's place, so a crash or a power cut leaves the one or the other. A death counts at once; what comes
 // of a catch waits for the game's save (rt_sv_nuzlocke_saved).
@@ -215,13 +239,14 @@ static bool keep_damaged;  // the file on disk isn't whole: kept aside before it
 
 static void state_write(void) {
     char *b = NULL;
-    size_t n = 0, room = 256 + 64 * (size_t)ndead + 80 * (size_t)nareas + 160 * (size_t)nevents;
+    size_t n = 0, room = 256 + 64 * (size_t)ndead + 80 * (size_t)nareas + 64 * (size_t)nfamilies + 160 * (size_t)nevents;
     if (!(b = malloc(room))) return;
 #define PUT(...) n += (size_t)snprintf(b + n, room - n, __VA_ARGS__)
     PUT("nuzlocke 2\n");
     if (started) PUT("started\n");
     for (int i = 0; i < ndead; i++) PUT("%08x Lv.%u %s\n", dead[i], dead_info[i].level, dead_info[i].name);
     for (int i = 0; i < nareas; i++) if (!areas[i].unsaved) PUT("area %s\n", areas[i].label);
+    for (int i = 0; i < nfamilies; i++) if (!families[i].unsaved) PUT("family %u %s\n", families[i].id, families[i].name);
     for (int i = 0; i < nevents; i++) if (!events[i].unsaved) PUT("event %lld %s %s\n", events[i].when, events[i].kind, events[i].text);
     if (over) PUT("over\n");
     if (given_up) PUT("given up\n");
@@ -257,6 +282,9 @@ static void state_line(char *line, bool v1) {
     else if (!strcmp(line, "started")) started = true;
     else if (!strncmp(line, "area ", 5)) {
         if (!v1 && line[5] && nareas < MAX_AREAS && !area_spent(line + 5)) snprintf(areas[nareas++].label, sizeof areas[0].label, "%.63s", line + 5);
+    } else if (!strncmp(line, "family ", 7)) {
+        unsigned id = 0;
+        if (sscanf(line + 7, "%u%n", &id, &at) == 1) family_add(id > 0xffff ? 0 : (int)id, line + 7 + at + (line[7 + at] == ' '), false);
     } else if (!strncmp(line, "event ", 6)) {
         long long when;
         char kind[8];
@@ -293,7 +321,7 @@ static void start(void) {
     free(b);
     if (ndead || over) started = true;
     publish();
-    LOG("[nuzlocke] on%s%s, %d dead, %d areas used%s%s\n", mode == 2 ? " (any damage kills)" : "", started ? "" : ", no Poké Ball yet", ndead, nareas, over ? ", run over" : "",
+    LOG("[nuzlocke] on%s%s, %d dead, %d areas used, %d families caught%s%s\n", mode == 2 ? " (any damage kills)" : "", started ? "" : ", no Poké Ball yet", ndead, nareas, nfamilies, over ? ", run over" : "",
         given_up ? ", given up" : "");
 }
 
@@ -525,8 +553,8 @@ void rt_sv_nuzlocke_give_up(void) {  // the adventure goes on without the rule
 }
 
 static void forget(void) {  // all of a run but its mode
-    started = over = given_up = keep_damaged = cap_known = false, ndead = nareas = nevents = cap = 0, cap_boss = -1;
-    memset(dead_info, 0, sizeof dead_info), memset(areas, 0, sizeof areas), memset(events, 0, sizeof events);
+    started = over = given_up = keep_damaged = cap_known = false, ndead = nareas = nfamilies = nevents = cap = 0, cap_boss = -1;
+    memset(dead_info, 0, sizeof dead_info), memset(areas, 0, sizeof areas), memset(families, 0, sizeof families), memset(events, 0, sizeof events);
     memset(&battle, 0, sizeof battle), memset(&tower, 0, sizeof tower), memset(limits, 0, sizeof limits);
 }
 void rt_sv_nuzlocke_choose(bool nuzlocke, bool saved) {  // saved: the adventure has been saved already
@@ -544,6 +572,7 @@ void rt_sv_nuzlocke_saved(void) {  // the save folder was committed
     if (choice >= 0) choice_write();
     bool any = false;
     for (int i = 0; i < nareas; i++) any |= areas[i].unsaved, areas[i].unsaved = false;
+    for (int i = 0; i < nfamilies; i++) any |= families[i].unsaved, families[i].unsaved = false;
     for (int i = 0; i < nevents; i++) any |= events[i].unsaved, events[i].unsaved = false;
     if (mode > 0 && any) state_write();
     pthread_mutex_unlock(&lock);
@@ -619,22 +648,45 @@ static uint64_t opponent(uint64_t view) {
     return n ? c[0] : 0;
 }
 
+// The evolutionary family of a Pokémon, as the species its eggs hatch: the first of its line, one for every branch (Eevee's), and
+// the same for every form (field 15's species; regional forms evolve apart, Wooper's to Quagsire or Clodsire, and are one family
+// still). Checked over the whole table: each group of species joined by evolutions has one, and no two groups share one but
+// Manaphy and Phione. 0: not known
+static int family_of(uint64_t core) {
+    uint16_t w[0x148 / 2];
+    int a = core ? read_block(core, w, 0) : 0;
+    uint64_t at_ = a ? rd64(PERSONAL_TABLE) : 0, map = at_ ? rd64(at_) : 0, n = map ? rd64(map + 0x70) : 0;
+    for (int form = a ? w[a + 14] & 0xff : 0; n; form = 0) {  // (a form without a row of its own: the first one's, as the game does)
+        uint64_t key = w[a] * 10000ull + (uint64_t)form, at = rd64(rd64(map + 0x68) + 8 * (key % n));
+        for (at = at ? rd64(at) : 0; at && rd64(at + 8) % n == key % n; at = rd64(at)) {
+            if (rd64(at + 0x10) != key) continue;
+            const uint8_t *hatch = row_field(rd64(at + 0x18), PERSONAL_F_HATCH);
+            return hatch ? *(const uint16_t *)hatch : 0;
+        }
+        if (!form) break;
+    }
+    return 0;
+}
+
 static void battle_begins(uint64_t globals, uint64_t view, bool allowed) {
     battle.view = view;
     area_now(globals, battle.area);
-    uint64_t mon = allowed ? opponent(view) : 0;
-    if (mon) battle.shiny = is_shiny(mon), mon_name(mon, battle.name, sizeof battle.name), battle.level = core_level(mon);
+    uint64_t mon = opponent(view);
+    if (mon) battle.shiny = is_shiny(mon), mon_name(mon, battle.name, sizeof battle.name), battle.level = core_level(mon), battle.family = family_of(mon);
     battle.counts = allowed && !battle.shiny;
-    battle.blocked = battle.counts && area_spent(battle.area);
-    LOG("[nuzlocke] battle in %s, %s Lv.%d: %s\n", battle.area, battle.name[0] ? battle.name : "opponent not read", battle.level,
-        !allowed ? "no Poké Balls in it" : battle.shiny ? "shiny, may be caught" : battle.blocked ? "area used up, Poké Balls off" : "may be caught");
-    if (allowed) menu_nuzlocke_area(battle.shiny ? 2 : battle.blocked);
+    battle.dupe = battle.counts && family_caught(battle.family);
+    battle.blocked = battle.counts && (battle.dupe || area_spent(battle.area));
+    LOG("[nuzlocke] battle in %s, %s Lv.%d, family %d: %s\n", battle.area, battle.name[0] ? battle.name : "opponent not read", battle.level, battle.family,
+        !allowed ? "no Poké Balls in it" : battle.shiny ? "shiny, may be caught" : !battle.blocked ? "may be caught" :
+        area_spent(battle.area) ? "area used up, Poké Balls off" : "family caught before, Poké Balls off, the area stays free");
+    if (allowed) menu_nuzlocke_area(battle.shiny ? 2 : area_spent(battle.area) ? 1 : battle.dupe ? 3 : 0);
 }
 static void battle_over(void) {
     if (battle.caught) {
         char text[80];
         snprintf(text, sizeof text, "Lv.%d %s", battle.level, battle.name[0] ? battle.name : "?");
         event(battle.shiny ? "shiny" : "caught", true, text);
+        family_add(battle.family, battle.name, true);
         if (battle.counts && !area_spent(battle.area) && nareas < MAX_AREAS)
             snprintf(areas[nareas].label, sizeof areas[0].label, "%s", battle.area), areas[nareas++].unsaved = true;
     }
@@ -652,7 +704,7 @@ static void battle_update(uint64_t globals) {
     if (battle.blocked && lua_true(balls)) balls[8] = LUA_FALSE;
     if (!battle.view || ui) return;
     for (int i = 0; (view = rt_sv_view(globals, "CA5A5606298DDCB29", i)); i++)
-        if (view == battle.view) battle.caught = battle.counts | battle.shiny && lua_true(lua_at(lua_table(lua_at(view, 14)), 6));
+        if (view == battle.view) battle.caught = lua_true(lua_at(lua_table(lua_at(view, 14)), 6));
     battle_over();
 }
 
@@ -719,7 +771,7 @@ static void limits_update(void) {
         bool told = limits[i].told && limits[i].ec == ec && limits[i].cap == level;
         limits[i].ec = ec, limits[i].species = species, limits[i].form = form, limits[i].cap = level, limits[i].exp = exp, limits[i].told = told;
         pthread_mutex_unlock(&lock);
-        if (tracing() && ec) LOG("[nuzlocke] %08x species %u form %u: experience %u at level %d\n", ec, species, form, exp, level);
+        if (tracing() && ec) LOG("[nuzlocke] %08x species %u form %u, family %d: experience %u at level %d\n", ec, species, form, family_of(c[i]), exp, level);
     }
 }
 
@@ -750,7 +802,7 @@ void rt_sv_nuzlocke_status(NuzlockeStatus *st) {
     memset(st, 0, sizeof *st);
     pthread_mutex_lock(&lock);
     st->on = mode > 0, st->started = started, st->over = over, st->given_up = given_up;
-    st->dead = ndead, st->areas = nareas, st->cap = cap, st->boss = cap_boss < 0 ? NULL : BOSSES[cap_boss].name;
+    st->dead = ndead, st->areas = nareas, st->families = nfamilies, st->cap = cap, st->boss = cap_boss < 0 ? NULL : BOSSES[cap_boss].name;
     st->tower = tower.on, st->events = nevents;
     for (int i = mode > 0 ? party(c) : 0; i-- > 0;)
         if (!is_egg(c[i])) st->party++, st->alive += !is_dead(core_ec(c[i]));

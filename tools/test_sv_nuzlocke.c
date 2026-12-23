@@ -3,7 +3,7 @@
 #include <stdint.h>
 static uint64_t owner_ptr;
 static uint8_t order[128];
-static uint64_t item_owner, move_table, save_owner;
+static uint64_t item_owner, move_table, save_owner, personal_slot;
 #define PARTY_OWNER ((uint64_t)(uintptr_t)&owner_ptr)
 #define PARTY_VTABLE 0x1234ull
 #define BLOCK_ORDER ((uint64_t)(uintptr_t)order)
@@ -13,6 +13,7 @@ static uint64_t item_owner, move_table, save_owner;
 #define MOVE_TABLE ((uint64_t)(uintptr_t)&move_table)
 static unsigned guest_level_test(unsigned species, unsigned form, unsigned exp);
 #define GUEST_LEVEL guest_level_test
+#define PERSONAL_TABLE ((uint64_t)(uintptr_t)&personal_slot)
 #include "../runtime/hle/sv_nuzlocke.c"
 #include <assert.h>
 #include <sys/stat.h>
@@ -173,6 +174,28 @@ static void make_world(void) {
 }
 static void place(const char *label) { named(area_params, "locationNameMain", label ? 0x44 : 0, label ? text(label) : 0); }
 static void frames(int n) { while (n--) rt_sv_nuzlocke_script(G); }
+// the game's species map: rows of {species, form, what its eggs hatch}, in few buckets (chains), some rows without the field
+static const uint16_t SPECIES[][3] = {{1, 0, 1}, {2, 0, 1}, {915, 0, 915}, {916, 0, 915}, {133, 0, 133}, {134, 0, 133}, {700, 0, 133},
+    {194, 0, 194}, {194, 1, 194}, {195, 0, 194}, {1009, 0, 194}, {25, 0, 172}, {172, 0, 172}, {128, 0, 128}, {128, 1, 128}, {300, 0, 0}};
+#define NSPECIES (int)(sizeof SPECIES / sizeof *SPECIES)
+static void make_species(int buckets) {
+    static struct { uint16_t vt[2 + 16]; int32_t to_vt; uint16_t hatch[4]; } rows[NSPECIES];
+    static uint64_t nodes[NSPECIES + 1][4], heads[64], species_map[0x20], instance;
+    memset(nodes, 0, sizeof nodes), memset(heads, 0, sizeof heads);
+    uint64_t *last = nodes[NSPECIES];
+    for (int b = 0; b < buckets; b++)  // (one list; a bucket points at the node before its first)
+        for (int i = 0; i < NSPECIES; i++) {
+            uint64_t key = SPECIES[i][0] * 10000ull + SPECIES[i][1];
+            if (key % (unsigned)buckets != (unsigned)b) continue;
+            rows[i].vt[0] = SPECIES[i][2] ? sizeof rows[i].vt : 6, rows[i].vt[2 + 15] = 4, rows[i].to_vt = sizeof rows[i].vt, rows[i].hatch[0] = SPECIES[i][2];
+            nodes[i][1] = nodes[i][2] = key, nodes[i][3] = U(&rows[i].to_vt);
+            if (!heads[b]) heads[b] = U(last);
+            last[0] = U(nodes[i]), last = nodes[i];
+        }
+    species_map[0x68 / 8] = U(heads), species_map[0x70 / 8] = (uint64_t)buckets, instance = U(species_map), personal_slot = U(&instance);
+}
+static uint16_t wild_species = 1;
+static uint8_t wild_form;
 static void wild(bool shiny) {
     member(7, 0x99990001, false, true);
     uint16_t w[0x148 / 2];
@@ -180,7 +203,7 @@ static void wild(bool shiny) {
     assert(a);
     member(7, 0x99990001, false, false);
     data[7][a + 2] = 100, data[7][a + 3] = 200, data[7][a + 10] = 300, data[7][a + 11] = (uint16_t)(100 ^ 200 ^ 300 ^ (shiny ? 15 : 16));
-    data[7][3] = 0;
+    data[7][a] = wild_species, data[7][a + 14] = wild_form, data[7][3] = 0;
     for (int k = 4; k < 0x148 / 2; k++) data[7][3] += data[7][k];
     wild_party[6] = U(mon[7]);
 }
@@ -272,6 +295,59 @@ static void rules(void) {
     at(field_id, 2, 0x03, 1), assert(fight(true, false, false)), at(field_id, 2, 0x03, 0);
     room = true, assert(!rt_sv_nuzlocke_wants_scripts()), room = false;
 
+    // ---- the Dupes Clause (until here the species table wasn't there: no family is known, and nothing is refused for it)
+    assert(!nfamilies);
+    for (int buckets = 1; buckets <= 64; buckets = buckets == 1 ? 7 : buckets == 7 ? 64 : 65) {  // (a list, a prime, a power of two)
+        make_species(buckets);
+        for (int i = 0; i < NSPECIES; i++) {
+            wild_species = SPECIES[i][0], wild_form = (uint8_t)SPECIES[i][1], wild(false);
+            assert(family_of(U(core[7])) == SPECIES[i][2]);
+        }
+        wild_species = 25, wild_form = 9, wild(false), assert(family_of(U(core[7])) == 172);  // a form without a row
+        wild_species = 999, wild(false), assert(!family_of(U(core[7])));
+    }
+#define MEET(sp, fm, balls, shiny, caught) (wild_species = (sp), wild_form = (fm), fight(balls, shiny, caught))
+    place("PLACENAME_d1");
+    assert(MEET(915, 0, true, false, false) && area_said == 0 && !nfamilies);   // missed: neither the family nor the area
+    int used_up = nareas;
+    assert(MEET(915, 0, true, false, true) && nareas == used_up + 1 && family_caught(915) && nfamilies == 1);
+    place("PLACENAME_d2");
+    assert(!MEET(915, 0, true, false, false) && area_said == 3 && nareas == used_up + 1);  // the same species
+    assert(!MEET(916, 0, true, false, false) && area_said == 3 && nareas == used_up + 1);  // its evolution
+    assert(MEET(916, 0, true, true, true) && area_said == 2 && nareas == used_up + 1 && nfamilies == 1);  // a shiny one: still may be
+    assert(MEET(134, 0, true, false, true) && area_said == 0 && nareas == used_up + 2);    // the area was free all along: Vaporeon
+    assert(!MEET(1, 0, true, false, false) && area_said == 1);                             // now it is used up, for a new family too
+    place("PLACENAME_d3");
+    assert(!MEET(133, 0, true, false, false) && !MEET(700, 0, true, false, false) && area_said == 3);  // Eevee, Sylveon: other branches
+    assert(MEET(2, 0, true, true, true) && nareas == used_up + 2 && family_caught(1));     // a shiny one's family counts from then on
+    assert(!MEET(1, 0, true, false, false) && area_said == 3);
+    area_said = -1;
+    assert(!MEET(1009, 0, false, false, true) && area_said == -1 && nareas == used_up + 2 && family_caught(194));  // caught in a raid (Clodsire): no area, its family
+    assert(!MEET(195, 0, true, false, false) && !MEET(194, 0, true, false, false) && !MEET(194, 1, true, false, false));  // regional forms: one family
+    assert(!MEET(1009, 0, false, false, true) && nfamilies == 4 && nareas == used_up + 2);  // raids are never refused
+    assert(MEET(300, 0, true, false, false) && area_said == 0);                             // (a row without the field: allowed)
+    char *f = record();
+    assert(!strstr(f, "family ")), free(f);
+    again(), hp(A, 80, 80, 0), assert(!nfamilies && MEET(915, 0, true, false, false));      // closed without saving: they are gone
+    assert(MEET(915, 0, true, false, true) && !MEET(134, 0, false, false, true));
+    rt_sv_nuzlocke_saved(), f = record();
+    assert(strstr(f, "\nfamily 915 Zoé\n") && strstr(f, "\nfamily 133 Zoé\n")), free(f);
+    // whatever becomes of it: dead, in a Box, released. Only the record is asked
+    set_party(1), again(), assert(hp(A, 80, 80, 0) == 80 && nfamilies == 2 && family_caught(915));
+    place("PLACENAME_d4"), assert(!MEET(916, 0, true, false, false) && area_said == 3);
+    set_party(3), assert(!MEET(916, 0, true, false, false) && area_said == 3);
+    member(1, 0x55550001, false, false), assert(hp(0x55550001, 80, 0, 0) == 0 && is_dead(0x55550001));  // a death is written at once, the families stay
+    assert(!MEET(1, 0, false, false, true) && nfamilies == 3 && hp(A, 80, 0, 0) == 0);  // caught, then a death before the game's save: not with it
+    f = record(), assert(strstr(f, "11112345 Lv.50") && !strstr(f, "family 1 ")), free(f);
+    again(), hp(C, 0, 0, 0), assert(nfamilies == 2 && ndead == 3 && !MEET(915, 0, true, false, false));
+    NuzlockeStatus fs;
+    rt_sv_nuzlocke_status(&fs), assert(fs.families == 2);
+    // another copy of the save put back, from before: its own families
+    f = record(), remove("save/save_0/nuzlocke.txt"), put_record("save/save_0/nuzlocke.txt", "nuzlocke 2\nstarted\n33330001 Lv.50 Zoé\narea PLACENAME_a\narea PLACENAME_b\narea unnamed_0\nfamily 915 Zoé\nfamily x\nfamily 99999999 y\nfamily 0 z\nfamily 915 twice\n");
+    again(), hp(A, 80, 80, 0), assert(nfamilies == 1 && ndead == 1 && nareas == 3 && MEET(134, 0, true, false, false) && !MEET(916, 0, true, false, false));
+    free(f), remove("save/save_0/nuzlocke.txt.damaged"), keep_damaged = false;
+    member(1, B, false, false), wild_species = 300, wild_form = 0;
+
     // ---- the level cap
     frames(16);
     assert(rules_hooked && cap == 15 && cap_boss == 0);
@@ -299,10 +375,11 @@ static void rules(void) {
     rt_sv_nuzlocke_status(&st);
     assert(st.on && st.started && !st.tower && st.dead == 1 && st.party == 3 && st.alive == 2 && st.areas == 3 && st.cap == 20 && !strcmp(st.boss, "Bombirdier"));
     NuzlockeEvent e;
+    event("caught", true, "Lv.7 Zoé"), rt_sv_nuzlocke_status(&st);
     assert(rt_sv_nuzlocke_event(0, &e) && !strcmp(e.kind, "caught") && !rt_sv_nuzlocke_event(st.events, &e));
     rt_sv_nuzlocke_saved(), r = record();
     again(), hp(A, 80, 80, 0);
-    rt_sv_nuzlocke_status(&st), assert(st.dead == 1 && st.areas == 3 && nevents >= 4 && access("save/save_0/nuzlocke.txt.new", F_OK));
+    rt_sv_nuzlocke_status(&st), assert(st.dead == 1 && st.areas == 3 && st.families == 1 && nevents == 1 && access("save/save_0/nuzlocke.txt.new", F_OK));
     char *cut = strdup(r);
     cut[strlen(cut) / 2] = 0;
     put_record("save/save_0/nuzlocke.txt.new", cut);  // stopped while writing the new one: the old one stands
@@ -331,6 +408,7 @@ static void rules(void) {
     assert(rt_sv_nuzlocke_exp(A, 100, 900000) == 900000 && !rt_sv_nuzlocke_wants_scripts());
 
     // ---- a normal adventure: nothing at all
+    wild_species = 916;
     unsetenv("LARECOMP_NUZLOCKE"), remove("save/save_0/nuzlocke.txt");
     again(), assert(hp(A, 80, 0, 0) == 0 && hp(A, 0, 80, 0) == 80 && !mode && items_work());
     frames(20), assert(!rt_sv_nuzlocke_active() && !rt_sv_nuzlocke_strict() && !rt_sv_nuzlocke_wants_scripts());

@@ -1474,6 +1474,8 @@ extern "C" void menu_nuzlocke_started(void) {
 extern "C" void menu_nuzlocke_area(int what) {
     menu_notice(what == 2   ? TR("Nuzlocke: a shiny Pokémon! It may be caught, and doesn't use up the area.",
                                  "Nuzlocke: um Pokémon shiny! Pode ser capturado e não gasta a área.")
+                : what == 3 ? TR("Nuzlocke: you already caught one of this Pokémon's family. No Poké Balls; the area stays free.",
+                                 "Nuzlocke: você já capturou um Pokémon desta família. Sem Poké Bolas; a área continua livre.")
                 : what == 1 ? TR("Nuzlocke: you already caught a Pokémon in this area. No Poké Balls.",
                                  "Nuzlocke: você já capturou um Pokémon nesta área. Sem Poké Bolas.")
                             : TR("Nuzlocke: you can catch one Pokémon in this area.", "Nuzlocke: você pode capturar um Pokémon nesta área."), 5);
@@ -1842,6 +1844,10 @@ static void tab_nuzlocke(void) {
     opt_action(TR("Areas used", "Áreas usadas"), b,
                TR("Areas where you caught your one Pokémon. Fleeing, winning or missing doesn't use one up.",
                   "Áreas onde você já capturou o seu único Pokémon. Fugir, vencer ou errar a bola não gasta a área."), false);
+    snprintf(b, sizeof b, "%d", st.families);
+    opt_action(TR("Families caught", "Famílias capturadas"), b,
+               TR("Evolutionary families you have caught a Pokémon of, Tera Raids and shiny ones too. They count even if it died or left.",
+                  "Famílias evolutivas de que você já capturou um Pokémon, inclusive em Tera Raids e shiny. Contam mesmo se ele morreu ou saiu."), false);
     if (st.cap && st.boss) snprintf(b, sizeof b, TR("Lv. %d (%s)", "Nv. %d (%s)"), st.cap, st.boss);
     else if (st.cap) snprintf(b, sizeof b, TR("Lv. %d", "Nv. %d"), st.cap);
     else snprintf(b, sizeof b, "-");
@@ -1855,6 +1861,9 @@ static void tab_nuzlocke(void) {
                   "O Pokémon que desmaia não pode mais ser curado: contra selvagens, treinadores e em Tera Raids."), false);
     opt_action(TR("One catch per area", "Uma captura por área"), on,
                TR("A shiny Pokémon may always be caught and doesn't use up the area.", "Um Pokémon shiny pode sempre ser capturado e não gasta a área."), false);
+    opt_action(TR("No duplicates", "Sem repetidos"), on,
+               TR("A Pokémon of a family you already caught can't be caught, and doesn't use up the area. Shiny ones can.",
+                  "Um Pokémon de uma família que você já capturou não pode ser capturado e não gasta a área. Os shiny podem."), false);
     opt_action(TR("No switching between opponents", "Sem troca entre adversários"), on,
                TR("The game doesn't ask whether to switch when an opponent's Pokémon faints.",
                   "O jogo não pergunta se você quer trocar quando um Pokémon do adversário é derrotado."), false);

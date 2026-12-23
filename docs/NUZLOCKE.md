@@ -18,7 +18,8 @@ with the first Poké Ball in the bag.
 | Tera Raids and Let's Go battles count | whatever writes a party Pokémon's HP goes through that store (raids: seen in the game; Let's Go: not yet) |
 | Battle Tower: nothing counts | see below |
 | One catch per area | the battle's result says "caught"; the area is the map's place name label |
-| Shiny Pokémon are free | TID ^ SID ^ PID of the battle's opponent < 16; doesn't use the area up |
+| Dupes Clause | no second catch from an evolutionary family; the area stays free; see below |
+| Shiny Pokémon are free | TID ^ SID ^ PID of the battle's opponent < 16; doesn't use the area up; goes before the Dupes Clause |
 | Level cap | the store of the experience (0x7000df0938), cut to what the cap level needs |
 | No switch question, no bag | the Battle Tower's two changes, in every battle; Poké Balls have their own button |
 | No local play | rooms are neither made nor joined; with one open all the same, no HP, PP or item is changed |
@@ -43,16 +44,25 @@ With the Battle Tower option **off**, the Academy Ace Tournament is the game's o
 ## The record
 
 `save_0/nuzlocke.txt`, in the save's folder (backups carry it). Version 2: `nuzlocke 2`, `started`, `<EC> Lv.<n> <name>`,
-`area <label>`, `event <time> <kind> <text>`, `over`, `given up`, `check <FNV-1a of what is before it>`. It is written to
+`area <label>`, `family <species> <name>`, `event <time> <kind> <text>`, `over`, `given up`, `check <FNV-1a of what is before it>`. It is written to
 `nuzlocke.txt.new`, synced and renamed. On loading: a damaged file gives way to a whole `.new`; without one, every line that can
 be read counts and the file is kept as `nuzlocke.txt.damaged`. Version 1 (test builds) had no first number and no check: its
 dead are kept, its areas are not (any battle used them up).
 
-## Open: the Dupes Clause
+## The Dupes Clause
 
-Not implemented. Options, for the player to pick from: (a) none, as now; (b) by species: one already caught can't be caught in
-a new area, and doesn't use it up; (c) by evolution family, the usual rule, which needs the family table (personal data) read;
-and whether the dead count as owned. It would go in `battle_begins`, next to the shiny exemption.
+A family is registered by any catch: in the wild, shiny or in a Tera Raid (whose catches are never refused). From then on its
+other members have Poké Balls off, dead or alive, wherever the first one went: only the record is asked. Gifts, trades, eggs
+and the first partner aren't catches and register nothing.
+
+A family is the species its members' eggs hatch, from the game's own species table in memory (`avalon/data/personal_array.bin`,
+field 15), so there is no list to keep. Against the evolutions of the same file: 544 families, one hatched species for each,
+every branch and special evolution included; only Manaphy and Phione, which don't evolve into each other, come out as one. It
+goes by species, not by form: Wooper of Johto and of Paldea are one family, with Quagsire and Clodsire. If the table can't be read
+nothing is refused.
+
+`family` lines are written with the game's next save, as areas are. A record of a test build from before them has none: what
+was caught until then isn't known.
 
 ## To check by hand
 
@@ -66,8 +76,9 @@ Test saves only. `LARECOMP_NUZLOCKE_LOG=1` logs every HP and experience change o
 4. **Trainer battle**: a double knock-out, no switch question, no bag, a forced switch works.
 5. **Boss beaten**: the cap goes up with a line on the screen, first with one out of order.
 6. **Area**: catch one, change area, come back; a cave, a town, Kitakami and Blueberry.
-7. **Link Play**: opening or joining a room is refused with a line on the screen.
-8. **Whole party dead** in a normal battle: game over at the Pokémon Center.
+7. **Dupes Clause**: meet the evolution, or the regional form, of one caught before, dead and in a Box.
+8. **Link Play**: opening or joining a room is refused with a line on the screen.
+9. **Whole party dead** in a normal battle: game over at the Pokémon Center.
 
 Test switches: `LARECOMP_NUZLOCKE=1` / `0`, `LARECOMP_NUZLOCKE_TEST=1` (any damage kills), `LARECOMP_NUZLOCKE_CAP=<level>`,
 `LARECOMP_TOWER_TEST=1` (every battle is the tournament's).
