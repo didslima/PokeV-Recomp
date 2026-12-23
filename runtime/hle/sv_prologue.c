@@ -258,9 +258,9 @@ static int first_question(void) { return forced() == 1 || chosen ? ASK_SKIP : AS
 void rt_sv_prologue_saved(const char *root, const char *slot) {  // runtime/services/fs.c: the save folder was committed
     char path[1200];
     size_t n = strlen(root);
-    if (!new_adventure || !slot || (strcmp(slot, "violet") && strcmp(slot, "scarlet")) || n < 6 || strcmp(root + n - 6, "save_0")) return;
-    rt_sv_nuzlocke_saved();
-    if ((asked && phase != PHASE_SAVING) || !forced()) return;
+    if (!slot || (strcmp(slot, "violet") && strcmp(slot, "scarlet")) || n < 6 || strcmp(root + n - 6, "save_0")) return;
+    rt_sv_nuzlocke_saved();  // (every save of every session: what was caught since the last one is written down now)
+    if (!new_adventure || (asked && phase != PHASE_SAVING) || !forced()) return;
     snprintf(path, sizeof path, "%s/main", root);
     Save s;
     if (!save_read(path, &s)) return;  // (not whole yet, or another file's commit: the next one is looked at)

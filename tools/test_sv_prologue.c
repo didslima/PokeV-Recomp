@@ -80,8 +80,10 @@ int main(int argc, char **argv) {
     // a scene still going on: asked, then skipped
     setenv("LARECOMP_NUZLOCKE", "1", 1);
     make("a", "InProgress", true);
-    rt_sv_prologue_saved("a/save_0", "violet"), assert(!rt_sv_prologue_screen() && !commits);  // (an adventure begun before)
-    assert(no_save() && new_adventure);
+    // an adventure begun in another session: nothing to ask, but the Nuzlocke mode is told of every save (its catches are written then)
+    rt_sv_prologue_saved("a/save_0", "violet"), assert(!rt_sv_prologue_screen() && commits == 1);
+    rt_sv_prologue_saved("a/save_0", "scarlet"), assert(!rt_sv_prologue_screen() && !asked && commits == 2);
+    commits = 0, assert(no_save() && new_adventure);
     rt_sv_prologue_saved("a", "violet"), assert(!rt_sv_prologue_screen() && !commits);
     rt_sv_prologue_saved("a/save_0", "arceus"), assert(!rt_sv_prologue_screen() && !commits);
     rt_sv_prologue_saved("a/save_0", "violet"), assert(rt_sv_prologue_screen());
