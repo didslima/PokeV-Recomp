@@ -43,6 +43,7 @@ void rt_crash_script_assertion(const char *msg) {
 
 static bool has(const char *s) { return strstr(g_line, s) != NULL; }
 
+const char *rt_version(void);  // runtime/ui/launcher.mm
 const char *rt_host_fn_name(uint64_t pc, uint64_t *offset);  // runtime/dispatch.c: inside the game code?
 
 static bool contains_nocase(const char *hay, const char *needle) {  // (no strcasestr on Windows)
@@ -112,6 +113,12 @@ void rt_crash_explain(char *out, size_t n, const char *log_path) {
         snprintf(head, sizeof head, "Your graphics driver crashed");
         snprintf(what, sizeof what, "Update your graphics driver (NVIDIA, AMD or Intel) and try again. If it keeps "
                  "happening, please report it with the log file below.");
+    } else if (has("device lost") || has(" failed: -4 (") || has("GPU did not finish")) {
+        snprintf(head, sizeof head, "The graphics card stopped responding");
+        snprintf(what, sizeof what, "What it was doing is in the log file below: please attach that file to a GitHub "
+                 "issue. Your progress up to your last save or autosave is safe.%s",
+                 strchr(rt_version(), '-') ? "\n\nThis is a test version: open it and press Play again. Each time, it tries "
+                 "another way to draw." : "");
     } else if (has("VK_") || has("Vulkan")) {
         snprintf(head, sizeof head, "Graphics driver error");
         snprintf(what, sizeof what, "%s needs a graphics driver with Vulkan 1.3: install the latest driver for "

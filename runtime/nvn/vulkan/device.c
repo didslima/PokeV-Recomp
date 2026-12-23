@@ -14,6 +14,7 @@
 #include "../../settings.h"
 #include "../../ui/menu.h"
 #include "../rqueue.h"
+#include "gpu_trace.h"
 #include "vk.h"
 #include "record.h"
 #include "vk_dlaa.h"
@@ -253,6 +254,7 @@ static void pick_device(void) {
     free(pd);
     vkGetPhysicalDeviceProperties(g_vk.phys, &g_vk.props);
     g_gpu_vendor = g_vk.props.vendorID;  // (settings.c gpu_feature_on: the Compatibility features' Auto)
+    gt_wanted();  // (before the options it may set are read)
     g_vkc.api = g_vk.props.apiVersion >= VK_API_VERSION_1_3 && !ENV("LARECOMP_VK_COMPAT") ? VK_API_VERSION_1_3 : VK_API_VERSION_1_2;
     uint32_t nq = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(g_vk.phys, &nq, NULL);
@@ -479,6 +481,7 @@ void vk_checkpoint(VkCommandBuffer cb, uint64_t mark) {
     if (p_set_ckpt) p_set_ckpt(cb, (void *)(uintptr_t)mark);
 }
 
+bool vk_checkpoints_on(void) { return g_ckpt; }
 uint32_t vk_checkpoints(uint64_t *mark, uint32_t *stage, uint32_t max) {
     if (!g_ckpt) return 0;
     PFN_vkGetQueueCheckpointDataNV get = (PFN_vkGetQueueCheckpointDataNV)vkGetDeviceProcAddr(g_vk.dev, "vkGetQueueCheckpointDataNV");
@@ -494,6 +497,7 @@ uint32_t vk_checkpoints(uint64_t *mark, uint32_t *stage, uint32_t max) {
 }
 // After VK_ERROR_DEVICE_LOST: what the driver says faulted (VK_EXT_device_fault), into the log.
 void vk_device_fault_report(void) {
+    gt_report(true);
     static int once;
     if (once++ || !g_fault_ext) return;
     PFN_vkGetDeviceFaultInfoEXT get = (PFN_vkGetDeviceFaultInfoEXT)vkGetDeviceProcAddr(g_vk.dev, "vkGetDeviceFaultInfoEXT");
@@ -617,8 +621,8 @@ static void create_device(void) {
     }
     LOG("[vk] GPU address binding report: %s\n", ab_on ? "on (a device fault names the object at its address)"
         : !ab_inst_ext ? "off (no debug utils, or LARECOMP_VK_ADDR_REPORT=0)" : "not offered by this driver");
-    // (LARECOMP_VK_DEVLOST_TRACE: the last draw / dispatch reached, from the driver)
-    g_ckpt = ENV("LARECOMP_VK_DEVLOST_TRACE") && has_ext(ep, ne, VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
+    // (gpu_trace.h: the last command each stage reached, from the driver)
+    g_ckpt = gt_wanted() && has_ext(ep, ne, VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
     if (g_ckpt) ext[n_ext++] = VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME;
     bool budget = has_ext(ep, ne, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);  // (real per-heap budgets: vk_log_memory)
     if (budget) ext[n_ext++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;

@@ -29,7 +29,7 @@ for macro in ('CMD_BOOL', 'CMD_ENUM', 'CMD_FACE_U32'):
 named = set(re.findall(r'^\s*TN\((\w+)\),', rec, re.M))
 check(len(handlers) > 30, f'record.c: only {len(handlers)} handlers found (the patterns above are stale?)')
 check(handlers == named, f'record.c trace_names: missing {sorted(handlers - named)}, extra {sorted(named - handlers)}')
-loop = re.search(r'rec_trace_enter\(\(uintptr_t\)p->fn, p \+ 1, [^\n]*\n\s*p->fn\(p \+ 1\);\s*rec_trace_leave\(\);', rec)
+loop = re.search(r'rec_trace_enter\(\(uintptr_t\)p->fn, p \+ 1, [^\n]*\n\s*if \(gt_on\) gt_packet\(p->fn, p \+ 1\);\s*p->fn\(p \+ 1\);\s*rec_trace_leave\(\);', rec)
 check(loop, 'record.c run(): each packet between rec_trace_enter and rec_trace_leave')
 check(rec.count('p->fn(') == 1, 'record.c: a packet handler called somewhere untraced')
 check('rec_trace_thread();' in rec and 'rec_trace_ring(ring, ring ? cap : 0);' in rec, 'record.c: thread / ring not registered')

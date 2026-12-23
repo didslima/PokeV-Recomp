@@ -83,6 +83,9 @@ typedef struct {
 } RecStats;
 void rec_stats_take(RecStats *out);
 
+// A label among the commands, for the GPU trace (gpu_trace.h); nothing while that is off
+void rec_label(const char *text);
+
 // ---- commands (the translating thread only; cb: a command buffer exec.c owns)
 void rec_CmdBindPipeline(VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipeline p);
 void rec_CmdBindPipelineObj(VkCommandBuffer cb, VkPipelineBindPoint bp, void *obj);  // (resolved by the resolver above)

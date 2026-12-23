@@ -119,7 +119,9 @@ static inline void vkc_CmdSetPrimitiveRestartEnable(VkCommandBuffer cb, VkBool32
 #include "../maxwell/shader.h"
 
 void vk_device_fault_report(void);
-void vk_checkpoint(VkCommandBuffer cb, uint64_t mark);
+void vk_checkpoint(VkCommandBuffer cb, uint64_t mark);  // (the thread that records cb: the recorder)
+bool vk_checkpoints_on(void);
+uint32_t vk_checkpoints(uint64_t *mark, uint32_t *stage, uint32_t max);  // (after a device loss) what each stage reached
 #define VK_CHECK(x) do { VkResult r_ = (x); if (r_ != VK_SUCCESS) { if (r_ == VK_ERROR_DEVICE_LOST) vk_device_fault_report(); \
     FATAL("%s failed: %d (%s:%d)\n", #x, r_, __FILE__, __LINE__); } } while (0)
 
