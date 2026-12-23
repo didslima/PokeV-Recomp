@@ -178,11 +178,16 @@ enum { N_ENEMY_COLOUR_MODES = 3, N_SCREEN_FILTERS = 4 };
 enum { ACTIVE_GAME_AUTO = 0, ACTIVE_GAME_VIOLET = 1, ACTIVE_GAME_SCARLET = 2 };
 extern const char *const g_screen_filters[N_SCREEN_FILTERS];  // (the menu's names)
 extern const char *const g_enemy_colour_modes[N_ENEMY_COLOUR_MODES];  // (the menu's names)
-enum { UI_LANG_AUTO = 0, UI_LANG_EN = 1, UI_LANG_PT = 2 };
-// Our own screens (the start screen, the F1 menu) in Portuguese: ui_lang, or for auto the system's language.
-// UI_TR("English", "Português") picks the line.
-bool settings_ui_portuguese(void);
-#define UI_TR(en, pt) (settings_ui_portuguese() ? (pt) : (en))
+enum { UI_LANG_AUTO = 0, UI_LANG_EN = 1, UI_LANG_PT = 2, UI_LANG_ZH = 3, UI_LANG_ES = 4 };  // (ZH: Simplified Chinese)
+// Our own screens' language (the start screen, the F1 menu): ui_lang, or for auto the system's - never UI_LANG_AUTO.
+int settings_ui_language(void);
+// UI_TR("English", "Português") picks the line; the Chinese and Spanish ones are found by the English text (runtime/ui_text.c).
+#ifdef __GNUC__
+__attribute__((format_arg(1)))
+#endif
+const char *ui_tr(const char *en, const char *pt);
+const char *ui_text_zh(int i);  // the table's Chinese lines, NULL after the last (runtime/ui/cjk_font.mm: their characters)
+#define UI_TR(en, pt) ui_tr(en, pt)
 // name is one of list's '|'-separated entries
 bool settings_list_has(const char *list, const char *name);
 

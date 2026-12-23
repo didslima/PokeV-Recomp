@@ -363,7 +363,7 @@ Relatos e pull requests são bem-vindos: veja o [CONTRIBUTING.md](CONTRIBUTING.m
 - **[pokopia-native](https://github.com/xFractals/pokopia-native)**: o módulo de co-op (MIT) em que o Link Play roda (`third_party/pokopia-coop`, como incluído no [Recompia](https://github.com/Dittobyte/Recompia)).
 - **Projeto Ryujinx**: referência de comportamento para o kernel do Switch e a GPU NVN.
 - **[PKG Traduções](https://pkgtraducoes.com.br/)**: o mod de tradução para português do Brasil (distribuído por eles).
-- **Bibliotecas open-source**: SDL3, FFmpeg, Dear ImGui, Vulkan Memory Allocator, Shaderc, XeGTAO, LibHac, PKHeX.Core, Intel XeSS SDK.
+- **Bibliotecas open-source**: SDL3, FFmpeg, Dear ImGui, Vulkan Memory Allocator, Shaderc, XeGTAO, LibHac, PKHeX.Core, Intel XeSS SDK, Noto Sans CJK SC (fonte, SIL OFL 1.1).
 
 O código próprio do PokeV-Recomp está sob a [licença MIT](LICENSE); os componentes em `third_party/` mantêm as suas
 próprias licenças.

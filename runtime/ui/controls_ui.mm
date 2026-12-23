@@ -396,7 +396,7 @@ extern "C" void controls_tab_draw(float scale) {
     {
         char autol[64];  // (what Auto stands for now: bind_prompts_auto, the same rule as runtime/hle/pl.c)
         const char *names[] = {autol, "Nintendo", "Xbox", "PlayStation", TR("Keyboard", "Teclado"), "Steam Deck"};
-        snprintf(autol, sizeof autol, "Auto (%s)", names[bind_prompts_auto()]);
+        snprintf(autol, sizeof autol, TR("Auto (%s)", "Auto (%s)"), names[bind_prompts_auto()]);
         opt_choice(TR("Button icons", "Ícones dos botões"), &g_settings.prompts, names, 6, PROMPTS_AUTO,
                    TR("The button icons the game shows. Auto: the connected controller's (the keyboard's with none). "
                       "Applies from the next start.",

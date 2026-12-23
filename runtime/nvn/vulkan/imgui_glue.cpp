@@ -47,6 +47,13 @@ extern "C" bool vk_imgui_backend_init(void) {
     return ok;
 }
 
+// The current context's fonts were loaded again (another language, new characters): their texture too. Between frames.
+extern "C" void vk_imgui_fonts_refresh(void) {
+    if (!ImGui::GetIO().BackendRendererUserData) return;
+    rec_drain();  // (as above: the queue is the recorder's)
+    ImGui_ImplVulkan_CreateFontsTexture();  // (waits for the queue, then drops the old one)
+}
+
 extern "C" void vk_imgui_backend_shutdown(void) {
     if (!ImGui::GetIO().BackendRendererUserData) return;
     rec_drain();  // (the queue is the recorder's: idle for the wait below)

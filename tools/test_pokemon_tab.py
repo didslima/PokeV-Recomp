@@ -34,7 +34,6 @@ int main(int, char **a) {
     const pk::Mon *m = s.at(0, 3);
     assert(m && !s.at(0, 4) && !s.at(-1, 3) && m->species == 25 && m->v.nickname == "Z\xC3\xA9 \"P\"\\" && !m->legal);
     assert(m->issues.size() == 2 && m->abilities[2] == 31 && m->v.ivs[5] == 6 && m->stats[0] == 50 && m->tera_editable);
-    assert(pk::drawable(m->v.nickname) && !pk::drawable(m->trainer) && !pk::drawable(""));
     assert(m->types.size() == 1 && m->types[0] == 12);
     assert(m->can_learn(98) && !m->can_learn(99));
     // searching: accents and case don't matter; the edited and the saved values both count

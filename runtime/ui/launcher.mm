@@ -36,6 +36,7 @@
 #endif
 #include "imgui_impl_sdl3.h"
 
+#include "cjk_font.h"
 extern "C" {
 #include "platform.h"
 #include "paths.h"
@@ -66,6 +67,7 @@ void vk_frame_end(const char *shot_path);
 void *vk_frame_cmd(void);
 bool vk_imgui_backend_init(void);
 void vk_imgui_backend_shutdown(void);
+void vk_imgui_fonts_refresh(void);
 uint64_t vk_imgui_texture_rgba(const void *rgba, int w, int h);
 #endif
 }
@@ -107,12 +109,13 @@ extern "C" const char *rt_version(void) { return LARECOMP_VERSION; }  // (runtim
 extern "C" const char *larecomp_version(void) { return LARECOMP_VERSION; }  // (the shader caches' tag)
 
 // ------------------------------------------------------------------ language
-// The start screen speaks English or Portuguese: settings ui_lang (the PT | EN switch in its top bar), auto = the
-// system's language (Portuguese when it is, else English). TR("English", "Português") picks the line. Logs stay English.
+// The start screen speaks English, Portuguese, Spanish or Simplified Chinese: settings ui_lang (the PT | EN | ES | 中文 switch in its
+// top bar), auto = the system's language when it is one of them, else English. TR("English", "Português") picks the line,
+// the Chinese and Spanish ones from the table in runtime/ui_text.c. Logs stay English.
 // The F1 menu follows the same setting (UI_TR, runtime/settings.h).
 static bool g_pt;
-#define TR(en, pt) (g_pt ? (pt) : (en))
-static void lang_update(void) { g_pt = settings_ui_portuguese(); }  // (runtime/settings.c: the F1 menu speaks it too)
+#define TR(en, pt) UI_TR(en, pt)
+static void lang_update(void) { g_pt = settings_ui_language() == UI_LANG_PT; }  // (runtime/settings.c: the F1 menu speaks it too)
 
 // ------------------------------------------------------------------ update check
 // The start screen asks GitHub for the project's releases once per launch (a background curl, which macOS and
@@ -348,7 +351,7 @@ static void set_job(const std::string &s, bool failed = false, const std::string
 enum { FAIL_NOT_FOUND = 1, FAIL_UNUSABLE, FAIL_COPY, FAIL_VERSION, FAIL_MISSING, FAIL_BUILD, FAIL_KEYS, FAIL_IMPORT };
 static int g_fail;                 // the last failure's kind (0: none)
 static std::string g_fail_detail;  // (from zaimport or the check: technical, as it came)
-static const char *fail_head(int k, bool pt) {
+static const char *fail_head(int k, bool shown) {  // (shown: in the screen's language)
     static const char *const en[] = {"", "No game files found in that folder", "Those files can't be used",
                                      "Setup didn't finish", "Wrong version of the game", "Game files incomplete",
                                      "The game code didn't build", "prod.keys not found",
@@ -357,9 +360,9 @@ static const char *fail_head(int k, bool pt) {
                                       "A preparação não terminou", "Versão errada do jogo", "Arquivos do jogo incompletos",
                                       "O código do jogo não compilou", "prod.keys não encontrado",
                                       "Não deu para ler o jogo dos seus arquivos"};
-    return k >= 1 && k <= 8 ? (pt ? ptb : en)[k] : "";
+    return k >= 1 && k <= 8 ? (shown ? TR(en[k], ptb[k]) : en[k]) : "";
 }
-static const char *fail_hint(int k, bool pt) {
+static const char *fail_hint(int k, bool shown) {
     static const char *const en[] = {
         "",
         "Choose the folder with your Pok\xc3\xa9mon Violet as a .nup (no keys needed), extracted (exefs and romfs "
@@ -384,7 +387,7 @@ static const char *fail_hint(int k, bool pt) {
         "Coloque o prod.keys (e o title.keys) do seu próprio Switch na pasta dos arquivos do jogo. Qualquer nome serve "
         "(prod.keys.txt, keys.txt...): ele é reconhecido pelo conteúdo.",
         "O motivo completo está no lasrecomp.log, ao lado do programa."};
-    return k >= 1 && k <= 8 ? (pt ? ptb : en)[k] : "";
+    return k >= 1 && k <= 8 ? (shown ? TR(en[k], ptb[k]) : en[k]) : "";
 }
 static void set_failure(int k, const std::string &detail = "") {
     if (k < 1 || k > 8) return;
@@ -1336,7 +1339,7 @@ static void tree_stat(const std::string &dir, time_t &newest, unsigned long long
 }
 static std::string fmt_time(time_t t) {
     char b[64];
-    strftime(b, sizeof b, g_pt ? "%d/%m/%Y, %H:%M" : "%Y-%m-%d, %H:%M", localtime(&t));
+    strftime(b, sizeof b, g_pt || settings_ui_language() == UI_LANG_ES ? "%d/%m/%Y, %H:%M" : "%Y-%m-%d, %H:%M", localtime(&t));
     return b;
 }
 static std::string fmt_size(unsigned long long n) {
@@ -1345,7 +1348,7 @@ static std::string fmt_size(unsigned long long n) {
     else if (n >= (1ull << 20)) snprintf(b, sizeof b, "%.1f MB", n / 1048576.0);
     else snprintf(b, sizeof b, "%llu KB", (n + 1023) / 1024);
     std::string s = b;
-    if (g_pt) for (auto &c : s) if (c == '.') c = ',';
+    if (g_pt || settings_ui_language() == UI_LANG_ES) for (auto &c : s) if (c == '.') c = ',';
     return s;
 }
 
@@ -1948,6 +1951,7 @@ static bool item_hot(void) { return ImGui::IsItemHovered() || (ImGui::IsItemFocu
 static ImVec2 S(float w, float h) { return ImVec2(w * g_s, h * g_s); }
 // text of `size` units (the design's px at 720p); wrap: units, 0 = one line. Returns its size in units.
 static ImVec2 text_size(ImFont *f, float size, const char *t, float wrap = 0) {
+    cjk_want(t, f, f == F_H1 || f == F_BTN ? CJK_TITLES : CJK_SEEN);  // (a name in Chinese or Japanese: the fonts get its characters before the next frame)
     ImVec2 v = f->CalcTextSizeA(size * g_fb * g_s, FLT_MAX, wrap * g_s, t);
     return ImVec2(v.x / g_s, v.y / g_s);
 }
@@ -2245,7 +2249,7 @@ static bool video_prompt(float s) {
         ImGui::PushTextWrapPos(0);
         ImGui::TextUnformatted(TR("Recommended video settings for your PC", "Configurações de vídeo recomendadas para o seu PC"));
         ImGui::Spacing();
-        ImGui::TextDisabled("%s (%s %s)", r->gpu, TR("profile", "perfil"), video_profile_name(r->profile, g_pt));
+        ImGui::TextDisabled("%s (%s %s)", r->gpu, TR("profile", "perfil"), ui_tr(video_profile_name(r->profile, false), video_profile_name(r->profile, true)));
         ImGui::Spacing();
         auto fps_text = [](bool fps60, bool lock) {
             return !fps60 ? "30 fps" : lock ? TR("60 fps (stays at 60)", "60 fps (sem cair para 30)")
@@ -2290,8 +2294,8 @@ static bool menu_tip(float s) {
         ImGui::TextUnformatted(TR("PokeV-Recomp has its own menu for settings: F1 (or Minus+Plus on a controller).",
                                   "O PokeV-Recomp tem um menu próprio de configurações: F1 (ou Menos+Mais no controle)."));
         ImGui::Spacing();
-        if (g_pt) ImGui::Text("Abra no jogo com F1 ou Esc, ou no controle com o %s (ou %s juntos).", home_pt[fam], pad[fam]);
-        else ImGui::Text("Open it in game with F1 or Esc, or on a controller with the %s (or %s together).", home_en[fam], pad[fam]);
+        ImGui::Text(TR("Open it in game with F1 or Esc, or on a controller with the %s (or %s together).",
+                       "Abra no jogo com F1 ou Esc, ou no controle com o %s (ou %s juntos)."), TR(home_en[fam], home_pt[fam]), pad[fam]);
         ImGui::PopTextWrapPos();
         ImGui::Dummy(ImVec2(0, 14 * s));
         ImGui::SetCursorPosX((ImGui::GetWindowWidth() - 180 * s) * 0.5f);
@@ -2869,6 +2873,62 @@ static float party_panel(ImDrawList *dl, float x, float y, float w) {
 
 #include "pokemon_tab.h"  // (the Pokémon page)
 
+// The start screen's fonts, for the language it is in (again when that changes, or a name needs new characters).
+static int g_fonts_lang;
+static void launcher_fonts(ImGuiIO &io) {
+    g_fonts_lang = settings_ui_language();
+    static std::vector<ImVector<ImWchar>> keep;  // (the Chinese glyph lists: until the atlas is built)
+    keep.clear();
+    keep.reserve(16);
+    io.Fonts->Clear();
+    io.Fonts->Flags |= ImFontAtlasFlags_NoPowerOfTwoHeight;
+    cjk_want("中文", NULL);  // (the switch in the top bar, in every language)
+    cjk_changed();
+    // fonts belong to this context: back here via "Title screen" (in-place reboot) the previous run's are gone with
+    // its context, so load them again (a stale pointer here aborted in PushFont - user, 0.1 RC)
+    g_font_small = g_font_menu = g_font_title = NULL;
+    F_BODY = F_SMALL = F_LABEL = F_H2 = F_H1 = F_BTN = NULL;
+    // Baloo 2 SemiBold (OFL, shipped: third_party/fonts/Baloo2) - rounded, game-like; it runs small, hence the sizes
+    char baloo[1024];
+    std::string own = rt_resource("Baloo2-SemiBold.ttf", "third_party/fonts/Baloo2/Baloo2-SemiBold.ttf", baloo, sizeof baloo) ? baloo : "";
+    const char *fonts[] = {getenv("LARECOMP_LAUNCHER_FONT") ? getenv("LARECOMP_LAUNCHER_FONT") : "",  // (test)
+                           own.c_str(), "fonts/nintendo_udsgr_std_003.ttf", "/System/Library/Fonts/Avenir Next.ttc",
+                           "/System/Library/Fonts/Helvetica.ttc", "C:/Windows/Fonts/segoeui.ttf"};
+    // Latin-1 (Portuguese's accents) + ‹ › → ✓ ▸ — …
+    // (cjk_font.mm keeps the same list: latin())
+    static const ImWchar ranges[] = {0x20, 0xFF, 0x2014, 0x2014, 0x2026, 0x2026, 0x2039, 0x203A, 0x2192, 0x2192,
+                                     0x2713, 0x2713, 0x25B8, 0x25B8, 0};
+    for (const char *p : fonts) {
+        if (g_font_menu || !*p || !file_exists(p)) continue;
+        bool b2 = p == own.c_str() || getenv("LARECOMP_LAUNCHER_FONT");
+        auto load = [&](float size, int sets, const std::string &more = "") {
+            ImFont *f = io.Fonts->AddFontFromFileTTF(p, size, NULL, ranges);
+            cjk_merge(io.Fonts, size, sets, keep, more);
+            return f;
+        };
+        g_font_small = load(30 * (b2 ? 1.75f : 1), CJK_ALL);
+        g_font_menu = load(52 * (b2 ? 1.85f : 1), CJK_SHORT);
+        // the start screen's own sizes, built at 1.5x the 720p layout (sharp up to about 1080p)
+        g_fb = b2 ? 1.5f : 1;
+        auto add = [&](float units, int sets, const std::string &more = "") { return load(units * g_fb * 1.5f, sets, more); };
+        F_SMALL = add(13, CJK_ALL | CJK_SEEN), F_BODY = add(15, CJK_ALL | CJK_SEEN | CJK_NAMES);
+        F_LABEL = add(17, CJK_ALL | CJK_SEEN), F_H2 = add(26, CJK_SHORT | CJK_SEEN), F_BTN = add(28, CJK_TITLES, TR("PLAY", "JOGAR"));
+        // (the page titles alone: at this size every character costs the texture 60 KB)
+        F_H1 = add(56, CJK_TITLES, std::string(TR("Getting the game ready", "")) + TR("The game code needs a rebuild", "") + TR("Set up the game files to play", "") +
+                          TR("Set up the game", "") + TR("Ready to play", "") + TR("Mods", "") + TR("Saves · Scarlet", "") + TR("Saves · Violet", "") +
+                          TR("Cheats", "") + TR("Files · Scarlet", "") + TR("Files · Violet", ""));
+    }
+    if (!g_font_menu) {
+        g_font_small = g_font_menu = io.Fonts->AddFontDefault();
+        F_BODY = F_SMALL = F_LABEL = F_H2 = F_H1 = F_BTN = g_font_small;
+    }
+    g_font_title = g_font_menu;
+    uint64_t t0 = plat_now_ns();
+    io.Fonts->Build();
+    if (getenv("LARECOMP_LAUNCHER_SHOT"))
+        fprintf(stderr, "[launcher] fonts: %d x %d, %.0f ms\n", io.Fonts->TexWidth, io.Fonts->TexHeight, (double)(plat_now_ns() - t0) / 1e6);
+}
+
 extern "C" void launcher_run(char *root, size_t root_cap) {
     g_root = root;
     g_start_screen = 1;
@@ -2908,34 +2968,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     ImGuiIO &io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     io.IniFilename = NULL;
-    // fonts belong to this context: back here via "Title screen" (in-place reboot) the previous run's are gone with
-    // its context, so load them again (a stale pointer here aborted in PushFont - user, 0.1 RC)
-    g_font_small = g_font_menu = g_font_title = NULL;
-    F_BODY = F_SMALL = F_LABEL = F_H2 = F_H1 = F_BTN = NULL;
-    // Baloo 2 SemiBold (OFL, shipped: third_party/fonts/Baloo2) - rounded, game-like; it runs small, hence the sizes
-    char baloo[1024];
-    std::string own = rt_resource("Baloo2-SemiBold.ttf", "third_party/fonts/Baloo2/Baloo2-SemiBold.ttf", baloo, sizeof baloo) ? baloo : "";
-    const char *fonts[] = {getenv("LARECOMP_LAUNCHER_FONT") ? getenv("LARECOMP_LAUNCHER_FONT") : "",  // (test)
-                           own.c_str(), "fonts/nintendo_udsgr_std_003.ttf", "/System/Library/Fonts/Avenir Next.ttc",
-                           "/System/Library/Fonts/Helvetica.ttc", "C:/Windows/Fonts/segoeui.ttf"};
-    // Latin-1 (Portuguese's accents) + ‹ › → ✓ ▸ — …
-    static const ImWchar ranges[] = {0x20, 0xFF, 0x2014, 0x2014, 0x2026, 0x2026, 0x2039, 0x203A, 0x2192, 0x2192,
-                                     0x2713, 0x2713, 0x25B8, 0x25B8, 0};
-    for (const char *p : fonts) {
-        if (g_font_menu || !*p || !file_exists(p)) continue;
-        bool b2 = p == own.c_str() || getenv("LARECOMP_LAUNCHER_FONT");
-        g_font_small = io.Fonts->AddFontFromFileTTF(p, 30 * (b2 ? 1.75f : 1), NULL, ranges);
-        g_font_menu = io.Fonts->AddFontFromFileTTF(p, 52 * (b2 ? 1.85f : 1), NULL, ranges);
-        // the start screen's own sizes, built at 1.5x the 720p layout (sharp up to about 1080p)
-        g_fb = b2 ? 1.5f : 1;
-        auto add = [&](float units) { return io.Fonts->AddFontFromFileTTF(p, units * g_fb * 1.5f, NULL, ranges); };
-        F_SMALL = add(13), F_BODY = add(15), F_LABEL = add(17), F_H2 = add(26), F_BTN = add(28), F_H1 = add(56);
-    }
-    if (!g_font_menu) {
-        g_font_small = g_font_menu = io.Fonts->AddFontDefault();
-        F_BODY = F_SMALL = F_LABEL = F_H2 = F_H1 = F_BTN = g_font_small;
-    }
-    g_font_title = g_font_menu;
+    launcher_fonts(io);
     ImGuiStyle &st = ImGui::GetStyle();
     st.Colors[ImGuiCol_Header] = ImVec4(0, 0, 0, 0);
     st.Colors[ImGuiCol_HeaderHovered] = ImVec4(1, 1, 1, 0.08f);
@@ -2963,7 +2996,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     bool play = false;
     // LARECOMP_LAUNCHER_SHOT=<frame>[:<page>] (test): save build/launcher.png at that frame and exit; page: mods /
     // saves / about / pokemon / cheats / settings[:<tab>] / askdelete / hdask (the HD textures' question) / setup / extracting /
-    // fail<1-8> / tip / aspect / video / units; :pt or :en after it picks the language
+    // fail<1-8> / tip / aspect / video / units; ":pt", ":en", ":es" or ":zh" after it picks the language
     long shot_at = getenv("LARECOMP_LAUNCHER_SHOT") ? atol(getenv("LARECOMP_LAUNCHER_SHOT")) : 0, frame = 0;
     bool test_busy = false;
     if (shot_at) {
@@ -2973,6 +3006,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         const char *spec = getenv("LARECOMP_LAUNCHER_SHOT"), *pg = strchr(spec, ':');
         if (strstr(spec, ":pt")) g_settings.ui_lang = UI_LANG_PT, lang_update();
         if (strstr(spec, ":en")) g_settings.ui_lang = UI_LANG_EN, lang_update();
+        if (strstr(spec, ":es")) g_settings.ui_lang = UI_LANG_ES, lang_update();
+        if (strstr(spec, ":zh")) g_settings.ui_lang = UI_LANG_ZH, lang_update();
         if (pg && !strncmp(pg + 1, "mods", 4)) g_tab = TAB_MODS;
         if (pg && !strncmp(pg + 1, "saves", 5)) g_tab = TAB_SAVES;
         if (pg && !strncmp(pg + 1, "about", 5)) g_tab = TAB_ABOUT;
@@ -3108,6 +3143,15 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         // and setup go on in their threads; nothing to draw until the window is back
         if (SDL_GetWindowFlags(win) & SDL_WINDOW_MINIMIZED) { SDL_Delay(50); continue; }
 
+        if (cjk_changed() || g_fonts_lang != settings_ui_language()) {
+            launcher_fonts(io);
+#ifdef __APPLE__
+            ImGui_ImplMetal_DestroyFontsTexture();
+            ImGui_ImplMetal_CreateFontsTexture(dev);
+#else
+            vk_imgui_fonts_refresh();
+#endif
+        }
 #ifdef __APPLE__
         int w, h;
         SDL_GetWindowSizeInPixels(win, &w, &h);
@@ -3215,7 +3259,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
             float lx = 64 + text(dl, F_H2, 20, 64, 32 - text_size(F_H2, 20, "POKEV-RECOMP").y / 2, C_TEXT, "POKEV-RECOMP").x;
             text(dl, F_SMALL, 13, lx + 8, 32 - text_size(F_SMALL, 13, "v").y / 2 + 1, C_MUTED, LARECOMP_VERSION);
             const char *tab_names[N_TABS] = {TR("Play", "Jogar"), TR("Mods", "Mods"), TR("Saves", "Saves"),
-                                             "Pokémon", TR("Cheats", "Cheats"), TR("Settings", "Configurações"),
+                                             TR("Pokémon", "Pokémon"), TR("Cheats", "Cheats"), TR("Settings", "Configurações"),
                                              TR("Files", "Arquivos"), TR("About", "Sobre")};
             float tx = lx + 64;
             int prev_tab = g_tab;
@@ -3240,24 +3284,27 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                      tab_names[i]);
                 tx += tw + 4;
             }
-            {  // PT | EN
-                float sw = 92, sx = W_ - 24 - sw, sy = 17, sh = 30;
+            {  // PT | EN | ES | 中文
+                static const struct { const char *label; int lang; float w; } LANGS[] = {
+                    {"PT", UI_LANG_PT, 36}, {"EN", UI_LANG_EN, 36}, {"ES", UI_LANG_ES, 36}, {"中文", UI_LANG_ZH, 44}};
+                float sw = 158, sx = W_ - 24 - sw, sy = 17, sh = 30;
                 dl->AddRectFilled(P(sx, sy), P(sx + sw, sy + sh), IM_COL32(255, 255, 255, 18), sh / 2 * g_s);
-                for (int i = 0; i < 2; i++) {
-                    bool on = (i == 0) == g_pt;
-                    float bx = sx + 3 + i * (sw - 6) / 2, bw = (sw - 6) / 2;
+                float bx = sx + 3;
+                for (int i = 0; i < 4; bx += LANGS[i++].w) {
+                    bool on = settings_ui_language() == LANGS[i].lang;
+                    float bw = LANGS[i].w;
                     ImGui::SetCursorScreenPos(P(bx, sy + 3));
                     ImGui::PushID(100 + i);
                     if (ui_invisible_button("##lang", S(bw, sh - 6), ImGuiButtonFlags_EnableNav)) {
-                        g_settings.ui_lang = i == 0 ? UI_LANG_PT : UI_LANG_EN;
-    settings_save();
+                        g_settings.ui_lang = LANGS[i].lang;
+                        settings_save();
                         lang_update();
                     }
                     bool hot = item_hot();
                     ImGui::PopID();
                     if (on) dl->AddRectFilled(P(bx, sy + 3), P(bx + bw, sy + sh - 3), C_TEXT, (sh - 6) / 2 * g_s);
                     else if (hot) dl->AddRectFilled(P(bx, sy + 3), P(bx + bw, sy + sh - 3), IM_COL32(255, 255, 255, 30), (sh - 6) / 2 * g_s);
-                    const char *l = i == 0 ? "PT" : "EN";
+                    const char *l = LANGS[i].label;
                     ImVec2 ts = text_size(F_LABEL, 13, l);
                     text(dl, F_LABEL, 13, bx + (bw - ts.x) / 2, sy + (sh - ts.y) / 2, on ? IM_COL32(8, 19, 31, 255) : C_SOFT, l);
                 }
@@ -3441,13 +3488,13 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     }
                     ty += 74;
                     if (failed && g_fail) {  // what went wrong, and what to do
-                        std::string hint = g_fail_detail.empty() ? fail_hint(g_fail, g_pt) : g_fail_detail + "\n" + fail_hint(g_fail, g_pt);
+                        std::string hint = g_fail_detail.empty() ? fail_hint(g_fail, true) : g_fail_detail + "\n" + fail_hint(g_fail, true);
                         float hh = text_size(F_BODY, 14, hint.c_str(), w - 48).y;
                         panel(dl, x, ty, w, hh + 64, IM_COL32(40, 12, 10, 220), IM_COL32(255, 138, 112, 90));
-                        text(dl, F_LABEL, 16, x + 24, ty + 14, C_RED, fail_head(g_fail, g_pt));
+                        text(dl, F_LABEL, 16, x + 24, ty + 14, C_RED, fail_head(g_fail, true));
                         text(dl, F_BODY, 14, x + 24, ty + 42, C_SOFT, hint.c_str(), w - 48);
                     }
-                    bar = failed && g_fail ? Status{C_RED, fail_head(g_fail, g_pt)}
+                    bar = failed && g_fail ? Status{C_RED, fail_head(g_fail, true)}
                         : Status{C_GOLD, rebuild ? TR("The game code needs a rebuild", "O código do jogo precisa ser recompilado")
                                                  : TR("Set up the game files to play", "Prepare os arquivos do jogo para jogar")};
                 } else {
@@ -3921,7 +3968,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 ly += 64;
 
                 // Category filter pills + search box + Apply All in Category
-                const char *cat_names[N_CHEAT_CATS] = {TR("All", "Todos"), TR("Items", "Itens"), TR("Training", "Treino"), "TMs",
+                const char *cat_names[N_CHEAT_CATS] = {TR("All", "Todos"), TR("Items", "Itens"), TR("Training", "Treino"), TR("TMs", "TMs"),
                                                        TR("Shiny Cheats", "Cheats de Shiny")};
                 float cx = x + 26;
                 for (int ci = 0; ci < N_CHEAT_CATS; ci++) {
@@ -3957,7 +4004,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     if (g_cheat_cat != CHEAT_CAT_ALL && g_cheats[i].category != g_cheat_cat) continue;
                     if (!needle.empty()) {
                         std::string hay = lower(g_cheats[i].name_en) + " " + lower(g_cheats[i].name_pt) + " " +
-                                          lower(g_cheats[i].desc_en) + " " + lower(g_cheats[i].desc_pt);
+                                          lower(g_cheats[i].desc_en) + " " + lower(g_cheats[i].desc_pt) + " " +
+                                          lower(TR(g_cheats[i].name_en, "")) + " " + lower(TR(g_cheats[i].desc_en, ""));
                         if (hay.find(needle) == std::string::npos) continue;
                     }
                     visible.push_back(i);
@@ -3991,8 +4039,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     g_o = o;
                     float rw = w - 56, rh = 68;
                     cl->AddRectFilled(P(0, 0), P(rw, rh), IM_COL32(255, 255, 255, 13), 12 * g_s);
-                    const char *cname = g_pt ? c.name_pt : c.name_en;
-                    const char *cdesc = g_pt ? c.desc_pt : c.desc_en;
+                    const char *cname = TR(c.name_en, c.name_pt);
+                    const char *cdesc = TR(c.desc_en, c.desc_pt);
                     const char *ccat = cat_names[c.category >= 1 && c.category < N_CHEAT_CATS ? c.category : 0];
 
                     ImVec2 nt = text(cl, F_LABEL, 16, 18, 12, C_TEXT, cname);
