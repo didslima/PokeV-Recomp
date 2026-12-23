@@ -89,6 +89,7 @@ void romfs_file_read_hook(const char *p) { abort(); }
 void enemy_random_filter(const char *p, uint64_t off, uint8_t *d, uint64_t n) {}
 const char *sv_tower_layer(void) { return NULL; }
 void sv_tower_table_read(uint64_t addr, uint64_t off, uint64_t size) { (void)addr, (void)off, (void)size; }
+void sv_tower_talk_read(uint64_t addr, const char *path, uint64_t off, uint64_t size) { (void)addr; (void)path; (void)off; (void)size; }
 void rt_fatal_msg(const char *fmt, ...) { abort(); }
 void rt_fatal_trace(void) { abort(); }
 void save_editor_file_read(const char *p, uint64_t a, int64_t o, int64_t n) {}
