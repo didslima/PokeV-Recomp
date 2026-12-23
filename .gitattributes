@@ -4,6 +4,7 @@
 *.spec text eol=lf
 Makefile text eol=lf
 Containerfile text eol=lf
+*.otf binary
 *.png binary
 *.jpg binary
 *.ico binary

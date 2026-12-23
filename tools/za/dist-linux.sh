@@ -78,6 +78,8 @@ cp runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h tools/gameli
 cp docs/icon/icon_1024.png "$D/icon.png"
 cp third_party/fonts/Baloo2/Baloo2-SemiBold.ttf "$D/"  # (start screen font, OFL)
 cp third_party/fonts/Baloo2/OFL.txt "$D/Baloo2-OFL.txt"
+cp third_party/fonts/NotoSansSC/NotoSansSC-Medium.otf "$D/"  # (its Chinese text, OFL)
+cp third_party/fonts/NotoSansSC/OFL.txt "$D/NotoSansSC-OFL.txt"
 cp third_party/fonts/BIZUDPGothic/BIZUDPGothic-Regular.ttf "$D/"  # (game text font without the player's own, OFL)
 cp third_party/fonts/BIZUDPGothic/OFL.txt "$D/BIZUDPGothic-OFL.txt"
 cp third_party/fonts/DejaVu/DejaVuSans.ttf third_party/fonts/DejaVu/DejaVuSans-Bold.ttf "$D/"  # (last-resort fonts)

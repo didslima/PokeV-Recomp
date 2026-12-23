@@ -3927,6 +3927,23 @@ static inline const char* CalcWordWrapNextLineStartA(const char* text, const cha
 
 #define ImFontGetCharAdvanceX(_FONT, _CH)  ((int)(_CH) < (_FONT)->IndexAdvanceX.Size ? (_FONT)->IndexAdvanceX.Data[_CH] : (_FONT)->FallbackAdvanceX)
 
+// (PokeV-Recomp) Chinese and Japanese have no spaces: a line may also end between two of their characters, but not before
+// a closing mark or after an opening one.
+static bool CjkCanBreak(unsigned int prev, unsigned int c)
+{
+    if (prev < 0x2E80 && c < 0x2E80)
+        return false;
+    static const ImWchar no_start[] = { 0x3001, 0x3002, 0x300B, 0x300D, 0x300F, 0x3011, 0x30FC, 0xFF01, 0xFF05, 0xFF09, 0xFF0C, 0xFF0F, 0xFF1A, 0xFF1B, 0xFF1F, 0x2014, 0x2019, 0x201D, 0x2026, 0xB7, '%', ')', ',', '.', ':', ';', '!', '?', '/', ']', 0 };
+    static const ImWchar no_end[] = { 0x3008, 0x300A, 0x300C, 0x300E, 0x3010, 0xFF08, 0x2018, 0x201C, '(', '[', 0 };
+    for (const ImWchar* p = no_start; *p; p++)
+        if (c == *p)
+            return false;
+    for (const ImWchar* p = no_end; *p; p++)
+        if (prev == *p)
+            return false;
+    return true;
+}
+
 // Simple word-wrapping for English, not full-featured. Please submit failing cases!
 // This will return the next location to wrap from. If no wrapping if necessary, this will fast-forward to e.g. text_end.
 // FIXME: Much possible improvements (don't cut things like "word !", "word!!!" but cut within "word,,,,", more sensible support for punctuations, support for Unicode punctuations, etc.)
@@ -3951,6 +3968,7 @@ const char* ImFont::CalcWordWrapPositionA(float scale, const char* text, const c
     const char* word_end = text;
     const char* prev_word_end = NULL;
     bool inside_word = true;
+    unsigned int prev_c = 0;
 
     const char* s = text;
     IM_ASSERT(text_end != NULL);
@@ -3993,6 +4011,12 @@ const char* ImFont::CalcWordWrapPositionA(float scale, const char* text, const c
         }
         else
         {
+            if (inside_word && prev_c && CjkCanBreak(prev_c, c))
+            {
+                prev_word_end = word_end;
+                line_width += word_width + blank_width;
+                word_width = blank_width = 0.0f;
+            }
             word_width += char_width;
             if (inside_word)
             {
@@ -4001,6 +4025,7 @@ const char* ImFont::CalcWordWrapPositionA(float scale, const char* text, const c
             else
             {
                 prev_word_end = word_end;
+                word_end = next_s;
                 line_width += word_width + blank_width;
                 word_width = blank_width = 0.0f;
             }
@@ -4018,6 +4043,7 @@ const char* ImFont::CalcWordWrapPositionA(float scale, const char* text, const c
             break;
         }
 
+        prev_c = ImCharIsBlankW(c) ? 0 : c;
         s = next_s;
     }
 

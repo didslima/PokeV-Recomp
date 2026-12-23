@@ -300,7 +300,8 @@ void settings_load(void) {
         if (!strcmp(key, "net_redirect_host")) { strlcpy(g_settings.net_redirect_host, val, sizeof g_settings.net_redirect_host); continue; }
         if (!strcmp(key, "net_ca_file")) { strlcpy(g_settings.net_ca_file, val, sizeof g_settings.net_ca_file); continue; }
         if (!strcmp(key, "launcher_language")) {
-            g_settings.ui_lang = !strcmp(val, "pt") ? UI_LANG_PT : !strcmp(val, "en") ? UI_LANG_EN : UI_LANG_AUTO;
+            g_settings.ui_lang = !strcmp(val, "pt") ? UI_LANG_PT : !strcmp(val, "en") ? UI_LANG_EN
+                               : !strcmp(val, "zh") ? UI_LANG_ZH : !strcmp(val, "es") ? UI_LANG_ES : UI_LANG_AUTO;
             continue;
         }
         if (!strcmp(key, "active_game")) {
@@ -592,8 +593,8 @@ void settings_save(void) {
     bind_settings_save(f);
     fprintf(f, "rando_seed = %s\n", g_settings.rando_seed);
     if (g_settings.rando_options[0]) fprintf(f, "rando_options = %s\n", g_settings.rando_options);
-    static const char *const ui_lang[] = {"auto", "en", "pt"};
-    fprintf(f, "launcher_language = %s\n", ui_lang[g_settings.ui_lang <= UI_LANG_PT ? g_settings.ui_lang : 0]);
+    static const char *const ui_lang[] = {"auto", "en", "pt", "zh", "es"};
+    fprintf(f, "launcher_language = %s\n", ui_lang[g_settings.ui_lang <= UI_LANG_ES ? g_settings.ui_lang : 0]);
     static const char *const active_game[] = {"auto", "violet", "scarlet"};
     fprintf(f, "active_game = %s\n", active_game[g_settings.active_game <= ACTIVE_GAME_SCARLET ? g_settings.active_game : 0]);
     fprintf(f, "mods_order = %s\nmods_off = %s\nmods_violet_off = %s\nmods_scarlet_off = %s\n",
@@ -608,34 +609,47 @@ __declspec(dllimport) unsigned short __stdcall GetUserDefaultUILanguage(void);
 #elif defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
 #endif
-// the system's display language is Portuguese (asked once)
-static bool system_is_portuguese(void) {
-    static int pt = -1;
-    if (pt >= 0) return pt;
+// the system's display language, when it is one of ours (asked once), else English. Traditional Chinese (Taiwan, Hong
+// Kong, Macau) isn't ours: English, with the Simplified one a click away
+static int ui_language_of(const char *tag) {  // "pt_BR.UTF-8", "zh-Hans-CN", "zh_CN"...
+    if (!strncmp(tag, "pt", 2)) return UI_LANG_PT;
+    if (!strncmp(tag, "es", 2) && !isalpha((unsigned char)tag[2])) return UI_LANG_ES;
+    if (strncmp(tag, "zh", 2) || isalpha((unsigned char)tag[2])) return UI_LANG_EN;
+    if (strstr(tag, "Hans")) return UI_LANG_ZH;
+    return strstr(tag, "Hant") || strstr(tag, "TW") || strstr(tag, "HK") || strstr(tag, "MO") ? UI_LANG_EN : UI_LANG_ZH;
+}
+static int system_ui_language(void) {
+    static int lang = -1;
+    if (lang >= 0) return lang;
 #ifdef _WIN32
-    pt = (GetUserDefaultUILanguage() & 0x3ff) == 0x16;  // (LANG_PORTUGUESE, any region)
+    unsigned id = GetUserDefaultUILanguage(), sub = id >> 10;
+    lang = (id & 0x3ff) == 0x16 ? UI_LANG_PT  // (LANG_PORTUGUESE, any region)
+         : (id & 0x3ff) == 0x0a ? UI_LANG_ES  // (LANG_SPANISH, any region)
+         : (id & 0x3ff) == 0x04 && (sub == 2 || sub == 4) ? UI_LANG_ZH : UI_LANG_EN;  // (LANG_CHINESE: China, Singapore)
 #elif defined(__APPLE__)
-    pt = 0;
+    int l = UI_LANG_EN;
     CFArrayRef langs = CFLocaleCopyPreferredLanguages();
     if (langs && CFArrayGetCount(langs) > 0) {
-        char b[16] = "";
+        char b[32] = "";
         CFStringGetCString((CFStringRef)CFArrayGetValueAtIndex(langs, 0), b, sizeof b, kCFStringEncodingUTF8);
-        pt = !strncmp(b, "pt", 2);
+        l = ui_language_of(b);
     }
     if (langs) CFRelease(langs);
+    lang = l;
 #else
-    pt = 0;
+    int l = UI_LANG_EN;
     const char *const vars[] = {"LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"};
     for (int i = 0; i < 4; i++) {
         const char *e = getenv(vars[i]);
-        if (e && *e) { pt = !strncmp(e, "pt", 2); break; }
+        if (e && *e) { l = ui_language_of(e); break; }
     }
+    lang = l;
 #endif
-    return pt;
+    return lang;
 }
 
-bool settings_ui_portuguese(void) {
-    return g_settings.ui_lang == UI_LANG_PT || (g_settings.ui_lang == UI_LANG_AUTO && system_is_portuguese());
+int settings_ui_language(void) {
+    return g_settings.ui_lang == UI_LANG_AUTO ? system_ui_language() : g_settings.ui_lang;
 }
 
 bool settings_list_has(const char *list, const char *name) {
