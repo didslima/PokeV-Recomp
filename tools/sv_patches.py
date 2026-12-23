@@ -330,6 +330,18 @@ def _sv_nuzlocke_hp(gen, a):
             f'  /* {a:#x}: SV 4.0.0 Nuzlocke mode: current HP */')
 
 
+def _sv_nuzlocke_exp(gen, a):
+    # 0x7000df0938: str w20, [x9, #8] - the only store of a Pokémon's experience (f_7000df07a4(CoreParam*, exp)); its level is
+    # worked out from it (f_7000e13da0). x19 = CoreParam (+0x10: the data, EC first), x9 = block A, decrypted and under the
+    # Pokémon's lock. rt_sv_nuzlocke_exp (runtime/hle/sv_nuzlocke.c) returns the experience to store: w20 itself unless the
+    # Nuzlocke mode's level cap is reached.
+    _sv_word(gen, a, 0xb9000934)
+    return ('{ extern uint32_t rt_sv_nuzlocke_exp(uint32_t, uint32_t, uint32_t); '
+            'ST32(c->x[9] + 8ull, rt_sv_nuzlocke_exp((uint32_t)LD32(LD64(c->x[19] + 0x10ull)), (uint32_t)LD32(c->x[9] + 8ull), '
+            '(uint32_t)c->x[20])); }'
+            f'  /* {a:#x}: SV 4.0.0 Nuzlocke mode: experience */')
+
+
 def sv_patches(build):
     if build.lower() in SV_BUILDS:
         return {
@@ -360,6 +372,7 @@ def sv_patches(build):
             0x7002a0852c: _sv_tera_block_load,
             0x70014cd9ec: _sv_tera_block_save,
             0x7000e149ac: _sv_nuzlocke_hp,
+            0x7000df0938: _sv_nuzlocke_exp,
             0x7000b5ddd0: _sv_lua_call,
         }
     return {}

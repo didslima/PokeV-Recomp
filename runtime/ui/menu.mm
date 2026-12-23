@@ -50,6 +50,7 @@ bool controls_ui_took_back(void);
 bool rando_tab_took_back(void);  // rando_tab.mm: B went back from the Triforce hunt's count
 #include "../fast_forward.h"
 #include "../hle/sv_battle_tower.h"
+#include "../hle/sv_nuzlocke.h"
 #include "../input_bind.h"
 #include "../paths.h"
 extern "C" bool vk_dlaa_wanted(void);  // (runtime/nvn/vulkan/dlaa.c: F1 > Temporal anti-aliasing DLAA)
@@ -156,7 +157,7 @@ static std::atomic<int> g_kbd{0};  // 1 open, 2 confirmed, 3 cancelled
 static std::atomic<bool> g_last_pad{false};
 static char g_kbd_text[96];
 static int g_kbd_max = 8;
-extern "C" bool rt_sv_nuzlocke_screen(void);  // runtime/hle/sv_nuzlocke.c: the Nuzlocke mode's game over screen is up
+// (rt_sv_nuzlocke_screen, sv_nuzlocke.h: the Nuzlocke mode's game over screen is up)
 extern "C" bool rt_sv_prologue_screen(void);  // runtime/hle/sv_prologue.c: asking whether to skip the prologue
 extern "C" bool rt_sv_prologue_busy(void);     // skipping: waiting for the save
 extern "C" int rt_sv_prologue_question(void);  // 1: normal or Nuzlocke, 2: skip the prologue
@@ -1443,8 +1444,6 @@ RT_ON_RESET(menu_reset) {
 }
 
 // ---- Nuzlocke mode (runtime/hle/sv_nuzlocke.c)
-extern "C" int rt_sv_nuzlocke_dead(int i, char *name, size_t n, int *level);
-extern "C" void rt_sv_nuzlocke_give_up(void);
 extern "C" void rt_request_new_game(void);  // runtime/main.c
 extern "C" void menu_nuzlocke_died(const char *name, int level) {
     char t[160];
@@ -1454,9 +1453,22 @@ extern "C" void menu_nuzlocke_died(const char *name, int level) {
 extern "C" void menu_nuzlocke_started(void) {
     menu_notice(TR("Nuzlocke: from now on, a Pokémon that faints is dead.", "Nuzlocke: a partir de agora, o Pokémon que desmaiar morre."), 8);
 }
-extern "C" void menu_nuzlocke_area(bool spent) {
-    menu_notice(spent ? TR("Nuzlocke: this area's encounter is used up. No Poké Balls.", "Nuzlocke: o encontro desta área já foi usado. Sem Poké Bolas.")
-                      : TR("Nuzlocke: this area's only encounter. Catch it now or never!", "Nuzlocke: o único encontro desta área. É agora ou nunca!"), 6);
+extern "C" void menu_nuzlocke_area(int what) {
+    menu_notice(what == 2   ? TR("Nuzlocke: a shiny Pokémon! It may be caught, and doesn't use up the area.",
+                                 "Nuzlocke: um Pokémon shiny! Pode ser capturado e não gasta a área.")
+                : what == 1 ? TR("Nuzlocke: you already caught a Pokémon in this area. No Poké Balls.",
+                                 "Nuzlocke: você já capturou um Pokémon nesta área. Sem Poké Bolas.")
+                            : TR("Nuzlocke: you can catch one Pokémon in this area.", "Nuzlocke: você pode capturar um Pokémon nesta área."), 5);
+}
+extern "C" void menu_nuzlocke_cap(int level) {
+    char t[160];
+    snprintf(t, sizeof t, level > 0 ? TR("Nuzlocke: the level cap is now %d.", "Nuzlocke: o limite de nível agora é %d.")
+                                    : TR("Nuzlocke: level cap %d reached. No more experience until the next boss is beaten.",
+                                         "Nuzlocke: limite de nível %d atingido. Sem mais experiência até vencer o próximo chefe."), level > 0 ? level : -level);
+    menu_notice(t, 6);
+}
+extern "C" void menu_nuzlocke_alone(void) {
+    menu_notice(TR("Nuzlocke: Link Play is off during the run.", "Nuzlocke: o Link Play fica bloqueado durante a jornada."), 6);
 }
 // The whole party died: the run's dead, and what now. It stays up until one of the two is picked.
 static void nuzlocke_draw(ImGuiIO &io, float scale) {
@@ -1549,9 +1561,11 @@ static void prologue_draw(ImGuiIO &io, float scale) {
     if (question == 1) {
         ImGui::PushTextWrapPos(0);
         ImGui::TextUnformatted(TR("Nuzlocke: from your first Poké Balls on, a Pokémon that faints is dead for good, and nothing "
-                                  "revives it. If the whole party dies, it's game over. The choice is for this whole adventure.",
+                                  "revives it. If the whole party dies, it's game over. One catch per area, a level cap up to the "
+                                  "next boss, no items in battle and no Link Play. The choice is for this whole adventure.",
                                   "Nuzlocke: a partir das primeiras Poké Balls, o Pokémon que desmaiar morre de vez, e nada o "
-                                  "revive. Se o time inteiro morrer, é game over. A escolha vale para esta aventura toda."));
+                                  "revive. Se o time inteiro morrer, é game over. Uma captura por área, limite de nível até o "
+                                  "próximo chefe, sem itens em batalha e sem Link Play. A escolha vale para esta aventura toda."));
         ImGui::Spacing();
         int mode = -1;
         if (ImGui::Button("Normal", ImVec2(-FLT_MIN, 0))) mode = 0;
@@ -1784,6 +1798,67 @@ static void tab_tower(bool in_game) {
     opt_end();
 }
 
+// The Nuzlocke run of this save (runtime/hle/sv_nuzlocke.c): only shown while it has one. Nothing here can be changed.
+static void tab_nuzlocke(void) {
+    static NuzlockeStatus st;
+    static double read_at = -10;
+    double now = ImGui::GetTime();
+    if (now - read_at > 0.5 || now < read_at) rt_sv_nuzlocke_status(&st), read_at = now;
+    char b[96];
+    opt_begin("##nuzlocke_tab", ImGui::GetFontSize() / 34);
+    opt_section(TR("Run", "Jornada"));
+    if (st.over && !st.given_up) opt_warn_next();
+    opt_action(TR("Status", "Situação"),
+               st.given_up ? TR("given up", "desistiu") : st.over ? TR("game over", "fim de jogo")
+               : !st.started ? TR("before the first Poké Balls", "antes das primeiras Poké Balls")
+               : st.tower ? TR("paused: Battle Tower", "em pausa: Battle Tower") : TR("under way", "em andamento"),
+               TR("The rules begin with your first Poké Balls. In the Battle Tower no faint counts as a death.",
+                  "As regras começam com as primeiras Poké Balls. Na Battle Tower nenhum desmaio conta como morte."), false);
+    snprintf(b, sizeof b, TR("%d of %d", "%d de %d"), st.alive, st.party);
+    opt_action(TR("Party alive", "Time vivo"), b,
+               TR("When the whole party is dead the run is over, whatever is in your Boxes. Eggs don't count.",
+                  "Quando o time inteiro morre, a jornada acaba, não importa o que há nas Boxes. Ovos não contam."), false);
+    snprintf(b, sizeof b, "%d", st.dead);
+    opt_action(TR("Dead", "Mortos"), b, TR("Pokémon lost since the run began.", "Pokémon perdidos desde o começo da jornada."), false);
+    snprintf(b, sizeof b, "%d", st.areas);
+    opt_action(TR("Areas used", "Áreas usadas"), b,
+               TR("Areas where you caught your one Pokémon. Fleeing, winning or missing doesn't use one up.",
+                  "Áreas onde você já capturou o seu único Pokémon. Fugir, vencer ou errar a bola não gasta a área."), false);
+    if (st.cap && st.boss) snprintf(b, sizeof b, TR("Lv. %d (%s)", "Nv. %d (%s)"), st.cap, st.boss);
+    else if (st.cap) snprintf(b, sizeof b, TR("Lv. %d", "Nv. %d"), st.cap);
+    else snprintf(b, sizeof b, "-");
+    opt_action(TR("Level cap", "Limite de nível"), b,
+               TR("The strongest Pokémon of the lowest-level Gym, Titan or Team Star boss you haven't beaten. No experience past it.",
+                  "O Pokémon mais forte do chefe de menor nível (Ginásio, Titã ou Equipe Estrela) que você ainda não venceu. Acima dele não se ganha experiência."), false);
+    opt_section(TR("Rules", "Regras"));
+    const char *on = TR("on", "ligado");
+    opt_action(TR("Permanent death", "Morte permanente"), on,
+               TR("A Pokémon that faints can't be healed again: wild Pokémon, trainers and Tera Raids alike.",
+                  "O Pokémon que desmaia não pode mais ser curado: contra selvagens, treinadores e em Tera Raids."), false);
+    opt_action(TR("One catch per area", "Uma captura por área"), on,
+               TR("A shiny Pokémon may always be caught and doesn't use up the area.", "Um Pokémon shiny pode sempre ser capturado e não gasta a área."), false);
+    opt_action(TR("No switching between opponents", "Sem troca entre adversários"), on,
+               TR("The game doesn't ask whether to switch when an opponent's Pokémon faints.",
+                  "O jogo não pergunta se você quer trocar quando um Pokémon do adversário é derrotado."), false);
+    opt_action(TR("No items in battle", "Sem itens em batalha"), on,
+               TR("The bag can't be used in battle. Poké Balls still work.", "A mochila não pode ser usada em batalha. As Poké Balls continuam valendo."), false);
+    opt_action("Link Play", TR("blocked", "bloqueado"), TR("The run is played alone.", "A jornada é jogada sem outros jogadores."), false);
+    if (st.events) opt_section(TR("Recent events", "Últimos acontecimentos"));
+    NuzlockeEvent e;
+    for (int i = 0; i < 10 && rt_sv_nuzlocke_event(i, &e); i++) {
+        const char *what = !strcmp(e.kind, "dead")     ? TR("Died", "Morreu")
+                           : !strcmp(e.kind, "caught") ? TR("Caught", "Capturado")
+                           : !strcmp(e.kind, "shiny")  ? TR("Caught (shiny)", "Capturado (shiny)")
+                           : !strcmp(e.kind, "over")   ? TR("Game over", "Fim de jogo")
+                                                       : TR("Gave up", "Desistiu");
+        time_t t = (time_t)e.when;
+        char when[32] = "";
+        if (const struct tm *tm = localtime(&t)) strftime(when, sizeof when, "%Y-%m-%d %H:%M", tm);
+        opt_action(what, e.text[0] ? e.text : "-", when, false);
+    }
+    opt_end();
+}
+
 // The tab bar and its pages, into the current window: the in-game menu, and the start screen's Settings (in_game
 // false: nothing of the game is loaded yet - the tabs that need it are greyed out; prelaunch: the start screen's own
 // first tab, game files and fonts, drawn by launcher.mm).
@@ -1802,6 +1877,13 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
         static const int ids[] = {8, 0, 1, 10, 12, 13, 9};
         for (int i = 0; i < 7; i++)
             if (ids[i] != 9 || in_game) tabs[ntabs++] = {names[i], ids[i], true};
+        NuzlockeStatus run = {};
+        if (in_game) rt_sv_nuzlocke_status(&run);
+        if (run.on) {  // (before Quit, as Cheats)
+            tabs[ntabs] = tabs[ntabs - 1];
+            tabs[ntabs - 1] = {"Nuzlocke", 14, true};
+            ntabs++;
+        }
         if (in_game) {
             tabs[ntabs] = tabs[ntabs - 1];
             tabs[ntabs - 1] = {TR("Cheats", "Cheats"), 11, true};
@@ -1872,7 +1954,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
             ImGuiTabItemFlags f = g_tab_request == t.id && t.on ? ImGuiTabItemFlags_SetSelected : 0;
             char lbl[80];
             // (the tab's id after ###: its label changes with the language, its selection mustn't)
-            snprintf(lbl, sizeof lbl, menu_la_tabs || ntabs > 7 ? (prelaunch ? " %s ###t%d" : "  %s  ###t%d") : "   %s   ###t%d", t.name, t.id);
+            snprintf(lbl, sizeof lbl, menu_la_tabs || ntabs > 7 ? (prelaunch || ntabs > 8 ? " %s ###t%d" : "  %s  ###t%d") : "   %s   ###t%d", t.name, t.id);
             ImGui::BeginDisabled(!t.on);  // (out of the game: Save Editor, Warp, Cheats)
             // focus (controller / keyboard): the tab lights up a little with a gold bar along its bottom, instead of
             // ImGui's outline (it sits 4 px outside the tab and the tab bar's clipping could cut its top off on macOS)
@@ -1933,6 +2015,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
                 case 11: sv_cheats_draw(scale); break;
                 case 12: tab_link_play(in_game); break;
                 case 13: tab_tower(in_game); break;
+                case 14: tab_nuzlocke(); break;
                 }
                 static const char *scroll_test = getenv("LARECOMP_MENU_SCROLL");  // test hook: page scroll, 0..1
                 if (scroll_test) ImGui::SetScrollY(ImGui::GetScrollMaxY() * (float)atof(scroll_test));

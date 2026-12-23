@@ -300,8 +300,8 @@ static bool lua_run(uint64_t L, const uint8_t *f, const LuaValue *args, int n) {
     free(mine);
     return ok;
 }
-// The open view of this class, 0: none. The scripts keep every open view in a map, C3B0...S3AB....h, in either part of the table
-uint64_t rt_sv_view(uint64_t globals, const char *cls) {
+// The nth open view of this class (from 0), 0: none. The scripts keep every open view in a map, C3B0...S3AB....h, in either part of the table
+uint64_t rt_sv_view(uint64_t globals, const char *cls, int nth) {
     uint64_t map = field_table(field_table(field_table(globals, "C3B091777E3EC94A5"), "S3AB27FFAF33EFD2D"), "h");
     uint64_t want = field_table(globals, cls);
     if (!map || !want) return 0;
@@ -316,7 +316,7 @@ uint64_t rt_sv_view(uint64_t globals, const char *cls) {
             uint64_t meta = rd64((const uint8_t *)(uintptr_t)view + 0x28);
             is = field_table(field_table(meta, "__index"), "__class__");
         }
-        if (is == want) return view;
+        if (is == want && !nth--) return view;
     }
     return 0;
 }
@@ -351,7 +351,7 @@ static bool no_save(void) {
 void rt_sv_prologue_script(uint64_t L, uint64_t globals) {
     uint64_t now = plat_now_ns();
     static uint32_t n;
-    if (phase == PHASE_NONE && !asked && ++n % 8 == 0 && no_save() && !no_skip_here && rt_sv_view(globals, "C6363100831319B39")) {
+    if (phase == PHASE_NONE && !asked && ++n % 8 == 0 && no_save() && !no_skip_here && rt_sv_view(globals, "C6363100831319B39", 0)) {
         LOG("[prologue] enrolled: asking\n");
         asked = true, phase = PHASE_ENROLLED, asking = first_question();
     } else if (phase == PHASE_SAVE) {

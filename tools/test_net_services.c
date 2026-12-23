@@ -22,6 +22,10 @@ pthread_mutex_t g_klock = PTHREAD_MUTEX_INITIALIZER;
 static KObject *g_handles[256];
 static uint32_t g_next_handle = 1;
 
+static bool g_test_nuzlocke;  // (runtime/hle/sv_nuzlocke.c: a run is on; runtime/ui/menu.mm: the line that says why)
+static int g_test_alone;
+bool rt_sv_nuzlocke_active(void) { return g_test_nuzlocke; }
+void menu_nuzlocke_alone(void) { g_test_alone++; }
 void ff_note_peer_data(void) {}  // (runtime/hle/fast_forward.c)
 bool bind_settings_load(const char *key, const char *val) { (void)key; (void)val; return false; }
 void bind_settings_save(FILE *file) { (void)file; }
@@ -2568,6 +2572,17 @@ static void test_ldn_u_service(void) {
         r = call_svc(user_svc, disabled_cmds[i], NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0);
         assert(r.result == LDN_RES_DISABLED && r.nobjects == 0 && r.ncopy == 0);
     }
+
+    // 7b. A Nuzlocke run: no room is made or joined (said once a try), looking for rooms is as before, the state stays.
+    g_test_nuzlocke = true;
+    for (size_t i = 0; i < sizeof(disabled_cmds) / sizeof(disabled_cmds[0]); i++) {
+        g_test_alone = 0;
+        r = call_svc(user_svc, disabled_cmds[i], NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0);
+        assert(r.result == LDN_RES_DISABLED && r.nobjects == 0 && r.ncopy == 0 && g_test_alone == (disabled_cmds[i] >= 200));
+    }
+    r = call_svc(user_svc, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0);
+    assert(r.result == 0 && *(uint32_t *)r.data == 1);
+    g_test_nuzlocke = false;
 
     // 8. State-invalid commands return exact 0x40CB (LDN_RESULT_BAD_STATE).
     const uint32_t bad_state_cmds[] = {1, 2, 3, 4, 5, 101, 201, 204, 301, 304};
