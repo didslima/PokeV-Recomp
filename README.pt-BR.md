@@ -35,24 +35,24 @@
 > **O desenvolvimento vai andar mais devagar por um tempo**, porque meu foco principal agora é o
 > [PokeL-ARecomp](https://github.com/fabioschmidt01/PokeL-ARecomp).
 
-## Novidades — v0.22.1
+## Novidades — v0.23.0
 
-O **PokeV-Recomp v0.22.1** ([notas da release](docs/releases/v0.22.1.md)) é a release estável sobre a [`v0.22.0`](docs/releases/v0.22.0.md):
+O **PokeV-Recomp v0.23.0** ([notas da release](docs/releases/v0.23.0.md)) é a release estável sobre a [`v0.22.1`](docs/releases/v0.22.1.md):
 
-- **Ícones dos Pokémon** ([#163](../../pull/163)): na aba Pokémon, muitas espécies da 9ª geração apareciam com o ícone de outro Pokémon (Clodsire parecia Walking Wake), e as formas de Alola, Galar, Hisui e Paldea com o da forma original. Os ícones são refeitos sozinhos, uma única vez.
+- **Battle Tower** ([#164](../../pull/164)): um desafio opcional para depois da história (F1 > Battle Tower, desligado por padrão). Os adversários do Torneio da Academia recebem times sorteados de seis Pokémon no nível 100, em quatro níveis: UU, OU, Ubers e AG. Guarda suas sequências de vitórias e estatísticas. Nenhum outro treinador muda.
 
-Atualizar da `v0.22.0` **não** exige recompilar o código do jogo (`GAMELIB_ID` inalterado). Saves, configurações e mods não são tocados.
+Atualizar da `v0.22.1` **não** exige recompilar o código do jogo (`GAMELIB_ID` inalterado). Saves, configurações e mods não são tocados.
 
-*(Inclui todas as melhorias da [`v0.22.0`](docs/releases/v0.22.0.md) — avanço rápido [#162](../../pull/162) — e versões anteriores.)*
+*(Inclui todas as melhorias da [`v0.22.1`](docs/releases/v0.22.1.md) — ícones dos Pokémon [#163](../../pull/163) — e versões anteriores.)*
 
 ## Downloads
 
 | Plataforma | Pacote | Observações |
 |---|---|---|
-| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.22.1/PokeV-Recomp-linux-x86_64.AppImage) | AppImage portátil (base `GLIBC_2.35`), inclui `zaimport` e `zaprompts` |
-| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.22.1/PokeV-Recomp-windows-x64.zip) | ZIP portátil compilado com MSYS2 UCRT64 e .NET 10 |
-| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.22.1/SHA256SUMS) | Verificação de integridade dos downloads |
-| **Notas da Release** | [`docs/releases/v0.22.1.md`](docs/releases/v0.22.1.md) | Changelog completo, compatibilidade e limitações conhecidas |
+| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.23.0/PokeV-Recomp-linux-x86_64.AppImage) | AppImage portátil (base `GLIBC_2.35`), inclui `zaimport` e `zaprompts` |
+| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.23.0/PokeV-Recomp-windows-x64.zip) | ZIP portátil compilado com MSYS2 UCRT64 e .NET 10 |
+| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.23.0/SHA256SUMS) | Verificação de integridade dos downloads |
+| **Notas da Release** | [`docs/releases/v0.23.0.md`](docs/releases/v0.23.0.md) | Changelog completo, compatibilidade e limitações conhecidas |
 
 > [!NOTE]
 > Os downloads oficiais são publicados para **Linux x86_64** e **Windows x64**. Compilações de macOS (Apple Silicon) são validadas no CI, mas ainda não há pacote de release para macOS.
@@ -199,6 +199,7 @@ Cada correção e o estado da sua validação ficam registrados em
 - **Exibição do Time Pokémon (Melhorado na `v0.6.1`)**: Exibe todos os 6 slots do time (`PK9` stride `0x158`) com isolamento de saves por jogo, sprites extraídos da RomFS em tempo de execução (`trpmcatalog` + decodificação BC2/BC3/BC7), mapeamento de formas e fallback de Poké Ball.
 - **Gerenciamento de Cheats (Introduzido na `v0.6.0`)**: Aba dedicada **Cheats** com `PKHeX.Core`, seletor independente Violet/Scarlet, categorias, busca, edição manual de quantidade (`1–999` + `±10`), aplicação em lote, backups automáticos datados e validação `SwishCrypto` para Master Balls, Rare Candies, Golden Bottle Caps, Ability Capsules/Patches e todas as TMs legais.
 - **Editor de Pokémon**: a aba **Pokémon** do launcher mostra o time e as 32 boxes de um save de Violet ou Scarlet e edita apelido, nível, natureza, habilidade, IVs, EVs, golpes, item, Tera Type, bola e shiny. O `PKHeX.Core` confere a legalidade enquanto você edita (avisa, não bloqueia; as listas de golpes trazem o que o Pokémon pode aprender, a menos que você peça todos), um backup é feito antes de cada gravação, e não dá para editar um save com o jogo aberto nele. Nomes de golpes, itens e habilidades ficam em inglês.
+- **Battle Tower**: **F1 > Battle Tower** transforma o Torneio da Academia num desafio com times sorteados no nível 100 (UU, OU, Ubers, AG; 100 conjuntos cada), sem a mochila, com sequências de vitórias e estatísticas. Seus próprios conjuntos vão em `battle_tower_teams.txt`, no formato do Pokémon Showdown.
 - **Exp. Candies e Shiny Charm (Adicionados na `v0.7.0`)**: quantidade de Exp. Candy XS–XL (`1–999`) e um toggle ON/OFF do Shiny Charm lido do save. Desligar só é permitido com a Pokédex de Paldea incompleta, e nunca altera flags de evento.
 - **Trade Evolution → Level Evolution (Adicionado na `v0.8.0`)**: Toggle de sessão em **F1 → Cheats** durante o jogo (começa desativado, nunca salvo em configuração ou save, separado do editor de save offline do launcher) que habilita todas as 16 rotas de evolução por troca via level-up, preservando os itens segurados exceto King's Rock em Slowpoke Kantonian → Slowking.
 - **Gerenciamento de Saves (`v0.5.0`)**: Abas independentes **Saves** e **Arquivos** gerenciando `save/` (Violet) e `save/scarlet/` (Scarlet), backups datados, importação/exportação e diretórios por jogo.
