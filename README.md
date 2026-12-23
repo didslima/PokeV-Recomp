@@ -34,24 +34,24 @@
 >
 > I inherited this project from [fabioschmidt01](https://github.com/fabioschmidt01), since he was going to focus on Legends Arceus. Big thanks @fabioschmidt01, it has been a great project.
 
-## What's New — v0.23.0
+## What's New — v0.24.0
 
-**PokeV-Recomp v0.23.0** ([release notes](docs/releases/v0.23.0.md)) is the stable release on top of [`v0.22.1`](docs/releases/v0.22.1.md):
+**PokeV-Recomp v0.24.0** ([release notes](docs/releases/v0.24.0.md)) is the stable release on top of [`v0.23.0`](docs/releases/v0.23.0.md):
 
-- **Battle Tower** ([#164](../../pull/164)): an optional challenge for after the story (F1 > Battle Tower, off by default). The Academy Ace Tournament's opponents get drawn teams of six level 100 Pokémon, in four tiers: UU, OU, Ubers and AG. It keeps your win streaks and statistics. No other trainer changes.
+- **Simplified Chinese and Spanish** ([#166](../../pull/166)): the start screen and the F1 menu in two more languages, with the PT | EN | ES | 中文 switch at the top. The Pokémon tab's names and legality messages follow it.
 
-Updating from `v0.22.1` does **not** rebuild the game library (`GAMELIB_ID` is unchanged). Saves, settings, and mods are not touched.
+Updating from `v0.23.0` does **not** rebuild the game library (`GAMELIB_ID` is unchanged). Saves, settings, and mods are not touched.
 
-*(Includes everything from [`v0.22.1`](docs/releases/v0.22.1.md) — Pokémon icons [#163](../../pull/163) — and earlier releases.)*
+*(Includes everything from [`v0.23.0`](docs/releases/v0.23.0.md) — Battle Tower [#164](../../pull/164) — and earlier releases.)*
 
 ## Downloads
 
 | Platform | Package | Notes |
 |---|---|---|
-| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.23.0/PokeV-Recomp-linux-x86_64.AppImage) | Portable AppImage (`GLIBC_2.35` baseline), includes `zaimport` & `zaprompts` |
-| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.23.0/PokeV-Recomp-windows-x64.zip) | Portable ZIP built with MSYS2 UCRT64 & .NET 10 |
-| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.23.0/SHA256SUMS) | Verify download integrity |
-| **Release Notes** | [`docs/releases/v0.23.0.md`](docs/releases/v0.23.0.md) | Full changelog, compatibility notes & known limitations |
+| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.24.0/PokeV-Recomp-linux-x86_64.AppImage) | Portable AppImage (`GLIBC_2.35` baseline), includes `zaimport` & `zaprompts` |
+| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.24.0/PokeV-Recomp-windows-x64.zip) | Portable ZIP built with MSYS2 UCRT64 & .NET 10 |
+| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.24.0/SHA256SUMS) | Verify download integrity |
+| **Release Notes** | [`docs/releases/v0.24.0.md`](docs/releases/v0.24.0.md) | Full changelog, compatibility notes & known limitations |
 
 > [!NOTE]
 > Release downloads are published for **Linux x86_64** and **Windows x64**. macOS (Apple Silicon) builds are validated in CI, but no downloadable macOS release package is published yet.
@@ -347,7 +347,7 @@ Reports and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
 - **[pokopia-native](https://github.com/xFractals/pokopia-native)**: the co-op module (MIT) Link Play runs on (`third_party/pokopia-coop`, as vendored by [Recompia](https://github.com/Dittobyte/Recompia)).
 - **Ryujinx project**: behavioural reference for the Switch kernel and the NVN GPU.
 - **[PKG Traduções](https://pkgtraducoes.com.br/)**: the Brazilian Portuguese translation mod (distributed by them).
-- **Open-source libraries**: SDL3, FFmpeg, Dear ImGui, Vulkan Memory Allocator, Shaderc, XeGTAO, LibHac, PKHeX.Core, Intel XeSS SDK.
+- **Open-source libraries**: SDL3, FFmpeg, Dear ImGui, Vulkan Memory Allocator, Shaderc, XeGTAO, LibHac, PKHeX.Core, Intel XeSS SDK, Noto Sans CJK SC (font, SIL OFL 1.1).
 
 PokeV-Recomp's own code is under the [MIT license](LICENSE); the components in `third_party/` keep their own licenses.
 The bundled `zaimport` helper uses [PKHeX.Core](https://github.com/kwsch/PKHeX) and is therefore distributed under the

@@ -313,9 +313,9 @@ static inline std::string edit_json(const Mon &m, const Values &v) {
 static const char *const STAT_NAMES[6] = {"HP", "Atk", "Def", "SpA", "SpD", "Spe"};
 static inline int nature_up(int n) { static const int S[5] = {1, 2, 5, 3, 4}; return n < 0 || n > 24 || n / 5 == n % 5 ? 0 : S[n / 5]; }
 static inline int nature_down(int n) { static const int S[5] = {1, 2, 5, 3, 4}; return n < 0 || n > 24 || n / 5 == n % 5 ? 0 : S[n % 5]; }
-static inline std::string nature_label(const Named &n) {  // "Modest (+SpA/-Atk)"
+static inline std::string nature_label(const Named &n, const char *const *stats = STAT_NAMES) {  // "Modest (+SpA/-Atk)"
     if (!nature_up(n.id)) return n.name;
-    return n.name + " (+" + STAT_NAMES[nature_up(n.id)] + "/-" + STAT_NAMES[nature_down(n.id)] + ")";
+    return n.name + " (+" + stats[nature_up(n.id)] + "/-" + stats[nature_down(n.id)] + ")";
 }
 // A click on a stat (1-5): the nature that raises it (or lowers it), the other half kept. On the half that is already
 // there: no change at all (Serious, the one neutral mint). The other half taken: they swap. From a neutral one: against
@@ -337,16 +337,6 @@ static inline int ev_cap(const int *evs, int k) {
     for (int i = 0; i < 6; i++)
         if (i != k) left -= evs[i];
     return left < 0 ? 0 : left > 252 ? 252 : left;
-}
-
-// the start screen's font has Latin-1 only: a name with anything else (Japanese...) would be a row of "?"
-static inline bool drawable(const std::string &s) {
-    for (size_t i = 0; i < s.size(); i++) {
-        unsigned char c = (unsigned char)s[i];
-        if (c >= 0x80 && c != 0xC2 && c != 0xC3) return false;
-        if (c >= 0x80) i++;
-    }
-    return !s.empty();
 }
 
 }  // namespace pk

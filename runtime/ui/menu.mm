@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "imgui.h"
+#include "cjk_font.h"
 #include "option_rows.h"
 #include "imgui_internal.h"  // (NavCursorVisible)
 #include "osk.h"
@@ -22,6 +23,7 @@
 #else
 #include "imgui_impl_vulkan.h"
 extern "C" bool vk_imgui_backend_init(void);  // runtime/nvn/vulkan/imgui_glue.cpp
+extern "C" void vk_imgui_fonts_refresh(void);
 // runtime/nvn/vulkan/device.c: the command buffer ImGui records into (a secondary one the recorder thread executes in
 // the window image's commands, or that buffer itself after the recorder caught up), then handed back
 extern "C" void *vk_overlay_begin(void *window_cmd);
@@ -370,6 +372,46 @@ static void style_init(void) {
 }
 
 
+static int g_fonts_lang;  // the language they were loaded for
+static void fonts_load(void) {
+    ImGuiIO &io = ImGui::GetIO();
+    static std::vector<ImVector<ImWchar>> keep;  // (the Chinese glyph lists: until the atlas is built)
+    keep.clear();
+    keep.reserve(8);
+    io.Fonts->Clear();
+    g_font = g_font_big = g_menu_font = g_menu_font_big = NULL;
+    g_fonts_lang = settings_ui_language();
+    ImFontConfig cfg;
+    cfg.OversampleH = 2;
+    char dejavu[1024];  // none of the system's: the bundled DejaVu Sans (third_party/fonts/DejaVu, in every release)
+    const char *bundled = rt_resource("DejaVuSans.ttf", "third_party/fonts/DejaVu/DejaVuSans.ttf", dejavu, sizeof dejavu) ? dejavu : NULL;
+    const char *paths[] = {"/System/Library/Fonts/Avenir Next.ttc", "/System/Library/Fonts/Helvetica.ttc",
+                           "C:/Windows/Fonts/segoeui.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                           "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", bundled};
+    for (const char *p : paths) {
+        if (!p) continue;
+        if (FILE *f = fopen(p, "rb")) fclose(f);  // a missing file is an assertion in ImGui, not a NULL return
+        else continue;
+        if (!g_font && (g_font = io.Fonts->AddFontFromFileTTF(p, 34, &cfg))) cjk_merge(io.Fonts, 34, CJK_ALL, keep);
+        if (g_font && !g_font_big) {
+            ImFontConfig b = cfg;
+            b.FontNo = 0;
+            if ((g_font_big = io.Fonts->AddFontFromFileTTF(p, 56, &b))) cjk_merge(io.Fonts, 56, CJK_SHORT, keep);
+        }
+    }
+    // the menu window itself: Baloo 2 SemiBold, as on the start screen (shipped, OFL), at its Settings window's sizes; the
+    // FPS counter, overlays and on-screen keyboard keep the fonts above
+    char baloo[1024];
+    if (const char *f = getenv("LARECOMP_MENU_FONT")) strlcpy(baloo, f, sizeof baloo);  // (test) another weight / face
+    if (getenv("LARECOMP_MENU_FONT") || rt_resource("Baloo2-SemiBold.ttf", "third_party/fonts/Baloo2/Baloo2-SemiBold.ttf", baloo, sizeof baloo)) {
+        if ((g_menu_font = io.Fonts->AddFontFromFileTTF(baloo, 39, &cfg))) cjk_merge(io.Fonts, 39, CJK_ALL, keep);
+        if ((g_menu_font_big = io.Fonts->AddFontFromFileTTF(baloo, 72, &cfg))) cjk_merge(io.Fonts, 72, CJK_SHORT, keep);
+    }
+    if (!g_font) g_font = io.Fonts->AddFontDefault();
+    if (!g_font_big) g_font_big = g_font;
+    if (!g_menu_font || !g_menu_font_big) g_menu_font = g_font, g_menu_font_big = g_font_big;
+}
+
 #ifdef __APPLE__
 static void init(id<MTLDevice> dev) {
 #else
@@ -382,31 +424,7 @@ static void init(void) {
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
     io.IniFilename = NULL;
-    ImFontConfig cfg;
-    cfg.OversampleH = 2;
-    char dejavu[1024];  // none of the system's: the bundled DejaVu Sans (third_party/fonts/DejaVu, in every release)
-    const char *bundled = rt_resource("DejaVuSans.ttf", "third_party/fonts/DejaVu/DejaVuSans.ttf", dejavu, sizeof dejavu) ? dejavu : NULL;
-    const char *paths[] = {"/System/Library/Fonts/Avenir Next.ttc", "/System/Library/Fonts/Helvetica.ttc",
-                           "C:/Windows/Fonts/segoeui.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                           "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", bundled};
-    for (const char *p : paths) {
-        if (!p) continue;
-        if (FILE *f = fopen(p, "rb")) fclose(f);  // a missing file is an assertion in ImGui, not a NULL return
-        else continue;
-        if (!g_font) g_font = io.Fonts->AddFontFromFileTTF(p, 34, &cfg);
-        if (g_font && !g_font_big) { ImFontConfig b = cfg; b.FontNo = 0; g_font_big = io.Fonts->AddFontFromFileTTF(p, 56, &b); }
-    }
-    // the menu window itself: Baloo 2 SemiBold, as on the start screen (shipped, OFL), at its Settings window's sizes; the
-    // FPS counter, overlays and on-screen keyboard keep the fonts above
-    char baloo[1024];
-    if (const char *f = getenv("LARECOMP_MENU_FONT")) strlcpy(baloo, f, sizeof baloo);  // (test) another weight / face
-    if (getenv("LARECOMP_MENU_FONT") || rt_resource("Baloo2-SemiBold.ttf", "third_party/fonts/Baloo2/Baloo2-SemiBold.ttf", baloo, sizeof baloo)) {
-        g_menu_font = io.Fonts->AddFontFromFileTTF(baloo, 39, &cfg);
-        g_menu_font_big = io.Fonts->AddFontFromFileTTF(baloo, 72, &cfg);
-    }
-    if (!g_font) g_font = io.Fonts->AddFontDefault();
-    if (!g_font_big) g_font_big = g_font;
-    if (!g_menu_font || !g_menu_font_big) g_menu_font = g_font, g_menu_font_big = g_font_big;
+    fonts_load();
     style_init();
 #ifdef __APPLE__
     ImGui_ImplMetal_Init(dev);
@@ -579,7 +597,7 @@ static void tab_display(bool in_game) {
     }
     {   // HD texture pack (textures/hd: runtime/nvn/vulkan/textures.c hd_switch, tools/za/hd_pack.py): switches at once
         int tx = g_settings.tex_hd ? 1 : 0;
-        const char *tex[] = {TR("Original", "Originais"), "HD"};
+        const char *tex[] = {TR("Original", "Originais"), TR("HD", "HD")};
         if (opt_choice(TR("Textures", "Texturas"), &tx, tex, 2, 1,
                        TR("Original: the game's own. HD: the HD texture pack (textures/hd), where it has a texture - "
                           "sharper, more GPU memory. Create it on the start screen: Files > HD Textures.",
@@ -640,7 +658,7 @@ static void tab_display(bool in_game) {
             ud = udm;
             opt_disable_next();
         }
-        if (opt_choice("Upscaler", &ui, ups, 2, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud))
+        if (opt_choice(TR("Upscaler", "Upscaler"), &ui, ups, 2, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud))
             g_settings.upscaler = ui ? UPSCALE_SHARP : UPSCALE_BILINEAR, g_settings.upscaler_auto = false;
 #else
         const char *ups[] = {TR("Bilinear", "Bilinear"), "AMD FSR 1", "Intel XeSS"};
@@ -659,7 +677,7 @@ static void tab_display(bool in_game) {
             ud = udm;
             opt_disable_next();
         }
-        if (opt_choice("Upscaler", &ui, ups, 3, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud)) {
+        if (opt_choice(TR("Upscaler", "Upscaler"), &ui, ups, 3, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud)) {
             g_settings.upscaler = ui == 0 ? UPSCALE_BILINEAR : ui == 2 ? UPSCALE_XESS : UPSCALE_FSR1;
             g_settings.upscaler_auto = false;
         }
@@ -676,7 +694,7 @@ static void tab_display(bool in_game) {
 #endif
     }
     const char *aa[] = {TR("Off", "Desligado"), "SMAA"};
-    opt_choice("Anti-aliasing", &g_settings.antialias, aa, 2, AA_OFF,
+    opt_choice(TR("Anti-aliasing", "Anti-aliasing"), &g_settings.antialias, aa, 2, AA_OFF,
                TR("Smooths jagged edges of the game image before it is scaled to the window. SMAA: finds the edges and "
                   "blends only along them, so textures stay sharp. Most useful at a lower internal resolution.",
                   "Suaviza as bordas serrilhadas da imagem antes de ela ser ampliada para a janela. SMAA: acha as bordas "
@@ -705,7 +723,7 @@ static void tab_display(bool in_game) {
     }
 #ifndef __APPLE__
     {   // (runtime/nvn/vulkan/exec.c post_process)
-        const char *sh[] = {"Auto", TR("Off", "Desligada"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
+        const char *sh[] = {TR("Auto", "Auto"), TR("Off", "Desligada"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
         opt_choice(TR("Sharpening", "Nitidez"), &g_settings.sharpen, sh, SHARPEN_N, SHARPEN_AUTO,
                    TR("Sharpens the image in the window (AMD FSR 1's contrast-adaptive sharpening), at any internal "
                       "resolution. Auto: only after the upscaler's own upscale, as before. Off: never. Low / Medium / High: "
@@ -1006,7 +1024,7 @@ static void tab_display(bool in_game) {
 #ifndef __APPLE__
     {   // F1 > Rendering > Compatibility (settings.h GPU_*): GPU features some drivers fail with; from the next start
         opt_section(TR("Compatibility", "Compatibilidade"));
-        const char *aoo[] = {"Auto", TR("On", "Ligado"), TR("Off", "Desligado")};
+        const char *aoo[] = {TR("Auto", "Auto"), TR("On", "Ligado"), TR("Off", "Desligado")};
         static const char *const what[GPU_COMPAT_N][2] = {
             {"Dynamic vertex input", "Vertex input dinâmico"},
             {"CPU / GPU overlap", "Sobreposição CPU / GPU"},
@@ -1310,7 +1328,7 @@ static void tab_game(bool in_game) {
     opt_section(TR("Game", "Jogo"));  // (its button icons: the Controls tab, with the rest of the controller)
     {   // what the game is told the console's language is: its text follows this (runtime/settings.c)
         char autol[64];
-        snprintf(autol, sizeof autol, "Auto (%s)", settings_language_name());
+        snprintf(autol, sizeof autol, TR("Auto (%s)", "Auto (%s)"), settings_language_name());
         const char *names[N_LANGUAGES];
         names[0] = autol;
         for (int i = 1; i < N_LANGUAGES; i++) names[i] = g_language_names[i];
@@ -1338,20 +1356,20 @@ static void tab_game(bool in_game) {
         opt_section(TR("Fast forward", "Avanço rápido"));
         int ff = g_settings.ff_speed > 1 ? g_settings.ff_speed - 1 : 0;
         const char *speeds[] = {TR("Off", "Desligado"), "2x", "3x"};
-        const bool pt = settings_ui_portuguese(), pad = g_bind_ff[BIND_DEV_PAD] >= 0,
+        const bool pad = g_bind_ff[BIND_DEV_PAD] >= 0,
                    key = g_bind_ff[BIND_DEV_KEY] > 0;
-        const char *kn = key ? bind_key_label(g_bind_ff[BIND_DEV_KEY]) : pt ? "(nenhuma tecla)" : "(no key)",
-                   *pn = pad ? bind_pad_label(g_bind_ff[BIND_DEV_PAD], bind_label_family()) : pt ? "(nenhum botão)" : "(no button)";
-        const char *how[2][2] = {{"hold", "press to turn on / off"}, {"segure", "aperte para ligar / desligar"}};
+        const char *kn = key ? bind_key_label(g_bind_ff[BIND_DEV_KEY]) : TR("(no key)", "(nenhuma tecla)"),
+                   *pn = pad ? bind_pad_label(g_bind_ff[BIND_DEV_PAD], bind_label_family()) : TR("(no button)", "(nenhum botão)");
+        const char *how[2] = {TR("hold", "segure"), TR("press to turn on / off", "aperte para ligar / desligar")};
         static char desc[900];  // (what to press, as bound now)
         snprintf(desc, sizeof desc,
-                 pt ? "Controle: %s (%s)\nTeclado: %s (%s)\n\nPara mudar o botão: Controles > Configurar comandos > "
-                      "PokeV-Recomp.\n\nPrecisa de um PC que alcance 60 fps: a 30 fps chega a cerca de 1,5x. A música e as "
-                      "vozes mantêm a velocidade. Desligado ao jogar com outras pessoas."
-                    : "Controller: %s (%s)\nKeyboard: %s (%s)\n\nTo change the button: Controls > Configure inputs > "
-                      "PokeV-Recomp.\n\nIt needs a PC that reaches 60 fps: at 30 fps it gets to about 1.5x. Music and "
-                      "voices keep their speed. Off while playing with others.",
-                 pn, how[pt][g_settings.ff_toggle[BIND_DEV_PAD]], kn, how[pt][g_settings.ff_toggle[BIND_DEV_KEY]]);
+                 TR("Controller: %s (%s)\nKeyboard: %s (%s)\n\nTo change the button: Controls > Configure inputs > "
+                    "PokeV-Recomp.\n\nIt needs a PC that reaches 60 fps: at 30 fps it gets to about 1.5x. Music and "
+                    "voices keep their speed. Off while playing with others.",
+                    "Controle: %s (%s)\nTeclado: %s (%s)\n\nPara mudar o botão: Controles > Configurar comandos > "
+                    "PokeV-Recomp.\n\nPrecisa de um PC que alcance 60 fps: a 30 fps chega a cerca de 1,5x. A música e as "
+                    "vozes mantêm a velocidade. Desligado ao jogar com outras pessoas."),
+                 pn, how[g_settings.ff_toggle[BIND_DEV_PAD]], kn, how[g_settings.ff_toggle[BIND_DEV_KEY]]);
         const char *modes[] = {TR("Hold", "Segurar"), TR("On / off", "Ligar / desligar")};
         if (opt_choice(TR("Speed", "Velocidade"), &ff, speeds, 3, 1, desc))
             g_settings.ff_speed = ff ? ff + 1 : 0;
@@ -1650,7 +1668,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     if (prelaunch) tabs[ntabs++] = {TR("Files", "Arquivos"), -1, true};
     if (!menu_la_tabs) {
         const char *names[] = {TR("Controls", "Controles"), TR("Video", "Vídeo"), TR("Audio", "Áudio"), TR("Game", "Jogo"),
-                               "Link Play", "Battle Tower", TR("Quit", "Sair")};
+                               TR("Link Play", "Link Play"), TR("Battle Tower", "Battle Tower"), TR("Quit", "Sair")};
         static const int ids[] = {8, 0, 1, 10, 12, 13, 9};
         for (int i = 0; i < 7; i++)
             if (ids[i] != 9 || in_game) tabs[ntabs++] = {names[i], ids[i], true};
@@ -2027,6 +2045,16 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     if (!g_inited) init();
 #endif
     ImGui::SetCurrentContext(g_ctx);
+    if (g_fonts_lang != settings_ui_language()) {  // (changed on the start screen, back there from a game: the menu outlives it)
+        fonts_load();
+        g_ov_same = 0;
+#ifdef __APPLE__
+        ImGui_ImplMetal_DestroyFontsTexture();
+        ImGui_ImplMetal_CreateFontsTexture(dev);
+#else
+        vk_imgui_fonts_refresh();
+#endif
+    }
     ImGuiIO &io = ImGui::GetIO();
     io.DisplaySize = ImVec2((float)tw, (float)th);
     io.DisplayFramebufferScale = ImVec2(1, 1);
