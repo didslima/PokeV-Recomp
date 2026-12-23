@@ -59,7 +59,15 @@ Run the game at 2x or 3x. Hold **Tab**, or press both sticks together on a contr
 
 ### Coming next
 
-- **Nuzlocke mode:** in development, planned for a future release. It isn't in the current download.
+**💀 Nuzlocke mode.** Choose it when you start a new adventure, and the game itself keeps the rules:
+
+- **Permanent death:** a Pokémon that faints can't be revived. If your whole party dies, the run is over.
+- **One catch per area**, and no second catch from the same evolutionary family. Shiny Pokémon are free.
+- **Level cap** that rises as you beat Gyms, Titans and Team Star bosses.
+- **Tougher battles:** Set mode, and no items except Poké Balls.
+
+You can skip the opening and follow your run in **F1 > Nuzlocke**. Battle Tower faints don't count, and Link Play is off
+during a run. *(It isn't in the current download: [follow its progress](../../pull/172).)*
 
 ## Download
 

@@ -60,7 +60,15 @@ Rode o jogo a 2x ou 3x. Segure **Tab** ou pressione os dois analógicos do contr
 
 ### Em breve
 
-- **Modo Nuzlocke:** em desenvolvimento, previsto para uma próxima versão. Ainda não está no download atual.
+**💀 Modo Nuzlocke.** Escolha ao começar uma nova aventura, e o próprio jogo aplica as regras:
+
+- **Morte permanente:** um Pokémon que desmaia não pode ser revivido. Se o time inteiro morrer, a jornada acaba.
+- **Uma captura por área**, e nenhuma segunda captura da mesma família evolutiva. Pokémon shiny são livres.
+- **Limite de nível** que sobe conforme você vence Ginásios, Titãs e chefes da Equipe Estrela (Team Star).
+- **Batalhas mais difíceis:** modo Set, e nenhum item além das Poké Balls.
+
+Dá para pular a abertura e acompanhar a jornada em **F1 > Nuzlocke**. Desmaios na Battle Tower não contam, e o Link Play
+fica bloqueado durante a jornada. *(Ainda não está no download atual: [acompanhe o progresso](../../pull/172).)*
 
 ## Download
 
