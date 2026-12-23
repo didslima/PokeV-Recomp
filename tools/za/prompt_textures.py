@@ -42,6 +42,9 @@ ap.add_argument('--font', default=None, help='bold TrueType font for the labels'
 ap.add_argument('--mods', default='mods', help="mods folder (runtime/services/fs.c): their UI archives' icons too")
 ap.add_argument('--raid-tables', metavar='FILE', help="Scarlet / Violet's Paldea Tera Raid tables into FILE (the Tera "
                 'Raid Shiny Cheat: runtime/hle/sv_tera_raid_shiny.c; then make nothing else)')
+ap.add_argument('--battle-tower', metavar='DIR', help="Scarlet / Violet's Battle Tower (settings battle_tower: "
+                'tools/za/sv_battle_tower.py) into DIR; then make nothing else')
+ap.add_argument('--tower-teams', metavar='FILE', help="its sets, instead of tools/tower/pool.txt's")
 ap.add_argument('--zukan-units', metavar='DIR', help="Scarlet / Violet's Pokédex heights / weights in the other unit "
                 'system into DIR/metric and DIR/imperial (settings units: tools/za/sv_zukan_units.py; then make nothing else)')
 ap.add_argument('--party-icons', metavar='DIR', help="the Pokémon box icons into DIR as PNG (then make nothing else)")
@@ -430,6 +433,22 @@ if args.zukan_units:
     shutil.rmtree(args.zukan_units, ignore_errors=True)
     os.replace(tmp, args.zukan_units)
     print('zukan units:', len(made), 'files', flush=True)
+    sys.exit(0)
+
+
+# ------------------------------------------------------------------ Battle Tower (--battle-tower)
+if args.battle_tower:
+    import sv_battle_tower
+    m = open_game(args.romfs[0])[0]
+    pool = args.tower_teams or os.path.join(getattr(sys, '_MEIPASS', os.path.join(HERE, '..')), 'tower', 'pool.txt')
+    try:
+        with open(pool, encoding='utf-8') as f: text = f.read()
+        sv_battle_tower.write(args.battle_tower, sv_battle_tower.make(sv_battle_tower.extract(m, unpack), text))
+    except sv_battle_tower.Error as e:
+        sys.exit(f'battle tower: {pool}:\n{e}')
+    except (ValueError, struct.error, IndexError, OSError) as e:  # (as --zukan-units: the run ends cleanly)
+        sys.exit(f'battle tower: {type(e).__name__}: {e}')
+    print('battle tower: made', flush=True)
     sys.exit(0)
 
 
