@@ -1,4 +1,4 @@
-# Copies files out of a RomFS image (romfs.bin) into a folder: by default arc/ (Pokémon Z-A's packs and their list,
+# Copies files out of a RomFS image (romfs.bin) into a folder: by default arc/ (the game's packs and their list,
 # what tools/za/prompt_textures.py and hd_pack.py read).
 # usage: python tools/za/romfs_extract.py <romfs.bin> <out folder> [path prefix, default arc/]
 import os, struct, sys

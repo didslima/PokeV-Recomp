@@ -83,7 +83,7 @@ bool widescreen_ui_pane_partial(const float *u, uint64_t size) {
     return lo[0] > -0.99f || hi[0] < 0.99f || lo[1] > -0.99f || hi[1] < 0.99f;
 }
 
-// Pokémon Scarlet & Violet (like Legends: Arceus) draws its HUD (ui2d layout panes, 560-byte UBOs) and font text
+// Pokémon Scarlet & Violet draws its HUD (ui2d layout panes, 560-byte UBOs) and font text
 // (128-byte UBOs) into a 1920x1080 intermediate composite target that the renderer reshaped like the scene:
 // non-fullscreen panes and 16:9-scaled text are boxed into a centred 16:9 viewport so circular/square UI (minimap,
 // icons) and text keep their aspect ratio while full-screen panes (fades, reshaped effects) still fill the window.

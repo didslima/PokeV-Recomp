@@ -90,7 +90,7 @@ cp recomplauncher.json "$APPDIR/recomplauncher.json"
 mkdir -p "$D/docs" && cp docs/XBOX-ATTACK-LAYOUT.md "$D/docs/"
 cp tools/za/za-default.ini "$D/za-default.ini"  # (not larecomp.ini: the data folder holds the player's own)
 cp tools/linux/AppRun "$APPDIR/" && chmod +x "$APPDIR/AppRun"
-# (PokeV-Recomp's own desktop id and icon name: until v0.0.24 they were ZA Recomp's, so desktop integration tools
+# (PokeV-Recomp's own desktop id and icon name: until v0.0.24 they were the fork's, so desktop integration tools
 # merged the two apps' menu entries and icons)
 cat > "$APPDIR/pokev-recomp.desktop" <<EOF
 [Desktop Entry]

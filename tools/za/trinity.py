@@ -1,4 +1,4 @@
-# Pokémon Z-A's game files, read-only: the ONEPACK file system (arc/data.trpfs: packs of Oodle-compressed files,
+# The game's files, read-only: the ONEPACK file system (arc/data.trpfs: packs of Oodle-compressed files,
 # flatbuffers), SARC archives (the UI layouts) and BNTX texture containers. Oodle through ooz built as a library
 # (https://github.com/powzix/ooz, a C export `int ooz_decompress(src, src_len, dst, dst_len)`; see
 # prompt_textures.py's header). Used by tools/za/hd_pack.py.

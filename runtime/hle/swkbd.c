@@ -13,7 +13,7 @@ int menu_keyboard_run(const char *initial, int max_len, char *out, int cap);  //
 // String = {void *ptr; size_t bufSize}
 // ShowKeyboardArg (probed 2026-10-08, naming Link): +0x3ac text max length, +0x3b0 min length, +0x3c0 / +0x3c4
 // initial text offset / length (UTF-16) in the work buffer at +0x4d0. The answer is UTF-8 only when the game asks
-// for it (KeyboardConfig isUseUtf8, +0x3bd: Link's Awakening), else UTF-16: Pokémon Z-A read our UTF-8 bytes two at
+// for it (KeyboardConfig isUseUtf8, +0x3bd: Link's Awakening), else UTF-16: the game read our UTF-8 bytes two at
 // a time, "William" showing as CJK characters ("Wi" = U+6957).
 static size_t utf8_to_utf16(const char *s, uint16_t *out, size_t cap) {
     size_t n = 0;

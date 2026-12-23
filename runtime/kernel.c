@@ -193,7 +193,7 @@ static void region_remove(uint64_t addr) {
 // ranges merge into one region (the SDK maps many small ones).
 // Application memory (GetInfo 6 / 21) and what the process uses of it (GetInfo 7 / 22): the heap, physical memory
 // (svcMapPhysicalMemory) and ~64 MB for the code, stacks and kernel objects. As on hardware, a physical mapping
-// beyond it fails with LimitReached - Pokémon Z-A maps all the free memory as one pool, then keeps asking for 4 MB
+// beyond it fails with LimitReached - the game maps all the free memory as one pool, then keeps asking for 4 MB
 // pieces until refused. Off by default (LARECOMP_PHYS_LIMIT=1): with the limit the game keeps fewer characters / props
 // loaded than on Ryujinx with its own (smaller) baseline - the 64 MB estimate is not what the hardware counts.
 #define APP_MEMORY_HW 0xCD500000ull

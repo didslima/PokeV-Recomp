@@ -593,7 +593,7 @@ NVN(nvnTextureCompare) { RET(A(0) == A(1)); }
 NVN(nvnTextureFlushTexels) { (void)c; static int seen_; if (!seen_++ && ENV("LARECOMP_LOG_NOOP")) LOG("[nvn] no-op called: nvnTextureFlushTexels\n"); }
 NVN(nvnTextureInvalidateTexels) { (void)c; static int seen_; if (!seen_++ && ENV("LARECOMP_LOG_NOOP")) LOG("[nvn] no-op called: nvnTextureInvalidateTexels\n"); }
 
-// Texture views (our layout inside the guest struct: only our fields are written - Pokémon Legends Z-A keeps
+// Texture views (our layout inside the guest struct: only our fields are written - the game keeps
 // views in 32-byte pool slots, and clearing 0x28 bytes broke the next slot's free-list link)
 // (the view's fields by name: its layout is packed into the guest's 16 bytes, nvn.h)
 NVN(nvnTextureViewSetDefaults) { memset(AP(0), 0, sizeof(NvnTextureView)); }
@@ -634,7 +634,7 @@ NVN(nvnTextureWriteTexels) {
     }
 }
 NVN(nvnTextureWriteTexelsStrided) { LOG("[nvn] WriteTexelsStrided not implemented\n"); (void)c; }
-// The CPU reading a texture (#64: Royale Z-A's profile photo stayed black - a picture the game draws and then reads back
+// The CPU reading a texture (#64: a profile photo stayed black - a picture the game draws and then reads back
 // to keep; both were no-ops, the second one silent). The contents live in the backend's image, not in the texture's
 // pool memory: read there, on the render thread after the lists queued so far (the game waits for its GPU work
 // before reading), at the game's size (render-scaled targets filtered down: copy_texture_to_buffer).
@@ -754,7 +754,7 @@ NVN(nvnTexturePoolGetMemoryOffset) { RET(G(uint64_t, A(0), 16)); }
 NVN(nvnTexturePoolGetSize) { RET(G(uint32_t, A(0), 24)); }
 // A registration takes effect in render-queue order: queued with the next item (rq_submit, a present, a texture's
 // destruction...), so the lists submitted before it are translated with the slot as it was. The render thread runs
-// about a frame behind the game, and Pokémon Z-A's UI registers another texture in the same slot from one frame to
+// about a frame behind the game, and the game's UI registers another texture in the same slot from one frame to
 // the next (a layout's texture pattern animation: the battle moves' type symbols all showed the first one, Normal's,
 // whenever the translation saw the next frame's registration). LARECOMP_POOL_IMMEDIATE=1: applied at once, as before.
 typedef struct { NvnDescPool *d; int id; NvnTexture *tex; bool has_view; NvnTextureView view; } PoolReg;
@@ -838,7 +838,7 @@ static void register_texture(Cpu *c) {
     pthread_mutex_unlock(&g_pool_lock);
     // Its data uploaded ahead of its first draw, on the render thread (textures.c backend_prefetch_texture). Not render
     // targets (NVN flags display 1, compressible 8, linear render target 0x40: the GPU fills those). The image flag (4)
-    // is on nearly all of Pokémon Z-A's textures: kept - a GPU write after the upload replaces it, one before skips it.
+    // is on nearly all of the game's textures: kept - a GPU write after the upload replaces it, one before skips it.
     // (Queued after the lock: enqueue takes the registrations above with it.)
     static int prefetch = -1;
     // (F1 > Compatibility)
@@ -1013,7 +1013,7 @@ NVN(nvnQueueAcquireTexture) {
     w->next = (w->next + 1) % (w->active ? w->active : 1);
     RET(0);
 }
-// The console presents once per `interval` vsyncs of its 60 Hz display (Pokémon Z-A: 2, 30 fps) and the game steps its
+// The console presents once per `interval` vsyncs of its 60 Hz display (the game: 2, 30 fps) and the game steps its
 // world a fixed amount per frame, so presenting at the host's pace (mailbox, a 75 / 144 Hz monitor) sped it up.
 // LARECOMP_PRESENT_INTERVAL=<n> overrides the game's interval (0: no pacing).
 //

@@ -29,7 +29,7 @@ static uint64_t g_lo, g_hi;
 static bool lazy_commit(uint64_t a) {
     if (a < g_lo || a >= g_hi) return false;
     // No VirtualQuery first, unless a watch is armed: it measures the run of like pages from `a` - the window's whole
-    // committed part, GBs - and took ~15 ms (Pokémon Z-A: every first touch of a chunk while a battle loads, seconds
+    // committed part, GBs - and took ~15 ms (the game: every first touch of a chunk while a battle loads, seconds
     // of them). The window is one reservation, never freed, its pages reserved or committed read-write: a second
     // commit is a no-op (the race below: the access is retried). Only a page protected on purpose (LARECOMP_WATCH)
     // must stay as it is - a commit makes it read-write again.
@@ -393,7 +393,7 @@ static BOOL CALLBACK pcore_init(PINIT_ONCE o, PVOID p, PVOID *c) {
 void plat_thread_perf_core(int role) {
     // Above the game's own threads (all normal priority, dozens - its job workers busy half the time): the frame's
     // threads - the game thread, the render thread and the recorder - lose the CPU to them less often; a preempted
-    // render thread missed a refresh, the frame shown twice (Pokémon Z-A on 8 cores: a present ~28 ms late every
+    // render thread missed a refresh, the frame shown twice (the game on 8 cores: a present ~28 ms late every
     // ~2 s). LARECOMP_THREAD_PRIO=0: normal priority, as before.
     static int prio = -1;
     if (prio < 0) prio = !getenv("LARECOMP_THREAD_PRIO") || atoi(getenv("LARECOMP_THREAD_PRIO")) != 0;
@@ -1712,7 +1712,7 @@ void plat_terminate(void) {  // (exit()'s last handler, runtime/nvn/vulkan/devic
     TerminateProcess(GetCurrentProcess(), 0);
 }
 
-// main.c moved stderr to logs/play.log (Pokémon Z-A): the crash dialog names that file and it becomes lasrecomp.log at
+// main.c moved stderr to logs/play.log (the game): the crash dialog names that file and it becomes lasrecomp.log at
 // the end. The session file (lasrecomp-backup-*.log) keeps only the lines before the move - players attached it from
 // the dialog and sent 231 null bytes (#15, #39)
 void rt_log_moved(const char *path) {

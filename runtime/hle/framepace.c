@@ -46,7 +46,7 @@ uint32_t rt_frame_steps(uint32_t interval) {
     return (uint32_t)steps;
 }
 
-// Pokémon Z-A's frame mode (tools/patches.py ZA_BUILDS): its configured vsyncs per frame - 1 (1: 30 fps). With
+// The frame mode of the builds in tools/za_patches.py ZA_BUILDS: its configured vsyncs per frame - 1 (1: 30 fps). With
 // the fps60 setting (or LARECOMP_FPS=60) 0: it presents every vsync and steps its world 1/60 s a frame. A frame
 // that takes longer still steps 1/60 s: below 60 fps the whole game moves in slow motion (a player's log: 35 fps
 // = 58% speed; the CPU-side game code couldn't keep up, an RTX 4060 waiting half the time). So the setting backs off
@@ -62,7 +62,7 @@ uint32_t rt_frame_steps(uint32_t interval) {
 #define FPS60_MIN 50
 #define FPS60_SLOW_S 5
 #define FPS60_WARM_S 5
-bool g_za_frame_hook;    // (the game is Pokémon Z-A: exec.c leaves its GPU timing counters alone)
+bool g_za_frame_hook;    // (set by the game's frame-mode hooks, rt_za_frame_cfg / rt_pla_is_60fps: exec.c leaves its GPU timing counters alone)
 bool g_fps60_fell_back;  // (60 fps chosen, but this session went back to 30: runtime/ui/menu.mm says so)
 static bool fps60_holds(void) {
     extern uint64_t renderer_present_count(void);
@@ -106,10 +106,9 @@ int32_t rt_za_frame_cfg(int32_t cfg) {
     return on ? 0 : cfg;
 }
 
-// Pokémon Legends: Arceus and Scarlet / Violet run in their own 30 fps mode, forced to 60 by tools/pla_patches.py /
-// sv_patches.py, and step by the real frame time below 60 (rt_pla_frame_dt_ns; Scarlet / Violet's clock slots too,
-// sv_patches.py _sv_frame_clock): 45-50 fps plays at normal speed, so no backing off to 30 here (v0.0.21 had Z-A's,
-// fps60_holds, while the slots still stepped 1/60 s - Arceus never needed it).
+// Scarlet / Violet run in their own 30 fps mode, forced to 60 by tools/sv_patches.py, and step by the real frame time below 60 (rt_pla_frame_dt_ns; Scarlet / Violet's clock slots too,
+// sv_patches.py _sv_frame_clock): 45-50 fps plays at normal speed, so no backing off to 30 here (v0.0.21 had rt_za_frame_cfg's
+// fps60_holds, while the slots still stepped 1/60 s).
 bool rt_pla_is_60fps(void) {
     g_za_frame_hook = true;
     if (ff_factor() > 1) return true;  // (fast forward: more steps a second, not longer ones - fast_forward.c)
@@ -132,7 +131,7 @@ bool rt_sv_slot_dt(void) {
 static uint64_t g_real_dt_ns;   // (the frame's own time, smoothed: the one below without fast forward)
 static uint64_t g_frame_dt_ns;  // (rt_pla_frame_dt_ns: the frame time handed out this frame, smoothed; 0 before the first)
 bool rt_sv_slot_dt(void);
-// Pokémon Legends: Arceus & Pokémon Scarlet & Violet dynamic frame delta-time:
+// Pokémon Scarlet & Violet dynamic frame delta-time:
 // Supplies the real wall-clock frame duration in nanoseconds (clamped to [16.67 ms, 50.0 ms] when 60 FPS is on),
 // so the game runs at 1.0x normal speed at 60 FPS (no 2x speed-up) AND stays at 1.0x speed if FPS dips below 60.
 static volatile uint32_t g_game_frame;  // (game frames begun: rt_sv_lua_frame_time writes once per frame)

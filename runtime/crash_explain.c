@@ -73,7 +73,7 @@ void rt_crash_explain(char *out, size_t n, const char *log_path) {
                                       "Your progress up to your last save or autosave is safe.";
     const char *app = g_game_is_la ? "LAS Recomp" : "PokeV-Recomp";
     char head[160], what[400];
-    // (the file count is Link's Awakening's: Pokémon Z-A's RomFS has its own, and every crash read as missing files)
+    // (the file count is Link's Awakening's: the game's RomFS has its own, and every crash read as missing files)
     if (g_script_assert[0]) {  // (Pokémon Scarlet / Violet: a game script called its own Abort; first, so its text can't pick another)
         snprintf(head, sizeof head, "The game stopped at one of its own script checks");
         snprintf(what, sizeof what, "A game script found a state it treats as impossible and stopped the game. Its "
@@ -104,7 +104,7 @@ void rt_crash_explain(char *out, size_t n, const char *log_path) {
                                                                          // unwind; runtime/hle/warp.c rt_cxa_throw)
         snprintf(head, sizeof head, "The game ran into an error it couldn't recover from");
         snprintf(what, sizeof what, "This is a bug in %s, not a problem with your game files or PC. %s", app, report);
-    } else if (has("svcBreak")) {  // (the game's own check failed: Pokémon Z-A, rarely, while it starts - a timing race)
+    } else if (has("svcBreak")) {  // (the game's own check failed: rarely, while it starts - a timing race)
         snprintf(head, sizeof head, "The game stopped at one of its own checks");
         snprintf(what, sizeof what, "Start it again: this happens now and then while the game starts, and the next "
                  "start is normally fine. If it keeps happening at the same place, it's a bug in %s. %s", app, report);
