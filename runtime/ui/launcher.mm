@@ -104,7 +104,7 @@ static const char *build_version(const uint8_t id[8]) { return game_identity_sup
 static bool build_is_za(const uint8_t id[8]) { return build_version(id) != NULL; }
 // The release tag this build is (also names the release files; Makefile / tools/bundle_macos.sh / make_dmg.sh read
 // it): PokeV-Recomp's v<major>.<minor>.<patch> (didslima/PokeV-Recomp releases).
-#define LARECOMP_VERSION "v0.24.0"
+#define LARECOMP_VERSION "v0.24.1"
 extern "C" const char *rt_version(void) { return LARECOMP_VERSION; }  // (runtime/main.c: the log's first line)
 extern "C" const char *larecomp_version(void) { return LARECOMP_VERSION; }  // (the shader caches' tag)
 
@@ -2082,8 +2082,7 @@ static bool toggle(const char *id, bool *v, float x, float y) {
 
 // ---- the background: a night of our own for Pokémon Violet (a violet sky, an aurora, a crescent moon, a mountain with
 // a crater and a cyan light rising from it through rings and hexagons, a town's lights on the hills), drawn to cover the
-// window (a 1280 x 720 picture, cropped to the window's shape). No game artwork. tools/sv/make_icon.py draws the icon
-// from the same picture.
+// window (a 1280 x 720 picture, cropped to the window's shape). No game artwork.
 static void draw_art(ImDrawList *dl, ImVec2 o, ImVec2 ds) {
     float k = fmaxf(ds.x / 1280, ds.y / 720);
     ImVec2 off(o.x + (ds.x - 1280 * k) / 2, o.y + (ds.y - 720 * k) / 2);
