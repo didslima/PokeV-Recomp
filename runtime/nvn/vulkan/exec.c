@@ -11559,6 +11559,7 @@ static bool water_copy(TexBackend *d, TexBackend *s, VkImageAspectFlags aspect) 
 
 // (a reboot: the views of the game's textures kept between passes were destroyed with them)
 static void lighting_views_reset(void) {
+    if (sw_ainflight) sw_async_sync();  // (as water_apply_pending: a run on the workers picks the cube)
     water_probe = water_cube = ssgi.albedo = gtao.ao = gtao.depth = VK_NULL_HANDLE, water_cube_w = 0;
     gtao.pending = water.pending = false, gtao.frame = 0;
 }

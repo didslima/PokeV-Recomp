@@ -33,8 +33,8 @@ funcs = set()
 for m in re.finditer(r'^static [\w *]+?(\w+)\([^;{]*\) \{\n(.*?)^\}', src, re.M | re.S):
     if re.search(r'\bwater_cube(_w)?\b', m.group(2)):
         funcs.add(m.group(1))
-check(funcs == {'water_surface_cube', 'water_apply_pending'},
-      f'water_cube used only in water_surface_cube and water_apply_pending ({", ".join(sorted(funcs)) or "none"})')
+check(funcs == {'water_surface_cube', 'water_apply_pending', 'lighting_views_reset'},
+      f'water_cube used only in water_surface_cube, water_apply_pending and lighting_views_reset ({", ".join(sorted(funcs)) or "none"})')
 calls = [m.start() for m in re.finditer(r'\bwater_surface_cube\(pr\);', src)]
 check(len(calls) == 1, f'water_surface_cube called from one place ({len(calls)})')
 if calls:
@@ -46,6 +46,9 @@ sync = apply.find('if (sw_ainflight) sw_async_sync();')
 first_read = re.search(r'\bwater_cube\b', apply)
 check(sync >= 0 and first_read is not None and sync < first_read.start(),
       'water_apply_pending waits for the async runs (sw_async_sync) before it reads water_cube')
+reset = body('lighting_views_reset')  # (a reboot in place)
+check(0 <= reset.find('if (sw_ainflight) sw_async_sync();') < reset.find('water_cube'),
+      'lighting_views_reset waits for the async runs before it clears water_cube')
 check(re.search(r'atomic_fetch_sub_explicit\(&sw_aj_out, 1, memory_order_release\)', body('sw_async_job')) is not None,
       'sw_async_job ends each job with a release on sw_aj_out')
 check(re.search(r'atomic_load_explicit\(&sw_aj_out, memory_order_acquire\)', body('sw_async_sync')) is not None,
