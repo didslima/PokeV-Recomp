@@ -34,24 +34,24 @@
 >
 > I inherited this project from [fabioschmidt01](https://github.com/fabioschmidt01), since he was going to focus on Legends Arceus. Big thanks @fabioschmidt01, it has been a great project.
 
-## What's New — v0.24.0
+## What's New — v0.24.1
 
-**PokeV-Recomp v0.24.0** ([release notes](docs/releases/v0.24.0.md)) is the stable release on top of [`v0.23.0`](docs/releases/v0.23.0.md):
+**PokeV-Recomp v0.24.1** ([release notes](docs/releases/v0.24.1.md)) is the stable release on top of [`v0.24.0`](docs/releases/v0.24.0.md):
 
-- **Simplified Chinese and Spanish** ([#166](../../pull/166)): the start screen and the F1 menu in two more languages, with the PT | EN | ES | 中文 switch at the top. The Pokémon tab's names and legality messages follow it.
+- **New icon** ([#167](../../pull/167)): a V split between the two games, half scarlet with scales and ferns (the past), half violet with circuits (the future).
 
-Updating from `v0.23.0` does **not** rebuild the game library (`GAMELIB_ID` is unchanged). Saves, settings, and mods are not touched.
+Updating from `v0.24.0` does **not** rebuild the game library (`GAMELIB_ID` is unchanged). Saves, settings, and mods are not touched.
 
-*(Includes everything from [`v0.23.0`](docs/releases/v0.23.0.md) — Battle Tower [#164](../../pull/164) — and earlier releases.)*
+*(Includes everything from [`v0.24.0`](docs/releases/v0.24.0.md) — Simplified Chinese and Spanish [#166](../../pull/166) — and earlier releases.)*
 
 ## Downloads
 
 | Platform | Package | Notes |
 |---|---|---|
-| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.24.0/PokeV-Recomp-linux-x86_64.AppImage) | Portable AppImage (`GLIBC_2.35` baseline), includes `zaimport` & `zaprompts` |
-| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.24.0/PokeV-Recomp-windows-x64.zip) | Portable ZIP built with MSYS2 UCRT64 & .NET 10 |
-| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.24.0/SHA256SUMS) | Verify download integrity |
-| **Release Notes** | [`docs/releases/v0.24.0.md`](docs/releases/v0.24.0.md) | Full changelog, compatibility notes & known limitations |
+| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.24.1/PokeV-Recomp-linux-x86_64.AppImage) | Portable AppImage (`GLIBC_2.35` baseline), includes `zaimport` & `zaprompts` |
+| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.24.1/PokeV-Recomp-windows-x64.zip) | Portable ZIP built with MSYS2 UCRT64 & .NET 10 |
+| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.24.1/SHA256SUMS) | Verify download integrity |
+| **Release Notes** | [`docs/releases/v0.24.1.md`](docs/releases/v0.24.1.md) | Full changelog, compatibility notes & known limitations |
 
 > [!NOTE]
 > Release downloads are published for **Linux x86_64** and **Windows x64**. macOS (Apple Silicon) builds are validated in CI, but no downloadable macOS release package is published yet.
