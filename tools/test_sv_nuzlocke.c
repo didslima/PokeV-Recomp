@@ -30,8 +30,11 @@ bool linkplay_in_room(void) { return room; }
 static int area_said = -1, cap_said;
 void menu_nuzlocke_area(int what) { area_said = what; }
 void menu_nuzlocke_cap(int level) { cap_said = level; }
+static void (*meanwhile)(void);  // what another thread does while the limits are worked out
 static unsigned guest_level_test(unsigned species, unsigned form, unsigned exp) {  // (level^3, as a third of the species grow)
-    (void)species, (void)form;
+    (void)form;
+    if (meanwhile) meanwhile();
+    if (species == 4) exp *= 2;  // (one that grows faster)
     unsigned l = 1;
     while (l < 100 && (l + 1) * (l + 1) * (l + 1) <= exp) l++;
     return l;
@@ -177,9 +180,12 @@ static void make_world(void) {
 }
 static void place(const char *label) { named(area_params, "locationNameMain", label ? 0x44 : 0, label ? text(label) : 0); }
 static void frames(int n) { while (n--) rt_sv_nuzlocke_script(G); }
-// the game's species map: rows of {species, form, what its eggs hatch}, in few buckets (chains), some rows without the field
+// the game's species map: rows of {species, form, what its eggs hatch}, in few buckets (chains), some rows without the field;
+// NO_EGG: the field is there and 0
+#define NO_EGG 0xffff
 static const uint16_t SPECIES[][3] = {{1, 0, 1}, {2, 0, 1}, {915, 0, 915}, {916, 0, 915}, {133, 0, 133}, {134, 0, 133}, {700, 0, 133},
-    {194, 0, 194}, {194, 1, 194}, {195, 0, 194}, {1009, 0, 194}, {25, 0, 172}, {172, 0, 172}, {128, 0, 128}, {128, 1, 128}, {300, 0, 0}};
+    {194, 0, 194}, {194, 1, 194}, {195, 0, 194}, {1009, 0, 194}, {25, 0, 172}, {172, 0, 172}, {128, 0, 128}, {128, 1, 128}, {300, 0, 0},
+    {976, 0, NO_EGG}, {976, 1, NO_EGG}, {977, 0, NO_EGG}};
 #define NSPECIES (int)(sizeof SPECIES / sizeof *SPECIES)
 static void make_species(int buckets) {
     static struct { uint16_t vt[2 + 16]; int32_t to_vt; uint16_t hatch[4]; } rows[NSPECIES];
@@ -190,7 +196,7 @@ static void make_species(int buckets) {
         for (int i = 0; i < NSPECIES; i++) {
             uint64_t key = SPECIES[i][0] * 10000ull + SPECIES[i][1];
             if (key % (unsigned)buckets != (unsigned)b) continue;
-            rows[i].vt[0] = SPECIES[i][2] ? sizeof rows[i].vt : 6, rows[i].vt[2 + 15] = 4, rows[i].to_vt = sizeof rows[i].vt, rows[i].hatch[0] = SPECIES[i][2];
+            rows[i].vt[0] = SPECIES[i][2] ? sizeof rows[i].vt : 6, rows[i].vt[2 + 15] = 4, rows[i].to_vt = sizeof rows[i].vt, rows[i].hatch[0] = SPECIES[i][2] == NO_EGG ? 0 : SPECIES[i][2];
             nodes[i][1] = nodes[i][2] = key, nodes[i][3] = U(&rows[i].to_vt);
             if (!heads[b]) heads[b] = U(last);
             last[0] = U(nodes[i]), last = nodes[i];
@@ -230,6 +236,9 @@ static void exp_set(int i, uint32_t ec, uint16_t species) {
 static char *record(void) { size_t n; return slurp("save/save_0/nuzlocke.txt", &n); }
 static void put_record(const char *path, const char *t) { FILE *f = fopen(path, "wb"); fputs(t, f), fclose(f); }
 static void again(void) { sv_nuzlocke_reset(), make_items(), make_moves(0x400); }
+
+static int asked;
+static void a_gains(void) { asked++, assert(rt_sv_nuzlocke_exp(0x11112345, 100, 90000) == 15 * 15 * 15); }
 
 static void rules(void) {
     const uint32_t A = 0x11112345, B = 0x2222abcd, C = 0x33330001, BOXED = 0x44440001;
@@ -304,7 +313,7 @@ static void rules(void) {
         make_species(buckets);
         for (int i = 0; i < NSPECIES; i++) {
             wild_species = SPECIES[i][0], wild_form = (uint8_t)SPECIES[i][1], wild(false);
-            assert(family_of(U(core[7])) == SPECIES[i][2]);
+            assert(family_of(U(core[7])) == (SPECIES[i][2] == NO_EGG ? 976 : SPECIES[i][2]));
         }
         wild_species = 25, wild_form = 9, wild(false), assert(family_of(U(core[7])) == 172);  // a form without a row
         wild_species = 999, wild(false), assert(!family_of(U(core[7])));
@@ -329,6 +338,8 @@ static void rules(void) {
     assert(!MEET(195, 0, true, false, false) && !MEET(194, 0, true, false, false) && !MEET(194, 1, true, false, false));  // regional forms: one family
     assert(!MEET(1009, 0, false, false, true) && nfamilies == 4 && nareas == used_up + 2);  // raids are never refused
     assert(MEET(300, 0, true, false, false) && area_said == 0);                             // (a row without the field: allowed)
+    assert(!MEET(977, 0, false, false, true) && family_caught(976) && nfamilies == 5);       // Gholdengo in a raid: no egg hatches it, a family all the same
+    assert(!MEET(976, 0, true, false, false) && !MEET(976, 1, true, false, false) && area_said == 3 && nareas == used_up + 2);
     char *f = record();
     assert(!strstr(f, "family ")), free(f);
     again(), hp(A, 80, 80, 0), assert(!nfamilies && MEET(915, 0, true, false, false));      // closed without saving: they are gone
@@ -391,6 +402,13 @@ static void rules(void) {
     assert(rt_sv_nuzlocke_exp(A, E, EXP_MAX) == E && rt_sv_nuzlocke_exp(A, E + 9, E + 500) == E + 9 && !cap_said);  // at it, past it; told once
     assert(rt_sv_nuzlocke_exp(BOXED, 0, 90000) == 90000 && rt_sv_nuzlocke_exp(0, 0, 90000) == 90000);  // being made, a wild one
     assert(rt_sv_nuzlocke_exp(A, 90000, 50) == 50);
+    // the party in another order, with a new one first: the others keep their limits while the new one's is worked out, told once still
+    exp_set(3, 0x66660001, 3), obj[6] = U(mon[3]), obj[7] = U(mon[0]), obj[8] = U(mon[1]);
+    meanwhile = a_gains, frames(16), meanwhile = NULL;
+    assert(asked && !cap_said && rt_sv_nuzlocke_exp(A, 100, 90000) == E && rt_sv_nuzlocke_exp(B, 100, 90000) == E && cap_said == -15);
+    cap_said = 0, assert(rt_sv_nuzlocke_exp(0x66660001, 100, 90000) == E && cap_said == -15);
+    obj[6] = U(mon[0]), obj[7] = U(mon[1]), obj[8] = U(mon[2]), frames(16), cap_said = 0;
+    exp_set(0, A, 4), frames(16), assert(rt_sv_nuzlocke_exp(A, 100, 90000) == E / 2 + 1 && !cap_said), exp_set(0, A, 1), frames(16);  // (evolved: another limit)
     room = true, assert(rt_sv_nuzlocke_exp(A, 100, 90000) == 90000), room = false;
     named(counts, "WEVT_GYM_KUSA_CLEAR", 0x03, 1), frames(16), assert(cap == 15);   // the second gym first: still the first one's
     named(counts, "WEVT_GYM_MUSHI_CLEAR", 0x03, 2), frames(16), assert(cap == 16 && cap_said == 16);
@@ -424,6 +442,12 @@ static void rules(void) {
     memcpy(strstr(edited, "33330001"), "33330002", 8);
     put_record("save/save_0/nuzlocke.txt", edited);  // changed by hand: what it says counts, and it is kept aside
     again(), hp(A, 80, 80, 0), assert(ndead == 1 && is_dead(0x33330002) && keep_damaged);
+    assert(!mkdir("save/save_0/nuzlocke.txt.new", 0755)), member(2, C, false, true);  // it can't be written: the old one is left where it is
+    size_t was_n;
+    remove("save/save_0/nuzlocke.txt.damaged");  // (from the tests before)
+    event("caught", false, "x"), state_write(), assert(keep_damaged);
+    char *was = slurp("save/save_0/nuzlocke.txt", &was_n);
+    assert(was && !strcmp(was, edited) && access("save/save_0/nuzlocke.txt.damaged", F_OK) && !rmdir("save/save_0/nuzlocke.txt.new")), free(was);
     member(2, C, false, true), assert(hp(C, 80, 0, 0) == 0 && ndead == 2);
     size_t n;
     char *kept = slurp("save/save_0/nuzlocke.txt.damaged", &n);

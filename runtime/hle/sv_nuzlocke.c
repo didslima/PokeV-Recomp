@@ -73,7 +73,7 @@
 
 #define MAX_DEAD 4096
 #define MAX_AREAS 512
-#define MAX_FAMILIES 1024  // (the game has 544)
+#define MAX_FAMILIES 1024  // (the game has 380)
 #define MAX_EVENTS 200
 #define STATE_FILE "nuzlocke.txt"
 #define TOWER_TAIL_NS 5000000000ull
@@ -256,14 +256,14 @@ static void state_write(void) {
     if (given_up) PUT("given up\n");
     PUT("check %08x\n", fnv(b, n));
 #undef PUT
-    if (keep_damaged) {
+    FILE *f = fopen(state_path(".new"), "wb");
+    bool ok = f && fwrite(b, 1, n, f) == n && !fflush(f) && !fsync(fileno(f));
+    if (f) ok = !fclose(f) && ok;
+    if (ok && keep_damaged) {  // (only now: with no room on the disk, the damaged one is all there is)
         remove(state_path(".damaged"));
         if (!rename(state_path(""), state_path(".damaged"))) LOG("[nuzlocke] the damaged record is kept as " STATE_FILE ".damaged\n");
         keep_damaged = false;
     }
-    FILE *f = fopen(state_path(".new"), "wb");
-    bool ok = f && fwrite(b, 1, n, f) == n && !fflush(f) && !fsync(fileno(f));
-    if (f) ok = !fclose(f) && ok;
 #ifdef _WIN32
     if (ok) remove(state_path(""));  // (rename doesn't replace there; between the two, start() takes the .new one)
 #endif
@@ -654,8 +654,10 @@ static uint64_t opponent(uint64_t view) {
 
 // The evolutionary family of a Pokémon, as the species its eggs hatch: the first of its line, one for every branch (Eevee's), and
 // the same for every form (field 15's species; regional forms evolve apart, Wooper's to Quagsire or Clodsire, and are one family
-// still). Checked over the whole table: each group of species joined by evolutions has one, and no two groups share one but
-// Manaphy and Phione. 0: not known
+// still). Checked over the whole table, the 733 species in the game: each group of species joined by evolutions has one, and no two
+// groups share one but Manaphy and Phione. One line alone has no egg's species, 0 in the table: Gimmighoul (976 here, 999 in the
+// Pokédex) and its evolution Gholdengo. 0: not known
+#define NO_EGG_FAMILY 976
 static int family_of(uint64_t core) {
     uint16_t w[0x148 / 2];
     int a = core ? read_block(core, w, 0) : 0;
@@ -665,7 +667,7 @@ static int family_of(uint64_t core) {
         for (at = at ? rd64(at) : 0; at && rd64(at + 8) % n == key % n; at = rd64(at)) {
             if (rd64(at + 0x10) != key) continue;
             const uint8_t *hatch = row_field(rd64(at + 0x18), PERSONAL_F_HATCH);
-            return hatch ? *(const uint16_t *)hatch : 0;
+            return !hatch ? 0 : *(const uint16_t *)hatch ? *(const uint16_t *)hatch : NO_EGG_FAMILY;
         }
         if (!form) break;
     }
@@ -768,20 +770,28 @@ static uint32_t exp_at(uint32_t species, uint32_t form, int level) {  // the lea
 // (rt_sv_nuzlocke_exp) comes with the Pokémon's lock held, in the middle of anything
 static void limits_update(void) {
     uint64_t c[6];
+    typeof(limits[0]) now[6] = {0};
     int n = party(c), level = cap;
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < n; i++) {
         uint16_t w[0x148 / 2];
-        int a = i < n ? read_block(c[i], w, 0) : 0;
-        uint32_t ec = a ? w[0] | (uint32_t)w[1] << 16 : 0;
-        uint16_t species = a ? w[a] : 0, form = a ? w[a + 14] & 0xff : 0;
-        if (limits[i].ec == ec && limits[i].species == species && limits[i].form == form && limits[i].cap == level) continue;
-        uint32_t exp = ec && level ? exp_at(species, form, level) : 0;
-        pthread_mutex_lock(&lock);
-        bool told = limits[i].told && limits[i].ec == ec && limits[i].cap == level;
-        limits[i].ec = ec, limits[i].species = species, limits[i].form = form, limits[i].cap = level, limits[i].exp = exp, limits[i].told = told;
-        pthread_mutex_unlock(&lock);
-        if (tracing() && ec) LOG("[nuzlocke] %08x species %u form %u, family %d: experience %u at level %d\n", ec, species, form, family_of(c[i]), exp, level);
+        int a = read_block(c[i], w, 0);
+        if (!a) continue;
+        now[i].ec = w[0] | (uint32_t)w[1] << 16, now[i].species = w[a], now[i].form = w[a + 14] & 0xff, now[i].cap = level;
+        int k = 0;  // (its place in the party may be another one than before)
+        while (k < 6 && (limits[k].ec != now[i].ec || limits[k].cap != level)) k++;
+        if (k < 6 && limits[k].species == now[i].species && limits[k].form == now[i].form) {
+            now[i].exp = limits[k].exp;
+            continue;
+        }
+        if (now[i].ec && level) now[i].exp = exp_at(now[i].species, now[i].form, level);
+        if (tracing() && now[i].ec) LOG("[nuzlocke] %08x species %u form %u, family %d: experience %u at level %d\n", now[i].ec, now[i].species, now[i].form, family_of(c[i]), now[i].exp, level);
     }
+    if (!memcmp(now, limits, sizeof now)) return;
+    pthread_mutex_lock(&lock);  // (all at once: a Pokémon moved in the party is never without its limit)
+    for (int i = 0; i < 6; i++)  // (what the player was told already stays told)
+        for (int k = 0; k < 6; k++) if (limits[k].told && limits[k].ec == now[i].ec && limits[k].cap == now[i].cap) now[i].told = true;
+    memcpy(limits, now, sizeof limits);
+    pthread_mutex_unlock(&lock);
 }
 
 bool rt_sv_nuzlocke_wants_scripts(void) { return rt_sv_nuzlocke_strict(); }
