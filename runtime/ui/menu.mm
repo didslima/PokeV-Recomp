@@ -49,6 +49,7 @@ void controls_tab_draw(float scale);  // controls_ui.mm
 bool controls_ui_took_back(void);
 bool rando_tab_took_back(void);  // rando_tab.mm: B went back from the Triforce hunt's count
 #include "../fast_forward.h"
+#include "../hle/sv_battle_tower.h"
 #include "../input_bind.h"
 #include "../paths.h"
 extern "C" bool vk_dlaa_wanted(void);  // (runtime/nvn/vulkan/dlaa.c: F1 > Temporal anti-aliasing DLAA)
@@ -1687,6 +1688,102 @@ static void focus_check(bool down, bool up, bool any_down, int focused_tab, int 
         from >= 0 ? opt_row_label(from) : "the tab bar", got, exp, ok ? "OK" : "FAIL");
 }
 
+// Battle Tower (runtime/hle/sv_battle_tower.c): the academy's tournament against level 100 teams of a tier, with its
+// streaks and statistics. The option is read when the game starts, the tier when a tournament begins.
+static void tower_team(const char *title, const TowerMon *m, const char *desc) {
+    opt_section(title);
+    if (!m[0].name[0]) opt_action("-", "", desc, false);
+    for (int i = 0; i < 6 && m[i].name[0]; i++) {
+        char lv[24] = "";
+        if (m[i].level) snprintf(lv, sizeof lv, TR("Lv. %d", "Nv. %d"), m[i].level);
+        opt_action(m[i].name, lv, desc, false);
+    }
+}
+
+static void tab_tower(bool in_game) {
+    static const char *const TIER[] = {"UU", "OU", "Ubers", "AG"};
+    static TowerStats st;
+    static double read_at = -10, reset_at = -10;
+    double now = ImGui::GetTime();
+    if (now - read_at > 0.5 || now < read_at) sv_tower_stats(&st), read_at = now;
+    opt_begin("##tower", ImGui::GetFontSize() / 34);
+    opt_section(TR("Battle Tower", "Battle Tower"));
+    if (opt_toggle(TR("Battle Tower", "Battle Tower"), &g_settings.battle_tower, false,
+                   TR("The Academy Ace Tournament (after the story) becomes a challenge in the style of the old Battle "
+                      "Towers: every opponent has a drawn team of six level 100 Pokémon. Only the tournament changes: "
+                      "all other trainers stay as they are. In it the game doesn't ask whether to switch when an opponent's "
+                      "Pokémon faints, and the bag can't be used. Your Pokémon keep their levels, so bring a level 100 team. "
+                      "Applies from the next start.",
+                      "O Torneio da Academia (depois da história) vira um desafio no estilo das antigas Battle Towers: cada "
+                      "adversário tem um time sorteado de seis Pokémon no nível 100. Só o torneio muda: todos os outros "
+                      "treinadores ficam como são. Nele o jogo não pergunta se você quer trocar quando um Pokémon do "
+                      "adversário é derrotado, e a mochila não pode ser usada. Os seus Pokémon mantêm o nível, então leve um time no nível 100. Vale "
+                      "a partir da próxima vez que abrir o jogo.")))
+        settings_save();
+    const char *modes[] = {TR("Climb", "Escalada"), "UU", "OU", "Ubers", "AG"};
+    if (opt_choice(TR("Difficulty", "Dificuldade"), &g_settings.battle_tower_mode, modes, TOWER_MODES, 0,
+                   TR("Climb: starts at UU; each tournament won in a row moves up, to OU, Ubers and then AG, and a loss goes "
+                      "back to UU. Or always the same tier: UU (strong), OU (the strongest usual ones), Ubers "
+                      "(legendaries), AG (Anything Goes: the strongest of all). Each has its own streak. Applies from the next tournament.",
+                      "Escalada: começa em UU; cada torneio vencido em sequência sobe para OU, Ubers e depois AG, e uma derrota "
+                      "volta para UU. Ou sempre o mesmo tier: UU (fortes), OU (os mais fortes entre os comuns), Ubers "
+                      "(lendários), AG (Anything Goes: os mais fortes de todos). Cada um tem a própria série. Vale a partir do próximo torneio.")))
+        settings_save();
+    if (in_game) {
+        int s = sv_tower_state();
+        if (s == TOWER_NOT_MADE || s == TOWER_OTHER_MOD) opt_warn_next();
+        opt_action(TR("Status", "Situação"),
+                   s == TOWER_RUNNING ? TR("tournament under way", "torneio em andamento")
+                   : s == TOWER_READY ? g_settings.battle_tower ? TR("ready", "pronta") : TR("off", "desligada")
+                   : s == TOWER_WAITING ? TR("loading", "carregando")
+                   : s == TOWER_NOT_MADE ? TR("files not made", "arquivos não criados")
+                   : s == TOWER_OTHER_MOD ? TR("blocked by a mod", "bloqueada por um mod")
+                   : g_settings.battle_tower ? TR("from the next start", "na próxima vez que abrir") : TR("off", "desligada"),
+                   TR("Files not made: open the start screen once and wait a few seconds; cache/battle_tower has the log. "
+                      "Blocked by a mod: another mod replaces the game's trainers.",
+                      "Arquivos não criados: abra a tela inicial uma vez e espere alguns segundos; o log fica em "
+                      "cache/battle_tower. Bloqueada por um mod: outro mod troca os treinadores do jogo."), false);
+    }
+    char b[96];
+    opt_section(TR("Record", "Recorde"));
+    int m = g_settings.battle_tower_mode < 0 || g_settings.battle_tower_mode >= TOWER_MODES ? 0 : g_settings.battle_tower_mode;
+    snprintf(b, sizeof b, TR("%d (best %d)", "%d (recorde %d)"), st.mode[m].streak, st.mode[m].best);
+    opt_action(TR("Win streak", "Vitórias seguidas"), b,
+               TR("Of the chosen difficulty: wins in a row, from one tournament to the next. A loss ends it.",
+                  "Da dificuldade escolhida: vitórias em sequência, de um torneio para o outro. Uma derrota encerra."), false);
+    snprintf(b, sizeof b, "%d", st.tournaments);
+    opt_action(TR("Tournaments won", "Torneios vencidos"), b, TR("All four battles won.", "As quatro lutas vencidas."), false);
+    int w = 0, l = 0;
+    for (int i = 0; i <= TOWER_TIERS; i++) {
+        int a = i < TOWER_TIERS ? st.tier[i].wins : w, c = i < TOWER_TIERS ? st.tier[i].losses : l;
+        w += i < TOWER_TIERS ? a : 0, l += i < TOWER_TIERS ? c : 0;
+        if (a + c) snprintf(b, sizeof b, TR("%d W / %d L (%d%%)", "%d V / %d D (%d%%)"), a, c, (int)(100.0 * a / (a + c) + 0.5));
+        else snprintf(b, sizeof b, "-");
+        opt_action(i < TOWER_TIERS ? TIER[i] : TR("Total", "Total"), b, TR("Wins, losses and win rate.", "Vitórias, derrotas e aproveitamento."), false);
+    }
+    if (st.when[0]) {
+        opt_section(TR("Last loss", "Última derrota"));
+        char streak[32];
+        snprintf(streak, sizeof streak, "%d", st.lost_streak);
+        opt_action(TR("When", "Quando"), (std::string(st.when) + "  " + TIER[st.lost_tier]).c_str(),
+                   TR("The day and the tier.", "O dia e o tier."), false);
+        opt_action(TR("Streak it ended", "Série encerrada"), streak, TR("Wins in a row before it.", "Vitórias seguidas até ela."), false);
+        tower_team(TR("Lost with", "Perdeu com"), st.yours,
+                   TR("The Pokémon you lost with, and their levels.", "Os Pokémon com que você perdeu, e os níveis deles."));
+        tower_team(TR("Beaten by", "Perdeu para"), st.theirs, TR("The team that beat you.", "O time que venceu você."));
+    }
+    opt_section(TR("Data", "Dados"));
+    bool sure = now - reset_at < 4;
+    if (opt_action(TR("Reset statistics", "Zerar estatísticas"),
+                   sure ? TR("press again", "aperte de novo") : TR("reset", "zerar"),
+                   TR("Clears the streaks, records, wins, losses and the last loss. Your save isn't touched.",
+                      "Apaga séries, recordes, vitórias, derrotas e a última derrota. O seu save não é tocado."))) {
+        if (sure) sv_tower_stats_reset(), read_at = reset_at = -10;
+        else reset_at = now;
+    }
+    opt_end();
+}
+
 // The tab bar and its pages, into the current window: the in-game menu, and the start screen's Settings (in_game
 // false: nothing of the game is loaded yet - the tabs that need it are greyed out; prelaunch: the start screen's own
 // first tab, game files and fonts, drawn by launcher.mm).
@@ -1701,9 +1798,9 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     if (prelaunch) tabs[ntabs++] = {TR("Files", "Arquivos"), -1, true};
     if (!menu_la_tabs) {
         const char *names[] = {TR("Controls", "Controles"), TR("Video", "Vídeo"), TR("Audio", "Áudio"), TR("Game", "Jogo"),
-                               "Link Play", TR("Quit", "Sair")};
-        static const int ids[] = {8, 0, 1, 10, 12, 9};
-        for (int i = 0; i < 6; i++)
+                               "Link Play", "Battle Tower", TR("Quit", "Sair")};
+        static const int ids[] = {8, 0, 1, 10, 12, 13, 9};
+        for (int i = 0; i < 7; i++)
             if (ids[i] != 9 || in_game) tabs[ntabs++] = {names[i], ids[i], true};
         if (in_game) {
             tabs[ntabs] = tabs[ntabs - 1];
@@ -1775,7 +1872,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
             ImGuiTabItemFlags f = g_tab_request == t.id && t.on ? ImGuiTabItemFlags_SetSelected : 0;
             char lbl[80];
             // (the tab's id after ###: its label changes with the language, its selection mustn't)
-            snprintf(lbl, sizeof lbl, menu_la_tabs ? (prelaunch ? " %s ###t%d" : "  %s  ###t%d") : "   %s   ###t%d", t.name, t.id);
+            snprintf(lbl, sizeof lbl, menu_la_tabs || ntabs > 7 ? (prelaunch ? " %s ###t%d" : "  %s  ###t%d") : "   %s   ###t%d", t.name, t.id);
             ImGui::BeginDisabled(!t.on);  // (out of the game: Save Editor, Warp, Cheats)
             // focus (controller / keyboard): the tab lights up a little with a gold bar along its bottom, instead of
             // ImGui's outline (it sits 4 px outside the tab and the tab bar's clipping could cut its top off on macOS)
@@ -1835,6 +1932,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
                 case 10: tab_game(in_game); break;
                 case 11: sv_cheats_draw(scale); break;
                 case 12: tab_link_play(in_game); break;
+                case 13: tab_tower(in_game); break;
                 }
                 static const char *scroll_test = getenv("LARECOMP_MENU_SCROLL");  // test hook: page scroll, 0..1
                 if (scroll_test) ImGui::SetScrollY(ImGui::GetScrollMaxY() * (float)atof(scroll_test));

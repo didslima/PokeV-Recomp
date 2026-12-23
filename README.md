@@ -34,24 +34,24 @@
 >
 > I inherited this project from [fabioschmidt01](https://github.com/fabioschmidt01), since he was going to focus on Legends Arceus. Big thanks @fabioschmidt01, it has been a great project.
 
-## What's New — v0.22.1
+## What's New — v0.23.0
 
-**PokeV-Recomp v0.22.1** ([release notes](docs/releases/v0.22.1.md)) is the stable release on top of [`v0.22.0`](docs/releases/v0.22.0.md):
+**PokeV-Recomp v0.23.0** ([release notes](docs/releases/v0.23.0.md)) is the stable release on top of [`v0.22.1`](docs/releases/v0.22.1.md):
 
-- **Pokémon icons** ([#163](../../pull/163)): in the Pokémon tab, many Generation 9 species had another Pokémon's icon (Clodsire looked like Walking Wake), and Alolan, Galarian, Hisuian and Paldean forms had the original form's. The icons are made again by themselves, once.
+- **Battle Tower** ([#164](../../pull/164)): an optional challenge for after the story (F1 > Battle Tower, off by default). The Academy Ace Tournament's opponents get drawn teams of six level 100 Pokémon, in four tiers: UU, OU, Ubers and AG. It keeps your win streaks and statistics. No other trainer changes.
 
-Updating from `v0.22.0` does **not** rebuild the game library (`GAMELIB_ID` is unchanged). Saves, settings, and mods are not touched.
+Updating from `v0.22.1` does **not** rebuild the game library (`GAMELIB_ID` is unchanged). Saves, settings, and mods are not touched.
 
-*(Includes everything from [`v0.22.0`](docs/releases/v0.22.0.md) — fast forward [#162](../../pull/162) — and earlier releases.)*
+*(Includes everything from [`v0.22.1`](docs/releases/v0.22.1.md) — Pokémon icons [#163](../../pull/163) — and earlier releases.)*
 
 ## Downloads
 
 | Platform | Package | Notes |
 |---|---|---|
-| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.22.1/PokeV-Recomp-linux-x86_64.AppImage) | Portable AppImage (`GLIBC_2.35` baseline), includes `zaimport` & `zaprompts` |
-| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.22.1/PokeV-Recomp-windows-x64.zip) | Portable ZIP built with MSYS2 UCRT64 & .NET 10 |
-| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.22.1/SHA256SUMS) | Verify download integrity |
-| **Release Notes** | [`docs/releases/v0.22.1.md`](docs/releases/v0.22.1.md) | Full changelog, compatibility notes & known limitations |
+| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.23.0/PokeV-Recomp-linux-x86_64.AppImage) | Portable AppImage (`GLIBC_2.35` baseline), includes `zaimport` & `zaprompts` |
+| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.23.0/PokeV-Recomp-windows-x64.zip) | Portable ZIP built with MSYS2 UCRT64 & .NET 10 |
+| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.23.0/SHA256SUMS) | Verify download integrity |
+| **Release Notes** | [`docs/releases/v0.23.0.md`](docs/releases/v0.23.0.md) | Full changelog, compatibility notes & known limitations |
 
 > [!NOTE]
 > Release downloads are published for **Linux x86_64** and **Windows x64**. macOS (Apple Silicon) builds are validated in CI, but no downloadable macOS release package is published yet.
@@ -187,6 +187,7 @@ Every fix and its validation state is logged in
 - **Pokémon Party Display (Improved in `v0.6.1`)**: Displays all 6 party slots (`PK9` `0x158` stride) with per-game save isolation, runtime-extracted RomFS sprites (`trpmcatalog` + BC2/BC3/BC7 decoding), form mapping, and Poké Ball fallback.
 - **Cheat Management (Introduced in `v0.6.0`)**: Dedicated **Cheats** tab powered by `PKHeX.Core` with independent Violet/Scarlet selection, categories, search, inline quantity editing (`1–999` + `±10`), batch apply, automatic dated backups, and `SwishCrypto` checksum validation for Master Balls, Rare Candies, Golden Bottle Caps, Ability Capsules/Patches, and legal TMs.
 - **Pokémon editor**: a **Pokémon** tab in the launcher shows the party and the 32 boxes of a Violet or Scarlet save and edits nickname, level, nature, ability, IVs, EVs, moves, held item, Tera Type, ball and shiny. `PKHeX.Core` checks legality as you edit (it warns, it doesn't block; the move lists offer what the Pokémon can learn, unless told otherwise), a backup is made before every save, and saves can't be edited while the game is open on them.
+- **Battle Tower**: **F1 > Battle Tower** turns the Academy Ace Tournament into a challenge with drawn level 100 teams (UU, OU, Ubers, AG; 100 sets each), without the bag, with win streaks and statistics. Your own sets go in `battle_tower_teams.txt`, in Pokémon Showdown's format.
 - **Exp. Candies & Shiny Charm (Added in `v0.7.0`)**: Exp. Candy XS–XL quantities (`1–999`) and a Shiny Charm ON/OFF toggle read from the save. Turning it off is allowed only while the Paldea Pokédex is incomplete, and it never changes event flags.
 - **Trade Evolution → Level Evolution (Added in `v0.8.0`)**: Session-only **F1 → Cheats** gameplay toggle (starts off, never saved to config or saves, separate from the launcher's offline save editor) enabling all 16 trade-evolution routes by level-up, preserving held items except King's Rock on Kantonian Slowpoke → Slowking.
 - **Save Management (`v0.5.0`)**: Independent **Saves** and **Files** tabs managing `save/` (Violet) and `save/scarlet/` (Scarlet), dated backups, import/export, and per-game directories.

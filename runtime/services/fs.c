@@ -266,7 +266,7 @@ static void rom_dir_path(const uint8_t *dmeta, uint32_t dsize, uint32_t dir, cha
 // Pokémon Z-A keeps its files in packs (arc/data.trpfs) listed by arc/data.trpfd, and reads a file from the RomFS
 // only when the list doesn't have it: so the game's data.trpfd is served without the layered files' entries
 // (trpfd_unlist). A mod's own data.trpfd is never used (it's made for the mod's game version).
-static char layer_root[18][1100];  // seed + optional Xbox presentation + 15 user mods + Pokédex units
+static char layer_root[19][1100];  // seed + optional Xbox presentation + 15 user mods + Pokédex units + Battle Tower
 static int nlayers = -1;
 static bool trinity;  // the RomFS has arc/data.trpfd
 static uint8_t *xbox_arc;
@@ -354,6 +354,14 @@ static void units_layer(void) {
     LOG("[fs] Pokédex units: %s\n", sys);
 }
 
+// Battle Tower (runtime/hle/sv_battle_tower.c): its copy of the trainer table, the game's own values stored so that teams
+// can be replaced. After the mods too: one with a trainer table of its own keeps it (and the tower stays off).
+static void tower_layer(void) {
+    extern const char *sv_tower_layer(void);
+    const char *p = sv_tower_layer();
+    if (p) strlcpy(layer_root[nlayers++], p, sizeof *layer_root);
+}
+
 static void layer_init(void) {
     if (nlayers >= 0) return;
     nlayers = 0;
@@ -362,7 +370,7 @@ static void layer_init(void) {
     const char *seed = rando_seed_dir();
     if (seed) snprintf(layer_root[nlayers++], sizeof *layer_root, "%s/romfs", seed);
     DIR *d = opendir("mods");
-    if (!d) { units_layer(); return; }
+    if (!d) { units_layer(), tower_layer(); return; }
     char names[15][256];
     int n = 0;
     settings_load();  // (the start screen's Mods page: mods_off, mods_order)
@@ -383,7 +391,7 @@ static void layer_init(void) {
         snprintf(layer_root[nlayers++], sizeof *layer_root, "mods/%s/romfs", names[i]);
         LOG("[fs] mod: %s\n", names[i]);
     }
-    units_layer();
+    units_layer(), tower_layer();
 }
 
 static bool layer_file(const char *path, char *out, size_t cap) {
@@ -869,6 +877,15 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
         uint64_t t0 = plat_now_ns();
         ssize_t n = romfs_read((uint8_t *)(uintptr_t)b->addr, size, off);
         uint64_t t1 = plat_now_ns();
+        {   // (Scarlet / Violet's trainers: the Battle Tower's teams go into the game's own copy)
+            extern void sv_tower_table_read(uint64_t addr, uint64_t off, uint64_t size);
+            uint64_t base = 0;
+            const char *path = romfs_file_base(off, &base);
+            if (n > 0 && path && !strcmp(path, "world/data/trainer/trdata/trdata_array.bin"))
+                sv_tower_table_read(b->addr, off - base, (uint64_t)n);
+            extern void sv_tower_talk_read(uint64_t addr, const char *path, uint64_t off, uint64_t size);
+            if (n > 0 && path && !strncmp(path, "message/dat/", 12)) sv_tower_talk_read(b->addr, path, off - base, (uint64_t)n);
+        }
         if (n < 0) LOG("[fs] storage read failed at %llx: %s\n", (unsigned long long)off, strerror(errno));
         {   // (debug) LARECOMP_LOG_READS=<file>: every read as "<RomFS path> <offset in the file> <size> <ms since the
             // first read> <us it took>"
