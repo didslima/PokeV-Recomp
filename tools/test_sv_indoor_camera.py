@@ -23,6 +23,7 @@ TEST_C_HEADER = r'''
 #define LOG(...) ((void)0)
 #define RT_ON_RESET(fn) static void fn(void)
 
+static uint64_t g_frame_dt_ns;  // (rt_sv_lua_steps, further down the same file)
 static bool rt_pla_is_60fps(void) {
     const char *e = getenv("TEST_60FPS");
     return !e || atoi(e) != 0;
