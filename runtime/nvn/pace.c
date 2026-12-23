@@ -195,7 +195,7 @@ void pace_frame(void) {
     spike_test();
     static int on = -1;
     if (on < 0) { const char *e = getenv("LARECOMP_PACE"); on = !e || atoi(e) != 0; }
-    // (Link's Awakening only: the hold writes its game manager - Pokémon Z-A has its own frame mode, rt_za_frame_cfg,
+    // (Link's Awakening only: the hold writes its game manager - the game has its own frame mode, rt_za_frame_cfg,
     // and sizes its dynamic resolution from these counters; slow-looking ones dropped its resolution)
     if (!g_game_is_la) on = 0;
     static uint64_t last, last_wait;

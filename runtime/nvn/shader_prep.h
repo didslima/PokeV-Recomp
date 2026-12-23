@@ -81,7 +81,7 @@ void shader_rec_note(const ShaderRec *r);
 bool shader_seen_on(void);
 void shader_seen_note(const ShaderRec *r);
 // The code of the shaders the game builds, for a game whose shaders the preparation can't find in its files (Pokémon
-// Z-A: inside its packed archive, arc/data.trpfs): kept in SHADER_CODE_FILE, in this player's data folder and made from
+// The game: inside its packed archive, arc/data.trpfs): kept in SHADER_CODE_FILE, in this player's data folder and made from
 // their own game files - never shipped. Each shader once: a ShaderCodeHdr, then its bytes (code + constants). The
 // preparation indexes the file as it does the game's shader archives. hash: shader_stage_hash(s). Queued, written by
 // the seen list's writer thread.

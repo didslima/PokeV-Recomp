@@ -37,7 +37,7 @@ typedef struct NvnTexture {
 } NvnTexture;
 
 // Also kept inside the guest's NVNsamplerBuilder (at +8, runtime/nvn/objects.c), which is 64 bytes: Pokémon Legends
-// Z-A builds one on the stack right below its frame record. The enums fit a byte.
+// The game builds one on the stack right below its frame record. The enums fit a byte.
 typedef struct {
     uint8_t min_filter, mag_filter, wrap[3], compare_mode, compare_func, reduction;
     float lod_min, lod_max, lod_bias, max_aniso;

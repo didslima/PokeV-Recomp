@@ -305,9 +305,9 @@ static bool cq_calibrated;
 static int counter_mode = -1;  // 0 cpu, 1 frozen, 2 gpu
 static uint64_t stat_counters_gpu;
 
-// Pokémon Z-A sizes its dynamic resolution from these counters - and the GPU time they show includes our translation's
+// The game sizes its dynamic resolution from these counters - and the GPU time they show includes our translation's
 // passes, so on any PC it sat at its floor (55-65% of 1080p: pixelated, aliased). Unless the setting dynamic_res =
-// game, Z-A's counters show no GPU time (as "frozen"): it renders at full resolution, its frame mode being its own
+// game, the game's counters show no GPU time (as "frozen"): it renders at full resolution, its frame mode being its own
 // (rt_za_frame_cfg). F1 > Dynamic resolution; applies at once.
 static int vk_counter_mode(void) {
     static bool env;
@@ -1861,7 +1861,7 @@ static void begin_pass_(void) {
             extern bool rq_on(void);
             const char *e = getenv("LARECOMP_CHUNK_PASSES");
             chunk_env = e != NULL;
-            // (32, not Z-A's 8: Scarlet / Violet's town frames have ~550 passes, most of them transform feedback
+            // (32, not 8: Scarlet / Violet's town frames have ~550 passes, most of them transform feedback
             // sessions' - 70 submissions a frame, each with its vertex cache write-tracking queries and a ring slot
             // the GPU often still held: Mesagoza at World detail 4x 31.6 -> 36.5 fps with 32; 96 and 0 the same)
             chunk = e ? atoi(e) : rq_on() ? 32 : 0;
@@ -2159,7 +2159,7 @@ static const VkDynamicState DYN[] = {
 #define NDYN (sizeof DYN / sizeof DYN[0])
 // The dynamic states the pipelines take: without extended dynamic state 1 / 2 (vk.h VkCompat), their states (DYN[7..14],
 // DYN[15..16]) go into the pipelines instead.
-// (made once, but by whichever builds come first - Pokémon Z-A's startup shader preparation starts dozens on the
+// (made once, but by whichever builds come first - the game's startup shader preparation starts dozens on the
 // workers at once: each fills its own copy and stores the same values, then the count. The shared count it counted up
 // before ran past the array when two threads filled it together - garbage dynamic states, an NVIDIA driver crash in
 // vkCreateGraphicsPipelines about 1 start in 6)
@@ -2480,9 +2480,9 @@ static void compile_program(void *arg) {
 }
 
 // The guest memory window that shader global memory, the vertex cache and the texture upload checks cover: the heap
-// (SetHeapSize), or for a game on the SDK's virtual address memory (Pokémon Legends Z-A: no heap) its largest physical
-// memory region (svcMapPhysicalMemory, at most HEAP_MAX). A game with both gets the larger: Pokémon Legends Arceus sets
-// a heap but keeps its graphics memory in a 3.1 GB physical pool (0x7b77b00000) - on the heap window its characters'
+// (SetHeapSize), or for a game on the SDK's virtual address memory (Scarlet / Violet: no heap) its largest physical
+// memory region (svcMapPhysicalMemory, at most HEAP_MAX). A game with both gets the larger: one that sets
+// a heap but keeps its graphics memory in a 3.1 GB physical pool (seen at 0x7b77b00000) - on the heap window its characters'
 // skinning (transform feedback) and storage buffers were outside it, and characters and text weren't drawn. Picked
 // once, at first use: shaders bake the base in.
 typedef struct { uint64_t base, max; bool phys; } GWin;
@@ -2705,7 +2705,7 @@ static uint64_t prog_content_key(uint64_t vh, uint64_t fh, const ShaderKey *vkey
 }
 
 // The caches of programs and pipelines by key (get_program_, draw_): open addressing, doubled at half full. They were
-// fixed at 4096 / 8192 entries and never emptied: a long session filled them (Pokémon Z-A, ~29 minutes in, a new
+// fixed at 4096 / 8192 entries and never emptied: a long session filled them (the game, ~29 minutes in, a new
 // area's shaders) and the next new key probed forever - the render thread spun, the game froze. (Render thread only.)
 typedef struct { uint64_t key; void *val; } KvEnt;
 typedef struct { KvEnt *t; uint32_t cap, n; } KvTab;
@@ -3693,7 +3693,7 @@ void vk_alias_texture_destroyed(NvnTexture *t) {
     if (naliases) alias_before_write(t, 0, "freed");
 }
 
-// HDR (vk_hdr_encode): the game's picture before its HUD. Pokémon Z-A tone-maps its frame into an image of its own,
+// HDR (vk_hdr_encode): the game's picture before its HUD. The game tone-maps its frame into an image of its own,
 // copies that opaque - edge anti-aliased on the way, so not the same pixels - into the image it presents, and draws the
 // HUD over it with blending. After an opaque draw into an image that has been presented, that image is copied
 // (hdr_snapshot, two: the game alternates two such images): what differs from the copy when it is shown is the HUD.
@@ -3789,7 +3789,7 @@ static bool pv_pass(void) {
     if (cb->width > db->width || cb->height > db->height) return false;
     // (the character's image is 1600x1080 at any output size; the Pokémon's in the summary screen 820x600 and in the
     // boxes 670x600, drawn the same way - their edges were stair-stepped: no jitter, never resolved. Smaller ones - the
-    // menus' others (292x326, 194x200), a 274x262 one while the game loads after Continue in Z-A - only lose the
+    // menus' others (292x326, 194x200), a 274x262 one while the game loads after Continue - only lose the
     // jitter, as fsr2_scene_pass says: no DLSS features of their own)
     if (cb->width < 512 || cb->height < 512) {
         static int nl;
@@ -3972,7 +3972,7 @@ static void resolve_feedback_(Prog *pr) {
             NvnTexture *t = shader_texture_object(sg, &infos[sg]->tex[i]);
             if (!is_attachment(t)) continue;
             // Drawn into one mip level above the base, reading the texture's other levels: a mip chain being built,
-            // no feedback loop - sampled in place. Pokémon Z-A builds its depth pyramid this way (each level from the
+            // no feedback loop - sampled in place. The game builds its depth pyramid this way (each level from the
             // one above, the whole texture sampled at an explicit level); the snapshot held level 0 only and was
             // reused for the following levels, so most of the pyramid came out empty or stale, and the game's GPU
             // occlusion culling, which reads it, dropped visible objects: tables, statues, trees and stalls vanishing
@@ -4132,7 +4132,7 @@ static void snap_ring_import_tail(void);  // (with the lazy chunks below)
 static uint64_t snap_org(void) { return atomic_load(&gwin_done) && gwin_.phys ? gwin_.base : HEAP_BASE; }  // (snap_base / the ring: offsets from it)
 static bool snap_on(void) {
     if (snap_state >= 0) return snap_state;
-    // (a game on physical memory - Scarlet / Violet, Z-A: no heap - has its ring past its pool: gwin_pick. Not picked
+    // (a game on physical memory - Scarlet / Violet: no heap - has its ring past its pool: gwin_pick. Not picked
     // here: the window is picked at its first real use, once the pool is mapped)
     if (!atomic_load(&gwin_done)) return false;  // (not decided yet)
     bool phys = gwin_.phys;
@@ -4866,7 +4866,7 @@ static VkBuffer gmem_buf;
 static VkDeviceMemory gmem_mem;
 static uint64_t gmem_size;
 // LARECOMP_VK_GMEM_WINDOW=<MB>: import only the top <MB> of the heap instead of all of it. On the Steam Deck the 3.2 GB host-pointer (userptr) import is
-// revalidated by amdgpu at every submit: 1.75 ms x 75 submits a frame, 87 % of the render thread (6.7 fps; 21 fps without the import). Z-A's compute
+// revalidated by amdgpu at every submit: 1.75 ms x 75 submits a frame, 87 % of the render thread (6.7 fps; 21 fps without the import). The game's compute
 // storage buffers all sit in an 8 MB spot near the heap's end. gmem_lo: heap offset of the import's first byte (0: the whole heap).
 static uint64_t gmem_lo, gmem_window;
 #define GM_IN(a, sz) (gmem_buf && (a) >= gwin_base + gmem_lo && (a) + (sz) <= gwin_base + gmem_lo + gmem_size)
@@ -4879,7 +4879,7 @@ static void gmem_window_init(void) {
     const char *w = ENV("LARECOMP_VK_GMEM_WINDOW");
     gmem_window = w ? strtoull(w, NULL, 10) << 20 : g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 256ull << 20 : 0;
 }
-// A game with a heap besides the physical window (Pokémon Legends Arceus) spreads its storage buffers lower: its glyph
+// A game with a heap besides the physical window (seen in another game on this runtime) spreads its storage buffers lower: its glyph
 // instances 450 KB below the top 256 MB, its exposure's compute buffers ~790 MB below the top - read as zero outside
 // the window (no dialogue text, every character overexposed). It gets the top 1 GB (unless LARECOMP_VK_GMEM_WINDOW
 // says otherwise). Not the whole pool: the import makes the driver keep all of it resident, and the whole 3.2 GB on a
@@ -5002,7 +5002,7 @@ static bool whole_import_probe_oom(void) {
     return oom;
 }
 
-// Guest window bytes [lo, lo + size) for shader global memory (gmem_info; the window: gwin - the heap, or Pokémon Z-A's
+// Guest window bytes [lo, lo + size) for shader global memory (gmem_info; the window: gwin - the heap, or the game's
 // physical memory)
 static bool gmem_import(uint64_t lo, uint64_t size) {
     VkBuffer buf;
@@ -5107,7 +5107,7 @@ static bool guest_heap_dmabuf(void) {
     if (gmem_buf || !g_vk.dev || !(g_vk.dmabuf || g_vk.map_placed) || getenv("LARECOMP_VK_NO_GMEM")) return false;
     const char *e = getenv("LARECOMP_VK_HEAP_DMABUF");
     if (e ? !atoi(e) : !strstr(g_vk.props.deviceName, "RADV")) return false;
-    // A game without a heap (Pokémon Scarlet / Violet, Z-A: gwin's physical memory) keeps nothing at HEAP_BASE: this
+    // A game without a heap (Pokémon Scarlet / Violet: gwin's physical memory) keeps nothing at HEAP_BASE: this
     // buffer became gmem_buf all the same, and draws read their vertices from its zeros - no world, only the sky
     // (Radeon 610M, RADV; a Steam Deck's 3 GB system heap is too small for it, so it was spared).
     extern bool game_files_are_la(const char *game_dir);
@@ -5416,7 +5416,7 @@ static uint32_t gmem_chunk_shift(void) {
 }
 static void gmem_chunk_decide(void) {
     int shift;
-    // Pokémon Z-A has no heap: its window (gwin: physical memory) is imported as one buffer, as before the chunks -
+    // The game has no heap: its window (gwin: physical memory) is imported as one buffer, as before the chunks -
     // they are laid over HEAP_BASE / HEAP_MAX (data root's extracted/: asked here, the boot may come after this)
     extern bool game_files_are_la(const char *game_dir);
     if (!g_game_is_la || !game_files_are_la("extracted")) {
@@ -5821,13 +5821,13 @@ static VkBufferCopy gfast_cp[GMAP_MAX];       // its copies heap -> gfast_buf
 static int gfast_n;
 // The copy back after a storing dispatch: only the bound buffers' own bytes, gfast_buf -> heap. The merged ranges
 // above also span alignment padding and the gaps between buffers - other data, which the CPU (a frame ahead) or
-// earlier GPU work may rewrite while the dispatch runs: copied back, the stale bytes clobbered it (Pokémon Z-A: an
+// earlier GPU work may rewrite while the dispatch runs: copied back, the stale bytes clobbered it (the game: an
 // indirect draw's instance count became an old float, 2 billion instances, device lost).
 static VkBufferCopy gfast_back[16];
 static int gfast_back_n;
 // Even the exact bytes clobbered the CPU's writes: the game fills an indirect draw's index count / first index on the
 // CPU while the culling dispatch writes its instance count, both in one buffer. A frame ahead, the CPU wrote a new
-// mesh's counts there while the GPU worked on its copy; the copy back restored the old mesh's (Pokémon Z-A: ~12% of
+// mesh's counts there while the GPU worked on its copy; the copy back restored the old mesh's (the game: ~12% of
 // the culled draws used another mesh's index range - sheets and beams across the sky, the player sunk in a grey slab).
 // So a twin of the copy, untouched by the dispatch, goes along, and a merge shader writes back only the words that
 // differ from it. LARECOMP_VK_GFAST_MERGE=0: the plain copy back.
@@ -5875,7 +5875,7 @@ static VkDescriptorBufferInfo gfast_info(void) {
     return (VkDescriptorBufferInfo){gfast_buf, 0, GFAST_SIZE};
 }
 
-// ---- transform feedback mirror. Pokémon Z-A skins its characters with transform feedback - ~140 sessions a frame,
+// ---- transform feedback mirror. The game skins its characters with transform feedback - ~140 sessions a frame,
 // their buffers in one ~6 MB arena - and its draws then read the results as vertex streams. Written into the guest
 // heap's import (host memory), every vertex was a scattered write across PCIe: 3 ms of GPU time a frame (7 with
 // mods/MaxLOD). Instead the sessions write a device-local mirror of the arena (XFB_BUFFER_INDEX), the vertex streams
@@ -6480,7 +6480,7 @@ static bool pt_init(void) {
     return true;
 }
 
-// Pages outside the window: Pokémon Z-A's textures sit in the alias region (0x74..., its SDK's address regions), not in
+// Pages outside the window: The game's textures sit in the alias region (0x74..., its SDK's address regions), not in
 // the physical memory window - every check of theirs was "unknown" and sampled 4096 scattered bytes (~5500 a second
 // at 50 fps, 12 % of the render thread). The OS tracks writes over the whole guest space, so those pages get
 // generations too: a sparse table over [GUEST_LO, GUEST_HI), 2 MB pieces made on first use. (No GPU-written flag:
@@ -7090,7 +7090,7 @@ static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo
             renderer_texture_fraction(e->tex, &fr[0], &fr[1]);
             wh[0] = e->tex->width; wh[1] = e->tex->height;
             {   // A shadow map drawn bigger (textures.c tex_shadow_scale) still reports the game's size to the shaders'
-                // size queries, and Pokemon Z-A spreads its 16 filter taps by (1 / that size) x a radius: the same
+                // size queries, and the game spreads its 16 filter taps by (1 / that size) x a radius: the same
                 // blur in the map's coordinates at any size. F1 > Shadow sharpness (shadow_sharpness in the ini;
                 // LARECOMP_SHADOW_SHARP=<s> overrides it), up to the map's own scale: the depth map's size queries
                 // report s times the game's size, so the taps sit s times closer - s times less blur, as many texels
@@ -7104,7 +7104,7 @@ static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo
                     float d = sharp < sb->shadow_k ? (float)sharp : sb->shadow_k;
                     sc[0] /= d; sc[1] /= d;
                 } else if (sb && sb->shadow_k > 1) {
-                    // The 8-bit object-id map drawn beside it (Z-A's self-shadowing guard: a tap on the same object at
+                    // The 8-bit object-id map drawn beside it (the game's self-shadowing guard: a tap on the same object at
                     // about the same depth counts as lit) is read with texelFetch at trunc(its queried size x the
                     // tap's uv): at the game's size that is the 4x4 block's centre, up to 2 texels from where the depth
                     // tap is - with the taps narrowed (sharpness 3-4) the id no longer belongs to the depth's texel and
@@ -7148,7 +7148,7 @@ static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo
     }
     {   // A compute shader reading a scaled depth target with a mip chain at a non-integer scale (1.5x, Match display,
         // Dynamic, the shares) gets a 1x1 dummy: no occluder, so nothing is culled for being hidden. That is Pokémon
-        // Z-A's GPU occlusion culling reading its depth pyramid (the scene depth's own mip levels). Scaled by 1.5 the
+        // The game's GPU occlusion culling reading its depth pyramid (the scene depth's own mip levels). Scaled by 1.5 the
         // levels don't keep the ratio (135 -> 202, 33 -> 50, 16 -> 25), the culling read the wrong depths and dropped
         // visible objects - lamp posts, hedges, parts of buildings vanishing as the player walked. Integer scales are
         // exact and keep it. The game's frustum and distance culling still run. LARECOMP_FRACTIONAL_OCCLUSION=1: keep it.
@@ -7331,7 +7331,7 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
 // ================================================================== compute
 typedef struct { Prog p; ShaderInfo *si; VkPipeline pipe; uint32_t local[3]; uint64_t code; } CsProg;
 
-// Compute programs run in 32-lane subgroups, as Maxwell's warps do. The game's compute shaders use ballot / shuffle / vote on a 32-lane warp (Pokémon Z-A's GPU culling
+// Compute programs run in 32-lane subgroups, as Maxwell's warps do. The game's compute shaders use ballot / shuffle / vote on a 32-lane warp (the GPU culling
 // counts the visible instances of a batch with ballot + a leader's atomicAdd); AMD drivers run compute in 64-lane waves by default (RADV), where those counts are wrong:
 // whole parts of a scene (walls, arches, lamps, their shadows) were culled, and the translated shader could hang the GPU. Vulkan 1.3 requires the subgroup size control;
 // where the device cannot run 32 lanes (min > 32) nothing changes. LARECOMP_VK_CS_SUBGROUP=0: the driver's choice.
@@ -7516,9 +7516,9 @@ static void prep_job(void (*fn)(void *), void *arg) {
 }
 
 static _Atomic int prep_pipe_dups;  // records whose pipeline another record already made
-// (Pokémon Z-A: only once the game has set up its physical memory window - the translations bake its base and size
+// (the game: only once the game has set up its physical memory window - the translations bake its base and size
 // in, and before that it's Link's Awakening's heap: the start screen's preparation would have made every program with
-// the wrong one. Z-A's runs at its start instead, shader_prep.c shader_prep_boot)
+// the wrong one. The game's runs at its start instead, shader_prep.c shader_prep_boot)
 bool game_files_are_la(const char *game_dir);  // (runtime/game_addresses.c)
 bool renderer_prepare_begin(void) { return g_vk.dev != VK_NULL_HANDLE && (gwin()->phys || game_files_are_la("extracted")); }
 int renderer_prepare_pending(void) { return prep_pending; }
@@ -8097,7 +8097,7 @@ static void fixed_state(FixedState *f, bool flip_x, bool flip_y, bool native, Vk
 
 // A draw of a handful of vertices - a full-screen pass: post-processing, a menu's backdrop, the composite into the
 // window image - whose shader or pipeline is still being built is waited for (a few ms, once) rather than skipped:
-// skipping one of those left the whole frame black (Pokémon Z-A: a black flash as a menu opened or closed). Not an
+// skipping one of those left the whole frame black (the game: a black flash as a menu opened or closed). Not an
 // effect's (blended() / scene_quad(), below): it waits as a scene draw.
 // Scene draws wait a little too: a pipeline already in the caches (cache/vk_pipelines.bin, the driver's, the SPIR-V
 // one) is built in 1-2 ms, but skipping the draw took the object off the screen for a whole frame - every time a
@@ -8125,7 +8125,7 @@ static bool wait_scene(_Atomic int *state) {
     stat_scene_wait_ns += now - t0;
     return atomic_load(state) == 1;
 }
-// Not a full-screen pass, though a handful of vertices: Z-A's move effects are such quads; waited for like a full-screen
+// Not a full-screen pass, though a handful of vertices: The game's move effects are such quads; waited for like a full-screen
 // pass, each new one stopped the frame for its build, one after another (a battle: 200-1200 ms frames, the other
 // builds' threads idle). Skipped, an effect is missing for a frame, never a black frame:
 // - blended into every colour target: drawn over what is there (not with ONE / ZERO: that blend is a plain write);
@@ -8610,7 +8610,7 @@ static void draw(CmdRec *r, bool indexed) {
     if (xfb_on) {
         xfb_note();
         // the transform feedback buffers are GPU-written: never served from the vertex cache's CPU-side copies (later
-        // draws read them as vertex streams - Z-A's characters take their per-instance data from them; a stale copy
+        // draws read them as vertex streams - the game's characters take their per-instance data from them; a stale copy
         // froze their animation and stretched their meshes)
         for (int b = 0; b < 4; b++) gw_note("transform feedback", xfb_addr[b], xfb_size[b], st.program ? st.program->stages[0].code_addr : 0);
         for (int b = 0; b < 4; b++)
@@ -8682,7 +8682,7 @@ static void draw_(CmdRec *r, bool indexed) {
     int i22fix_skip = i22fix_apply(&pr, r, indexed, &vkey, &fkey);
     if (i22fix_skip >= 0) { SKIP(i22fix_skip); return; }
     {   // Stretched-geometry guard: a vertex shader reading attributes past a one-attribute layout (position only) is
-        // drawing with another draw's layout - its mesh spreads across the sky (Z-A: 36-byte vertices read as 12).
+        // drawing with another draw's layout - its mesh spreads across the sky (the game: 36-byte vertices read as 12).
         // Skipped until the cause is found; LARECOMP_SKIP_BAD_LAYOUT=0 draws them.
         static int on = -1, fault = -1;
         if (on < 0) on = !ENV("LARECOMP_SKIP_BAD_LAYOUT") || atoi(ENV("LARECOMP_SKIP_BAD_LAYOUT")) != 0;
@@ -8807,9 +8807,9 @@ static void draw_(CmdRec *r, bool indexed) {
                        st.color_state[0], (const uint8_t (*)[8])st.blend, a2c_in, cls, st.poly[2] != 1};
     // the key's parts draw_ adds to pipe_key_fill's: the depth clamp, wherever the game asks for it (shadow maps: the
     // casters past the light's planes; the UI: its quads, some outside the depth range - clipped, the item-count window
-    // after using a candy stayed hidden; Pokémon Z-A's sun shadow cascades, #43), primitive restart and the depth /
+    // after using a candy stayed hidden; the game's sun shadow cascades, #43), primitive restart and the depth /
     // stencil state in the pipeline on Vulkan 1.2 drivers. Colour passes with depth had it off until v0.0.29 (Vulkan's
-    // clamp also turns off near clipping - huge dark sheets in Z-A's plaza at night, from the same days as the GPU-culled
+    // clamp also turns off near clipping - huge dark sheets at night, from the same days as the GPU-culled
     // draws' wrong index ranges that drew such sheets, 4f30030). But Scarlet / Violet draws its terrain in a depth-only
     // pre-pass and then in the G-buffer with an EQUAL test, both clamped: the ground nearer than the near plane (the
     // catch camera, at ground level) got a clamped depth in the pre-pass and was clipped in the G-buffer - the ground
@@ -9514,7 +9514,7 @@ static void debug_draw(Prog *pr, CmdRec *r, bool indexed) {
     }
 }
 
-// An indexed draw with parameters in GPU memory whose indices run past its vertex buffer (Z-A: the index count is
+// An indexed draw with parameters in GPU memory whose indices run past its vertex buffer (the game: the index count is
 // another mesh's, so the draw reads on into the next allocation - matrices, material floats - and its triangles
 // stretch across the screen as sheets and beams). Checked on the parameters as the CPU sees them (the culling
 // compute writes only the instance count) and skipped; LARECOMP_IB_GUARD=0 draws them.
@@ -9651,7 +9651,7 @@ static void draw_indirect(CmdRec *r) {
         gmem_info();  // (the import, made on first use)
         bool gpu = GM_IN(pa, 20) && !(pa & 3);
         if (gpu) {
-            // The GPU fills in parts of the parameters (the instance count: Pokémon Z-A's culling compute), so the
+            // The GPU fills in parts of the parameters (the instance count: the game's culling compute), so the
             // draw reads them there; the CPU side covers the index range from the buffer's start (the first index
             // applies on the GPU) with one instance
             static int gpu_args_log = -1;  // (debug) LARECOMP_LOG_GPU_ARGS=<n>: n parameter sets as the GPU sees them
@@ -9906,7 +9906,7 @@ static void depth_blit_via_color(VkCommandBuffer cb, TexBackend *s, TexBackend *
 
 static void copy_texture_gpu(const TexRefRec *src, const TexRefRec *dst, uint64_t flags);
 // A copy into a pitch-linear texture (a stride: memory the CPU reads as it is) also lands in guest memory, read back
-// with the texture's own row pitch. Royale Z-A's profile photo: the frame is copied into a 1920x1080 linear RGBA8
+// with the texture's own row pitch. A profile photo: the frame is copied into a 1920x1080 linear RGBA8
 // texture, the CPU maps that memory, crops it to 852x444 and encodes it to BC1 itself (game fn 0x700189a880,
 // blocks by 0x700189bfb0): with the copy only in the Vulkan image the CPU read zeros - a black photo, saved black
 // (#64). Rare (one copy per photo), so the wait for the GPU is fine. LARECOMP_VK_LINEAR_WRITEBACK=0: the image only.
@@ -10331,7 +10331,7 @@ static VkImageView post_view(TexBackend *d) {
 }
 
 // ================================================================== temporal anti-aliasing: AMD FSR 2 (vk_fsr2.h)
-// Pokémon Z-A tone-maps its frame into an image of its own and copies that, edge anti-aliased, into the image it
+// The game tone-maps its frame into an image of its own and copies that, edge anti-aliased, into the image it
 // shows; the HUD is drawn over it. With FSR 2 that copy is replaced: the scene was drawn jittered (fsr2_frame_jitter),
 // its camera motion vectors and reactive mask are made from the depth and stencil (fsr2_mv.frag, with the view-
 // projections of this frame and the last: mv_note_draw), FSR 2 resolves the picture with its history, and the result
@@ -11107,7 +11107,7 @@ static void post_pass_ex(VkCommandBuffer cb, const char *fs, const VkImageView *
 }
 
 // ================================================================== GTAO (ambient occlusion)
-// Pokémon Z-A draws no screen-space ambient occlusion. Its frame is deferred: the G-buffer, then one lighting pass
+// The game draws no screen-space ambient occlusion. Its frame is deferred: the G-buffer, then one lighting pass
 // (fragment shader GTAO_LIGHTING) that reads the scene depth (its texture 1) and rebuilds each pixel's world position as
 // ndc.x * c12 + ndc.y * c13 + depth * c14 + c15 (rows of its constant buffer 2 - "cb5" in its GLSL -, divided by w; row
 // 19 is the camera's position, rows 20 / 21 hold the tangents of half the field of view). Just before the first
@@ -11163,7 +11163,7 @@ static NvnTexEntry *gtao_tex_entry(ShaderInfo *si, int i) {
 // The deferred lighting pass, in any of its variants (the game swaps in others while a Pokémon is sent out, while a
 // move's effects play...): GTAO_LIGHTING, or a fragment shader with 10+ textures among whose first four one depth
 // texture is read twice - its depth and its stencil, the scene's - and a camera in constant buffer 2. Decided once per
-// shader, with the texture the depth is read through (gtao_depth_i: the last one sampled as a float). Pokémon Z-A reads
+// shader, with the texture the depth is read through (gtao_depth_i: the last one sampled as a float). The game reads
 // it as its textures 0 and 1 (depth both times); Scarlet / Violet as 0 (the stencil, an unsigned sampler: bit 6, the
 // pixels the lighting skips) and 2 (the depth, 74421cd200) - the check for 0 and 1 alone never matched there, so F1 >
 // Ambient occlusion, Indirect light and Water reflections did nothing. The camera rows are the same in both
@@ -11193,7 +11193,7 @@ static bool gtao_is_lighting_(Prog *pr) {
                 continue;
             bool twice = false;
             for (int k = 0; k < 4; k++) twice |= k != i && e[k] && e[k]->tex == e[i]->tex;
-            // (the float read: of Z-A's two depth reads the second, texture 1, as before; Violet's other read is the
+            // (the float read: the second of two depth reads, texture 1, as before; Violet's other read is the
             // stencil's, an unsigned sampler)
             if (twice && !pr->fi->tex[i].stencil) d = i;
         }
@@ -11238,7 +11238,7 @@ static void gtao_before_lighting(Prog *pr) {
     // F1 > Ambient occlusion strength (ambient_occlusion_strength, percent: 25-100; 100 = 0.85, the look tuned on
     // Lumiose's streets); LARECOMP_GTAO_INTENSITY=<0-2> sets the factor itself
     pc[21] = getenv("LARECOMP_GTAO_INTENSITY") ? gtao_env("LARECOMP_GTAO_INTENSITY", 0.85f) : 0.85f * g_settings.gtao_strength / 100.0f;
-    pc[22] = gtao_env("LARECOMP_GTAO_FLIPY", -1.0f);  // (Z-A: ndc y up - screen y down)
+    pc[22] = gtao_env("LARECOMP_GTAO_FLIPY", -1.0f);  // (the game: ndc y up - screen y down)
     pc[23] = 0;  // (one noise pattern: with no temporal accumulation, a pattern changing per frame flickered)
     pc[24] = (float)aw; pc[25] = (float)ah; pc[26] = (float)db->width; pc[27] = (float)db->height;
     pc[28] = fabsf(c[20 * 4 + 0]); pc[29] = fabsf(c[21 * 4 + 1]);  // tan(half fov) x / y
@@ -11447,7 +11447,7 @@ static void ssgi_apply(TexBackend *tb) {
 }
 
 // ================================================================== water reflections
-// Pokémon Z-A's water (fountains, ponds...) is a see-through surface drawn onto the lit image after the lighting -
+// The game's water (fountains, ponds...) is a see-through surface drawn onto the lit image after the lighting -
 // blended, writing its depth, and reading the scene's depth (for its soft edges) - with no reflection of the world
 // around it. Before the frame's first such draw the depth and the lit image are copied (water_before); once the
 // game moves on to another target (begin_pass), wherever the depth changed is the water's surface, and
@@ -11496,7 +11496,7 @@ static int water_mode(void) {
 
 // Scarlet / Violet: the reflection cube off the picture is the one the game's own water draws bind (its biggest: a
 // 256 x 256 BC6H sky, clouds and all), not the lighting's (a 128 x 128 probe of the place). Kept per frame by
-// water_surface_cube from the water's draws (draw_); none: the lighting's, as in Z-A. LARECOMP_WATER_CUBE=0: the
+// water_surface_cube from the water's draws (draw_); none: the lighting's, as before. LARECOMP_WATER_CUBE=0: the
 // lighting's always.
 static VkImageView water_cube;
 static uint32_t water_cube_w;
@@ -11583,7 +11583,7 @@ static void water_before(void) {
 // mirror ray leaves the picture). Its brightness is matched to the drawn sky's: after the water pass, water_sky.frag
 // compares a grid of the picture's sky pixels (nothing drawn: depth 0) with the cube in their directions into a 1 x 1
 // image, read back a few frames later as planar_level_probe's height is; the scale follows that ratio smoothly (no
-// sky in the picture: the last one stays). LARECOMP_WATER_SKY_MATCH=0: the cube as it is (Z-A's, where it matches);
+// sky in the picture: the last one stays). LARECOMP_WATER_SKY_MATCH=0: the cube as it is (the game's, where it matches);
 // LARECOMP_WATER_SKY_LOG=1 logs every measurement.
 static struct { VkBuffer buf; VmaAllocation mem; float *ptr; uint64_t seq[4]; int next; float scale; bool have; } wsky;
 static bool water_sky_match_on(void) {
@@ -11752,7 +11752,7 @@ static void water_apply_pending(void) {
 
 // ================================================================== planar water reflections
 // The screen-space reflections above only find what the picture shows: not the underside of a bridge over the water,
-// not the back of what faces the camera. Z-A's water is level, so its exact mirror image is the scene drawn from a
+// not the back of what faces the camera. Level water: so its exact mirror image is the scene drawn from a
 // camera mirrored in the water's plane. Each G-buffer draw (4+ colour targets, the scene's depth: planar_capture) is
 // kept - its state as the state cache had it (ss), its descriptor sets with the vertex set made again around a
 // mirrored copy of its camera (constant buffer 5's rows 0-3: mv_note_draw), its call - and when the G-buffer pass ends
@@ -14037,7 +14037,7 @@ static void exec_list(uint64_t handle, int depth) {
             if (!out) break;
             gw_note("report counter", (uint64_t)(uintptr_t)out, 16, type);
             out[0] = 0;
-            // SAMPLES_PASSED (occlusion queries: Pokémon Z-A tests its objects with point draws and skips those that
+            // SAMPLES_PASSED (occlusion queries: the game tests its objects with point draws and skips those that
             // pass no samples): no occlusion queries here, so a count that always grows - every object visible
             static uint64_t samples;
             if (type == 1) out[0] = samples += 1u << 20;
@@ -14122,7 +14122,7 @@ static void execute_one(uint64_t handle, bool submit) {
 
 void backend_execute(uint64_t handle) { execute_one(handle, true); }
 
-// The game hands its command lists over a frame at a time (Pokémon Z-A: ~100 in one nvnQueueSubmitCommands): they go
+// The game hands its command lists over a frame at a time (~100 in one nvnQueueSubmitCommands): they go
 // to the GPU in a few submissions instead of one each. ~80 submissions a frame cost ~20 % of the render thread
 // (vkQueueSubmit, a new command buffer and its state, the vertex cache's write-tracking query, a ring slot each).
 // A submission still ends after a list with a fence in it (a waiter on another thread must not find it pending, as
@@ -14197,8 +14197,8 @@ void backend_texture_read(NvnTexture *t, const void *view, const int32_t region[
 // The temporal anti-aliasing's motion vectors follow the camera (fsr2_mv.frag: the depth and the view-projections of
 // this frame and the last), so a character that moves on its own - a head turning, a mouth, an arm - gets the
 // camera's motion, and DLSS keeps its history where it was: a trail of the face behind a person eating at a table.
-// Scarlet / Violet skin their characters with transform feedback (as Pokémon Z-A, where this comes from: ZA Recomp's
-// DLAA object motion): one program (rasterizer discard) writes model-space positions (12-byte stride) into an arena,
+// Scarlet / Violet skin their characters with transform feedback (this comes from the DLAA object motion of
+// the fork, PokeZ-ARecomp): one program (rasterizer discard) writes model-space positions (12-byte stride) into an arena,
 // at the same address for the same mesh every frame, and the characters' draws read them as vertex stream 0 (from the
 // transform feedback mirror, xm_*) and place them with their constant buffers (camera and object). Each such draw in
 // the scene's passes is kept (also on a shadow worker: mo_mu), with a second vertex set made around last frame's
@@ -14306,7 +14306,7 @@ static bool objmv_on(void) {
 }
 
 // An entry not drawn in the last 2 frames is taken for a new mesh (without that the table fills up after travelling
-// to a few areas, and no new character gets its motion: found in Z-A)
+// to a few areas, and no new character gets its motion: found in the game)
 static MvCbuf *mo_cbuf(uint64_t key, uint64_t f) {
     uint32_t i = (uint32_t)(key ^ (key >> 21)) & 2047;
     MvCbuf *stale = NULL;

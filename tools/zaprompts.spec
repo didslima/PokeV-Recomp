@@ -1,5 +1,5 @@
 # PyInstaller spec: the button icon maker (tools/za/prompt_textures.py) as a standalone onedir helper, so the start
-# screen can redraw Pokémon Legends Z-A's button icons for the keyboard, Xbox and PlayStation from the player's own game
+# screen can redraw the game's button icons for the keyboard, Xbox and PlayStation from the player's own game
 # files (runtime/ui/launcher.mm make_prompts) without Python. -> build/helper/zaprompts/ (zaprompts[.exe] + _internal/),
 # with ooz (third_party/ooz, GPLv3: see third_party/ooz/README.ZARecomp.md) next to the exe, built by tools/za/dist.sh
 # into build/ooz/. Same command line as prompt_textures.py.

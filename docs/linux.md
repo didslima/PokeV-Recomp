@@ -19,7 +19,7 @@ with your Pokémon Violet dump (base `.nsp` / `.xci`, the 4.0.0 update `.nsp`, o
 `exefs` + `romfs`; `prod.keys` / `title.keys` are found in that folder (a few levels down too), next to it, or in
 `~/.switch`. **Set up the game** reads them (your files are only read), checks the game is Pokémon Violet 4.0.0
 (`exefs/main` build ID `709BFD6611529864`: `runtime/game_identity.h`) and only then compiles the game code. Other
-versions, Scarlet, and other recomps' game files (Legends: Arceus, Z-A, Link's Awakening) are refused by name, and
+versions and other games' files are refused by name, and
 game files of another app are never deleted or written over, even when its folder ends up as the data folder.
 
 Everything the app writes lives in `~/.local/share/pokev-recomp` (`$XDG_DATA_HOME/pokev-recomp`): game files (`extracted/`),
@@ -135,17 +135,7 @@ The aarch64 AppImage is experimental: built on x86-64, only its start screen has
    (Adjust the `squashfs-root` path to where you extracted it. The game itself uses SIGSEGV for memory watches, hence
    the `handle` line; a real crash still ends in the backtrace. Attach `gdb.txt`.)
 
-## Steam Deck (SteamOS, Pokémon Legends: Z-A)
-Measured 2026-10-24 on a Steam Deck (Van Gogh APU, 14 GB RAM, SteamOS kernel 6.18, Mesa 25.2.8 RADV, Vulkan 1.4), Z-A 2.0.0
-from the player's own dump, built from this repository on x86-64 Linux. Nothing from the game is in this document.
-
-What to expect: with the Vulkan fixes of pull requests #7-#12 (compute in 32-lane subgroups, index buffers not from the
-transform-feedback mirror, depth clamp, the guest-heap import as a window on integrated GPUs, the SSY/PBK scalars and BRX
-labels in the shader translator) the opening scene in Lumiose runs at about 29 fps at 1280x800 with the first station drawn
-completely (arches, lamps, walls, shadows). Measured over 1500 scripted frames: #7 alone 3 fps, #7-#10 5 fps, #7-#12 29.4 fps.
-Without #7 the translated compute shaders can hang the GPU on AMD (`sr failed -4`). The first load of a scene compiles
-shaders (a few seconds of skipped draws); later runs reuse the caches.
-
+## Steam Deck (SteamOS)
 Build: SteamOS' root file system is read-only and has no compiler, so build in a container (distrobox, Ubuntu 24.04 or
 any recent distribution) with the packages above plus SDL3 built from source into a prefix (`DEPS=<prefix>`), then
 `make gen` and `make -j8 DEPS=<prefix> B=build/o1 GENOPT="-O1 -DGUEST_VOLATILE"`. clang 18 can sit for an hour on one giant
@@ -158,23 +148,23 @@ Switches: `LARECOMP_VK_CS_SUBGROUP=0` leaves compute to the driver's 64-lane wav
 `vkQueueSubmit2`). `perf record -t <render thread>` sees user space only (perf_event_paranoid=2); the `[vk] t=` log line's
 `submit` ms shows the kernel time inside the submit ioctl.
 
-## ZA Recomp on Linux (native, x86-64)
-Experimental. ZA Recomp builds and runs natively on Linux x86-64 (no Wine / Proton) and can be packaged as an
+## PokeV-Recomp on Linux (native, x86-64)
+Experimental. PokeV-Recomp builds and runs natively on Linux x86-64 (no Wine / Proton) and can be packaged as an
 AppImage. Most of what makes that possible was already here, from LAS Recomp: the Linux platform layer
 (`runtime/platform/linux.c`), the ELF game code library (`lasgame.so`), the Vulkan backend shared with Windows, page
 write tracking, the pinned dependency build (`tools/linux/build_deps.sh`), and the Steam Deck fixes (#7-#12) above. What
-was added for Pokémon Z-A on Linux:
+was added on top of it for Linux:
 
 - FSR 2 compiles outside Windows (`FFX_GCC`, `size_t`, `wcscpy_s`); a dev build linked against `DEPS` gets an rpath.
-- Its own data folder: for PokeV-Recomp `~/.local/share/pokev-recomp` (`$XDG_DATA_HOME/pokev-recomp`), not LAS
-  Recomp's `lasrecomp/`, ZA Recomp's `zarecomp/` or PokeL-ARecomp's `plarecomp/` (installed together they would share
-  saves, game files and `larecomp.ini`). v0.0.24 and earlier used `plarecomp/` by mistake (issue #1): nothing is moved
+- Its own data folder: for PokeV-Recomp `~/.local/share/pokev-recomp` (`$XDG_DATA_HOME/pokev-recomp`), not the
+  folder of another recomp built on the same runtime (installed together they would share saves, game files and
+  `larecomp.ini`). v0.0.24 and earlier used `plarecomp/` by mistake (issue #1): nothing is moved
   out of it - set the game up again from your own Pokémon Violet files, and copy `save/` over yourself if you had one.
 - A first run copies the release's settings (`za-default.ini`, shipped next to the app) into the data folder as
   `larecomp.ini`, as the Windows zip does with the `larecomp.ini` next to the exe.
 - `ooz` (the zaprompts helper's decompressor) builds as `libooz.so` through stand-in Windows headers
   (`tools/za/ooz_posix/`); `third_party/ooz` itself is unchanged.
-- `tools/za/build-linux.sh` (native build) and `tools/za/dist-linux.sh` (the Z-A AppImage: zaimport for linux-x64,
+- `tools/za/build-linux.sh` (native build) and `tools/za/dist-linux.sh` (the AppImage: zaimport for linux-x64,
   lasgen, zaprompts, zig), the Linux counterparts of `tools/za/dist.sh`.
 
 ### Distributions
@@ -182,7 +172,7 @@ Checked on Linux Mint 22.3 (Ubuntu 24.04 base). Any x86-64 distribution with gli
 Vulkan 1.3 driver (Mesa RADV / ANV / NVK or NVIDIA's) and a CPU with AVX2 should work; package names below are
 Debian / Ubuntu / Mint ones. The AppImage made by `dist-linux.sh` needs the glibc of the machine that built it or newer
 (2.39 for Mint 22 / Ubuntu 24.04); the podman route above (`tools/linux/appimage.sh`, Ubuntu 22.04) is LAS Recomp's and
-does not package the Z-A helpers yet.
+does not package zaimport / zaprompts yet.
 
 ### Dependencies
 
@@ -201,7 +191,7 @@ only needed for the AppImage (zaimport is published self-contained, so players n
 
     tools/za/build-linux.sh          # the start screen: build/linux/x86_64/za/PokeV-Recomp (run it from the repo root)
     GAME=1 JOBS=3 tools/za/build-linux.sh   # + the game code (generated/ and lasgame.so) from your own extracted/
-    tools/za/dist-linux.sh           # build/dist/ZA Recomp-<version>-linux-x86_64.AppImage (ZAIMPORT=0: no importer)
+    tools/za/dist-linux.sh           # build/dist/PokeV-Recomp-<version>-linux-x86_64.AppImage (ZAIMPORT=0: no importer)
 
 The app is built with the Windows release's game code flags (`GENOPT="-O1 -DGUEST_VOLATILE"`, x86-64-v3).
 `GAME=1` compiles giant functions at -O0 first, with the start screen's own rule (`runtime/gamebuild.c` cold_giant),
@@ -218,22 +208,6 @@ importer can write `extracted/` (dev mode: `extracted/` in the starting folder i
     build/linux/x86_64/za/PokeV-Recomp extracted --play
 
 (`dist-linux.sh` builds zaimport into `build/linux/x86_64/zaimport/`.) Never commit `extracted/`, `generated/` or keys.
-
-### Tested (2026-10-30)
-Linux Mint 22.3, kernel 7.0, X11 / Cinnamon; Intel Core i5-13420H (8 cores / 12 threads); Intel UHD Graphics
-(Raptor Lake-P), Mesa 25.2.8 ANV, Vulkan 1.4; 8 GB of RAM (7.4 GB usable). Pokémon Legends: Z-A 2.0.2 from the
-player's own packages (base game + update).
-
-- Start screen, native and as an AppImage: opens, renders, finds its fonts and resources.
-- zaimport (linux-x64): base game + 2.0.2 update applied (build ID b1f12fd919eae86a).
-- `make gen`: 2 minutes 13 s, 4.4 GB peak. Game code: 1448 objects (160 giant functions at -O0), 20 minutes with
-  3 jobs; the library loads with ~270,000 functions (230,332 main + 40,069 sdk).
-- Two scripted ~4-minute sessions without input: the language selection and the opening cutscenes rendered correctly,
-  no errors in the log. Audio output opened (48 kHz stereo).
-- Played by hand by the tester: audio without noticeable stutter, movement works, occasional frame-rate dips.
-- Frame rate (window 1280x720, FSR 1 + SMAA): menus at 60 fps; 3D scenes about 15-26 fps at `resolution = match`,
-  down to about 10 fps in the heaviest scene; 10-16 fps at the release's `resolution = 1.5x`. Not a steady 30 fps on
-  this integrated GPU.
 
 ### Known limitations and untested
 - Not yet tested: DualShock 4 and other controllers (rumble / LEDs / gyro need access to `/dev/hidraw*`, usually

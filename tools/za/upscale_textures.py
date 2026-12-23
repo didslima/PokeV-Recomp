@@ -28,7 +28,7 @@ def kind(im):
     small = im.convert('RGBA').resize((64, 64))
     r, g, b, a = (ImageStat.Stat(small.getchannel(c)) for c in 'RGBA')
     if a.mean[0] < 8:
-        return 'mask'  # all but invisible: data in the colour channels (Z-A: a hat's tint mask, red 255 / green mask, alpha 0)
+        return 'mask'  # all but invisible: data in the colour channels (e.g. a hat's tint mask, red 255 / green mask, alpha 0)
     if b.mean[0] < 24 and 70 < r.mean[0] < 190 and 70 < g.mean[0] < 190:
         return 'normal'  # BC5 XY normals: blue empty, red / green around the middle
     if abs(r.mean[0] - 128) < 30 and abs(g.mean[0] - 128) < 30 and b.mean[0] > 200:

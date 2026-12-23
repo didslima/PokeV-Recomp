@@ -18,10 +18,10 @@ def test_sv_patches():
     assert sv_patches.SV_BUILDS.get(scarlet) == '4.0.0'
     vp = sv_patches.sv_patches(violet)
     sp = sv_patches.sv_patches(scarlet)
-    assert len(vp) == 29, f'expected 29 SV patches (19 + 4 Higher Shiny Rate + 3 Tera Raid Shiny Cheat + 3 Nuzlocke), got {len(vp)}'
-    assert vp == sp, 'Scarlet and Violet 4.0.0 must share the exact same 28 sv_patches'
+    assert len(vp) == 30, f'expected 30 SV patches (20 + 4 Higher Shiny Rate + 3 Tera Raid Shiny Cheat + 3 Nuzlocke), got {len(vp)}'
+    assert vp == sp, 'Scarlet and Violet 4.0.0 must share the exact same 30 sv_patches'
     assert sv_patches.sv_patches('0000000000000000') == {}
-    print('ok   sv_patches: Violet & Scarlet 4.0.0 share all 29 patch sites')
+    print('ok   sv_patches: Violet & Scarlet 4.0.0 share all 30 patch sites')
 
 
 def test_launcher_save_isolation_wiring():

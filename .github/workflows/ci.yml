@@ -337,6 +337,7 @@ jobs:
               tools/test_sv_indoor_camera.py
               tools/test_sv_move_arrival.py
               tools/test_sv_timeline.py
+              tools/test_sv_turn_steps.py
               tools/test_sv_shiny_c.py
               tools/test_sv_shiny_model.py
               tools/test_sv_shiny_rate_patches.py

@@ -46,7 +46,7 @@ uint32_t rt_frame_steps(uint32_t interval) {
     return (uint32_t)steps;
 }
 
-// Pokémon Z-A's frame mode (tools/patches.py ZA_BUILDS): its configured vsyncs per frame - 1 (1: 30 fps). With
+// The frame mode of the builds in tools/za_patches.py ZA_BUILDS: its configured vsyncs per frame - 1 (1: 30 fps). With
 // the fps60 setting (or LARECOMP_FPS=60) 0: it presents every vsync and steps its world 1/60 s a frame. A frame
 // that takes longer still steps 1/60 s: below 60 fps the whole game moves in slow motion (a player's log: 35 fps
 // = 58% speed; the CPU-side game code couldn't keep up, an RTX 4060 waiting half the time). So the setting backs off
@@ -62,7 +62,7 @@ uint32_t rt_frame_steps(uint32_t interval) {
 #define FPS60_MIN 50
 #define FPS60_SLOW_S 5
 #define FPS60_WARM_S 5
-bool g_za_frame_hook;    // (the game is Pokémon Z-A: exec.c leaves its GPU timing counters alone)
+bool g_za_frame_hook;    // (set by the game's frame-mode hooks, rt_za_frame_cfg / rt_pla_is_60fps: exec.c leaves its GPU timing counters alone)
 bool g_fps60_fell_back;  // (60 fps chosen, but this session went back to 30: runtime/ui/menu.mm says so)
 static bool fps60_holds(void) {
     extern uint64_t renderer_present_count(void);
@@ -106,10 +106,9 @@ int32_t rt_za_frame_cfg(int32_t cfg) {
     return on ? 0 : cfg;
 }
 
-// Pokémon Legends: Arceus and Scarlet / Violet run in their own 30 fps mode, forced to 60 by tools/pla_patches.py /
-// sv_patches.py, and step by the real frame time below 60 (rt_pla_frame_dt_ns; Scarlet / Violet's clock slots too,
-// sv_patches.py _sv_frame_clock): 45-50 fps plays at normal speed, so no backing off to 30 here (v0.0.21 had Z-A's,
-// fps60_holds, while the slots still stepped 1/60 s - Arceus never needed it).
+// Scarlet / Violet run in their own 30 fps mode, forced to 60 by tools/sv_patches.py, and step by the real frame time below 60 (rt_pla_frame_dt_ns; Scarlet / Violet's clock slots too,
+// sv_patches.py _sv_frame_clock): 45-50 fps plays at normal speed, so no backing off to 30 here (v0.0.21 had rt_za_frame_cfg's
+// fps60_holds, while the slots still stepped 1/60 s).
 bool rt_pla_is_60fps(void) {
     g_za_frame_hook = true;
     if (ff_factor() > 1) return true;  // (fast forward: more steps a second, not longer ones - fast_forward.c)
@@ -132,7 +131,7 @@ bool rt_sv_slot_dt(void) {
 static uint64_t g_real_dt_ns;   // (the frame's own time, smoothed: the one below without fast forward)
 static uint64_t g_frame_dt_ns;  // (rt_pla_frame_dt_ns: the frame time handed out this frame, smoothed; 0 before the first)
 bool rt_sv_slot_dt(void);
-// Pokémon Legends: Arceus & Pokémon Scarlet & Violet dynamic frame delta-time:
+// Pokémon Scarlet & Violet dynamic frame delta-time:
 // Supplies the real wall-clock frame duration in nanoseconds (clamped to [16.67 ms, 50.0 ms] when 60 FPS is on),
 // so the game runs at 1.0x normal speed at 60 FPS (no 2x speed-up) AND stays at 1.0x speed if FPS dips below 60.
 static volatile uint32_t g_game_frame;  // (game frames begun: rt_sv_lua_frame_time writes once per frame)
@@ -406,6 +405,55 @@ void rt_sv_lua_clock_slot(uint64_t L, uint64_t slot, uint64_t s) {
     memcpy(fv, &f, 8);
     memcpy(acc, &time, 8);
     pthread_mutex_unlock(&g_sv_cam_lock);
+}
+
+// Scarlet / Violet's scripts smooth values in fixed 1/30 s steps with three helpers of CD9AE7C27B00EB066 - a direction
+// (SCAD25230630F7BCB), a number (S385945E59AB9CA09), a vector (SF667EA15F51B1676): cur += (target - cur) * k, n times.
+// The player's update (lines of C51C789C764D66E76.FDE505435F8B17B0F) counts the whole 1/30 s steps in the time it is
+// handed and gives n to its states, every frame. At 60 fps n goes 0, 1, 0, 1: the character moved at 60 Hz and turned
+// at 30 (most visible riding Miraidon in circles). Here, as Lua enters a function (sv_patches.py _sv_lua_steps), a
+// call of one of the three does this frame's share of a step, once: k becomes 1 - (1 - k)^(dt * 30) and n 1 - the same
+// approach in time, every frame. The indoor camera's calls already come that way (rt_sv_lua_clock_slot above). 60 fps
+// only; LARECOMP_SV_LUA_STEPS=0: as before.
+static const uint32_t g_sv_step_turn[16] = {0x7fff8201, 0x00030280, 0x0005023a, 0x800004b8, 0x80040215, 0x0680022f, 0x0000030b, 0x0106030e, 0x00000380, 0x00010400, 0x00020480, 0x02040344, 0x00060000, 0x7ffff9b8, 0x00020048, 0x00010347};
+static const uint32_t g_sv_step_num[15] = {0x7fff8201, 0x00030280, 0x0005023a, 0x80000438, 0x80040215, 0x0680022f, 0x00010323, 0x070000ae, 0x02060324, 0x0802032e, 0x00060022, 0x0600032e, 0x7ffffa38, 0x00020048, 0x00010347};
+static const uint32_t g_sv_step_vec[40] = {0x7fff8201, 0x00030280, 0x0005023a, 0x800010b8, 0x80040215, 0x0680022f, 0x03000313, 0x00000052, 0x0101038d, 0x0100040d, 0x080703a3, 0x070803ae, 0x020703a4, 0x080203ae, 0x0100040d, 0x080703a2, 0x060803ae, 0x0201040d, 0x0200048d, 0x09080423, 0x0709042e, 0x02080424, 0x0802042e, 0x0200048d, 0x09080422, 0x0609042e, 0x0301048d, 0x0300050d, 0x0a0904a3, 0x070a04ae, 0x020904a4, 0x080204ae, 0x0300050d, 0x0a0904a2, 0x060a04ae, 0x0003034e, 0x00060000, 0x7fffedb8, 0x00020048, 0x00010347};
+void rt_sv_lua_steps(uint64_t L, uint64_t p, uint64_t func) {
+    int size = *(const int *)(uintptr_t)(p + 0x18);  // (Proto: sizecode; code at 0x40)
+    const uint32_t *want = size == 16 ? g_sv_step_turn : size == 15 ? g_sv_step_num : size == 40 ? g_sv_step_vec : NULL;
+    if (!want || !g_frame_dt_ns || !rt_pla_is_60fps()) return;
+    const void *code = (const void *)(uintptr_t)*(const uint64_t *)(uintptr_t)(p + 0x40);
+    if (!code || memcmp(code, want, 4u * (unsigned)size)) return;
+    static int on = -1;
+    if (on < 0) {
+        const char *e = ENV("LARECOMP_SV_LUA_STEPS"), *d = ENV("LARECOMP_SV_LUA_DT");
+        int v = (!e || atoi(e) != 0) && (!d || atoi(d) != 0);  // (DT=0: the scripts count a whole step a frame)
+        LOG("[pace] Scarlet / Violet scripts' 1/30 s steps in steps of the frame: %s\n", v ? "on" : "off");
+        on = v;
+    }
+    if (!on) return;
+    if (want == g_sv_step_vec) {  // (from the indoor camera's update: rt_sv_lua_clock_slot has set its k)
+        uint64_t ci = *(const uint64_t *)(uintptr_t)(L + 0x20);  // (lua_State: ci - the call's, just made; previous: 0x10)
+        ci = ci ? *(const uint64_t *)(uintptr_t)(ci + 0x10) : 0;
+        uint64_t f = ci ? *(const uint64_t *)(uintptr_t)ci : 0;
+        if (f && (*(const uint8_t *)(uintptr_t)(f + 8) & 0x3f) == 6) {
+            uint64_t q = *(const uint64_t *)(uintptr_t)(*(const uint64_t *)(uintptr_t)f + 0x18);
+            if (*(const int *)(uintptr_t)(q + 0x2c) == 279349 && *(const int *)(uintptr_t)(q + 0x18) == 243) return;
+        }
+    }
+    uint8_t *kv = (uint8_t *)(uintptr_t)(func + 16 * 3), *nv = (uint8_t *)(uintptr_t)(func + 16 * 4);  // (arguments 3, 4)
+    if (kv[8] != 0x13 || (nv[8] != 0x03 && nv[8] != 0x13)) return;
+    double k;
+    memcpy(&k, kv, 8);
+    if (!(k > 0 && k < 1)) {
+        if (!(k >= 1)) return;
+    } else {
+        k = 1.0 - pow(1.0 - k, (double)g_frame_dt_ns / 1e9 * 30.0);
+    }
+    int64_t one = 1;
+    memcpy(kv, &k, 8);
+    memcpy(nv, &one, 8);
+    nv[8] = 0x03;
 }
 
 // Scarlet / Violet's sequence players (sv_patches.py _sv_timeline_time) - the catch's camera work, cutscenes, UI

@@ -30,7 +30,7 @@ int16_t g_bind_pad[BIND_PAD_COUNT] = DEF_PAD, g_bind_key[BIND_KEY_COUNT] = DEF_K
 static const int16_t k_def_ff[2] = {BIND_FF_STICKS, SDL_SCANCODE_TAB};
 int16_t g_bind_ff[2] = {BIND_FF_STICKS, SDL_SCANCODE_TAB};
 int bind_host(int dev, int slot) { return slot == BIND_FF ? g_bind_ff[dev] : dev == BIND_DEV_PAD ? g_bind_pad[slot] : g_bind_key[slot]; }
-// mouse: left ZR (Pokémon Z-A throws the ball), right ZL (aims / locks on)
+// mouse: left ZR (the game throws the ball), right ZL (aims / locks on)
 #define DEF_MOUSE {BIND_ZR, BIND_ZL, -1, -1, -1}
 static const int16_t k_def_mouse[MOUSEB_COUNT] = DEF_MOUSE;
 int16_t g_bind_mouse[MOUSEB_COUNT] = DEF_MOUSE;

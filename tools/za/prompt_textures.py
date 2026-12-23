@@ -1,4 +1,4 @@
-# Makes textures/prompts/<style>/<hash>.png: Pokémon Z-A's own button icons (the UI layouts' icon_key_a_00,
+# Makes textures/prompts/<style>/<hash>.png: the game's own button icons (the UI layouts' icon_key_a_00,
 # icon_key_zl_00, ... and the title screen's "PRESS (A)") relabelled for the keyboard and the controllers. The system
 # font glyphs (keyboard_font.py / xbox_font.py) only cover the button glyphs inside message text; the HUD, menus' key
 # guides and the title draw these textures instead. runtime/nvn/vulkan/textures.c swaps them in like an HD pack

@@ -127,6 +127,19 @@ def _sv_lua_frame_time(gen, a):
             f'  /* {a:#x}: lua_pushnumber: the scripts\' frame time */')
 
 
+def _sv_lua_steps(gen, a):
+    # 0x7000027a64: ldr x8, [x24, #0x40], in luaD_precall's Lua function path (x19: the lua_State; x24: the callee's
+    # Proto; x27: the function and, after it, its arguments; w21: how many, plus one; w22: its parameters). The scripts' three
+    # fixed-step smoothing helpers got 0 or 1 steps a frame at 60 fps, so the player turned at 30 Hz (riding, most of
+    # all): rt_sv_lua_steps (runtime/hle/framepace.c) gives them this frame's share of a step.
+    w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
+    assert w == 0xf9402308, hex(w)  # ldr x8, [x24, #0x40]
+    return ('{ extern void rt_sv_lua_steps(uint64_t L, uint64_t p, uint64_t func); '
+            'if ((uint32_t)c->x[22] == 4 && (uint32_t)c->x[21] == 5) rt_sv_lua_steps(c->x[19], c->x[24], c->x[27]); '
+            'c->x[8] = LD64(c->x[24] + 0x40); }'
+            f'  /* {a:#x}: luaD_precall: the scripts\' fixed-step smoothing */')
+
+
 def _sv_lua_clock_slot(gen, a):
     # 0x7000b92780: ldr x0, [x0], in the native (0x7000b926f0) that hands a script clock slot w21 (x19: the lua_State;
     # x0: the slot - its start, its duration at +8). The scripts' fixed-step loop (lines 278989-279004) adds slot 2's
@@ -356,6 +369,7 @@ def sv_patches(build):
             0x7000cf18a4: _sv_proj_aspect_s4,
             0x7000b46da0: _sv_lua_frame_time,
             0x7000b92780: _sv_lua_clock_slot,
+            0x7000027a64: _sv_lua_steps,
             0x7000b83d94: _sv_timeline_time,
             0x7000bf40f8: _sv_evo_capture_species,
             0x7000bf4c18: _sv_evo_capture_held_item,

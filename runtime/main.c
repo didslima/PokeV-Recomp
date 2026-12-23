@@ -332,7 +332,7 @@ static void boot(const char *root) {
     { extern void bcat_set_title_id(uint64_t program_id); bcat_set_title_id(g_program_id); }
     LOG("main thread: prio %d, stack 0x%x, program 0x%016llx\n", prio, stack_size, (unsigned long long)g_program_id);
 
-    // nn::init::Start(thread_handle, args_region, init_sdk, init_main); newer SDKs (19: Pokémon Legends Z-A) add a
+    // nn::init::Start(thread_handle, args_region, init_sdk, init_main); newer SDKs (19) add a
     // third callback, run after nnMain returns (the modules' finalizers: nothing to do here)
     uint64_t start = loader_find_symbol("_ZN2nn4init5StartEmmPFvvES2_");
     if (!start) start = loader_find_symbol("_ZN2nn4init5StartEmmPFvvES2_S2_");
@@ -490,15 +490,15 @@ int main(int argc, char **argv) {
                                     const char *keys_path, const char *title_keys_path);
         return launcher_prepare(root, prep_game, prep_upd, prep_dlcs, prep_dlc_count, prep_keys, prep_tkeys);
     }
-    {   // Pokémon Violet 4.0.0 (runtime/game_identity.h; until v0.0.24 this list was Z-A's and Arceus's builds, copied
-        // over, and Violet's own wasn't in it): the start screen sets its files up from the player's packages
+    {   // Pokémon Violet 4.0.0 (runtime/game_identity.h; until v0.0.24 this list was other games' builds, copied
+        // over from the fork, and Violet's own wasn't in it): the start screen sets its files up from the player's packages
         // (zaimport). Started without a log redirect (a double click): the log goes to logs/play.log (the previous one:
         // logs/play-anterior.log).
         char mp[1100];
         uint8_t id[8] = {0};
         snprintf(mp, sizeof mp, "%s/exefs/main", root);
         if (game_identity_read(mp, id) && game_identity_supported(id)) {
-            // (the start screen is ZA Recomp's own since v0.1.9: shown on every start, set up or not - Play,
+            // (the start screen is PokeV-Recomp's own since v0.1.9: shown on every start, set up or not - Play,
             // Mods, Saves; --play still goes straight into the game)
 #ifdef _WIN32
             extern int rt_stderr_is_console(void);

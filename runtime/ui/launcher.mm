@@ -121,7 +121,7 @@ static void lang_update(void) { g_pt = settings_ui_language() == UI_LANG_PT; }  
 // The start screen asks GitHub for the project's releases once per launch (a background curl, which macOS and
 // Windows 10+ ship) and offers the best one if it outranks this build: any v<x.y.z> above every beta, betas by
 // number; other tags are ignored. Offline / no curl / anything unexpected: nothing is shown.
-// (PokeV-Recomp's own releases: until v0.0.15 this asked ZA Recomp's, so the start screen offered another project's
+// (PokeV-Recomp's own releases: until v0.0.15 this asked the releases of the project it was forked from, so the start screen offered another project's
 // versions as updates)
 #define RELEASE_PAGE "https://github.com/didslima/PokeV-Recomp/releases/tag/"
 
@@ -197,7 +197,8 @@ static void *upd_thread(void *) {
         PlatProc p = plat_spawn(av, NULL, false);
         if (!p || plat_proc_wait(p, true) != 0) return upd_fail("the zip couldn't be unpacked"), (void *)NULL;
     }
-    fs::path src = u8p(work) / u8p("ZA Recomp");
+    fs::path src = u8p(work) / u8p("PokeV-Recomp");  // (tools/za/dist.sh's folder; releases before it: "ZA Recomp")
+    if (!fs::exists(src)) src = u8p(work) / u8p("ZA Recomp");
     if (!fs::exists(src / "PokeV-Recomp.exe") && !fs::exists(src / "lasrecomp.exe")) return upd_fail("the zip isn't a PokeV-Recomp release"), (void *)NULL;
     g_upd_state = UPD_INSTALL;
     // every file first: a half-moved update would mix two versions - moves only once the list is complete
@@ -306,7 +307,7 @@ static std::string check_copied_files(const std::string &root) {
     uint8_t id[8];
     if (!read_build_id(root + "/exefs/main", id)) return "No game files";
     if (!build_version(id)) return "Wrong game version";
-    // (the game data: romfs.bin - Pokémon Z-A's packages, read by zaimport - or the copied romfs/ folder, which
+    // (the game data: romfs.bin - the game's packages, read by zaimport - or the copied romfs/ folder, which
     // runtime/services/fs.c serves itself)
     if (!file_exists(root + "/romfs.bin") && !file_exists(root + (build_is_za(id) ? "/romfs" : "/romfs/region_common")))
         return "Game data missing";
@@ -328,7 +329,7 @@ static std::string check_game_files(const std::string &root) {
 }
 
 // ------------------------------------------------------------------ setup (background thread)
-// The player brings their own game files: a folder holding exefs/ and romfs/ (or Pokémon Z-A's .xci / .nsp packages,
+// The player brings their own game files: a folder holding exefs/ and romfs/ (or the game's .xci / .nsp packages,
 // read by zaimport into exefs/ and romfs.bin). They're copied into the data root (APFS clones / hard links where the
 // file system allows); the game reads romfs/ in place (runtime/services/fs.c).
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -401,7 +402,7 @@ static bool is_dir(const std::string &p) {
 }
 
 // exefs: the folder with main and main.npdm; romfs: the folder with region_common (Link's Awakening's data root) or
-// arc/data.trpfs (Pokémon Z-A's: its packs). Found in the picked folder or a few levels below it (some folder layouts
+// arc/data.trpfs (the game's: its packs). Found in the picked folder or a few levels below it (some folder layouts
 // nest them).
 static void find_game(const std::string &dir, int depth, std::string &exefs, std::string &romfs, bool &unusable) {
     if (depth > 4 || (!exefs.empty() && !romfs.empty())) return;
@@ -439,7 +440,7 @@ static std::string build_id_detail(const std::string &main_path) {
     return std::string(TR("These files are ", "Esses arquivos são de ")) + what + ".";
 }
 
-// ------------------------------------------------------------------ Z-A: the player's packages -> game files
+// ------------------------------------------------------------------ the player's packages -> game files
 // A .nup package (github.com/a55uka/nup): the player's own dump unencrypted - base game, update and DLC in one file -
 // so zaimport --nup reads it without prod.keys or title.keys (tools/zaimport/NupPackage.cs)
 static bool is_nup(const std::string &p) {
@@ -576,7 +577,7 @@ static std::string find_title_keys(const std::string &src, const std::string &pr
 }
 
 static std::atomic<unsigned long long> g_done, g_total;  // (progress: below)
-static bool g_import_mode;                               // Z-A packages: the bar is the import, then the build
+static bool g_import_mode;                               // packages: the bar is the import, then the build
 
 // zaimport (tools/zaimport, shipped as zaimport/zaimport.exe) writes <root>/exefs, romfs.bin, aoc/; its progress
 // lines ("progress <done> <total>") go to the bar, its last line is the reason when it fails. Only .nup packages:
@@ -634,7 +635,7 @@ static bool import_packages(const std::vector<std::string> &pkgs, const std::str
     return true;
 }
 
-// Pokémon Z-A's button icons redrawn for the keyboard and the controllers (textures/prompts/<style>/, the one
+// The game's button icons redrawn for the keyboard and the controllers (textures/prompts/<style>/, the one
 // runtime/hle/pl.c picks at boot) from the player's own game files by zaprompts (tools/za/prompt_textures.py frozen,
 // with ooz: GPLv3, a program of its own - third_party/ooz/README.ZARecomp.md). Each icon names the key or button bound
 // to its input, so they are made for one set of bindings: textures/prompts/.made holds the stamp they were made for
@@ -881,7 +882,7 @@ static void build_progress(double f, const char *step) {
 }
 static float extract_progress(void) {
     unsigned long long t = g_total, d = g_done;
-    float pre = g_import_mode ? 0.25f : 0.1f;  // (Z-A: reading the packages is a quarter of it)
+    float pre = g_import_mode ? 0.25f : 0.1f;  // (the game: reading the packages is a quarter of it)
     float b = g_build_frac, f = b >= 0 ? (g_copy_skipped ? b : pre + (1 - pre) * b) : t ? pre * (float)((double)d / (double)t) : 0;
     return f < 0 ? 0 : f > 0.99f ? 0.99f : f;
 }
@@ -946,7 +947,7 @@ static void *extract_thread(void *) {
     set_job("Looking for the game files...");
     find_game(src, 0, exefs, romfs, unusable);
     if (!is_dir(src) && is_nup(src)) unusable = true;  // (a .nup dropped on the window: that file)
-    if ((exefs.empty() || romfs.empty()) && unusable) {  // packages: Pokémon Legends Z-A's (zaimport reads them)
+    if ((exefs.empty() || romfs.empty()) && unusable) {  // packages: the game's (zaimport reads them)
         int compressed = 0;
         if (is_dir(src)) find_packages(src, 0, pkgs, compressed);
         else pkgs.push_back(src);
@@ -1419,7 +1420,7 @@ static void mods_store(void) {
     settings_save();
 }
 
-// the mod's romfs inside dir (a few levels down): a folder named romfs, or one holding arc/ (Pokémon Z-A's packs).
+// the mod's romfs inside dir (a few levels down): a folder named romfs, or one holding arc/ (the game's packs).
 // exefs: a folder named exefs was seen (a code mod).
 static std::string find_mod_romfs(const std::string &dir, int depth, bool &exefs) {
     if (depth > 5) return "";
@@ -1916,7 +1917,7 @@ static bool cheats_apply(const char *slot, const std::vector<int> &indices, cons
 }
 
 // ------------------------------------------------------------------ screen
-// ZA Recomp's start screen (2026-10-27, its own look - not LAS Recomp's): a top bar (logo, version, the pages Play,
+// PokeV-Recomp's start screen (2026-10-27, its own look - not LAS Recomp's): a top bar (logo, version, the pages Play,
 // Mods, Saves, Settings and About, PT | EN), the page under it over a night city of our own (drawn here: nothing of
 // the game's), a status bar at the bottom. Layout in 1280 x 720 units scaled to the window's height.
 static ImFont *g_font_title, *g_font_menu, *g_font_small;  // (the in-game menu's tabs and the first-play questions)
@@ -2518,7 +2519,7 @@ static time_t file_mtime(const std::string &path) {
     return stat(path.c_str(), &st) == 0 ? st.st_mtime : 0;
 }
 
-// Scarlet / Violet and Legends: Z-A number the Gen 9 species their own way (917 - 1025: 960 is Squawkabilly, Wiglett in the
+// Scarlet / Violet number the Gen 9 species their own way (917 - 1025: 960 is Squawkabilly, Wiglett in the
 // National Dex), in their saves and in their model catalog. PartyMon.species is always the National Dex number, as the
 // Pokémon page's (PKHeX) are: what comes from the game goes through this (PKHeX's SpeciesConverter.GetNational9).
 static int party_national(int internal) {

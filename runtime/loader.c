@@ -207,8 +207,8 @@ static void relocate(Module *m) {
     LOG("relocated %-5s (%d imports bound to host stubs)\n", m->name, unresolved);
 }
 
-// g_modules: main and sdk (always; main.c's rtld callbacks use [0] and [1]), then the subsdkN the game has (Pokémon
-// Legends Arceus: subsdk0, subsdk1), as tools/gen.py generated them (the same bases: runtime/gamebuild.c)
+// g_modules: main and sdk (always; main.c's rtld callbacks use [0] and [1]), then the subsdkN the game has (Scarlet /
+// Violet: subsdk0), as tools/gen.py generated them (the same bases: runtime/gamebuild.c)
 void loader_load(const char *exefs) {
     static const char *const subs[] = {"subsdk0", "subsdk1"};
     char path[1024];

@@ -865,7 +865,7 @@ void rec_CmdDraw(VkCommandBuffer cb, uint32_t count, uint32_t inst, uint32_t fir
     commit();
     ENQ_END();
 }
-// (Pokémon Z-A: draws whose parameters its culling compute wrote, read by the GPU from the guest heap - exec.c draw_)
+// (the game: draws whose parameters its culling compute wrote, read by the GPU from the guest heap - exec.c draw_)
 CMD_ARGS(CmdDrawIndirect, VkBuffer buf; VkDeviceSize off; uint32_t n, stride; bool indexed;)
 static void CmdDrawIndirect_run(const void *p) {
     const CmdDrawIndirectArgs *a = p;

@@ -372,7 +372,7 @@ extern "C" void controls_tab_draw(float scale) {
                       "permissão de Monitoramento de Entrada.")))
         input_apply_background();
 
-    if (menu_la_rows()) {  // (Link's Awakening's movement hooks: runtime/hle/qol.c, nothing for Pokémon Z-A)
+    if (menu_la_rows()) {  // (Link's Awakening's movement hooks: runtime/hle/qol.c, nothing for the game)
         opt_section("Movement");
         opt_toggle("D-pad moves Link", &g_settings.dpad_move, false, "The d-pad moves Link like the control stick.");
         opt_toggle("360-degree movement", &g_settings.move_360, false,

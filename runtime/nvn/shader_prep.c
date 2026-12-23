@@ -430,7 +430,7 @@ static void idx_nso(const char *path) {
     fclose(f);
 }
 
-// The shaders' code this player's runs kept (shader_seen.c shader_seen_code: Pokémon Z-A's are in no file the index
+// The shaders' code this player's runs kept (shader_seen.c shader_seen_code: the game's are in no file the index
 // reads). Read by header only; a broken tail is left out (shader_seen.c starts such a file again)
 static void idx_store(const char *path) {
     FILE *f = fopen(path, "rb");
@@ -645,12 +645,12 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
     return true;
 }
 
-// (at the game's GPU device setup) Pokémon Z-A: always - the start screen can't prepare its shaders (vulkan/exec.c
+// (at the game's GPU device setup) the game: always - the start screen can't prepare its shaders (vulkan/exec.c
 // renderer_prepare_begin), and here, during its logos, the ones its earlier runs kept (shader_seen_code) take well
 // under a second with warm caches. LARECOMP_SHADER_PREP=0: not; =1: Link's Awakening too (tests).
 void shader_prep_boot(const char *romfs) {
     extern int g_game_is_la;  // (runtime/rt.h)
-    // (Pokémon Z-A only; F1 > Compatibility)
+    // (not Link's Awakening; F1 > Compatibility)
     if (g_game_is_la || !gpu_feature_on(GPU_SHADER_PREP, "LARECOMP_SHADER_PREP")) {
         const char *e = getenv("LARECOMP_SHADER_PREP");
         if (!(e && atoi(e))) return;  // (=1 still forces it, Link's Awakening included)

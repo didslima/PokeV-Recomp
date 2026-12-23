@@ -112,7 +112,7 @@ static void timezone_service(Service *s, IpcReq *req, IpcResp *resp) {
     case 0: memcpy(resp->data, "UTC", 4); resp_size(resp, 0x24); break;  // GetDeviceLocationName
     case 1: break;  // SetDeviceLocationName
     case 2: OUT(int32_t, 0) = 1; resp_size(resp, 4); break;  // GetTotalLocationNameCount
-    case 4:  // LoadTimeZoneRule (called frequently by PLA: do not spam stderr every frame)
+    case 4:  // LoadTimeZoneRule (called frequently by the game: do not spam stderr every frame)
         if (req->nb && req->b[0].addr && req->b[0].size)
             memset((void *)(uintptr_t)req->b[0].addr, 0, req->b[0].size);
         break;
@@ -175,7 +175,7 @@ HLE_FUNC("_ZN2nn4time23StandardUserSystemClock14GetCurrentTimeEPNS0_9PosixTimeE"
 }
 
 // std::chrono::system_clock::now() (the SDK's libc++: microseconds since 1970): the host clock (unix_now() and the
-// host's sub-second part). The SDK's own path read the realtime clock as ~0 here, and Pokémon Z-A stamps each donut
+// host's sub-second part). The SDK's own path read the realtime clock as ~0 here, and the game stamps each donut
 // with it in milliseconds (game fn 0x7002d564d8): a donut stamped 0 reads as an empty slot (the pocket adds into the
 // first slot whose stamp is 0, fn 0x7002ad5874), so Ansha's donuts never showed up and each new one overwrote the
 // last (#66, #73).
