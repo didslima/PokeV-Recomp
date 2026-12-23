@@ -697,7 +697,10 @@ static void create_device(void) {
     if (x_rb2) ext[n_ext++] = VK_EXT_ROBUSTNESS_2_EXTENSION_NAME;
     x_pw = x_pw && have_pid.presentId && have_pw.presentWait;
     if (x_pw) ext[n_ext++] = VK_KHR_PRESENT_ID_EXTENSION_NAME, ext[n_ext++] = VK_KHR_PRESENT_WAIT_EXTENSION_NAME;
-    if (!have12.shaderOutputLayer) LOG("[vk] warning: no shaderOutputLayer (vertex shaders choosing the render target layer)\n");
+    if (ENV("LARECOMP_VK_NO_VS_LAYER")) have12.shaderOutputLayer = VK_FALSE;  // (test: a GPU without it)
+    g_vk.vs_layer = have12.shaderOutputLayer;
+    g_vk.gs = have.features.geometryShader;
+    if (!g_vk.vs_layer) LOG("[vk] no shaderOutputLayer: layered draws %s\n", g_vk.gs ? "through a geometry shader" : "only reach layer 0 (no geometry shaders)");
     {   // what the driver offers for building pipelines (one line, for #92 reports)
         VkPhysicalDeviceDriverProperties drv = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
         VkPhysicalDeviceProperties2 pr = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &drv};

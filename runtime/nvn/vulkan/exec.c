@@ -22,6 +22,7 @@
 #include "vk.h"
 #include "record.h"
 #include "gpu_trace.h"
+#include "layer_gs.h"
 #include "vk_fsr2.h"
 #include "vk_dlaa.h"
 #include "vk_xess.h"
@@ -2313,6 +2314,7 @@ typedef struct {
     uint64_t code[2], cmax[2];  // translation inputs (copied: translated on the translator thread)
     ShaderKey vkey, fkey;
     VkShaderModule vs, fs;
+    VkShaderModule gs;       // layered drawing without shaderOutputLayer (layer_gs.h); or NULL
     VkShaderModule fs_late;  // (lazy chunks) fs without early fragment tests, for alpha to coverage pipelines; or NULL
     VkBindingInfo binds[MAX_BIND];
     int nbinds;
@@ -2437,7 +2439,20 @@ static void compile_program(void *arg) {
     uint64_t t0 = SDL_GetTicksNS();
     int bs = build_begin("modules vs/fs", p->code[0] ? p->code[0] : p->prep_vh, p->code[1] ? p->code[1] : p->prep_fh);
     size_t nv = 0, nf = 0;
-    uint32_t *sv = vk_glsl_to_spirv(p->vi->msl, STAGE_VERTEX, "vs", &nv);
+    char *lvs = NULL;
+    if (p->vi->writes_layer && !g_vk.vs_layer) {  // (never gl_Layer in the vertex shader there: the GPU hangs, #157)
+        int loc = 0;
+        lvs = layer_vertex_glsl(p->vi->msl, p->vi->out_mask, &loc);
+        char *g = lvs && g_vk.gs ? layer_geometry_glsl(p->vi->out_mask, loc) : NULL;
+        p->gs = g ? vk_compile_glsl(g, STAGE_GEOMETRY, "layer gs") : VK_NULL_HANDLE;
+        free(g);
+        static _Atomic int n;
+        if (n++ < 8) LOG("[shader] vs %llx chooses the layer: %s\n", (unsigned long long)(p->code[0] ? p->code[0] : p->prep_vh),
+                         p->gs ? "through a geometry shader" : lvs ? "layer 0 only" : "not drawn");
+        if (!lvs) { atomic_store(&p->state, 2); build_end(bs); return; }
+    }
+    uint32_t *sv = vk_glsl_to_spirv(lvs ? lvs : p->vi->msl, STAGE_VERTEX, "vs", &nv);
+    free(lvs);
     uint32_t *sf = sv ? vk_glsl_to_spirv(p->fi->msl, STAGE_FRAGMENT, "fs", &nf) : NULL;
     if (!sv || !sf) { free(sv); free(sf); atomic_store(&p->state, 2); build_end(bs); return; }
     p->nbinds = vk_reflect(sv, nv, p->binds, MAX_BIND);
@@ -3198,7 +3213,7 @@ static void pipe_key_fill(PipeKey *k, Prog *pr, const PipeIn *in, const VkFormat
 
 // A pipeline's create info from its key (the structures point into each other and into the key: filled in place)
 typedef struct {
-    VkPipelineShaderStageCreateInfo stages[2];
+    VkPipelineShaderStageCreateInfo stages[3];
     VkPipelineShaderStageRequiredSubgroupSizeCreateInfo req32_fs;
     VkVertexInputAttributeDescription va[32];
     VkVertexInputBindingDescription vb[17];
@@ -3318,6 +3333,12 @@ static void pipe_ci_fill(PipeCI *c, const PipeKey *k) {
                                            .pInputAssemblyState = &c->ia, .pViewportState = &c->vs, .pRasterizationState = &c->rs,
                                            .pMultisampleState = &c->ms, .pDepthStencilState = &c->ds, .pColorBlendState = &c->cb,
                                            .pDynamicState = &c->dy, .layout = k->prog->layout};
+    if (k->prog->gs && c->ia.topology >= VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST) {  // (it takes triangles; layered points or
+                                                                                 // lines would only reach layer 0)
+        c->stages[2] = (VkPipelineShaderStageCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_GEOMETRY_BIT, .module = k->prog->gs, .pName = "main"};
+        c->pi.stageCount = 3;
+    }
 }
 
 static void build_pipeline(void *arg) {

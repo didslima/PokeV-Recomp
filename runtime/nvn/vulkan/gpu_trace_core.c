@@ -9,10 +9,10 @@ int gt_window(const GtEntry *ring, uint64_t count, uint64_t cb, uint64_t lo, uin
     if (!lo || lo > count || hi < lo) return 0;
     if (hi > count) hi = count;
 #define E(k) (&ring[((k) - 1) & (GT_N - 1)])
-#define MINE(k) (!E(k)->name || E(k)->cb == cb)  // (labels belong to whatever follows them)
     uint64_t from = lo < oldest ? oldest : lo;
     for (int left = before; from > oldest && left > 0;) {
         from--;
+        if (E(from)->seq != E(lo)->seq) { from++; break; }  // (the buffer's earlier use)
         if (E(from)->name && E(from)->cb == cb) left--;
     }
     uint64_t to = hi;
@@ -20,10 +20,11 @@ int gt_window(const GtEntry *ring, uint64_t count, uint64_t cb, uint64_t lo, uin
         to++;
         if (E(to)->name && E(to)->cb == cb) left--;
     }
+    // (the ends first: labels of the texture uploads between two commands filled the report before it got to them, #157)
+    uint64_t skip = to - from + 1 > (uint64_t)max ? to - from + 1 - (uint64_t)max : 0;
     int n = 0;
-    for (uint64_t k = from; k <= to && n < max; k++) if (MINE(k)) out[n++] = k;
+    for (uint64_t k = from + skip; k <= to; k++) if (!E(k)->name || E(k)->cb == cb) out[n++] = k;
     return n;
-#undef MINE
 #undef E
 }
 

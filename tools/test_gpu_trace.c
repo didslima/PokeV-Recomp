@@ -15,7 +15,11 @@ int main(void) {
     put(48, NULL, 0);
     n = gt_window(ring, 100, 0x10, 51, 51, 2, 0, out, 64);
     CHECK(n == 4 && out[1] == 48);  // a label among them
-    CHECK(gt_window(ring, 100, 0x10, 51, 99, 0, 9, out, 3) == 3);  // never past max
+    n = gt_window(ring, 100, 0x10, 51, 99, 0, 0, out, 5);  // never past max, and the end is kept
+    CHECK(n && n <= 5 && out[n - 1] == 99);
+    ring[48].seq = 9;  // (#49: another submission of the same buffer)
+    CHECK(gt_window(ring, 100, 0x10, 51, 51, 5, 0, out, 64) == 1);
+    ring[48].seq = 0;
     CHECK(!gt_window(ring, 100, 0x10, 0, 0, 2, 2, out, 64) && !gt_window(ring, 100, 0x10, 101, 101, 2, 2, out, 64));
     for (uint64_t k = 1; k <= GT_N + 10; k++) put(k, "draw", 0x10);  // wrapped: nothing older than the ring
     n = gt_window(ring, GT_N + 10, 0x10, 12, 12, 5, 0, out, 64);

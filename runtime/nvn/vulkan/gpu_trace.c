@@ -38,7 +38,8 @@ static void note_loss(void) {
     static _Atomic bool noted;
     if (atomic_exchange(&noted, true)) return;
     FILE *f = fopen(LOST_FILE, "wb");
-    if (f) fprintf(f, "%d\n", losses + 1), fclose(f);
+    extern const char *rt_version(void);
+    if (f) fprintf(f, "%d %s\n", losses + 1, rt_version()), fclose(f);
 }
 
 bool gt_notes(void) {
@@ -54,8 +55,10 @@ bool gt_wanted(void) {
     bool test = strchr(rt_version(), '-') != NULL;
     FILE *f = fopen(LOST_FILE, "rb");
     if (f) {
-        if (fscanf(f, "%d", &losses) != 1 || losses < 1) losses = 1;
+        char ver[64] = "";
+        if (fscanf(f, "%d %63s", &losses, ver) < 1 || losses < 1) losses = 1;
         fclose(f);
+        if (test && strncmp(ver, rt_version(), sizeof ver - 1)) losses = 0;  // (another version's: its tries start over)
         if (!test) remove(LOST_FILE);  // (one traced run, then back to normal)
     }
     want = e ? atoi(e) != 0 : test || losses;
@@ -119,11 +122,13 @@ static void show_submissions(uint64_t done, uint64_t n) {
         LOG("[gputrace] submission %llu: %llu commands, #%llu to #%llu\n", (unsigned long long)s, (unsigned long long)cmds,
             (unsigned long long)first, (unsigned long long)last);
     }
-    int shown = 0;
-    for (uint64_t k = oldest; k <= n; k++) {
+    uint64_t mine = 0, at = 0;
+    for (uint64_t k = oldest; k <= n; k++) mine += ring[(k - 1) & (GT_N - 1)].seq == done + 1;
+    for (uint64_t k = oldest; k <= n; k++) {  // (its first and last 700)
         if (ring[(k - 1) & (GT_N - 1)].seq != done + 1) continue;
-        if (shown++ == 600) { LOG("[gputrace]   ...\n"); break; }
-        show(k);
+        at++;
+        if (at == 701 && mine > 1400) LOG("[gputrace]   ... %llu more ...\n", (unsigned long long)(mine - 1400));
+        if (at <= 700 || at + 700 > mine) show(k);
     }
 }
 
