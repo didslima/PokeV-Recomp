@@ -344,6 +344,7 @@ jobs:
               tools/test_sv_shiny_rate_patches.py
               tools/test_sv_tera_raid_shiny_patches.py
               tools/test_sv_nuzlocke.py
+            tools/test_sv_nuzlocke_mark.py
               tools/test_sv_prologue.py
               tools/test_sv_raid_tables.py
               tools/test_sv_zukan_units.py

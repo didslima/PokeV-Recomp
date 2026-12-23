@@ -20,6 +20,7 @@
 #include "pad_nav.h"
 #ifdef __APPLE__
 #include "imgui_impl_metal.h"
+extern "C" void *ui_metal_device(void);  // runtime/nvn/metal.m
 #else
 #include "imgui_impl_vulkan.h"
 extern "C" bool vk_imgui_backend_init(void);  // runtime/nvn/vulkan/imgui_glue.cpp
@@ -28,6 +29,7 @@ extern "C" void vk_imgui_fonts_refresh(void);
 // the window image's commands, or that buffer itself after the recorder caught up), then handed back
 extern "C" void *vk_overlay_begin(void *window_cmd);
 extern "C" void vk_overlay_end(void *window_cmd, void *cmd);
+extern "C" uint64_t vk_imgui_texture_rgba(const void *rgba, int w, int h);  // imgui_glue.cpp
 extern "C" int vk_hdr_state(void);  // device.c: 0 the display isn't in HDR mode, 1 it is, 2 HDR output on
 #endif
 
@@ -53,6 +55,8 @@ bool rando_tab_took_back(void);  // rando_tab.mm: B went back from the Triforce 
 #include "../fast_forward.h"
 #include "../hle/sv_battle_tower.h"
 #include "../hle/sv_nuzlocke.h"
+#include "../hle/sv_nuzlocke_mark.h"
+#include "nuzlocke_mark_image.h"
 #include "../input_bind.h"
 #include "../paths.h"
 extern "C" bool vk_dlaa_wanted(void);  // (runtime/nvn/vulkan/dlaa.c: F1 > Temporal anti-aliasing DLAA)
@@ -1818,7 +1822,7 @@ static void tab_tower(bool in_game) {
     opt_end();
 }
 
-// The Nuzlocke run of this save (runtime/hle/sv_nuzlocke.c): only shown while it has one. Nothing here can be changed.
+// The Nuzlocke run of this save (runtime/hle/sv_nuzlocke.c): only shown while it has one. Nothing of the run can be changed here.
 static void tab_nuzlocke(void) {
     static NuzlockeStatus st;
     static double read_at = -10;
@@ -1854,6 +1858,11 @@ static void tab_nuzlocke(void) {
     opt_action(TR("Level cap", "Limite de nível"), b,
                TR("The strongest Pokémon of the lowest-level Gym, Titan or Team Star boss you haven't beaten. No experience past it, and candies are spent all the same.",
                   "O Pokémon mais forte do chefe de menor nível (Ginásio, Titã ou Equipe Estrela) que você ainda não venceu. Acima dele não se ganha experiência, e os doces são gastos mesmo assim."), false);
+    opt_section(TR("Display", "Exibição"));
+    if (opt_toggle(TR("Nuzlocke Watermark", "Marca d'água Nuzlocke"), &g_settings.nuzlocke_watermark, true,
+                   TR("A small mark in the bottom left corner while you play. Only to be seen: the rules are the same without it.",
+                      "Uma pequena marca no canto inferior esquerdo enquanto você joga. É só visual: sem ela as regras são as mesmas.")))
+        settings_save();
     opt_section(TR("Rules", "Regras"));
     const char *on = TR("on", "ligado");
     opt_action(TR("Permanent death", "Morte permanente"), on,
@@ -2251,6 +2260,39 @@ static void perfmon_draw(const ImVec2 &display, float scale) {
     }
 }
 
+// The Nuzlocke mode's mark (sv_nuzlocke_mark.h): white, its opacity from nuzlocke_mark_image.h (made from docs/nuzlocke/watermark.png).
+// Textures have no smaller levels here, and thin lines shrunk by more than two flicker away: halved until it is less than
+// twice the size asked for. Each size made is kept (three at the most), so a frame only draws one picture
+static void nuzlocke_mark_draw(const ImVec2 &display) {
+    static struct { bool tried; ImTextureID tex; } made[3];  // 128, 64, 32
+    float x, y, s;
+    nuzlocke_mark_place(g_picture_rect, display.x, display.y, &x, &y, &s);
+    int n = NUZLOCKE_MARK_SIZE, k = 0;
+    while (k < 2 && n / 2 >= s) n /= 2, k++;
+    if (!made[k].tried) {
+        made[k].tried = true;
+        std::vector<uint8_t> px((size_t)n * n * 4, 255);
+        const int f = 1 << k;
+        for (int i = 0; i < n * n; i++) {
+            int sum = 0;
+            for (int j = 0; j < f * f; j++) sum += kNuzlockeMark[(i / n * f + j / f) * NUZLOCKE_MARK_SIZE + i % n * f + j % f];
+            px[(size_t)i * 4 + 3] = (uint8_t)((sum + f * f / 2) / (f * f));
+        }
+#ifdef __APPLE__
+        id<MTLDevice> dev = (__bridge id<MTLDevice>)ui_metal_device();
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:n height:n mipmapped:NO];
+        id<MTLTexture> t = [dev newTextureWithDescriptor:td];
+        [t replaceRegion:MTLRegionMake2D(0, 0, n, n) mipmapLevel:0 withBytes:px.data() bytesPerRow:n * 4];
+        made[k].tex = (ImTextureID)(__bridge_retained void *)t;
+#else
+        made[k].tex = (ImTextureID)vk_imgui_texture_rgba(px.data(), n, n);
+#endif
+    }
+    if (made[k].tex)
+        ImGui::GetBackgroundDrawList()->AddImage(made[k].tex, ImVec2(x, y), ImVec2(x + s, y + s), ImVec2(0, 0), ImVec2(1, 1),
+                                                 IM_COL32(255, 255, 255, (int)(NUZLOCKE_MARK_ALPHA * 255 + 0.5f)));
+}
+
 // Whether menu_render draws anything: the menu, the keyboard, an overlay (FPS, inventory, tracker, chaos, race, a
 // pickup card).
 static bool render_needed(bool open, bool kbd, bool inv, bool trk, bool trkd, bool chaos, bool race, bool flyin) {
@@ -2275,8 +2317,9 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     bool notice = SDL_GetTicks() < g_notice_until.load();  // (menu_notice: a line at the bottom for a few seconds)
     bool race = race_overlay_wanted();  // (run timer, race seed hash: race_overlay.mm)
     bool flyin = pickup_flyin_wanted() && !open;  // (a silent pickup's card)
+    const bool mark = !open && !kbd && !nuz && !pro && rt_sv_nuzlocke_mark_wanted();  // (the Nuzlocke mode's, in the corner)
     const int ff = open ? 1 : ff_factor();  // (fast forward held: its mark in the corner)
-    if (!render_needed(open, kbd, inv, trk, trkd, chaos, race, flyin) && !notice && !nuz && !pro && ff <= 1) {
+    if (!render_needed(open, kbd, inv, trk, trkd, chaos, race, flyin) && !notice && !nuz && !pro && !mark && ff <= 1) {
         if (g_inited) { pthread_mutex_lock(&q_lock); q_events.clear(); pthread_mutex_unlock(&q_lock); }
         g_ov_same = 0;  // (shown again: built afresh first)
         return;
@@ -2309,8 +2352,9 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     key[0] = 0;
     if (g_ov_cache) {
         char rk[64];
-        // (only the FPS counter and the run timer; input only reaches ImGui while the menu or the name entry is up)
-        if (!open && !kbd && !nuz && !inv && !trk && !trkd && !chaos && !flyin && !perfmon_get_mode() && race_overlay_key(rk, sizeof rk)) {
+        // (only the FPS counter, the run timer and the Nuzlocke mark; no line of text up - it isn't in the key, and one that came
+        // with the counter on was never seen; input only reaches ImGui while the menu or the name entry is up)
+        if (!open && !kbd && !nuz && !pro && !notice && !inv && !trk && !trkd && !chaos && !flyin && !perfmon_get_mode() && race_overlay_key(rk, sizeof rk)) {
             pthread_mutex_lock(&q_lock);
             bool events = !q_events.empty();
             pthread_mutex_unlock(&q_lock);
@@ -2320,7 +2364,11 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
                 perfmon_snapshot(&ps);
                 fps_pill_text(ps, pill, sizeof pill);
             }
-            if (!events) snprintf(key, sizeof key, "%.0fx%.0f %d %s | %s", tw, th, ff, pill, rk);
+            if (!events) {
+                char mk[48] = "-";  // (the mark never changes but with the picture's place)
+                if (mark) snprintf(mk, sizeof mk, "%.0f %.0f %.0f", g_picture_rect[0], g_picture_rect[1] + g_picture_rect[3], g_picture_rect[3]);
+                snprintf(key, sizeof key, "%.0fx%.0f %d %s | %s | %s", tw, th, ff, mk, pill, rk);
+            }
         }
         ImDrawData *dd = ImGui::GetDrawData();
         if (key[0] && g_ov_same >= 3 && !strcmp(key, g_ov_key) && dd && dd->Valid) {
@@ -2372,6 +2420,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
 #endif
     ImGui::NewFrame();
 
+    if (mark) nuzlocke_mark_draw(io.DisplaySize);
     perfmon_draw(io.DisplaySize, scale);
 
     if (ff > 1) {  // fast forward: two triangles and the speed, top left (drawn: the font has no such sign)

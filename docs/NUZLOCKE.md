@@ -99,20 +99,32 @@ Compared on 2026-12-23, version 4.0.0 with both DLCs: the 408,641 data files are
 battles and species included. The programs differ in one function (0x700149b9c8, four instructions: which of the two it is) and their
 build id. So addresses, flags, areas, bosses and families are the same. That is about the files: see below for what was played.
 
+## The mark on the screen
+
+F1 > Nuzlocke > Nuzlocke Watermark (settings `nuzlocke_watermark`, on by default): a small white mark in the picture's bottom left
+corner while a run is on and the game is being played. Only to be seen: `runtime/hle/sv_nuzlocke_mark.c` reads and writes nothing of
+the run, and `sv_nuzlocke.c` doesn't know of it. It is there with the field's own display (the map in the corner) and in battles,
+and goes with it: menus, bag, map, talks, scenes, loads (a Tera Raid's too), a battle's Pokémon screen, the title screen, F1. A
+battle's own scenes, as a raid's opening, keep it. 32 pixels a side on a 1080-line picture, 70% opaque,
+as much of any other size; with 16:9 kept on a wider screen it stays in the picture, not in the bars.
+
+The drawing: `docs/nuzlocke/watermark.png`, trimmed by `tools/make_nuzlocke_mark.py`, which makes `runtime/ui/nuzlocke_mark_image.h`
+from it. Tests: `tools/test_sv_nuzlocke_mark.py`, `test_settings.py`.
+
 ## To check by hand
 
 Test saves only. `LARECOMP_NUZLOCKE_LOG=1` logs every HP and experience change of the party.
 
-1. **Battle Tower**, whole: option on, a Nuzlocke save past the story, one Pokémon faints and then a loss with the whole team.
+1. *(done 2026-12-23)* **Battle Tower**, whole: option on, a Nuzlocke save past the story, one Pokémon faints and then a loss with the whole team.
    Expected: `in the Battle Tower: not a death`, F1 > Nuzlocke shows the same number of dead, no game over; 5 s later
    `faints count again`.
 2. **Let's Go**: send a Pokémon out with R until it is low; the log must show its HP written, and a faint `DIED`.
 3. **Exp. Candy**, several at once (the quantity box) across the cap, and one on a Pokémon that could evolve.
 4. **Trainer battle**: a double knock-out, no switch question, no bag, a forced switch works.
-5. **Boss beaten**: the cap goes up with a line on the screen, first with one out of order.
+5. *(done 2026-12-23: Giacomo, 21 to 51)* **Boss beaten**: the cap goes up with a line on the screen, first with one out of order.
 6. **Area**: catch one, change area, come back; a cave, a town, Kitakami and Blueberry.
 7. **Dupes Clause**: meet the evolution, or the regional form, of one caught before, dead and in a Box.
-8. **Story catch**: Ogerpon or Terapagos in a used area: the log says `the story's own catch, always allowed`, the ball is asked for
+8. *(pending: never seen in the game yet)* **Story catch**: Ogerpon or Terapagos in a used area: the log says `the story's own catch, always allowed`, the ball is asked for
    after the battle, the area count stays, and the next wild Pokémon there still has no Poké Balls;
    F1 > Nuzlocke has one more family. For each of the four:
    - keep a copy of the save's folder from just before it, and use up the area first with an ordinary catch;

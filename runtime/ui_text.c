@@ -1004,6 +1004,10 @@ static const struct { const char *en, *zh, *es; } T[] = {
     {"PARTY", "同行队伍", "EQUIPO"},
     {" found", " 个结果", " encontrados"},
     // ---- Nuzlocke mode (menu.mm, sv_prologue.c)
+    {"Nuzlocke Watermark", "Nuzlocke 水印", "Marca de agua Nuzlocke"},
+    {"A small mark in the bottom left corner while you play. Only to be seen: the rules are the same without it.",
+     "游玩时在左下角显示一个小标志。仅为显示：关闭后规则不变。",
+     "Una pequeña marca en la esquina inferior izquierda mientras juegas. Es solo visual: sin ella, las reglas son las mismas."},
     {"%s (Lv. %d) has died.", "%s（Lv. %d）死亡了。", "%s (Nv. %d) ha muerto."},
     {"Nuzlocke: from now on, a Pokémon that faints is dead.", "Nuzlocke：从现在起，陷入濒死的宝可梦即视为死亡。", "Nuzlocke: a partir de ahora, un Pokémon debilitado está muerto."},
     {"Nuzlocke: a shiny Pokémon! It may be caught, and doesn't use up the area.", "Nuzlocke：异色宝可梦！可以捕捉，且不占用本区域的名额。", "Nuzlocke: ¡un Pokémon variocolor! Puedes atraparlo y no gasta la zona."},

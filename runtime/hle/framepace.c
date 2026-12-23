@@ -243,7 +243,9 @@ void rt_sv_lua_call(uint64_t L) {
     if (g_game_frame % 32 == 0) rt_sv_nuzlocke_frame();
     extern bool rt_sv_prologue_wants_scripts(void), rt_sv_nuzlocke_wants_scripts(void);
     bool prologue = rt_sv_prologue_wants_scripts(), nuzlocke = g_game_frame % 4 == 0 && rt_sv_nuzlocke_wants_scripts();
-    if (!prologue && !nuzlocke) return;
+    extern bool rt_sv_nuzlocke_active(void);
+    bool mark = g_game_frame % 8 == 2 && rt_sv_nuzlocke_active();  // (sv_nuzlocke_mark.c; not in the frame of the rules' look)
+    if (!prologue && !nuzlocke && !mark) return;
     const uint8_t *reg = (const uint8_t *)(uintptr_t)(*(const uint64_t *)(uintptr_t)(L + 0x18) + 0x40);  // (as below)
     if ((reg[8] & 0x0f) != 5) return;
     uint64_t r = *(const uint64_t *)reg;
@@ -253,6 +255,8 @@ void rt_sv_lua_call(uint64_t L) {
     extern void rt_sv_prologue_script(uint64_t L, uint64_t globals), rt_sv_nuzlocke_script(uint64_t globals);
     if (prologue) rt_sv_prologue_script(L, *(const uint64_t *)gl);
     if (nuzlocke) rt_sv_nuzlocke_script(*(const uint64_t *)gl);
+    extern void rt_sv_nuzlocke_mark_script(uint64_t globals);
+    if (mark) rt_sv_nuzlocke_mark_script(*(const uint64_t *)gl);
 }
 void rt_sv_lua_frame_time(uint64_t L) {
     static int on = -1;

@@ -1347,6 +1347,8 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
             memcpy(g_shot_crop, crop, sizeof crop);  // (shots of the game image: the presented crop, of the content part)
             if (!up) { crop[0] *= fx; crop[1] *= fy; crop[2] *= fx; crop[3] *= fy; }  // (sampled directly: the content part)
             float flip = renderer_origin_lower_left() ? 1.0f : 0.0f;
+            extern float g_picture_rect[4];
+            g_picture_rect[0] = (float)vx, g_picture_rect[1] = (float)vy, g_picture_rect[2] = (float)vw, g_picture_rect[3] = (float)vh;
             [enc setViewport:(MTLViewport){vx, vy, vw, vh, 0, 1}];
             [enc setRenderPipelineState:present_pipe];
             float pv[8] = {flip, 0, 0, 0, crop[0], crop[1], crop[2], crop[3]};
