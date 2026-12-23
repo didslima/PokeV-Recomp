@@ -906,6 +906,8 @@ static void fill_state(Cpu *c) {
         extern _Atomic uint64_t g_lat_poll_first;
         KThread *kt = kernel_current_thread();
         extern bool lat_main_read(void);
+        extern void lat_step_read(void);
+        if (kt) lat_step_read();
         if (kt && lat_main_read()) atomic_store_explicit(&g_lat_poll_first, plat_now_ns(), memory_order_relaxed);
         static uint32_t who[4];
         static int nwho, npoll;
