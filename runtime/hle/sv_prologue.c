@@ -284,7 +284,7 @@ typedef struct { uint64_t v, tag; } LuaValue;
 // in the middle of a function of the game's
 static bool lua_run(uint64_t L, const uint8_t *f, const LuaValue *args, int n) {
     bool trusted = false;
-    Cpu *c = kernel_diag_cpu(&trusted), *mine = trusted ? aligned_alloc(16, (sizeof(Cpu) + 15) / 16 * 16) : NULL;
+    Cpu *c = kernel_diag_cpu(&trusted), *mine = trusted ? malloc(sizeof(Cpu)) : NULL;
     if (!mine) return false;
     memcpy(mine, c, sizeof *mine);
     mine->sp = (c->sp - 0x1000) & ~15ull;

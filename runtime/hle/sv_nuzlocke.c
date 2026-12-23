@@ -744,7 +744,7 @@ static void cap_update(uint64_t globals) {
 // On a copy of this thread's registers and further down its stack (as sv_prologue.c lua_run)
 static uint32_t guest_level(uint32_t species, uint32_t form, uint32_t exp) {
     bool trusted = false;
-    Cpu *c = kernel_diag_cpu(&trusted), *mine = trusted ? aligned_alloc(16, (sizeof(Cpu) + 15) / 16 * 16) : NULL;
+    Cpu *c = kernel_diag_cpu(&trusted), *mine = trusted ? malloc(sizeof(Cpu)) : NULL;
     if (!mine) return 0;
     memcpy(mine, c, sizeof *mine);
     mine->sp = (c->sp - 0x1000) & ~15ull;
