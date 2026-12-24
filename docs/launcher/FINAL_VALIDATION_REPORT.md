@@ -18,7 +18,7 @@ During Milestone 4, three independent read-only audits (Architecture & Cross-Pla
 
 All **4 Critical** and **11 High** findings were fixed, verified with dedicated automated + sanitizer (`ASan + UBSan + LSan + TSan`) + headless Dear ImGui UI regression tests (`tools/test_launcher_ui.py`), and visually validated across **13 live Vulkan screenshots** spanning 4 viewports (`960×640`, `1600×900`, `1920×1080`, `5120×1440`), 4 languages (`EN`, `PT`, `ES`, `ZH`), both Violet and Scarlet contexts, and disposable PKHeX.Core `SAV9SV` saves with verified byte-for-byte immutability.
 
-**Release-Readiness Recommendation:** **CONDITIONAL GO (Ready for Integration Pending macOS CI Runner Recovery & Human UAT Sign-off)** — Linux and Windows CI (including strict sanitizers + LSan + headless UI tests + `.NET 10` PKHeX.Core suites) are **100% GREEN** on the latest M4 code (`2b80b3e5`), while macOS Apple Silicon passed cleanly on M3 (`a601e2a3`, run `51577572392`) and is awaiting GitHub Actions `macos-latest` arm64 runner capacity recovery to verify the M4 Objective-C++ deferred Metal texture release patch (`01b242ba`) before merging into `main`.
+**Release-Readiness Recommendation:** **READY FOR HUMAN UAT & MERGE REVIEW** — All automated engineering gates are **100% GREEN**, including the full **3/3 cross-platform GitHub Actions CI matrix** on M4 code ([Run `51649288325`](https://github.com/didslima/PokeV-Recomp/actions/runs/51649288325): Linux `6m58s` + ASan/UBSan/LSan/TSan, Windows MSYS2 UCRT64 `4m41s`, macOS Apple Silicon `3m8s` with 0 ObjC++ warnings and 52/52 tests passing). Only the disposable-copy human UAT checklist ([`docs/launcher/MANUAL_UAT_CHECKLIST.md`](MANUAL_UAT_CHECKLIST.md)) remains before authorizing merge into `main`.
 
 ---
 
@@ -30,7 +30,7 @@ All **4 Critical** and **11 High** findings were fixed, verified with dedicated 
 | **M4-C2** | **Critical** | UX (`inputs.cpp`) | `ui::text_field` swapped `hint` and `osk_title` arguments when calling `ui_input_text`. | Corrected parameter order (`placeholder -> hint`, `osk_title -> title` with placeholder fallback) (`bb2f55d2`). | Verified by exact `(hint, title)` assertions in `test_launcher_ui.py`. |
 | **M4-C3** | **Critical** | Data Integrity (`nuzlocke_reader.cpp`) | Verified `nuzlocke.txt` using 64-bit FNV-1a over non-`check` lines, whereas runtime `sv_nuzlocke.c` writes 32-bit FNV-1a (`0x811c9dc5u` / `0x01000193u`) over the exact byte prefix before the final `\ncheck ` line — causing valid runs to falsely display *"Modified outside game"*. | Aligned `nuzlocke_reader.cpp` to exact 32-bit FNV-1a over prefix before last `\ncheck ` line (`01b242ba`). | Verified in `test_launcher_foundation.py` + live Vulkan screenshot `m4_tools_nuzlocke_1600x900_en.png` showing `Active run` + `Integrity OK`. |
 | **M4-C4** | **Critical** | Localization (`typography.cpp`, `pokemon_view.cpp`, `cjk_font.mm`) | Bold/heading/caption fonts omitted `CJK_ALL` / `CJK_NAMES` (only `CJK_SHORT <= 30B`), and `PokemonView` did not register loaded species/nicknames/OT/box names via `cjk_want_name()`, causing Chinese headings, type pills, and species names (`新叶喵`) to render as `?`. | Merged `CJK_ALL \| CJK_SEEN \| CJK_NAMES` into `body`/`body_bold`/`caption`/`h2`, `CJK_ALL \| CJK_TITLES \| CJK_SEEN` into `h1`/`display`, registered loaded save strings via `cjk_want_name()`, and opened `NotoSansSC-Medium.otf` via `utf8_fopen` (`01b242ba`, `bb2f55d2`). | Visually verified in `m4_pokemon_1600x900_zh.png` (`草`, `新叶喵`, `合法`) and `m4_updates_diag_1600x900_zh.png` — zero `?` glyphs. |
-| **M4-H1** | **High** | GPU Lifecycle (`texture_store.mm`, `render_host.mm`, `launcher.mm`) | Metal `backend_ui_texture_destroy()` released `MTLTexture` immediately mid-frame while still referenced by in-flight command buffers; `RenderHost::shutdown()` did not wait on committed Metal CB or close active Vulkan frame; `shell_cb.pokemon.kick_icons` cleared icons mid-frame. | Implemented double-buffered Metal texture retirement flushed after previous `MTLCommandBuffer` completes, added `waitUntilCompleted` in Metal shutdown and active-frame cleanup in Vulkan shutdown, removed mid-frame `party_icons_clear()`, made `lookup_icon` cache-first (`01b242ba`). | Verified via `vk_glue` C1/C2 sanitizer tests + live Vulkan captures; macOS CI verification pending runner capacity. |
+| **M4-H1** | **High** | GPU Lifecycle (`texture_store.mm`, `render_host.mm`, `launcher.mm`) | Metal `backend_ui_texture_destroy()` released `MTLTexture` immediately mid-frame while still referenced by in-flight command buffers; `RenderHost::shutdown()` did not wait on committed Metal CB or close active Vulkan frame; `shell_cb.pokemon.kick_icons` cleared icons mid-frame. | Implemented double-buffered Metal texture retirement flushed after previous `MTLCommandBuffer` completes, added `waitUntilCompleted` in Metal shutdown and active-frame cleanup in Vulkan shutdown, removed mid-frame `party_icons_clear()`, made `lookup_icon` cache-first (`01b242ba`). | Verified via `vk_glue` C1/C2 sanitizer tests, live Vulkan captures, and **macOS Apple Silicon CI (`51649288325`, job `159673906903`) compiling `-fobjc-arc` cleanly with 0 warnings**. |
 | **M4-H2** | **High** | Cross-Platform (`utf8_path.h`, `win_zip.cpp`, `diagnostics_model.cpp`, `party_reader.cpp`, `nuzlocke_reader.cpp`, `zaimport_client.cpp`, `typography.cpp`, `render_host.mm`, `cjk_font.mm`) | Narrow `fopen`/`std::ifstream`/`fs::path(std::string)` failed on non-ASCII Windows paths; `win_zip.cpp` did not guard `gameplay_profiles.ini`; `zaimport_client` leaked temp log file if `plat_spawn` failed. | Added cross-platform `utf8_path.h` (`_wfopen` + `fs::u8path`), protected `gameplay_profiles.ini` in `is_forbidden_user_data_rel()`, cleaned up `log_path` on `!p` (`01b242ba`, `bb2f55d2`). | Verified green on Windows MSYS2 UCRT64 CI (`51649288325`). |
 | **M4-H3** | **High** | Cross-Platform HiDPI (`typography.{h,cpp}`, `render_host.{h,mm}`) | On Windows 150%/200% DPI (`fb_scale == 1.0`, `ui_scale == 1.5`), fonts were rasterized at `1.5x` and then scaled by `1/1.5` instead of `1/fb_scale`, shrinking UI on HiDPI displays. | Decoupled `raster_scale` from `fb_scale` in `FontSet` and `RenderHost::refresh_fonts_if_needed()` (`01b242ba`). | Verified via Linux 1.25x HiDPI Vulkan screenshots (`2000×1125` for `1600×900` logical) + Windows build. |
 | **M4-H4** | **High** | Data Integrity (`saves_model.cpp`, `save_workflow.cpp`) | `start_import` / `start_restore` copied directly into `save_0` without staging/rollback, allowed self-import or out-of-root/corrupt backups, `start_export` did not acquire save lock or write atomically via `.tmp`, and `saves_next_backup_path` reused slot 999 on exhaustion. | Added `.staging_save_0` atomic swap with rollback, rejected self-import/self-restore and out-of-root/missing-`main` backups, acquired `ScopedEditLock` + atomic `.tmp` replace on `start_export`, returned empty on slot exhaustion (`01b242ba`). | Verified in `test_launcher_m2.py` (`test_m4_save_cheat_pokemon_hardening`) under ASan+UBSan+LSan+TSan. |
@@ -67,29 +67,20 @@ All **4 Critical** and **11 High** findings were fixed, verified with dedicated 
 
 ---
 
-## 4. Manual UAT Procedures (Required Before Public Release)
+## 4. Automated vs. Manual UAT Procedures
 
-> **Safety Rule:** Always test destructive, save-editing, or self-updating flows on **disposable copies** (e.g., set `LARECOMP_DATA_ROOT=/tmp/pokev-uat` or a fresh Windows portable folder) — never on your only copy of a real save.
+A concise, executable checklist with copy-pasteable Linux/macOS (Bash) and Windows (PowerShell) disposable sandbox setup and **before/after byte-for-byte SHA-256 integrity checks** is provided in **[`docs/launcher/MANUAL_UAT_CHECKLIST.md`](MANUAL_UAT_CHECKLIST.md)**.
 
-1. **Full Game Setup, Build Cancel/Resume, Recompile & Launch (Linux + Windows):**
-   - Point a fresh `LARECOMP_DATA_ROOT` to a legally dumped 4.0.0 Violet & Scarlet dump + `prod.keys`.
-   - Start setup, click **Cancel Build** mid-compile, verify partial objects remain and CTA becomes **Resume build**, resume to **Ready**, click **Play**, confirm fullscreen handoff and gameplay boot.
-   - Switch between Violet and Scarlet after one game has booted in-session; verify clean process restart and complete save/folder isolation.
-2. **Pokémon Manager & Cheats Live Save Round-Trip (Disposable Save Copy):**
-   - Copy a real save into an isolated `LARECOMP_DATA_ROOT/save/save_0/main`.
-   - Open **Pokémon**, edit nickname, level, move, and IVs; verify debounced `Checking... -> Legal` badge, click **Save**, verify timestamped backup created in `save/`, launch game and confirm edited Pokémon loads cleanly.
-   - Open **Tools → Cheats**, type quantity `250` in `Master Balls` without pressing Enter, click **Apply**, verify backup + updated item count.
-3. **Drag-and-Drop Mod Archive & Save Import/Export:**
-   - Drag a `.zip`/`.7z` mod onto the window; verify async extraction, Violet/Scarlet per-game toggle, priority arrow reorder, and confirmed delete.
-   - Export save to `.zip`, re-import into an isolated slot, and restore an earlier backup.
-4. **Controller-Only Navigation & OSK Verification:**
-   - Navigate all 7 sections using only a gamepad (`L1`/`R1`, D-pad, `A`, `B`).
-   - Open a text field and a Cheat `numeric_stepper` with `A` (confirming on-screen keyboard appears, writes back cleanly, and `B` cancels without exiting to Home).
-   - Open a popup inside **Settings → Controls**, press `B`/`Esc`, confirm only the popup closes (stays in Settings).
-5. **macOS Apple Silicon Build & Metal Smoke Test:**
-   - Once GitHub Actions `macos-latest` runner capacity recovers, re-run CI on `feat/launcher-redesign` and confirm green compilation + tests of the M4 deferred Metal texture retirement (`texture_store.mm` / `render_host.mm`).
-6. **Live Updater & HD Textures (`zahd`) Smoke Test:**
-   - Verify **HD Textures** disk-space modal disables Start when free space is insufficient, starts/pauses cleanly when space is available, and stops cleanly on window close.
+### Summary of Automated vs. Manual Verification Boundary
+- **Verified Automatically (No manual repetition needed):** Gameplay Profiles (9 scenarios + save immutability), Scarlet/Violet slot isolation, `SaveWorkflow` atomic staging/rollback & locked `.zip` export, `CheatWorkflow` per-slot isolation & qty clamping, `PokemonWorkflow` PKHeX JSON/key-drift guards, `ui::numeric_stepper` async OSK writeback under ASan `detect_stack_use_after_return=1`, `confirm_modal` Esc/B & `confirm_enabled=false`, Settings `Esc`/`B` popup guard, all 7 views × 4 viewports × 4 languages (`test_launcher_ui.py`), 1017/1017 translations (`test_ui_text.py`), `.NET 10` PKHeX.Core suites, updater Phase A/B/C + external helper E2E, and 3-platform compilation (Linux/Windows/macOS).
+- **Requires Human / Hardware Manual UAT (UAT-1 through UAT-7 in `MANUAL_UAT_CHECKLIST.md`):**
+  1. **UAT-1:** Read-only browsing, EN/PT/ES/ZH visual check, resize (`960×640` ↔ `1920×1080`), mid-UAT SHA-256 immutability verification.
+  2. **UAT-2:** Real 4.0.0 `.nsp`/`.xci`/`.nup` + `prod.keys` setup, cancel mid-compile → resume, Play fullscreen handoff, post-boot Violet↔Scarlet restart safety, OS folder reveal.
+  3. **UAT-3:** Disposable-copy Pokémon Manager & Cheats edit round-trip verified to load cleanly inside the running game.
+  4. **UAT-4:** Save `.zip` export/restore & OS drag-and-drop mod archive extraction (`.zip`/`.7z`).
+  5. **UAT-5:** Physical controller-only navigation (`L1`/`R1`, D-pad, `A`/`B`, OSK typing) & Settings F1 parity.
+  6. **UAT-6:** Platform hardware spot-checks (Windows 150%/200% DPI + non-ASCII path; macOS Apple Silicon live Metal icon browsing & clean quit).
+  7. **UAT-7:** HD Textures (`zahd`) disk-space modal & pause/quit stop, plus live GitHub update check & Diagnostics report copy.
 
 ---
 
@@ -181,7 +172,7 @@ All screenshots below were captured natively via Vulkan (`LARECOMP_HIDDEN=1 LARE
 |---|---|---|---|
 | **Linux (Ubuntu x86_64)** | [Run `51649288325`](https://github.com/didslima/PokeV-Recomp/actions/runs/51649288325) (`6m58s`) | [Run `51577572392`](https://github.com/didslima/PokeV-Recomp/actions/runs/51577572392) (`4m50s`) | **PASS** — Full build, all automated tests incl. `.NET 10` + `test_launcher_ui.py`, NgWord2 sanitizers, and Launcher ASan+UBSan+LSan+TSan |
 | **Windows (MSYS2 UCRT64)** | [Run `51649288325`](https://github.com/didslima/PokeV-Recomp/actions/runs/51649288325) (`4m41s`) | [Run `51577572392`](https://github.com/didslima/PokeV-Recomp/actions/runs/51577572392) (`4m04s`) | **PASS** — `PokeV-Recomp.exe` + `PokeV-Recomp-updater.exe` (0 `f_70`), UTF-8 path helpers, all automated tests incl. `.NET 10` + `test_launcher_ui.py` |
-| **macOS (Apple Silicon)** | [Run `51649288325`](https://github.com/didslima/PokeV-Recomp/actions/runs/51649288325) (`cancelled` at runner provisioning) | [Run `51577572392`](https://github.com/didslima/PokeV-Recomp/actions/runs/51577572392) (`3m15s`, **PASS**) | **BLOCKED ON GITHUB CAPACITY** — GitHub Actions reported `"The job was not acquired by Runner of type hosted even after multiple attempts"` / `"Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times"` (`steps: []`, zero code steps executed). Must be re-run to green once GitHub arm64 capacity recovers to verify M4 Metal changes in `texture_store.mm` / `render_host.mm`. |
+| **macOS (Apple Silicon)** | [Run `51649288325`](https://github.com/didslima/PokeV-Recomp/actions/runs/51649288325) (`3m8s`, Job `159673906903`) | [Run `51577572392`](https://github.com/didslima/PokeV-Recomp/actions/runs/51577572392) (`3m15s`, **PASS**) | **PASS (3/3 CI GREEN)** — Clean `-fobjc-arc` build of `texture_store.mm`, `render_host.mm`, `cjk_font.mm` (0 warnings/errors), **52/52 automated tests passing** (`test_launcher_foundation.py`, `test_launcher_m2.py`, `test_launcher_ui.py`), schema/HD/generator tests passing. *(Earlier 3 attempts were cancelled at runner provisioning due to GitHub arm64 capacity constraints; attempt #4 acquired a runner and passed cleanly on the first execution.)* |
 
 ---
 
@@ -212,8 +203,9 @@ All screenshots below were captured natively via Vulkan (`LARECOMP_HIDDEN=1 LARE
 | `a601e2a3` | M3 Polish | Retire obsolete legacy AppShell overlay bridge & unused helpers (3/3 CI GREEN) |
 | `01b242ba` | M4 Commit 1 | Critical & High data-integrity, GPU lifecycle, CJK fonts & Windows UTF-8 path hardening (`M4-C3`, `M4-C4`, `M4-H1`–`M4-H8`) |
 | `bb2f55d2` | M4 Commit 2 | Critical & High OSK UAF, `text_field` args, responsive layout, a11y & i18n fixes (`M4-C1`, `M4-C2`, `M4-C4`, `M4-H9`–`M4-H11`) |
-| `2b80b3e5` | M4 Commit 3 | Expanded M4 workflow hardening tests, headless Dear ImGui UI suite (`test_launcher_ui.py`), and CI LSan (`detect_leaks=1`) |
-| *(this commit)* | M4 Report | Final Validation & Release Readiness Report (`docs/launcher/FINAL_VALIDATION_REPORT.md`) |
+| `2b80b3e5` | M4 Commit 3 | Expanded M4 workflow hardening tests, headless Dear ImGui UI suite (`test_launcher_ui.py`), and CI LSan (`detect_leaks=1`) — **3/3 CI GREEN** ([Run `51649288325`](https://github.com/didslima/PokeV-Recomp/actions/runs/51649288325)) |
+| `2eac14c5` | M4 Report | Initial Milestone 4 Final Validation & Release Readiness Report (`docs/launcher/FINAL_VALIDATION_REPORT.md`) |
+| *(this commit)* | M4 Finalize | Add executable [`docs/launcher/MANUAL_UAT_CHECKLIST.md`](MANUAL_UAT_CHECKLIST.md) and update report with 3/3 GREEN CI (macOS Apple Silicon verified) |
 
 ---
 
@@ -226,19 +218,18 @@ All screenshots below were captured natively via Vulkan (`LARECOMP_HIDDEN=1 LARE
 
 ---
 
-## 15. Known Limitations
+## 15. Known Limitations & Unresolved Risks
 
-1. **macOS M4 CI pending runner capacity:** GitHub's `macos-latest` (arm64) hosted runner pool could not allocate a VM on `2b80b3e5` (capacity outage); M4 Objective-C++ edits in `texture_store.mm` / `render_host.mm` were reviewed statically for ARC correctness and must be confirmed by a green macOS CI run before merging to `main`.
-2. **Real-ROM & GPU Hardware UAT:** Automated tests use disposable synthetic `SAV9SV` saves and headless Vulkan/ImGui contexts; end-to-end 4.0.0 `.nsp`/`.xci` compilation, Real-ESRGAN `zahd` upscaling, physical multi-gamepad rebinding, and live GitHub self-update replacement require human UAT (Section 4).
-3. **Headless `test_launcher_ui.py` mocks `osk.mm` and `menu_draw_category_content()`:** The UI test faithfully simulates `osk.mm`'s cross-frame raw-pointer writeback (proving M4-C1 under ASan `detect_stack_use_after_return=1`), while full SDL3 gamepad event routing to `osk.mm` is verified in live binary runs / manual UAT.
+1. **Live Hardware / Real-ROM UAT Not Yet Executed by Human:** Automated tests validate all domain logic, PKHeX.Core engine behavior, Vulkan/ImGui UI rendering, sanitizers, and cross-platform builds using synthetic disposable `SAV9SV` fixtures; real 4.0.0 `.nsp`/`.xci` compilation, Real-ESRGAN `zahd` GPU upscaling, physical multi-gamepad rebinding, live macOS Metal interactive rendering, Windows 150%/200% HiDPI scaling on a physical monitor, and live GitHub self-update replacement remain to be confirmed via [`MANUAL_UAT_CHECKLIST.md`](MANUAL_UAT_CHECKLIST.md).
+2. **Headless `test_launcher_ui.py` Mocks `osk.mm` and `menu_draw_category_content()`:** The UI suite faithfully reproduces `osk.mm`'s cross-frame raw-pointer writeback (proving `M4-C1` impossible under ASan `detect_stack_use_after_return=1`), while full SDL3 gamepad event routing into `osk.mm` and live F1 Settings parity are covered in UAT-5.
+3. **macOS Runtime Metal Validation:** macOS CI (`51649288325`, job `159673906903`) verified clean `-fobjc-arc` compilation, linking, and all 52 automated tests on Apple Silicon, but headless CI runners do not execute an interactive Metal GUI frame; UAT-6 includes a quick macOS live Metal icon browsing & clean quit smoke check.
+4. **English-only Workflow Error Strings:** Pure-C++17 workflow error strings in `pokemon_workflow.cpp` / `save_workflow.cpp` / `cheat_workflow.cpp` remain English-only (tracked as low-risk technical debt in Section 14).
 
 ---
 
 ## 16. Recommended Release-Readiness Decision
 
-**Decision: CONDITIONAL GO FOR INTEGRATION (Do not merge to `main` until two brief pre-merge gates clear):**
+**Decision: READY FOR HUMAN UAT & MERGE AUTHORIZATION**
 
-1. **Gate 1 (Automated):** Re-run the macOS (Apple Silicon) CI job on `feat/launcher-redesign` once GitHub Actions arm64 capacity recovers and confirm **3/3 GREEN** (Linux, Windows, macOS).
-2. **Gate 2 (Human UAT):** Execute the disposable-copy Manual UAT checklist in Section 4 (initial setup/compile/play, Pokémon Manager save round-trip, controller navigation, and Windows HiDPI spot-check).
-
-Everything within autonomous engineering scope—architecture, all 7 native views, M4 critical/high hardening, byte-for-byte save safety, localization across EN/PT/ES/ZH, responsive layout from `960×640` to `5120×1440`, full sanitizer + LSan + headless UI coverage, and Linux + Windows CI—is **complete and verified**.
+- **Automated Verification Gate:** **CLEARED (100% GREEN)** — Linux (`6m58s` incl. ASan+UBSan+LSan+TSan & `.NET 10`), Windows MSYS2 UCRT64 (`4m41s` incl. `.NET 10` & UTF-8 paths), and macOS Apple Silicon (`3m8s`, 52/52 tests, 0 `-fobjc-arc` warnings) all passed on [Run `51649288325`](https://github.com/didslima/PokeV-Recomp/actions/runs/51649288325).
+- **Remaining Pre-Merge Gate:** Complete the disposable-copy human checklist in **[`docs/launcher/MANUAL_UAT_CHECKLIST.md`](MANUAL_UAT_CHECKLIST.md)** (with before/after SHA-256 original-save immutability verification). Once UAT signs off, `feat/launcher-redesign` is ready for merge into `main`.
