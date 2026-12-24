@@ -60,6 +60,17 @@ int main(void) {
     // ON with the default multiplier 64: 64 draws without the Shiny Charm, 192 with it (the configuration tested in game)
     assert(rt_sv_shiny_rate_effective(0, 64) == 1 && rt_sv_shiny_rate_effective(1, 64) == 64);
     assert(rt_sv_shiny_rate_effective(1, 0) == 1 && rt_sv_shiny_rate_effective(1, 99999) == 4096);
+    {   // the launcher's tiers (issue #183): off, 1/2048, 1/1024, 1/512, 1/64, and an ini multiplier between two
+        static const struct { uint32_t rate, less, more; const char *label; } k[] = {
+            {1, 1, 2, "1/4096"}, {2, 1, 4, "1/2048"}, {4, 2, 8, "1/1024"}, {8, 4, 64, "1/512"}, {64, 8, 64, "1/64"},
+            {16, 8, 64, "16x"}, {4096, 64, 4096, "4096x"}};
+        for (size_t i = 0; i < sizeof k / sizeof *k; i++) {
+            char s[24];
+            rt_sv_shiny_tier_label(s, sizeof s, k[i].rate);
+            assert(!strcmp(s, k[i].label));
+            assert(rt_sv_shiny_tier_step(k[i].rate, -1) == k[i].less && rt_sv_shiny_tier_step(k[i].rate, 1) == k[i].more);
+        }
+    }
     g_settings.sv_higher_shiny_rate = true;
     g_settings.sv_shiny_rate = 64;
     wild(B, 1); assert(rolls_used(B, MODE3, 1) == 64);
