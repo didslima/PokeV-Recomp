@@ -157,6 +157,9 @@ void LauncherController::refresh_all() {
     } else {
         state_.font_status = font_store_status("fonts");
     }
+    if (hooks_.probe_diagnostics) {
+        state_.diagnostics = hooks_.probe_diagnostics(state_.active_game);
+    }
     resolve_profiles();
 }
 
@@ -176,11 +179,13 @@ void LauncherController::refresh_updater_snapshot() {
     state_.update_suppressed = updater_->is_suppressed_by_launcher();
     state_.update_recovery_blocked = updater_->is_recovery_blocked();
     UpdaterSnapshot us = updater_->snapshot();
+    state_.updater_snapshot = us;
     state_.update_available = (us.state == UPD_CHK_AVAILABLE);
     state_.update_checking = (us.state == UPD_CHK_CHECKING);
     state_.update_latest_tag = us.latest_tag;
     state_.update_recovery_error = us.install_error;
     state_.update_notice = us.update_notice;
+    state_.diagnostics.recovery_blocked = state_.update_recovery_blocked;
 }
 
 void LauncherController::sync_size_caches() {
@@ -450,6 +455,11 @@ void LauncherController::confirm_pending_modal() {
     const std::string target_path = state_.confirm_modal.target_path;
     state_.confirm_modal = PendingConfirmModal{};
 
+    if (kind == PendingConfirmKind::InstallUpdate) {
+        if (updater_) updater_->start_install();
+        return;
+    }
+
     if (kind == PendingConfirmKind::RestoreBackup) {
         if (!save_workflow_ || target_path.empty()) return;
         if (save_workflow_->start_restore(slot, target_path)) {
@@ -655,6 +665,81 @@ bool LauncherController::request_update_recovery() {
     notifications_.push(ToastKind::Error, "Update recovery failed",
                         "Restore .PokeV-Recomp.update.bak manually or reinstall.");
     return false;
+}
+
+void LauncherController::request_check_updates() {
+    if (!updater_) return;
+    updater_->start_check(true);
+}
+
+void LauncherController::open_confirm_install_update() {
+    if (!updater_ || state_.update_suppressed) return;
+    state_.confirm_modal = PendingConfirmModal{};
+    state_.confirm_modal.kind = PendingConfirmKind::InstallUpdate;
+    state_.confirm_modal.open_requested = true;
+}
+
+void LauncherController::request_cancel_update_download() {
+    if (!updater_) return;
+    updater_->cancel_install();
+}
+
+bool LauncherController::request_apply_staged_update() {
+    if (!updater_) return false;
+    if (updater_->launch_external_apply_and_exit_ready()) {
+        // Defer clean GPU/controller teardown + updater_shutdown() + exit(0) until after end_frame().
+        state_.exit_for_updater_requested = true;
+        return true;
+    }
+    notifications_.push(ToastKind::Error, "Could not launch updater",
+                        "Please update manually from the GitHub Releases page.");
+    return false;
+}
+
+std::vector<UpdaterMdBlock> LauncherController::parse_update_markdown(const std::string &md) const {
+    if (!updater_) return {};
+    return updater_->parse_markdown(md);
+}
+
+void LauncherController::request_copy_diagnostics_report(bool redact_paths) {
+    if (hooks_.probe_diagnostics) {
+        state_.diagnostics = hooks_.probe_diagnostics(state_.active_game);
+        state_.diagnostics.recovery_blocked = state_.update_recovery_blocked;
+    }
+    std::string report = diagnostics_format_report(state_.diagnostics, redact_paths);
+    if (hooks_.copy_to_clipboard) {
+        hooks_.copy_to_clipboard(report);
+        notifications_.push(ToastKind::Success, "Diagnostics copied",
+                            redact_paths ? "System summary copied (personal folder paths redacted)."
+                                         : "System summary copied to clipboard.");
+    }
+}
+
+void LauncherController::request_open_logs_folder() {
+    if (hooks_.reveal_folder) hooks_.reveal_folder("logs");
+}
+
+void LauncherController::request_open_url(const std::string &url) {
+    if (!url.empty() && hooks_.open_url) hooks_.open_url(url);
+}
+
+std::vector<std::string> LauncherController::read_recent_log_lines(size_t max_lines) const {
+    const std::string prefix = state_.data_root.empty()
+                                   ? std::string()
+                                   : ((state_.data_root.back() == '/' || state_.data_root.back() == '\\')
+                                          ? state_.data_root
+                                          : (state_.data_root + "/"));
+    const std::string candidates[4] = {
+        prefix + "logs/play.log",
+        prefix + "logs/latest.log",
+        prefix + "lasrecomp.log",
+        "logs/play.log",
+    };
+    for (const auto &p : candidates) {
+        auto lines = diagnostics_read_log_tail(p, max_lines);
+        if (!lines.empty()) return lines;
+    }
+    return {};
 }
 
 void LauncherController::request_open_updates_modal() {

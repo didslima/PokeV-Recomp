@@ -53,6 +53,11 @@ struct LauncherBackendHooks {
     std::function<bool(const std::string &game_dir, std::string &out_err)> delete_game_files;
     std::function<bool(const std::string &game_dir, std::string &out_err)> clear_build_cache;
 
+    // Diagnostics & OS utility hooks (invoked on UI thread).
+    std::function<DiagnosticsSummary(GameSlot)> probe_diagnostics;
+    std::function<void(const std::string &text)> copy_to_clipboard;
+    std::function<void(const std::string &url)> open_url;
+
     // OS / UI callbacks (invoked on UI thread).
     std::function<void(const std::string &dir)> reveal_folder;
     std::function<void()> open_folder_picker;
@@ -150,10 +155,19 @@ public:
     void request_open_data_folder();
     void handle_file_drop(const std::string &path, bool is_directory_or_nup);
 
-    // Play & Update actions
+    // Play, Update & Diagnostics actions
     bool can_play(GameSlot slot) const;
     bool request_play();
     bool request_update_recovery();
+    void request_check_updates();
+    void open_confirm_install_update();
+    void request_cancel_update_download();
+    bool request_apply_staged_update();
+    std::vector<UpdaterMdBlock> parse_update_markdown(const std::string &md) const;
+    void request_copy_diagnostics_report(bool redact_paths = true);
+    void request_open_logs_folder();
+    void request_open_url(const std::string &url);
+    std::vector<std::string> read_recent_log_lines(size_t max_lines = 120) const;
     void request_open_updates_modal();
     void consume_focus_play_request();
     void consume_open_updates_modal_request();

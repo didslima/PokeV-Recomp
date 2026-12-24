@@ -49,15 +49,19 @@ public:
     bool suppressed = false;
     bool recovery_blocked = false;
     bool recovery_ok = true;
+    bool apply_ok = true;
     int shutdown_calls = 0;
+    int check_calls = 0;
+    int install_calls = 0;
+    int cancel_calls = 0;
     UpdaterSnapshot snap{};
 
     void configure(const char *, const char *, bool, bool) override {}
     bool is_suppressed_by_launcher() const override { return suppressed; }
-    void start_check(bool) override {}
-    void start_install() override {}
-    void cancel_install() override {}
-    bool launch_external_apply_and_exit_ready() override { return false; }
+    void start_check(bool) override { check_calls++; }
+    void start_install() override { install_calls++; }
+    void cancel_install() override { cancel_calls++; }
+    bool launch_external_apply_and_exit_ready() override { return apply_ok; }
     bool is_recovery_blocked() const override { return recovery_blocked; }
     bool launch_windows_recovery_and_exit_ready() override { return recovery_ok; }
     void shutdown() override { shutdown_calls++; }
@@ -640,6 +644,78 @@ static void test_stage3a_save_workflow_and_isolation(const fs::path &tmp) {
     jobs.shutdown();
 }
 
+static void test_stage3e_updates_and_diagnostics(const fs::path &tmp) {
+    fs::path root = tmp / "stage3e";
+    fs::create_directories(root / "logs");
+    write_bytes(root / "logs" / "play.log", "line1\nline2\nline3\nline4\n");
+
+    std::string copied_clip;
+    std::string opened_url;
+    MockUpdater upd;
+    upd.snap.state = UPD_CHK_AVAILABLE;
+    upd.snap.latest_tag = "v0.26.0";
+    upd.snap.install_kind = UPD_INSTALL_LINUX_APPIMAGE;
+    upd.snap.linux_asset_url = "https://example.invalid/PokeV-Recomp.AppImage";
+    upd.snap.sha256sums_url = "https://example.invalid/SHA256SUMS.txt";
+
+    LauncherBackendHooks hooks;
+    hooks.probe_diagnostics = [root](GameSlot s) {
+        DiagnosticsSummary d;
+        d.app_version = "v0.25.0";
+        d.os_name = "Ubuntu 24.04";
+        d.cpu_info = "Test CPU";
+        d.gpu_name = "Test GPU";
+        d.graphics_backend = "Vulkan";
+        d.active_game = slot_display_name(s);
+        d.gamelib_id = "2b2d471f795e5475";
+        d.data_root = root.u8string();
+        return d;
+    };
+    hooks.copy_to_clipboard = [&](const std::string &txt) {
+        copied_clip = txt;
+        return true;
+    };
+    hooks.open_url = [&](const std::string &url) {
+        opened_url = url;
+        return true;
+    };
+
+    LauncherController ctrl(std::move(hooks), &upd);
+    ctrl.initialize("v0.25.0", root.u8string(), "Vulkan", GameSlot::Violet, 0, false);
+    ctrl.tick();
+
+    // 1. Update check, confirmed install modal, cancel download, and deferred apply exit
+    ctrl.request_check_updates();
+    assert(upd.check_calls == 1);
+    ctrl.open_confirm_install_update();
+    assert(ctrl.state().confirm_modal.kind == PendingConfirmKind::InstallUpdate);
+    ctrl.confirm_pending_modal();
+    assert(upd.install_calls == 1);
+    ctrl.request_cancel_update_download();
+    assert(upd.cancel_calls == 1);
+    assert(ctrl.request_apply_staged_update());
+    assert(ctrl.consume_exit_for_updater_request());
+    assert(!ctrl.consume_exit_for_updater_request());
+
+    // 2. Redacted diagnostics copy omits personal data_root path; unredacted includes it
+    ctrl.request_copy_diagnostics_report(true);
+    assert(copied_clip.find("v0.25.0") != std::string::npos);
+    assert(copied_clip.find("2b2d471f795e5475") != std::string::npos);
+    assert(copied_clip.find(root.u8string()) == std::string::npos);
+
+    ctrl.request_copy_diagnostics_report(false);
+    assert(copied_clip.find(root.u8string()) != std::string::npos);
+
+    // 3. Log tail reader and URL launcher
+    auto lines = ctrl.read_recent_log_lines(3);
+    assert(lines.size() == 3);
+    assert(lines[0] == "line2" && lines[1] == "line3" && lines[2] == "line4");
+    ctrl.request_open_url("https://github.com/didslima/PokeV-Recomp");
+    assert(opened_url == "https://github.com/didslima/PokeV-Recomp");
+
+    ctrl.shutdown();
+}
+
 int main(int argc, char **argv) {
     assert(argc >= 2);
     fs::path tmp = fs::u8path(argv[1]);
@@ -649,8 +725,9 @@ int main(int argc, char **argv) {
     test_controller_save_isolation_c7_and_workflows(tmp);
     test_h8_file_size_cache_restart_and_h12_job_runner(tmp);
     test_stage3a_save_workflow_and_isolation(tmp);
+    test_stage3e_updates_and_diagnostics(tmp);
 
-    std::printf("ok: milestone 2.5 + 3A domain, isolation, concurrency & controller tests passed\n");
+    std::printf("ok: milestone 2.5 + 3A + 3E domain, isolation, concurrency & controller tests passed\n");
     return 0;
 }
 '''
@@ -1014,6 +1091,7 @@ def build_and_run_controller_suite(cxx, extra_flags, label, td):
 
     sources = [
         str(src),
+        str(ROOT / "runtime/ui/launcher/domain/diagnostics_model.cpp"),
         str(ROOT / "runtime/ui/launcher/domain/gameplay_profile.cpp"),
         str(ROOT / "runtime/ui/launcher/domain/saves_model.cpp"),
         str(ROOT / "runtime/ui/launcher/app/build_workflow.cpp"),

@@ -3340,6 +3340,55 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         settings_save();
         g_controller_refresh_needed.store(true, std::memory_order_release);
     };
+    ctrl_hooks.probe_diagnostics = [](launcher::GameSlot active_slot) {
+        launcher::DiagnosticsSummary d;
+        d.app_version = LARECOMP_VERSION;
+        PlatSysInfo si{};
+        plat_system_info(&si);
+        d.os_name = si.os[0] ? si.os : "Unknown OS";
+        if (si.cpu[0]) {
+            char cbuf[256];
+            if (si.cores > 0 && si.threads > 0) {
+                std::snprintf(cbuf, sizeof cbuf, "%s (%dC / %dT)", si.cpu, si.cores, si.threads);
+            } else {
+                std::snprintf(cbuf, sizeof cbuf, "%s", si.cpu);
+            }
+            d.cpu_info = cbuf;
+        }
+        d.gpu_name = g_video_rec.gpu[0] ? g_video_rec.gpu : "—";
+#ifdef __APPLE__
+        d.graphics_backend = "Metal";
+#else
+        d.graphics_backend = "Vulkan";
+#endif
+        const auto inst = probe_slot_installation(active_slot);
+        d.active_game = std::string(launcher::slot_display_name(active_slot));
+        if (!inst.version.empty()) {
+            d.active_game += " " + inst.version;
+        }
+        char gid[96];
+        if (gamelib_full_id(inst.install_dir.c_str(), gid, sizeof gid)) {
+            d.gamelib_id = gid;
+        } else {
+            d.gamelib_id = GAMELIB_ID;
+        }
+        d.data_root = rt_data_root();
+        d.has_dlc = inst.has_dlc;
+        d.recovery_blocked = updater_is_recovery_blocked();
+        const bool is_scarlet = (active_slot == launcher::GameSlot::Scarlet);
+        int active_mods = 0;
+        for (const auto &m : g_mods) {
+            if (m.on && (is_scarlet ? m.scarlet : m.violet)) active_mods++;
+        }
+        d.active_mods_count = active_mods;
+        return d;
+    };
+    ctrl_hooks.copy_to_clipboard = [](const std::string &text) {
+        return SDL_SetClipboardText(text.c_str());
+    };
+    ctrl_hooks.open_url = [](const std::string &url) {
+        return SDL_OpenURL(url.c_str());
+    };
 
     launcher::LauncherController controller(std::move(ctrl_hooks), &updater_svc);
     const launcher::GameSlot initial_slot = launcher::slot_from_name(active_slot_name());
@@ -3380,6 +3429,17 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         }
         if (pg && !strncmp(pg + 1, "about", 5)) {
             g_tab = TAB_ABOUT;
+            controller.set_updates_subtab(launcher::UpdatesSubTab::About);
+            controller.navigate_to(launcher::NavSection::UpdatesDiagnostics);
+        }
+        if (pg && !strncmp(pg + 1, "updates", 7)) {
+            g_tab = TAB_ABOUT;
+            controller.set_updates_subtab(launcher::UpdatesSubTab::Updates);
+            controller.navigate_to(launcher::NavSection::UpdatesDiagnostics);
+        }
+        if (pg && !strncmp(pg + 1, "diagnostics", 11)) {
+            g_tab = TAB_ABOUT;
+            controller.set_updates_subtab(launcher::UpdatesSubTab::Diagnostics);
             controller.navigate_to(launcher::NavSection::UpdatesDiagnostics);
         }
         if (pg && !strncmp(pg + 1, "pokemon", 7)) {
@@ -3775,11 +3835,11 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
             const bool want_upd_modal = controller.state().open_updates_modal_requested;
             const bool render_legacy_window =
                 use_legacy_shell ||
-                want_upd_modal ||
                 (controller.state().active_section != launcher::NavSection::Home &&
                  controller.state().active_section != launcher::NavSection::Games &&
                  controller.state().active_section != launcher::NavSection::GameplayEnhancements &&
-                 controller.state().active_section != launcher::NavSection::Settings) ||
+                 controller.state().active_section != launcher::NavSection::Settings &&
+                 controller.state().active_section != launcher::NavSection::UpdatesDiagnostics) ||
                 ImGui::IsPopupOpen("##updnotes", ImGuiPopupFlags_AnyPopupId);
 
             if (render_legacy_window) {
@@ -3807,7 +3867,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     active_sec == launcher::NavSection::Home ||
                     active_sec == launcher::NavSection::Games ||
                     active_sec == launcher::NavSection::GameplayEnhancements ||
-                    active_sec == launcher::NavSection::Settings;
+                    active_sec == launcher::NavSection::Settings ||
+                    active_sec == launcher::NavSection::UpdatesDiagnostics;
                 if (native_sec) g_tab = TAB_PLAY;  // (only hosting ##updnotes popup; don't draw a legacy tab behind it)
                 const float top_off = (active_sec == launcher::NavSection::Tools) ? 92.0f : 0.0f;
                 const float pane_w = std::max(200.0f, ds.x - sidebar_w);

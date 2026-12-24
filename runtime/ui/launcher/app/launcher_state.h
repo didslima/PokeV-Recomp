@@ -12,6 +12,7 @@
 #include "../domain/saves_model.h"
 #include "../infra/file_size_cache.h"
 #include "../infra/font_store.h"
+#include "../infra/updater_adapter.h"
 
 #include <string>
 #include <vector>
@@ -89,6 +90,7 @@ enum class PendingConfirmKind {
     DeleteGameFiles,
     ClearBuildCache,
     RestoreBackup,
+    InstallUpdate,
 };
 
 struct PendingConfirmModal {
@@ -140,6 +142,7 @@ struct LauncherAppState {
     int ui_lang = 0;
 
     // Update status summary (from IUpdaterService snapshot)
+    UpdaterSnapshot updater_snapshot;
     bool update_suppressed = false;
     bool update_recovery_blocked = false;
     bool update_available = false;

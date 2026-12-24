@@ -2,6 +2,7 @@
 
 #include "enhancements_view.h"
 #include "settings_view.h"
+#include "updates_view.h"
 #include "../../design/icons.h"
 #include "../../design/theme.h"
 #include "../../design/tokens.h"
@@ -223,7 +224,8 @@ void handle_shell_shortcuts(LauncherController &ctrl, bool input_captured) {
     // Back inside Controls -> Configure inputs; handle_shell_back_shortcut() runs after rendering).
     const bool immediate_back_section =
         st.active_section == NavSection::Games ||
-        st.active_section == NavSection::GameplayEnhancements;
+        st.active_section == NavSection::GameplayEnhancements ||
+        st.active_section == NavSection::UpdatesDiagnostics;
     if (immediate_back_section &&
         (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))) {
         ctrl.navigate_to(NavSection::Home);
@@ -236,6 +238,7 @@ void render_confirm_modal_host(LauncherController &ctrl) {
 
     const char *popup_id = (cm.kind == PendingConfirmKind::DeleteGameFiles) ? "##shell_confirm_delete"
                          : (cm.kind == PendingConfirmKind::RestoreBackup)   ? "##shell_confirm_restore"
+                         : (cm.kind == PendingConfirmKind::InstallUpdate)   ? "##shell_confirm_install_update"
                                                                             : "##shell_confirm_clear_cache";
     if (cm.open_requested) {
         ImGui::OpenPopup(popup_id);
@@ -274,6 +277,31 @@ void render_confirm_modal_host(LauncherController &ctrl) {
                                 UI_TR("Cancel", "Cancelar"), false,
                                 UI_TR("The save you have now becomes a backup too.",
                                       "O save que você tem agora também vira um backup."));
+    } else if (cm.kind == PendingConfirmKind::InstallUpdate) {
+        const auto &us = ctrl.state().updater_snapshot;
+        const bool is_win = (us.install_kind == UPD_INSTALL_WINDOWS_ZIP);
+        const uint64_t bytes = is_win ? us.windows_asset_size : us.linux_asset_size;
+        char mb_buf[32];
+        if (bytes > 0) std::snprintf(mb_buf, sizeof mb_buf, "%.1f MB", static_cast<double>(bytes) / 1e6);
+        else std::snprintf(mb_buf, sizeof mb_buf, "—");
+        std::string title = std::string(UI_TR("Download & install ", "Baixar e instalar ")) +
+                            (!cm.target_label.empty() ? cm.target_label : us.latest_tag) + "?";
+        std::string body = is_win
+                               ? (std::string(UI_TR("Downloads the Windows update archive (",
+                                                    "Baixa o pacote de atualização do Windows (")) +
+                                  mb_buf +
+                                  UI_TR("), verifies its SHA-256 checksum, and stages it for restart.",
+                                        "), verifica o checksum SHA-256 e prepara para reiniciar."))
+                               : (std::string(UI_TR("Downloads the Linux AppImage (",
+                                                    "Baixa o AppImage do Linux (")) +
+                                  mb_buf +
+                                  UI_TR("), verifies its SHA-256 checksum, and stages it for restart.",
+                                        "), verifica o checksum SHA-256 e prepara para reiniciar."));
+        res = ui::confirm_modal(popup_id, title.c_str(), body.c_str(),
+                                UI_TR("Download", "Baixar"),
+                                UI_TR("Cancel", "Cancelar"), false,
+                                UI_TR("Saves, settings, mods and compiled game data are never modified.",
+                                      "Saves, configurações, mods e dados compilados do jogo nunca são modificados."));
     }
 
     if (res == ui::ConfirmResult::Confirmed) {
@@ -386,8 +414,8 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
                  "##nav_enhancements"},
                 {NavSection::Tools, ui_design::Icon::Tools, "Tools", "Ferramentas", "##nav_tools"},
                 {NavSection::Settings, ui_design::Icon::Settings, "Settings", "Configurações", "##nav_settings"},
-                {NavSection::UpdatesDiagnostics, ui_design::Icon::Updates, "Updates & Diagnostics",
-                 "Atualizações e Diagnóstico", "##nav_updates"},
+                {NavSection::UpdatesDiagnostics, ui_design::Icon::Updates, "Updates",
+                 "Atualizações", "##nav_updates"},
             };
 
             for (const auto &spec : kNav) {
@@ -422,7 +450,8 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
             st.active_section == NavSection::Home ||
             st.active_section == NavSection::Games ||
             st.active_section == NavSection::GameplayEnhancements ||
-            st.active_section == NavSection::Settings;
+            st.active_section == NavSection::Settings ||
+            st.active_section == NavSection::UpdatesDiagnostics;
 
         ImGui::SetCursorPos(ImVec2(sidebar_w, 0.0f));
         if (is_native_view) {
@@ -454,6 +483,8 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
                         render_games_view(ctrl, fonts, cb.games);
                     } else if (st.active_section == NavSection::GameplayEnhancements) {
                         render_enhancements_view(ctrl, fonts);
+                    } else if (st.active_section == NavSection::UpdatesDiagnostics) {
+                        render_updates_view(ctrl, fonts);
                     }
                     ImGui::EndChild();
                 }
@@ -565,7 +596,8 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
         if (ui_invisible_button("##status_upd_btn", ImVec2(rsz.x + 8.0f, status_h - 8.0f),
                                 ImGuiButtonFlags_EnableNav)) {
             if (!st.update_suppressed) {
-                ctrl.request_open_updates_modal();
+                ctrl.set_updates_subtab(UpdatesSubTab::Updates);
+                ctrl.navigate_to(NavSection::UpdatesDiagnostics);
             }
         }
         const bool upd_hov = ImGui::IsItemHovered() && !st.update_suppressed;
@@ -598,7 +630,8 @@ void handle_shell_back_shortcut(LauncherController &ctrl, bool input_captured) {
     const bool immediate_back_section =
         st.active_section == NavSection::Home ||
         st.active_section == NavSection::Games ||
-        st.active_section == NavSection::GameplayEnhancements;
+        st.active_section == NavSection::GameplayEnhancements ||
+        st.active_section == NavSection::UpdatesDiagnostics;
     if (immediate_back_section) return;
 
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
