@@ -148,6 +148,27 @@ mark the Lua function, whose info block (hash, message pointer) lies at its fram
 - Tests: `python3 tools/test_lua_abort_message.py` (the Linux-only parts report SKIPPED elsewhere; the `crash_explain`
   part runs everywhere) and the script-assertion cases of `tools/test_diag.py`.
 
+## A story event that stands still (`[event]` lines)
+
+Not a crash: the game draws on and the player can't move, because an event's script waits in a loop without a time limit
+for something that never comes. `runtime/hle/sv_event_wait.c` looks at the event at the head of the scripts' queue about
+twice a second and, when neither of its coroutines has moved for 20 s, writes (again at 60 s):
+
+```
+[event] common_0142 has stood still for 20 s, not in its scene (before it, or after): waiting for the next events' objects
+[event]   scene - | runner 10246:18 < 34278:3 < 9796:34 < ... | beside it: -     <- line:instruction in the script library, innermost first
+[event]   not loaded: the scene of common_0150                                   <- only for the waits for objects
+[event]   not ready: object event_npc_sub_025_oldman at 3155 150 -2822
+[event] went on after 34 s                                                       <- it was only slow, or a dialogue left open
+```
+
+- **A dialogue left open gives these lines too** ("something not known here (or the player)"), then "went on". Only the
+  last `[event]` lines, with no "went on" after them, are a stuck event.
+- The known waits are the `KNOWN` table (4.0.0's line numbers); any other shows as its chain only.
+- It changes nothing in the game: it does not end or shorten a wait. `LARECOMP_SV_EVENT_WAIT=<s>` sets the seconds, 0 turns
+  it off. The names of what is missing come from the game's own queries, called only when such a wait is reported.
+- Test: `python3 tools/test_sv_event_wait.py`.
+
 ## Using it on a user report
 
 1. Find `[break]`/`FATAL`; note the module+offset of `pc` and the frames.
