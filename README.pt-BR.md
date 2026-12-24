@@ -76,17 +76,20 @@ fica bloqueado durante a jornada. [Veja todas as regras (em inglês)](docs/NUZLO
 |---|---|
 | **Windows** 10 / 11, 64 bits | [PokeV-Recomp-windows-x64.zip](../../releases/latest/download/PokeV-Recomp-windows-x64.zip) |
 | **Linux**, x86-64 | [PokeV-Recomp-linux-x86_64.AppImage](../../releases/latest/download/PokeV-Recomp-linux-x86_64.AppImage) |
-| **macOS**, Apple Silicon | Ainda sem download: [veja abaixo](#macos) |
+| **macOS**, Apple Silicon | [PokeV-Recomp-macos-arm64.dmg](../../releases/download/v0.25.0/PokeV-Recomp-macos-arm64.dmg) (experimental, v0.25.0: [leia isto antes](#macos)) |
 
 Veja as [novidades](../../releases/latest), [todas as versões](../../releases) ou os
 [checksums](../../releases/latest/download/SHA256SUMS).
 
 ### macOS
 
-O código também compila para Macs com Apple Silicon, usando Metal nos gráficos. Nós o compilamos e rodamos testes
-automáticos nos Macs do GitHub, mas algumas verificações recentes foram canceladas por falta de Mac disponível. Ainda não
-foi confirmado com o jogo rodando, então não há um app para baixar. Se você tem um Mac e se dá bem com o terminal, pode
-[compilar você mesmo](tools/za/dist-macos.sh) e [nos contar como foi](../../issues).
+O app para Mac é **experimental**: ele abre nos Macs do GitHub, mas ninguém confirmou ainda o jogo rodando em um. Precisa de
+Apple Silicon e macOS 15 ou mais novo, e usa Metal nos gráficos. Se você testar, por favor
+[conte para nós como foi](../../issues).
+
+O app não é notarizado pela Apple, então o macOS o bloqueia na primeira vez. Tente abrir uma vez, depois vá em **Ajustes do
+Sistema > Privacidade e Segurança** e escolha **Abrir Mesmo Assim**. Você também pode
+[compilar você mesmo](tools/za/dist-macos.sh).
 
 > [!WARNING]
 > **Este projeto está em desenvolvimento.** O jogo é jogável, mas espere alguns bugs, falhas gráficas e travamentos.

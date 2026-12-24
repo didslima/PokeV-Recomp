@@ -75,17 +75,19 @@ during a run. [Read all the rules](docs/NUZLOCKE.md).
 |---|---|
 | **Windows** 10 / 11, 64-bit | [PokeV-Recomp-windows-x64.zip](../../releases/latest/download/PokeV-Recomp-windows-x64.zip) |
 | **Linux**, x86-64 | [PokeV-Recomp-linux-x86_64.AppImage](../../releases/latest/download/PokeV-Recomp-linux-x86_64.AppImage) |
-| **macOS**, Apple Silicon | No download yet: [see below](#macos) |
+| **macOS**, Apple Silicon | [PokeV-Recomp-macos-arm64.dmg](../../releases/download/v0.25.0/PokeV-Recomp-macos-arm64.dmg) (experimental, v0.25.0: [read this first](#macos)) |
 
 See [what's new](../../releases/latest), [all releases](../../releases) or the
 [checksums](../../releases/latest/download/SHA256SUMS).
 
 ### macOS
 
-The code also builds for Macs with Apple Silicon, using Metal for graphics. We build it and run automated tests on
-GitHub's Macs, though some recent checks were cancelled because no Mac was available. It hasn't been confirmed in the
-game itself, so there is no app to download yet. If you have a Mac and are comfortable with a terminal, you can
-[build it yourself](tools/za/dist-macos.sh) and [tell us how it runs](../../issues).
+The Mac app is **experimental**: it opens on GitHub's Macs, but nobody has confirmed the game running on one yet. It needs
+Apple Silicon and macOS 15 or later, and uses Metal for graphics. If you try it, please
+[tell us how it runs](../../issues).
+
+The app isn't notarized by Apple, so macOS blocks it the first time. Try to open it once, then go to **System Settings >
+Privacy & Security** and choose **Open Anyway**. You can also [build it yourself](tools/za/dist-macos.sh).
 
 > [!WARNING]
 > **This is a work in progress.** The game is playable, but expect some bugs, graphical glitches and crashes. Keep
