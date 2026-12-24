@@ -871,6 +871,7 @@ int main() {
     ImGui::SetCurrentContext(&launcher_ctx);
     assert(vk_imgui_backend_init());
     g_wait_idle_calls = 0;
+    g_rec_drain_calls = 0;
     g_in_frame = true;
     uint64_t batch[10];
     for (int i = 0; i < 10; i++) {
@@ -880,15 +881,17 @@ int main() {
     for (int i = 0; i < 5; i++) vk_imgui_texture_destroy(batch[i]);
     vk_imgui_textures_destroy_all();  // retires remaining 5 launcher textures, leaves menu_ctx untouched!
 
-    // Zero mid-frame vkDeviceWaitIdle stalls and zero mid-frame frees!
+    // Zero mid-frame vkDeviceWaitIdle/rec_drain stalls and zero mid-frame frees!
     assert(g_wait_idle_calls == 0);
+    assert(g_rec_drain_calls == 0);
     assert(g_midframe_free_errors == 0);
     assert(g_live_descs.size() == 12);  // 2 menu + 10 retired-pending
 
-    // Between frames (after vk_frame_end()): single batched wait frees all 10 launcher textures
+    // Between frames (after vk_frame_end()): single batched drain + wait frees all 10 launcher textures
     g_in_frame = false;
     vk_imgui_textures_flush_retired();
     assert(g_wait_idle_calls == 1);  // Single batched wait, NOT 10!
+    assert(g_rec_drain_calls == 1);  // Single batched drain, NOT 10!
     assert(g_cross_ctx_errors == 0);
     assert(g_midframe_free_errors == 0);
     assert(g_live_descs.size() == 2 && g_live_images.size() == 2 && g_live_views.size() == 2);
