@@ -25,6 +25,7 @@ typedef struct {
 
 enum { TOWER_OFF, TOWER_NOT_MADE, TOWER_OTHER_MOD, TOWER_WAITING, TOWER_READY, TOWER_RUNNING };
 int sv_tower_state(void);  // this run of the game's
+void sv_battle_rules_hook(void);  // no "switch Pokémon?" question wherever rt_sv_nuzlocke_strict (called on a thread of the game's)
 void sv_tower_stats(TowerStats *out);
 void sv_tower_stats_reset(void);
 

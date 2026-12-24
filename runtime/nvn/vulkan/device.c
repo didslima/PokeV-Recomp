@@ -2114,6 +2114,8 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         VkCommandBuffer cb = vk_cmd();
         float pv[8] = {renderer_origin_lower_left() ? 1.0f : 0.0f, 0, 0, 0, crop[0], crop[1], crop[2], crop[3]};
         memcpy(g_shot_crop, crop, sizeof crop);
+        extern float g_picture_rect[4];
+        g_picture_rect[0] = (float)vx, g_picture_rect[1] = (float)vy, g_picture_rect[2] = (float)vw, g_picture_rect[3] = (float)vh;
         vk_present_draw(cb, b, (float)vx, (float)vy, (float)vw, (float)vh, pv);
         pp_mark(PP_BLIT);
         static long menu_at = -1;

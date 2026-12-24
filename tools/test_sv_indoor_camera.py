@@ -151,8 +151,8 @@ def main():
     cc = os.environ.get("CC") or shutil.which("clang") or shutil.which("gcc")
     assert cc, "No C compiler found"
     fp_text = (ROOT / "runtime" / "hle" / "framepace.c").read_text(encoding="utf-8")
-    m_find = fp_text.find("static const uint8_t *lua_find(")
-    m_find_end = fp_text.find("void rt_sv_lua_frame_time(")
+    m_find = fp_text.find("const uint8_t *rt_lua_find(")
+    m_find_end = fp_text.find("void rt_sv_lua_call(")  # (what follows is the Nuzlocke mode's)
     m_cam = fp_text.find("static uint8_t *lua_index(")
     assert m_find != -1 and m_find_end != -1 and m_cam != -1
     snippet = fp_text[m_find:m_find_end] + "\n" + fp_text[m_cam:]
