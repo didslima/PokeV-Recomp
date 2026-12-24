@@ -288,7 +288,7 @@ static void *upnp_thread(void *arg) {
                 if (!g_igd.found && !igd_discover(&g_igd)) {
                     failed = true;
                     LOG("[linkplay] upnp: no router answered (UPnP off, or not offered): for friends outside this network, "
-                        "forward port %u TCP and UDP to this PC in the router, or play through a relay ([net] relay)\n", port);
+                        "forward port %u TCP and UDP to this PC in the router and give its public address in F1 > Link Play, or play through a relay ([net] relay)\n", port);
                     linkplay_upnp_report(LINKPLAY_UPNP_NO_ROUTER, port, 0, NULL, NULL);
                     pthread_mutex_unlock(&g_mu);
                     continue;

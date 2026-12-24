@@ -16,6 +16,8 @@ typedef struct {
     char join_lan[64];    // the friend's address on their own network (from the invite): used instead of join when both
                           // players turn out to be behind the same router (no router lets a PC reach its own public address)
     char host_room[24];   // this player's own room code (internet play, hosting): made once, kept
+    char public_ip[16];   // this player's public IPv4, typed in the menu: for the invite when the router cannot tell it (no
+                          // UPnP, the port forwarded by hand: issue #180). The router's own answer wins; empty: none
     bool upnp;            // forward the port on the router while hosting (internet play)
 } LinkplaySettings;
 
@@ -30,6 +32,12 @@ void linkplay_new_room(char out[24]);
 // s->friend_room.
 bool linkplay_invite_make(const char *public_ip, const char *local_ip, int port, const char *room, char *out, size_t n);
 bool linkplay_invite_parse(const char *code, LinkplaySettings *s);
+// An IPv4 the internet can reach, without the spaces around it, into out; false (out empty) for anything else: not an
+// address, or a private / carrier-grade NAT / loopback / multicast one
+bool linkplay_public_ip_parse(const char *in, char out[16]);
+// The game is running with another room code than host_room (New invite pressed since: the co-op node is made once), so
+// invites with host_room only work after a restart
+bool linkplay_room_pending(const char *host_room);
 // This PC's address on its network (the route to the internet's interface; nothing is sent). False: none
 bool linkplay_local_ip(char *out, size_t n);
 // The public address from the router (UPnP), waiting at most ~3 s the first time; cached. False: no router answered

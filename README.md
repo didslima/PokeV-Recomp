@@ -151,10 +151,11 @@ on in **F1 > Link Play** and starts the game again.
 <summary><strong>If your friends can't connect, and other details</strong></summary>
 
 - **Router:** the host's router needs UPnP. If the **Router** row shows *no UPnP*, turn it on in the router's settings,
-  or forward port **47600, TCP and UDP**, to the host's PC.
+  or forward port **47600, TCP and UDP**, to the host's PC and fill in **Public address** (search the web for "what is
+  my IP" and use the IPv4 one).
 - **Mobile internet:** players behind carrier-grade NAT can join, but can't host.
 - **Privacy:** the invite contains the host's address, so send it only to friends. Game traffic is not encrypted.
-  **New invite** cancels the ones you sent before.
+  **New invite** cancels the ones you sent before, once the game restarts.
 - **Compatibility:** it doesn't connect to a Switch or to emulators. Scarlet with Violet hasn't been tested yet.
 - **Reports:** if something fails, [open an issue](../../issues) with `logs/play.log` from both players.
 - **Advanced settings** are in `linkplay.ini`, explained in [linkplay.h](runtime/services/linkplay.h).
