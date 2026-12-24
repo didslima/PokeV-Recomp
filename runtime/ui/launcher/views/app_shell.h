@@ -1,7 +1,7 @@
 // Main Application Shell (Hybrid B+A desktop chrome):
 // - Responsive left sidebar rail (220 px expanded / 68 px collapsed < 1100 px)
 // - Split Scarlet/Violet V brand mark, unified GameSwitcher, 7 primary nav sections, bottom-left language switcher
-// - Constrained content workspace hosting native M2 views + legacy views during incremental migration
+// - Constrained content workspace hosting all 7 native views (Home, Games, Pokémon, Enhancements, Tools, Settings, Updates)
 // - 36 px bottom status/task bar, centralized confirmation modal host, non-blocking toast overlay
 // - Full keyboard & controller shortcuts (Ctrl+1..7, Q/E, L1/R1, Esc/B)
 #pragma once
@@ -23,9 +23,6 @@ struct AppShellCallbacks {
     GamesViewCallbacks games;
     PokemonViewCallbacks pokemon;
     ToolsViewCallbacks tools;
-
-    // Legacy content host for views migrating in Milestone 3 (receives content pane origin & size).
-    std::function<void(NavSection section, ImVec2 origin, ImVec2 size)> render_legacy_section;
 
     // True while user is typing in an OSK/text input or capturing a controller/keyboard binding.
     std::function<bool()> is_input_captured;

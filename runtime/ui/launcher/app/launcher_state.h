@@ -158,7 +158,6 @@ struct LauncherAppState {
     bool exit_for_updater_requested = false;
     bool restart_requested = false;
     bool focus_play_requested = false;
-    bool open_updates_modal_requested = false;
     PendingConfirmModal confirm_modal;
 };
 

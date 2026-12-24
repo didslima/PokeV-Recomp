@@ -85,29 +85,6 @@ void vk_imgui_fonts_refresh(void);
 uint64_t vk_imgui_texture_rgba(const void *rgba, int w, int h);
 #endif
 }
-#ifdef __APPLE__
-#import <ImageIO/ImageIO.h>
-#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
-
-// (test) BGRA texture -> PNG (the game renderer's saver isn't up yet before the game boots)
-static void save_png(id<MTLTexture> tex, const char *path) {
-    size_t w = tex.width, h = tex.height;
-    std::vector<uint8_t> px(w * h * 4);
-    [tex getBytes:px.data() bytesPerRow:w * 4 fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0];
-    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-    CGContextRef ctx = CGBitmapContextCreate(px.data(), w, h, 8, w * 4, cs,
-                                             kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
-    CGImageRef img = CGBitmapContextCreateImage(ctx);
-    CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, strlen(path), false);
-    CGImageDestinationRef dest = CGImageDestinationCreateWithURL(url, (__bridge CFStringRef)UTTypePNG.identifier, 1, NULL);
-    if (dest) {  // (NULL when the file can't be created, e.g. its folder isn't there: CFRelease(NULL) traps)
-        CGImageDestinationAddImage(dest, img, NULL);
-        CGImageDestinationFinalize(dest);
-        CFRelease(dest);
-    } else fprintf(stderr, "[launcher] can't write %s\n", path);
-    CFRelease(url), CGImageRelease(img), CGContextRelease(ctx), CGColorSpaceRelease(cs);
-}
-#endif
 
 // The version of a main module's build id: NULL = not Pokémon Violet 4.0.0 (runtime/game_identity.h). Link's
 // Awakening, Z-A and Legends: Arceus builds used to pass here too, so another recomp's extracted/ in the data folder
@@ -4033,38 +4010,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 };
 
                 shell_cb.is_input_captured = [&]() { return shell_input_captured; };
-                shell_cb.render_legacy_section = [&](launcher::NavSection sec, ImVec2 origin, ImVec2 size) {
-                    const auto &cst = controller.state();
-                    int target_tab = TAB_ABOUT;
-                    if (sec == launcher::NavSection::Pokemon) target_tab = TAB_POKEMON;
-                    else if (sec == launcher::NavSection::Settings) target_tab = TAB_SETTINGS;
-                    else if (sec == launcher::NavSection::Games) {
-                        target_tab = (cst.games_tab == launcher::GamesSubTab::Saves) ? TAB_SAVES : TAB_FILES;
-                    } else if (sec == launcher::NavSection::Tools) {
-                        target_tab = (cst.tools_tab == launcher::ToolsSubTab::Cheats) ? TAB_CHEATS
-                                   : (cst.tools_tab == launcher::ToolsSubTab::HdTextures) ? TAB_FILES
-                                                                                          : TAB_MODS;
-                    } else if (sec == launcher::NavSection::UpdatesDiagnostics) {
-                        target_tab = TAB_ABOUT;
-                    }
-                    if (g_tab != target_tab) {
-                        bind_capture_cancel();
-                        settings_save();
-                        g_tab = target_tab;
-                        if (g_tab == TAB_SETTINGS) menu_tabs_focus(true);
-                        if (g_tab == TAB_SAVES) g_save_scanned = false;
-                        if (g_tab == TAB_MODS) g_mods_changed = true;
-                    }
-                    // Map legacy virtual coordinates cleanly into AppShell's clipped legacy pane
-                    g_s = std::clamp(std::min(size.x / 1060.0f, size.y / 600.0f), 0.72f, 1.35f);
-                    g_o = ImVec2(origin.x, origin.y - 72.0f * g_s);
-                    W_ = size.x / g_s;
-                    H_ = size.y / g_s + 120.0f;
-                    // Draw a lightweight placeholder banner only when tab is rendered in the shared host below
-                    ImGui::SetCursorScreenPos(ImVec2(origin.x + 16.0f, origin.y + 8.0f));
-                };
 
-                // Defer toasts until after hosted legacy ##launcher and modals render (prevents z-order occlusion).
+                // Defer toasts until after onboarding modals render (prevents z-order occlusion).
                 launcher::views::render_app_shell(controller, render_host.fonts(), shell_cb, false);
 
                 // Onboarding modals on Play (preserved 100% identically)
@@ -4102,12 +4049,6 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
             }
 
             // Legacy launcher window only when LARECOMP_LEGACY_LAUNCHER=1 is explicitly enabled
-            const bool want_upd_modal = controller.state().open_updates_modal_requested;
-            const bool render_legacy_window =
-                use_legacy_shell ||
-                ImGui::IsPopupOpen("##updnotes", ImGuiPopupFlags_AnyPopupId);
-
-            if (render_legacy_window) {
             if (use_legacy_shell) {
                 g_s = s, g_o = ImVec2(0, 0), W_ = ds.x / s, H_ = 720;
                 io.FontGlobalScale = s * 0.5f;  // (the in-game menu's tabs and the questions: fonts built for ~2x)
@@ -4124,49 +4065,20 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 }
                 ImGui::SetNextWindowPos(ImVec2(0, 0));
                 ImGui::SetNextWindowSize(ds);
-            } else {
-                const bool collapsed = ds.x < ui_design::SIDEBAR_COLLAPSE_BREAKPOINT;
-                const float sidebar_w = collapsed ? ui_design::SIDEBAR_COLLAPSED_WIDTH : ui_design::SIDEBAR_WIDTH;
-                const auto active_sec = controller.state().active_section;
-                const bool native_sec =
-                    active_sec == launcher::NavSection::Home ||
-                    active_sec == launcher::NavSection::Games ||
-                    active_sec == launcher::NavSection::GameplayEnhancements ||
-                    active_sec == launcher::NavSection::Tools ||
-                    active_sec == launcher::NavSection::Settings ||
-                    active_sec == launcher::NavSection::UpdatesDiagnostics;
-                if (native_sec) g_tab = TAB_PLAY;  // (only hosting ##updnotes popup; don't draw a legacy tab behind it)
-                const float top_off = 0.0f;
-                const float pane_w = std::max(200.0f, ds.x - sidebar_w);
-                const float pane_h = std::max(100.0f, ds.y - ui_design::STATUS_BAR_HEIGHT - top_off);
-                g_s = std::clamp(std::min(pane_w / 1060.0f, pane_h / 600.0f), 0.72f, 1.35f);
-                g_o = ImVec2(sidebar_w, top_off - 72.0f * g_s);
-                W_ = pane_w / g_s;
-                H_ = pane_h / g_s + 120.0f;
-                ImGui::SetNextWindowPos(ImVec2(sidebar_w, top_off));
-                ImGui::SetNextWindowSize(ImVec2(pane_w, pane_h));
-            }
-            ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0));
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-            ImGuiWindowFlags legacy_wf = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                                         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollWithMouse;
-            if (use_legacy_shell) legacy_wf |= ImGuiWindowFlags_NoBringToFrontOnFocus;
-            ImGui::Begin("##launcher", NULL, legacy_wf);
-            ImGui::PopStyleVar(2);
-            if (!use_legacy_shell && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
-                ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
-            }
-            ImGui::SetScrollX(0), ImGui::SetScrollY(0);
-            if (want_upd_modal) {
-                controller.consume_open_updates_modal_request();
-                ImGui::OpenPopup("##updnotes");
-            }
-            ImDrawList *dl = ImGui::GetWindowDrawList();
+                ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0));
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+                ImGuiWindowFlags legacy_wf = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                             ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollWithMouse |
+                                             ImGuiWindowFlags_NoBringToFrontOnFocus;
+                ImGui::Begin("##launcher", NULL, legacy_wf);
+                ImGui::PopStyleVar(2);
+                ImGui::SetScrollX(0), ImGui::SetScrollY(0);
+                ImDrawList *dl = ImGui::GetWindowDrawList();
 
-            // ---- top bar (legacy shell only)
-            int prev_tab = g_tab;
-            if (use_legacy_shell) {
+                // ---- top bar (legacy shell only)
+                int prev_tab = g_tab;
+                if (use_legacy_shell) {
             dl->AddRectFilled(P(0, 0), P(W_, 64), IM_COL32(4, 10, 19, 150));
             dl->AddLine(P(0, 64), P(W_, 64), IM_COL32(255, 255, 255, 18), 1.2f * g_s);
             logo(dl, 26, 17, 30);
@@ -5967,7 +5879,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
             }
             ImGui::End();
             ImGui::PopStyleColor();
-            }  // end if (render_legacy_window)
+            }  // end if (use_legacy_shell)
 
             osk_draw(g_font_menu, s * 0.7f);  // (a text field activated with the controller)
             typed_before = ui_text_busy();

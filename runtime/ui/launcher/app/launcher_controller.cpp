@@ -742,16 +742,8 @@ std::vector<std::string> LauncherController::read_recent_log_lines(size_t max_li
     return {};
 }
 
-void LauncherController::request_open_updates_modal() {
-    state_.open_updates_modal_requested = true;
-}
-
 void LauncherController::consume_focus_play_request() {
     state_.focus_play_requested = false;
-}
-
-void LauncherController::consume_open_updates_modal_request() {
-    state_.open_updates_modal_requested = false;
 }
 
 bool LauncherController::consume_exit_for_updater_request() {

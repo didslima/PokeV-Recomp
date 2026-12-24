@@ -168,9 +168,7 @@ public:
     void request_open_logs_folder();
     void request_open_url(const std::string &url);
     std::vector<std::string> read_recent_log_lines(size_t max_lines = 120) const;
-    void request_open_updates_modal();
     void consume_focus_play_request();
-    void consume_open_updates_modal_request();
     bool consume_exit_for_updater_request();
     bool consume_restart_request();
 

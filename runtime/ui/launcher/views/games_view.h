@@ -15,9 +15,6 @@ namespace launcher::views {
 struct GamesViewCallbacks {
     // Triggered when the user clicks Play directly from a Ready game card.
     std::function<void(GameSlot)> on_play_slot;
-    // Delegates Saves & Backups and Shared Assets sub-tabs to existing legacy UI during M2.
-    std::function<void()> render_legacy_saves;
-    std::function<void()> render_legacy_shared_assets;
 };
 
 void render_games_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
