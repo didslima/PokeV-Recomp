@@ -311,6 +311,7 @@ EXPLAIN_MAIN = r'''
 int g_game_is_la = 0;
 bool plat_module_name(uint64_t pc, char *out, size_t n) { (void)pc; (void)out; (void)n; return false; }
 const char *rt_host_fn_name(uint64_t pc, uint64_t *offset) { (void)pc; (void)offset; return NULL; }
+const char *rt_version(void) { return "v1"; }
 // argv: <la 0|1> <script|plain> <text>: the FATAL line, as kernel.c writes it, and the dialog text
 int main(int argc, char **argv) {
     if (argc < 4) return 2;

@@ -53,6 +53,7 @@
 #include "../../platform.h"
 #include "../../rec_trace.h"
 #include "../rqueue.h"
+#include "gpu_trace.h"
 
 // ================================================================== the ring
 typedef void (*PktFn)(const void *args);
@@ -177,6 +178,7 @@ static void commit(void) {
 static inline void *after(const void *args, size_t args_size) { return (uint8_t *)args + AL16(args_size); }
 
 // ---- the thread
+static void gt_packet(PktFn fn, const void *args);  // (gpu_trace.h: the end of this file)
 static void *run(void *arg) {
     { extern void plat_thread_name(const char *); plat_thread_name("recorder"); }  // (the "[pc]" log line's busiest threads)
     (void)arg;
@@ -223,6 +225,7 @@ static void *run(void *arg) {
             const PktHdr *p = (const PktHdr *)(ring + (t & (ring_cap - 1)));
             if (p->fn && !atomic_load_explicit(&quitting, memory_order_relaxed)) {  // (rec_quit: dropped)
                 rec_trace_enter((uintptr_t)p->fn, p + 1, p->size - (uint32_t)sizeof *p);  // (a crash report names it: #131)
+                if (gt_on) gt_packet(p->fn, p + 1);
                 p->fn(p + 1);
                 rec_trace_leave();
             }
@@ -260,6 +263,7 @@ void rec_init(bool prof_on) {
         pthread_attr_setstacksize(&attr, 1 << 20);
         trace_names_register();  // (before the thread runs its first packet)
         rec_trace_ring(ring, ring ? cap : 0);
+        if (ring) gt_start();
         if (!ring || pthread_create(&th, &attr, run, NULL) != 0) {
             rec_trace_ring(NULL, 0);
             LOG("[vk] recorder thread: could not start (%s): Vulkan calls on the render thread\n", ring ? "thread" : "memory");
@@ -352,6 +356,7 @@ void rec_drain_published(void) {
 void rec_quit(void) {
     if (on <= 0) return;
     atomic_store(&quitting, true);
+    gt_stop();
     rec_drain_published();  // (the packet it is in finishes; the rest are skipped)
 }
 
@@ -634,7 +639,9 @@ static void submit_run(const void *p) {
                         .waitSemaphoreInfoCount = a->nwait, .pWaitSemaphoreInfos = &a->wait};
     uint64_t t0 = NOW();
     rq_watch("vkQueueSubmit2", a->seq);  // (a hang dump names it)
+    if (gt_on) gt_submit(a->seq, false);
     VkResult r = vkQueueSubmit2(g_vk.queue, 1, &si, VK_NULL_HANDLE);
+    if (gt_on) gt_submit(a->seq, true);
     rq_watch(NULL, 0);
     uint64_t dt = NOW() - t0;
     if (prof) ADD(r_submit_ns, dt);
@@ -1222,6 +1229,77 @@ void rec_CmdBeginRendering(VkCommandBuffer cb, const VkRenderingInfo *ri) {
     ENQ_END();
 }
 
+// ================================================================== the GPU trace (gpu_trace.h)
+// A label from the translating thread, in order with its commands. (A shadow worker's aren't queued: its secondary is
+// one "execute commands" here.)
+static void label_run(const void *p) { if (gt_on) gt_label(p); }
+void rec_label(const char *text) {
+    if (on <= 0 || !gt_on || rec_wid >= 0) return;
+    size_t n = strlen(text) + 1;
+    memcpy(push(label_run, n, 0), text, n);
+    commit();
+}
+
+// (R, just before the packet runs) a command that gives the GPU work: noted, and marked in the command buffer where
+// the driver can. State and descriptor packets are not noted. Every argument struct starts with its command buffer.
+static void gt_packet(PktFn fn, const void *args) {
+    static bool secondaries;  // inside a pass whose contents are secondary command buffers: nothing else may be recorded
+    const char *name = NULL;
+    uint64_t v[GT_ARGS] = {0};
+    int n = 0;
+#define V(x) (v[n++] = (uint64_t)(x))
+    if (fn == CmdBeginRendering_run) {
+        const CmdBeginRenderingArgs *a = args;
+        name = "begin pass (w h layers, colors, depth, stencil, first loads, flags)";
+        const VkRenderingAttachmentInfo *c = after(a, sizeof *a);
+        uint32_t clears = 0;
+        for (uint32_t i = 0; i < a->ri.colorAttachmentCount; i++) clears |= (uint32_t)(c[i].imageView && c[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) << i;
+        V(a->ri.renderArea.extent.width), V(a->ri.renderArea.extent.height), V(a->ri.layerCount), V(a->ri.colorAttachmentCount);
+        V(a->has_depth), V(a->has_stencil), V(clears), V(a->ri.flags);
+    } else if (fn == CmdEndRendering_run) name = "end pass";
+    else if (fn == CmdDraw_run) { const CmdDrawArgs *a = args; name = "draw"; V(a->count), V(a->inst), V(a->first), V(a->first_inst); }
+    else if (fn == CmdDrawIndexed_run) { const CmdDrawIndexedArgs *a = args; name = "draw indexed"; V(a->count), V(a->inst), V(a->first), V((uint32_t)a->base), V(a->first_inst); }
+    else if (fn == CmdDrawIndirect_run) { const CmdDrawIndirectArgs *a = args; name = "draw indirect"; V(a->off), V(a->n), V(a->stride), V(a->indexed); }
+    else if (fn == CmdDispatch_run) { const CmdDispatchArgs *a = args; name = "dispatch"; V(a->x), V(a->y), V(a->z); }
+    else if (fn == CmdClearAttachments_run) {
+        const CmdClearAttachmentsArgs *a = args;
+        const VkClearAttachment *at = after(a, sizeof *a);
+        const VkClearRect *r = after(at, a->na * sizeof *at);
+        name = "clear attachments (n, aspect, slot, rects, w h, layers)";
+        V(a->na), V(a->na ? at->aspectMask : 0), V(a->na ? at->colorAttachment : 0), V(a->nr);
+        if (a->nr) V(r->rect.extent.width), V(r->rect.extent.height), V(r->layerCount);
+    } else if (fn == CmdPipelineBarrier2_run) {
+        const CmdPipelineBarrier2Args *a = args;
+        name = "barrier (memory, buffers, images)";
+        V(a->di.memoryBarrierCount), V(a->di.bufferMemoryBarrierCount), V(a->di.imageMemoryBarrierCount);
+    } else if (fn == CmdExecuteCommands_run || fn == exec_wait_run) name = "execute secondaries";
+    else if (fn == CmdWriteTimestamp2_run) name = "timestamp";
+    else if (fn == CmdResetQueryPool_run) name = "reset queries";
+    else if (fn == copy_buffer_run || fn == copy_image_run || fn == blit_image_run || fn == resolve_image_run ||
+             fn == buffer_to_image_run || fn == image_to_buffer_run || fn == clear_color_run || fn == clear_ds_run) {
+        const XferArgs *a = args;
+        V(a->h1), V(a->h2), V(a->n);
+        const void *rg = XFER_REGIONS(a);
+        if (fn == copy_buffer_run) { const VkBufferCopy *r = rg; name = "copy buffer (from, to, regions, offsets, size)"; V(r->srcOffset), V(r->dstOffset), V(r->size); }
+        else if (fn == copy_image_run) { const VkImageCopy *r = rg; name = "copy image (from, to, regions, w h d, levels)"; V(r->extent.width), V(r->extent.height), V(r->extent.depth), V(r->srcSubresource.mipLevel), V(r->dstSubresource.mipLevel); }
+        else if (fn == blit_image_run) { const VkImageBlit *r = rg; name = "blit (from, to, regions, w h -> w h, aspect, filter)"; V(r->srcOffsets[1].x - r->srcOffsets[0].x), V(r->srcOffsets[1].y - r->srcOffsets[0].y), V(r->dstOffsets[1].x - r->dstOffsets[0].x), V(r->dstOffsets[1].y - r->dstOffsets[0].y), V(r->srcSubresource.aspectMask), V(a->filter); }
+        else if (fn == resolve_image_run) name = "resolve (from, to, regions)";
+        else if (fn == buffer_to_image_run || fn == image_to_buffer_run) {
+            const VkBufferImageCopy *r = rg;
+            name = fn == buffer_to_image_run ? "upload (buffer, image, regions, offset, w h d, level)" : "read back (image, buffer, regions, offset, w h d, level)";
+            V(r->bufferOffset), V(r->imageExtent.width), V(r->imageExtent.height), V(r->imageExtent.depth), V(r->imageSubresource.mipLevel);
+        } else name = fn == clear_color_run ? "clear image" : "clear depth image";
+    }
+#undef V
+    if (!name) return;
+    VkCommandBuffer cb = *(const VkCommandBuffer *)args;
+    uint64_t k = gt_cmd((uint64_t)(uintptr_t)cb, name, n, v);
+    if (fn == CmdEndRendering_run) secondaries = false;
+    if (!secondaries) vk_checkpoint(cb, k);
+    if (fn == CmdBeginRendering_run)
+        secondaries = (((const CmdBeginRenderingArgs *)args)->ri.flags & VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT) != 0;
+}
+
 // ================================================================== crash reports
 // Every packet handler by name (rec_trace.h: a crash on this thread names the packet it was running and the 16 before;
 // the handlers are static, so the backtrace can't). tools/test_rec_trace.py checks that no handler is missing.
@@ -1272,6 +1350,7 @@ static const RecTraceName trace_names[] = {
     TN(end_cb_run),
     TN(exec_wait_run),
     TN(image_to_buffer_run),
+    TN(label_run),
     TN(present_run),
     TN(reset_pools_run),
     TN(resolve_image_run),

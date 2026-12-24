@@ -32,8 +32,8 @@ void rt_crash_explain(char *out, size_t n, const char *log_path);  // runtime/cr
 
 static mach_timebase_info_data_t tb;
 
-// Started as the app (Finder, Dock: no terminal): stdout / stderr go to lasrecomp.log in the data folder, with five
-// backups (posix_log.h; as on Linux / Windows), and a fatal error is explained in an alert instead of the app
+// Started as the app (Finder, Dock: no terminal): stdout / stderr go to lasrecomp.log in the data folder, (posix_log.h)
+// as on Linux / Windows, and a fatal error is explained in an alert instead of the app
 // vanishing. Runs from a terminal or a test script (not the .app's executable) keep their own output.
 static char g_log_path[1024];
 

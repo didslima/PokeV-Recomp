@@ -21,6 +21,8 @@
 #include "shaders.h"
 #include "vk.h"
 #include "record.h"
+#include "gpu_trace.h"
+#include "layer_gs.h"
 #include "vk_fsr2.h"
 #include "vk_dlaa.h"
 #include "vk_xess.h"
@@ -270,6 +272,7 @@ void vk_wait_seq(uint64_t seq) {
     // Callers recycle command buffers and allocations after this returns; a timeout is not completion.
     if (r == VK_TIMEOUT) {
         ir_dump();
+        gt_gave_up();
         FATAL("[vk] GPU did not finish submission %llu within 10 s; stopping before reusing in-flight resources\n",
               (unsigned long long)seq);
     } else if (r == VK_SUCCESS) cq_resolve_done(seq);  // (the game reads its timing counters after waiting)
@@ -620,53 +623,29 @@ static void gw_explain(uint64_t pa) {
 #define GP_MAX 4096  // (marks a frame: a town at World detail 4x has ~550 passes and ~70 submissions)
 static char gp_label[GP_MAX][112];
 static uint32_t gp_draws[GP_MAX];
-// LARECOMP_VK_DEVLOST_TRACE=1: the last 64 GPU operations, dumped on device loss (with LARECOMP_SYNC_SUBMIT=1 the
-// dump ends with the command list that faulted).
+// The GPU trace's labels (gpu_trace.h: what a pass or draw is for, among the commands it queues). Without the recorder
+// (LARECOMP_VK_RECORDER=0) the last 64 are dumped on device loss instead. LARECOMP_VK_DEVLOST_TRACE=2: a submission per
+// pass or copy (with LARECOMP_SYNC_SUBMIT=1 the report ends with the command list that faulted).
 #define DL_N 4096  // (a power of two)
 static char dl_ring[DL_N][128];
-static uint64_t dl_args[DL_N];
-static uint32_t dl_snap[DL_N][5];  // (those parameters when the draw was recorded)  // a GPU indirect draw's parameters (guest = host address): read back in the dump
 static unsigned dl_n;
 static int dl_on = -1;
 static void dl_note(const char *fmt, ...) {
-    if (dl_on < 0) dl_on = ENV("LARECOMP_VK_DEVLOST_TRACE") ? atoi(ENV("LARECOMP_VK_DEVLOST_TRACE")) : 0;
+    if (dl_on < 0) dl_on = !gt_notes() ? 0 : ENV("LARECOMP_VK_DEVLOST_TRACE") ? atoi(ENV("LARECOMP_VK_DEVLOST_TRACE")) : 1;
     if (!dl_on) return;
     va_list ap;
     va_start(ap, fmt);
-    dl_args[dl_n & (DL_N - 1)] = 0;
-    vsnprintf(dl_ring[dl_n++ & (DL_N - 1)], sizeof dl_ring[0], fmt, ap);
+    char *t = dl_ring[dl_n++ & (DL_N - 1)];
+    vsnprintf(t, sizeof dl_ring[0], fmt, ap);
     va_end(ap);
+    rec_label(t);
 }
 void vk_dl_note_upload(void *img, uint32_t w, uint32_t h, uint32_t lv) { dl_note("  upload %p %ux%u lv%u", img, w, h, lv); }
 void vk_devlost_dump(void) {
-    if (!dl_on) return;
+    gt_report(true);
+    if (!dl_on || rec_on()) return;  // (the trace has the same labels, among the commands)
     LOG("[vk] last GPU operations before the device loss (oldest first):\n");
-    for (unsigned i = dl_n > 64 ? dl_n - 64 : 0; i < dl_n; i++) {
-        const uint32_t *q = (const uint32_t *)(uintptr_t)dl_args[i & (DL_N - 1)];
-        if (q) LOG("[vk]   %s (args now: %u %u %u %d %u)\n", dl_ring[i & (DL_N - 1)], q[0], q[1], q[2], (int)q[3], q[4]);
-        else LOG("[vk]   %s\n", dl_ring[i & (DL_N - 1)]);
-    }
-    // VK_NV_device_diagnostic_checkpoints: the last draw / dispatch each pipeline stage reached
-    extern uint32_t vk_checkpoints(uint64_t *mark, uint32_t *stage, uint32_t max);
-    uint64_t mark[16];
-    uint32_t stage[16], n = vk_checkpoints(mark, stage, 16);
-    for (uint32_t i = 0; i < n; i++) {
-        uint64_t m = mark[i];
-        LOG("[vk] checkpoint stage %#x: #%llu %s\n", stage[i], (unsigned long long)m,
-            m && m <= dl_n && dl_n - m < DL_N ? dl_ring[(m - 1) & (DL_N - 1)] : "(out of the trace)");
-    }
-    // the operations from the oldest checkpoint on (in flight when the GPU stopped), with indirect parameters
-    uint64_t lo = ~0ull;
-    for (uint32_t i = 0; i < n; i++) if (mark[i] && mark[i] < lo) lo = mark[i];
-    if (lo != ~0ull && dl_n - lo < DL_N)
-        for (uint64_t m = lo; m <= dl_n && m < lo + 48; m++) {
-            const uint32_t *q = (const uint32_t *)(uintptr_t)dl_args[(m - 1) & (DL_N - 1)];
-            const uint32_t *w = dl_snap[(m - 1) & (DL_N - 1)];
-            if (q) LOG("[vk]   #%llu %s (args %llx now: %u %u %u %d %u, recorded: %u %u %u %d %u)\n", (unsigned long long)m,
-                       dl_ring[(m - 1) & (DL_N - 1)], (unsigned long long)(uintptr_t)q, q[0], q[1], q[2], (int)q[3], q[4],
-                       w[0], w[1], w[2], (int)w[3], w[4]);
-            else LOG("[vk]   #%llu %s\n", (unsigned long long)m, dl_ring[(m - 1) & (DL_N - 1)]);
-        }
+    for (unsigned i = dl_n > 64 ? dl_n - 64 : 0; i < dl_n; i++) LOG("[vk]   %s\n", dl_ring[i & (DL_N - 1)]);
 }
 static void gp_mark(VkCommandBuffer cb, const char *fmt, ...) {
     if (!g_gpuprof_frame || gp_n >= GP_MAX - 1) return;
@@ -2341,6 +2320,7 @@ typedef struct {
     uint64_t code[2], cmax[2];  // translation inputs (copied: translated on the translator thread)
     ShaderKey vkey, fkey;
     VkShaderModule vs, fs;
+    VkShaderModule gs;       // layered drawing without shaderOutputLayer (layer_gs.h); or NULL
     VkShaderModule fs_late;  // (lazy chunks) fs without early fragment tests, for alpha to coverage pipelines; or NULL
     VkBindingInfo binds[MAX_BIND];
     int nbinds;
@@ -2465,7 +2445,20 @@ static void compile_program(void *arg) {
     uint64_t t0 = SDL_GetTicksNS();
     int bs = build_begin("modules vs/fs", p->code[0] ? p->code[0] : p->prep_vh, p->code[1] ? p->code[1] : p->prep_fh);
     size_t nv = 0, nf = 0;
-    uint32_t *sv = vk_glsl_to_spirv(p->vi->msl, STAGE_VERTEX, "vs", &nv);
+    char *lvs = NULL;
+    if (p->vi->writes_layer && !g_vk.vs_layer) {  // (never gl_Layer in the vertex shader there: the GPU hangs, #157)
+        int loc = 0;
+        lvs = layer_vertex_glsl(p->vi->msl, p->vi->out_mask, &loc);
+        char *g = lvs && g_vk.gs ? layer_geometry_glsl(p->vi->out_mask, loc) : NULL;
+        p->gs = g ? vk_compile_glsl(g, STAGE_GEOMETRY, "layer gs") : VK_NULL_HANDLE;
+        free(g);
+        static _Atomic int n;
+        if (n++ < 8) LOG("[shader] vs %llx chooses the layer: %s\n", (unsigned long long)(p->code[0] ? p->code[0] : p->prep_vh),
+                         p->gs ? "through a geometry shader" : lvs ? "layer 0 only" : "not drawn");
+        if (!lvs) { atomic_store(&p->state, 2); build_end(bs); return; }
+    }
+    uint32_t *sv = vk_glsl_to_spirv(lvs ? lvs : p->vi->msl, STAGE_VERTEX, "vs", &nv);
+    free(lvs);
     uint32_t *sf = sv ? vk_glsl_to_spirv(p->fi->msl, STAGE_FRAGMENT, "fs", &nf) : NULL;
     if (!sv || !sf) { free(sv); free(sf); atomic_store(&p->state, 2); build_end(bs); return; }
     p->nbinds = vk_reflect(sv, nv, p->binds, MAX_BIND);
@@ -3226,7 +3219,7 @@ static void pipe_key_fill(PipeKey *k, Prog *pr, const PipeIn *in, const VkFormat
 
 // A pipeline's create info from its key (the structures point into each other and into the key: filled in place)
 typedef struct {
-    VkPipelineShaderStageCreateInfo stages[2];
+    VkPipelineShaderStageCreateInfo stages[3];
     VkPipelineShaderStageRequiredSubgroupSizeCreateInfo req32_fs;
     VkVertexInputAttributeDescription va[32];
     VkVertexInputBindingDescription vb[17];
@@ -3346,6 +3339,12 @@ static void pipe_ci_fill(PipeCI *c, const PipeKey *k) {
                                            .pInputAssemblyState = &c->ia, .pViewportState = &c->vs, .pRasterizationState = &c->rs,
                                            .pMultisampleState = &c->ms, .pDepthStencilState = &c->ds, .pColorBlendState = &c->cb,
                                            .pDynamicState = &c->dy, .layout = k->prog->layout};
+    if (k->prog->gs && c->ia.topology >= VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST) {  // (it takes triangles; layered points or
+                                                                                 // lines would only reach layer 0)
+        c->stages[2] = (VkPipelineShaderStageCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_GEOMETRY_BIT, .module = k->prog->gs, .pName = "main"};
+        c->pi.stageCount = 3;
+    }
 }
 
 static void build_pipeline(void *arg) {
@@ -7777,7 +7776,6 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
     gp_mark(cb, "dispatch %ux%ux%u (local %ux%ux%u) cs %llx gmem %d", gx, gy, gz, cp->local[0], cp->local[1], cp->local[2],
             (unsigned long long)st.program->stages[5].code_addr, cp->si->uses_gmem);
     dl_note("dispatch %ux%ux%u cs %llx gmem %d", gx, gy, gz, (unsigned long long)st.program->stages[5].code_addr, cp->si->uses_gmem);
-    if (dl_on > 0) vk_checkpoint(cb, dl_n);
     nfeedback = 0;
     if (ct_on()) {
         LOG("[ct] dispatch cs %llx %ux%ux%u | tex", (unsigned long long)st.program->stages[5].code_addr, gx, gy, gz);
@@ -9343,11 +9341,10 @@ static void draw_(CmdRec *r, bool indexed) {
         planar_light(pr, pp, fii, vset, dyn, nv_dyn, rs0, tint, vl.used_streams, &pl_dc);
     dl_note("draw vs %llx fs %llx%s xfb %d", (unsigned long long)st.program->stages[0].code_addr,
             (unsigned long long)st.program->stages[1].code_addr, g_ind_gpu && ind_ok ? " indirect" : "", xfb_on);
-    if (g_ind_gpu && ind_ok && dl_on > 0) {
-        dl_args[(dl_n - 1) & (DL_N - 1)] = gwin_base + gmem_lo + g_ind_off;
-        memcpy(dl_snap[(dl_n - 1) & (DL_N - 1)], (const void *)(uintptr_t)(gwin_base + gmem_lo + g_ind_off), 20);
+    if (g_ind_gpu && ind_ok && dl_on > 0) {  // (the draw's parameters as they are now: guest = host address)
+        const uint32_t *q = (const uint32_t *)(uintptr_t)(gwin_base + gmem_lo + g_ind_off);
+        dl_note("  its parameters: %u %u %u %d %u", q[0], q[1], q[2], (int)q[3], q[4]);
     }
-    if (dl_on > 0) vk_checkpoint(cb, dl_n);
     stat_draws++;
     cum_draws++;
     if (g_gpuprof_frame && gp_n) {

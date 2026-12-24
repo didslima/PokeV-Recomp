@@ -28,8 +28,8 @@ Report bugs as a [GitHub issue](https://github.com/didslima/PokeV-Recomp/issues)
 - for randomizer problems: the **seed ID** (Randomizer tab, Copy button), the settings, and where you got stuck
   (area / room, which items you had). A seed ID reproduces the exact seed on the same LAS Recomp version.
 - a screenshot or short clip if it's visual
-- the log: `lasrecomp.log` in the data folder (see "Where files live" in the README), always the latest run - or if
-  the problem was in an earlier run, that run's `lasrecomp-backup-*.log` (by date modified)
+- the log: `logs/play.log` (start screen, "Open the logs folder"), always the latest run - or if the problem was in an
+  earlier run, that run's file in `logs/sessions/` (named by date)
 
 ## Which branch to work from
 

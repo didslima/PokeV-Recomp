@@ -200,7 +200,7 @@ int plat_thread_realtime_check(uint64_t period_ns) { (void)period_ns; return -1;
 
 // ---- process
 // Started from a desktop (the AppImage) there is no terminal: stdout / stderr go to lasrecomp.log in the data folder
-// (runtime/paths.h; rt_paths_init runs later, so the same rule is applied here), with five backups (posix_log.h).
+// (runtime/paths.h; rt_paths_init runs later, so the same rule is applied here) (posix_log.h).
 static char g_log_path[1024];
 
 static void log_to_file_without_terminal(void) {
