@@ -3026,21 +3026,37 @@ static launcher::GameInstallation probe_slot_installation(launcher::GameSlot slo
 }
 
 static launcher::SaveSummary probe_slot_save(launcher::GameSlot slot) {
-    launcher::SaveSummary sum;
-    sum.slot = slot;
-    sum.save_root = save_root_for_slot(launcher::slot_key(slot));
-    const std::string s0 = sum.save_root + "/save_0";
-    sum.slot0_path = s0;
-    if (is_dir(s0.c_str())) {
-        time_t mt = 0;
-        unsigned long long bytes = 0;
-        tree_stat(s0.c_str(), mt, bytes);
-        sum.exists = true;
-        sum.has_main = file_exists((s0 + "/main").c_str());
-        sum.mtime = mt;
-        sum.bytes = static_cast<uint64_t>(bytes);
-    }
-    return sum;
+    return launcher::scan_save_summary(slot, save_root_for_slot(launcher::slot_key(slot)));
+}
+
+// One-shot picker inboxes for AppShell native Saves & Shared Fonts views (guarded by g_lock).
+static std::string g_shell_save_import_pick;
+static launcher::GameSlot g_shell_save_import_slot = launcher::GameSlot::Violet;
+static std::string g_shell_save_export_pick;
+static launcher::GameSlot g_shell_save_export_slot = launcher::GameSlot::Violet;
+static std::vector<std::string> g_shell_font_picks;
+
+static void SDLCALL picked_save_shell(void *userdata, const char *const *files, int) {
+    if (!files || !files[0]) return;
+    pthread_mutex_lock(&g_lock);
+    g_shell_save_import_slot = (userdata != nullptr) ? launcher::GameSlot::Scarlet : launcher::GameSlot::Violet;
+    g_shell_save_import_pick = files[0];
+    pthread_mutex_unlock(&g_lock);
+}
+
+static void SDLCALL picked_export_shell(void *userdata, const char *const *files, int) {
+    if (!files || !files[0]) return;
+    pthread_mutex_lock(&g_lock);
+    g_shell_save_export_slot = (userdata != nullptr) ? launcher::GameSlot::Scarlet : launcher::GameSlot::Violet;
+    g_shell_save_export_pick = files[0];
+    pthread_mutex_unlock(&g_lock);
+}
+
+static void SDLCALL picked_fonts_shell(void *, const char *const *files, int) {
+    if (!files) return;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; files[i]; i++) g_shell_font_picks.push_back(files[i]);
+    pthread_mutex_unlock(&g_lock);
 }
 
 static std::vector<launcher::PartyMon> load_slot_party(launcher::GameSlot slot) {
@@ -3231,8 +3247,72 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         }
         return true;
     };
-    ctrl_hooks.reveal_folder = [](const std::string &dir) { reveal_folder(dir); };
+    ctrl_hooks.save_hooks.resolve_save_root = [](launcher::GameSlot s) {
+        return save_root_for_slot(launcher::slot_key(s));
+    };
+    ctrl_hooks.save_hooks.acquire_edit_lock = [](const std::string &save_root, void **out_handle, bool &out_busy) {
+        ensure_save_root(save_root);
+        auto *lk = new SaveLock{};
+        SaveLockResult r = save_lock_edit(save_root.c_str(), lk);
+        if (r == SAVE_LOCK_BUSY) {
+            delete lk;
+            out_busy = true;
+            *out_handle = nullptr;
+            return false;
+        }
+        out_busy = false;
+        if (r == SAVE_LOCK_OK) {
+            *out_handle = lk;
+        } else {
+            delete lk;
+            *out_handle = nullptr;
+        }
+        return true;
+    };
+    ctrl_hooks.save_hooks.release_edit_lock = [](void *handle) {
+        if (!handle) return;
+        auto *lk = static_cast<SaveLock *>(handle);
+        save_lock_release(lk);
+        delete lk;
+    };
+    ctrl_hooks.save_hooks.extract_zip = [](const std::string &zip_path, const std::string &dest_dir,
+                                           const std::string &log_path) {
+        std::string tar = system_tar();
+        return run_tool({tar.c_str(), "-x", "-f", zip_path.c_str(), "-C", dest_dir.c_str()}, log_path.c_str());
+    };
+    ctrl_hooks.save_hooks.create_zip = [](const std::string &save_root, const std::string &out_zip,
+                                          const std::string &log_path) {
+        std::string tar = system_tar();
+        return run_tool({tar.c_str(), "-a", "-c", "-f", out_zip.c_str(), "-C", save_root.c_str(), "save_0"},
+                        log_path.c_str());
+    };
+    ctrl_hooks.save_hooks.on_finished = [](const launcher::SaveOpResult &res) {
+        if (res.ok && res.kind != launcher::SaveOpKind::Export) {
+            g_save_scanned = false;
+            party_invalidate();
+        }
+    };
+    ctrl_hooks.reveal_folder = [](const std::string &dir) {
+        if (dir == "save" || dir == "save/scarlet") ensure_save_root(dir);
+        reveal_folder(dir);
+    };
     ctrl_hooks.open_folder_picker = [win]() { SDL_ShowOpenFolderDialog(picked, NULL, win, NULL, false); };
+    ctrl_hooks.open_save_import_picker = [win](launcher::GameSlot slot) {
+        void *ud = (slot == launcher::GameSlot::Scarlet) ? reinterpret_cast<void *>(1) : nullptr;
+        SDL_ShowOpenFolderDialog(picked_save_shell, ud, win, NULL, false);
+    };
+    ctrl_hooks.open_save_export_picker = [win](launcher::GameSlot slot) {
+        static const SDL_DialogFileFilter zip_f[] = {{"ZIP archive (.zip)", "zip"}};
+        void *ud = (slot == launcher::GameSlot::Scarlet) ? reinterpret_cast<void *>(1) : nullptr;
+        const char *def_name = (slot == launcher::GameSlot::Scarlet)
+                                   ? "PokeV-Recomp Scarlet save.zip"
+                                   : "PokeV-Recomp Violet save.zip";
+        SDL_ShowSaveFileDialog(picked_export_shell, ud, win, zip_f, 1, def_name);
+    };
+    ctrl_hooks.open_font_picker = [win]() {
+        static const SDL_DialogFileFilter font_f[] = {{"Switch font (.bfttf, .ttf)", "bfttf;ttf"}};
+        SDL_ShowOpenFileDialog(picked_fonts_shell, NULL, win, font_f, 1, NULL, true);
+    };
     ctrl_hooks.persist_active_game = [](launcher::GameSlot slot) {
         g_settings.active_game = launcher::slot_to_active_game_setting(slot);
         settings_save();
@@ -3434,11 +3514,32 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         pthread_mutex_lock(&g_lock);
         bool busy = g_busy;
         std::string fresh_pick;
-        if (!use_legacy_shell) fresh_pick.swap(g_picked_dir);
+        std::string fresh_save_import;
+        launcher::GameSlot fresh_save_import_slot = launcher::GameSlot::Violet;
+        std::string fresh_save_export;
+        launcher::GameSlot fresh_save_export_slot = launcher::GameSlot::Violet;
+        std::vector<std::string> fresh_font_picks;
+        if (!use_legacy_shell) {
+            fresh_pick.swap(g_picked_dir);
+            fresh_save_import.swap(g_shell_save_import_pick);
+            fresh_save_import_slot = g_shell_save_import_slot;
+            fresh_save_export.swap(g_shell_save_export_pick);
+            fresh_save_export_slot = g_shell_save_export_slot;
+            fresh_font_picks.swap(g_shell_font_picks);
+        }
         std::string cur_job = g_job;
         pthread_mutex_unlock(&g_lock);
         if (!use_legacy_shell && !fresh_pick.empty()) {
             controller.set_setup_source_dir(fresh_pick);
+        }
+        if (!use_legacy_shell && !fresh_save_import.empty()) {
+            controller.request_import_save(fresh_save_import_slot, fresh_save_import);
+        }
+        if (!use_legacy_shell && !fresh_save_export.empty()) {
+            controller.request_export_save(fresh_save_export_slot, fresh_save_export);
+        }
+        if (!use_legacy_shell && !fresh_font_picks.empty()) {
+            controller.request_import_fonts(fresh_font_picks);
         }
         if (!use_legacy_shell) {
             if (controller.build_workflow().is_busy()) {
@@ -3676,9 +3777,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 use_legacy_shell ||
                 want_upd_modal ||
                 (controller.state().active_section != launcher::NavSection::Home &&
-                 controller.state().active_section != launcher::NavSection::GameplayEnhancements &&
-                 !(controller.state().active_section == launcher::NavSection::Games &&
-                   controller.state().games_tab == launcher::GamesSubTab::Installations)) ||
+                 controller.state().active_section != launcher::NavSection::Games &&
+                 controller.state().active_section != launcher::NavSection::GameplayEnhancements) ||
                 ImGui::IsPopupOpen("##updnotes", ImGuiPopupFlags_AnyPopupId);
 
             if (render_legacy_window) {
@@ -3704,12 +3804,10 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 const auto active_sec = controller.state().active_section;
                 const bool native_sec =
                     active_sec == launcher::NavSection::Home ||
-                    active_sec == launcher::NavSection::GameplayEnhancements ||
-                    (active_sec == launcher::NavSection::Games &&
-                     controller.state().games_tab == launcher::GamesSubTab::Installations);
+                    active_sec == launcher::NavSection::Games ||
+                    active_sec == launcher::NavSection::GameplayEnhancements;
                 if (native_sec) g_tab = TAB_PLAY;  // (only hosting ##updnotes popup; don't draw a legacy tab behind it)
-                const float top_off = (active_sec == launcher::NavSection::Games ||
-                                       active_sec == launcher::NavSection::Tools) ? 92.0f : 0.0f;
+                const float top_off = (active_sec == launcher::NavSection::Tools) ? 92.0f : 0.0f;
                 const float pane_w = std::max(200.0f, ds.x - sidebar_w);
                 const float pane_h = std::max(100.0f, ds.y - ui_design::STATUS_BAR_HEIGHT - top_off);
                 g_s = std::clamp(std::min(pane_w / 1060.0f, pane_h / 600.0f), 0.72f, 1.35f);

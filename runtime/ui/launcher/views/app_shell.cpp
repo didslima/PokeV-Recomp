@@ -222,8 +222,8 @@ void handle_shell_shortcuts(LauncherController &ctrl, bool input_captured) {
     // process Back first and launcher.mm calls handle_shell_back_shortcut() afterward.
     const bool is_native_section =
         st.active_section == NavSection::Home ||
-        st.active_section == NavSection::GameplayEnhancements ||
-        (st.active_section == NavSection::Games && st.games_tab == GamesSubTab::Installations);
+        st.active_section == NavSection::Games ||
+        st.active_section == NavSection::GameplayEnhancements;
     if (is_native_section && st.active_section != NavSection::Home &&
         (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))) {
         ctrl.navigate_to(NavSection::Home);
@@ -234,9 +234,9 @@ void render_confirm_modal_host(LauncherController &ctrl) {
     const auto &cm = ctrl.state().confirm_modal;
     if (cm.kind == PendingConfirmKind::None) return;
 
-    const char *popup_id = (cm.kind == PendingConfirmKind::DeleteGameFiles)
-                               ? "##shell_confirm_delete"
-                               : "##shell_confirm_clear_cache";
+    const char *popup_id = (cm.kind == PendingConfirmKind::DeleteGameFiles) ? "##shell_confirm_delete"
+                         : (cm.kind == PendingConfirmKind::RestoreBackup)   ? "##shell_confirm_restore"
+                                                                            : "##shell_confirm_clear_cache";
     if (cm.open_requested) {
         ImGui::OpenPopup(popup_id);
         ctrl.clear_confirm_open_flag();
@@ -264,6 +264,16 @@ void render_confirm_modal_host(LauncherController &ctrl) {
                                 UI_TR("Cancel", "Cancelar"), true,
                                 UI_TR("Your saves, mods, and extracted game files will not be touched.",
                                       "Seus saves, mods e arquivos extraídos do jogo não serão alterados."));
+    } else if (cm.kind == PendingConfirmKind::RestoreBackup) {
+        std::string body = std::string(UI_TR("Restores the backup from ", "Restaura o backup de ")) +
+                           cm.target_label + " (" + slot_display_name(cm.target_slot) + ").";
+        res = ui::confirm_modal(popup_id,
+                                UI_TR("Restore this backup?", "Restaurar este backup?"),
+                                body.c_str(),
+                                UI_TR("Restore", "Restaurar"),
+                                UI_TR("Cancel", "Cancelar"), false,
+                                UI_TR("The save you have now becomes a backup too.",
+                                      "O save que você tem agora também vira um backup."));
     }
 
     if (res == ui::ConfirmResult::Confirmed) {
@@ -280,7 +290,7 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
     const auto &st = ctrl.state();
     const auto &t = ui_design::tokens();
     const bool is_scarlet = (st.active_game == GameSlot::Scarlet);
-    const bool shell_busy = st.build.busy || st.maintenance_busy;
+    const bool shell_busy = st.build.busy || st.maintenance_busy || st.save_op_busy;
     const ImVec2 ds = ImGui::GetIO().DisplaySize;
 
     const bool input_captured = cb.is_input_captured ? cb.is_input_captured() : false;
@@ -410,8 +420,8 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
         const float content_w = std::max(200.0f, ds.x - sidebar_w);
         const bool is_native_view =
             st.active_section == NavSection::Home ||
-            st.active_section == NavSection::GameplayEnhancements ||
-            (st.active_section == NavSection::Games && st.games_tab == GamesSubTab::Installations);
+            st.active_section == NavSection::Games ||
+            st.active_section == NavSection::GameplayEnhancements;
 
         ImGui::SetCursorPos(ImVec2(sidebar_w, 0.0f));
         if (is_native_view) {
@@ -438,31 +448,12 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
             ImGui::EndChild();
             ImGui::PopStyleVar();
         } else {
-            // Host for Games->Saves / Games->SharedAssets and M3-pending legacy views
-            // (Pokémon, Tools [Mods/Cheats], Settings, Updates & Diagnostics)
+            // Host for M3-pending legacy views (Pokémon, Tools, Settings, Updates & Diagnostics)
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
             if (ImGui::BeginChild("##shell_legacy_host", ImVec2(content_w, main_h), false,
                                   ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
                 float top_used = 0.0f;
-                if (st.active_section == NavSection::Games) {
-                    ImGui::SetCursorPos(ImVec2(ui_design::SP_6, ui_design::SP_5));
-                    ImGui::BeginChild("##games_hdr", ImVec2(content_w - ui_design::SP_6 * 2.0f, 76.0f), false,
-                                      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
-                    if (fonts.h1) ImGui::PushFont(fonts.h1);
-                    ImGui::TextColored(t.text_primary, "%s", UI_TR("Games", "Jogos"));
-                    if (fonts.h1) ImGui::PopFont();
-                    const char *subtabs[3] = {
-                        UI_TR("Installations", "Instalações"),
-                        UI_TR("Saves & Backups", "Saves e Backups"),
-                        UI_TR("Shared Assets", "Recursos compartilhados"),
-                    };
-                    int cur_tab = static_cast<int>(st.games_tab);
-                    if (ui::subtab_bar("##games_subtabs_leg", subtabs, 3, &cur_tab, is_scarlet)) {
-                        ctrl.set_games_subtab(static_cast<GamesSubTab>(cur_tab));
-                    }
-                    ImGui::EndChild();
-                    top_used = 92.0f;
-                } else if (st.active_section == NavSection::Tools) {
+                if (st.active_section == NavSection::Tools) {
                     ImGui::SetCursorPos(ImVec2(ui_design::SP_6, ui_design::SP_5));
                     ImGui::BeginChild("##tools_hdr", ImVec2(content_w - ui_design::SP_6 * 2.0f, 76.0f), false,
                                       ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
@@ -512,6 +503,9 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
                           UI_TR("Compiling", "Compilando"),
                           slot_display_name(st.build.target_slot), pct);
             left_msg = bbuf;
+        } else if (st.save_op_busy) {
+            dot_col = t.status_info;
+            left_msg = UI_TR("Save operation in progress...", "Operação de save em andamento...");
         } else if (st.maintenance_busy) {
             dot_col = t.status_info;
             left_msg = UI_TR("Updating game files...", "Atualizando arquivos do jogo...");
@@ -590,8 +584,8 @@ void handle_shell_back_shortcut(LauncherController &ctrl, bool input_captured) {
     const auto &st = ctrl.state();
     const bool is_native_section =
         st.active_section == NavSection::Home ||
-        st.active_section == NavSection::GameplayEnhancements ||
-        (st.active_section == NavSection::Games && st.games_tab == GamesSubTab::Installations);
+        st.active_section == NavSection::Games ||
+        st.active_section == NavSection::GameplayEnhancements;
     if (is_native_section || st.active_section == NavSection::Home) return;
 
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||

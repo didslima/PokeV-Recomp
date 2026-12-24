@@ -581,6 +581,65 @@ static void test_h8_file_size_cache_restart_and_h12_job_runner(const fs::path &t
     }
 }
 
+static void test_stage3a_save_workflow_and_isolation(const fs::path &tmp) {
+    fs::path v_root = tmp / "s3a_saves" / "save";
+    fs::path s_root = tmp / "s3a_saves" / "save" / "scarlet";
+    fs::path import_src = tmp / "s3a_import_src" / "jksv_nested";
+    write_bytes(v_root / "save_0" / "main", "VIOLET_ORIG_V1");
+    write_bytes(s_root / "save_0" / "main", "SCARLET_UNTOUCHED_V1");
+    write_bytes(import_src / "main", "VIOLET_IMPORTED_V2");
+
+    std::atomic<bool> lock_busy{false};
+    JobRunner jobs;
+    SaveBackendHooks sh;
+    sh.resolve_save_root = [&](GameSlot sl) {
+        return (sl == GameSlot::Scarlet) ? s_root.u8string() : v_root.u8string();
+    };
+    sh.acquire_edit_lock = [&](const std::string &, void **out_h, bool &out_busy) {
+        if (lock_busy.load()) {
+            out_busy = true;
+            *out_h = nullptr;
+            return false;
+        }
+        out_busy = false;
+        *out_h = reinterpret_cast<void *>(0x1);
+        return true;
+    };
+    sh.release_edit_lock = [](void *) {};
+
+    SaveWorkflow wf(jobs, std::move(sh));
+
+    // 1. Busy game lock MUST reject import without modifying save_0 or creating backups
+    lock_busy.store(true);
+    assert(wf.start_import(GameSlot::Violet, import_src.parent_path().u8string()));
+    jobs.wait(SaveWorkflow::kJobKey);
+    assert(!wf.last_result().ok && wf.last_result().lock_busy);
+    assert(read_bytes(v_root / "save_0" / "main") == "VIOLET_ORIG_V1");
+    assert(scan_save_summary(GameSlot::Violet, v_root.u8string()).backups.empty());
+    lock_busy.store(false);
+
+    // 2. Import into Violet: creates backup of V1, installs V2, leaves Scarlet byte-identical
+    assert(wf.start_import(GameSlot::Violet, import_src.parent_path().u8string()));
+    jobs.wait(SaveWorkflow::kJobKey);
+    assert(wf.last_result().ok);
+    assert(!wf.last_result().backup_path.empty());
+    assert(read_bytes(v_root / "save_0" / "main") == "VIOLET_IMPORTED_V2");
+    assert(read_bytes(fs::u8path(wf.last_result().backup_path) / "main") == "VIOLET_ORIG_V1");
+    assert(read_bytes(s_root / "save_0" / "main") == "SCARLET_UNTOUCHED_V1");
+
+    // 3. Scan backups & restore V1 -> moves V2 into a collision-safe second backup, restores V1
+    SaveSummary sum = scan_save_summary(GameSlot::Violet, v_root.u8string());
+    assert(sum.exists && sum.has_main && sum.backups.size() == 1);
+    assert(wf.start_restore(GameSlot::Violet, sum.backups[0].path));
+    jobs.wait(SaveWorkflow::kJobKey);
+    assert(wf.last_result().ok);
+    assert(read_bytes(v_root / "save_0" / "main") == "VIOLET_ORIG_V1");
+    assert(read_bytes(s_root / "save_0" / "main") == "SCARLET_UNTOUCHED_V1");
+    SaveSummary sum2 = scan_save_summary(GameSlot::Violet, v_root.u8string());
+    assert(sum2.backups.size() == 2);
+    jobs.shutdown();
+}
+
 int main(int argc, char **argv) {
     assert(argc >= 2);
     fs::path tmp = fs::u8path(argv[1]);
@@ -589,8 +648,9 @@ int main(int argc, char **argv) {
     test_gameplay_profiles_all_scenarios(tmp);
     test_controller_save_isolation_c7_and_workflows(tmp);
     test_h8_file_size_cache_restart_and_h12_job_runner(tmp);
+    test_stage3a_save_workflow_and_isolation(tmp);
 
-    std::printf("ok: milestone 2.5 domain, isolation, concurrency & controller tests passed\n");
+    std::printf("ok: milestone 2.5 + 3A domain, isolation, concurrency & controller tests passed\n");
     return 0;
 }
 '''
@@ -955,10 +1015,13 @@ def build_and_run_controller_suite(cxx, extra_flags, label, td):
     sources = [
         str(src),
         str(ROOT / "runtime/ui/launcher/domain/gameplay_profile.cpp"),
+        str(ROOT / "runtime/ui/launcher/domain/saves_model.cpp"),
         str(ROOT / "runtime/ui/launcher/app/build_workflow.cpp"),
         str(ROOT / "runtime/ui/launcher/app/launcher_controller.cpp"),
         str(ROOT / "runtime/ui/launcher/app/notifications.cpp"),
+        str(ROOT / "runtime/ui/launcher/app/save_workflow.cpp"),
         str(ROOT / "runtime/ui/launcher/infra/file_size_cache.cpp"),
+        str(ROOT / "runtime/ui/launcher/infra/font_store.cpp"),
         str(ROOT / "runtime/ui/launcher/infra/job_runner.cpp"),
     ]
     cmd = [

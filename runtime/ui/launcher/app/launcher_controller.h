@@ -13,6 +13,7 @@
 #include "build_workflow.h"
 #include "launcher_state.h"
 #include "notifications.h"
+#include "save_workflow.h"
 #include "../domain/gameplay_profile.h"
 #include "../infra/file_size_cache.h"
 #include "../infra/job_runner.h"
@@ -39,8 +40,14 @@ struct LauncherBackendHooks {
                        bool &battle_tower_out, bool &fps60_out)>
         probe_session_summary;
 
-    // Build hooks forwarded into BuildWorkflow.
+    // Build & Save hooks forwarded into BuildWorkflow / SaveWorkflow.
     BuildBackendHooks build_hooks;
+    SaveBackendHooks save_hooks;
+
+    // Shared font management hooks (default to font_store_* on "fonts" if left null).
+    std::function<FontStatus()> probe_fonts;
+    std::function<FontImportResult(const std::vector<std::string> &paths)> import_fonts;
+    std::function<int()> remove_fonts;
 
     // Destructive / filesystem operations (invoked on JobRunner worker threads!).
     std::function<bool(const std::string &game_dir, std::string &out_err)> delete_game_files;
@@ -49,6 +56,9 @@ struct LauncherBackendHooks {
     // OS / UI callbacks (invoked on UI thread).
     std::function<void(const std::string &dir)> reveal_folder;
     std::function<void()> open_folder_picker;
+    std::function<void(GameSlot)> open_save_import_picker;
+    std::function<void(GameSlot)> open_save_export_picker;
+    std::function<void()> open_font_picker;
     std::function<void(GameSlot)> persist_active_game;
     std::function<void(int ui_lang)> persist_ui_language;
     std::function<void(const std::string &path)> handle_mod_drop;
@@ -117,9 +127,23 @@ public:
     // Confirmed destructive / maintenance actions
     void open_confirm_delete_files(GameSlot slot);
     void open_confirm_clear_cache(GameSlot slot);
+    void open_confirm_restore_backup(GameSlot slot, const std::string &backup_dir, const std::string &backup_label);
     void confirm_pending_modal();
     void cancel_pending_modal();
     void clear_confirm_open_flag();
+
+    // Saves & Backups (independent slot selection — never mutates active Play game)
+    void set_saves_slot(GameSlot slot);
+    void request_choose_save_import(GameSlot slot);
+    void request_choose_save_export(GameSlot slot);
+    bool request_import_save(GameSlot slot, const std::string &source_path);
+    bool request_export_save(GameSlot slot, const std::string &out_zip_path);
+    void request_open_save_folder(GameSlot slot);
+
+    // Shared Assets (Switch game fonts)
+    void request_choose_fonts();
+    void request_import_fonts(const std::vector<std::string> &paths);
+    void request_remove_fonts();
 
     // Folder reveal & file drops
     void request_open_game_folder(GameSlot slot);
@@ -145,10 +169,12 @@ public:
     LauncherAppState &mutable_state_for_tests() { return state_; }
     NotificationCenter &notifications() { return notifications_; }
     BuildWorkflow &build_workflow() { return *build_workflow_; }
+    SaveWorkflow &save_workflow() { return *save_workflow_; }
 
 private:
     std::string gameplay_profile_path() const;
     bool is_maintenance_busy() const;
+    bool is_save_busy() const;
     void resolve_profiles();
     void refresh_updater_snapshot();
     void sync_size_caches();
@@ -166,9 +192,10 @@ private:
     bool initialized_ = false;
 
     // Destruction order: jobs_ is declared LAST so ~JobRunner() always joins all
-    // worker threads before build_workflow_, size_caches_, notifications_,
+    // worker threads before build_workflow_, save_workflow_, size_caches_, notifications_,
     // refresh_pending_, or hooks_ can ever be destroyed.
     std::unique_ptr<BuildWorkflow> build_workflow_;
+    std::unique_ptr<SaveWorkflow> save_workflow_;
     JobRunner jobs_;
 };
 

@@ -1,5 +1,7 @@
 #include "games_view.h"
 
+#include "saves_view.h"
+#include "shared_assets_view.h"
 #include "../../design/icons.h"
 #include "../../design/theme.h"
 #include "../../design/tokens.h"
@@ -309,11 +311,11 @@ void render_games_view(LauncherController &ctrl, const ui_design::FontSet &fonts
     ImGui::Dummy(ImVec2(0.0f, ui_design::SP_4));
 
     if (st.games_tab == GamesSubTab::Saves) {
-        if (cb.render_legacy_saves) cb.render_legacy_saves();
+        render_saves_view(ctrl, fonts);
         return;
     }
     if (st.games_tab == GamesSubTab::SharedAssets) {
-        if (cb.render_legacy_shared_assets) cb.render_legacy_shared_assets();
+        render_shared_assets_view(ctrl, fonts);
         return;
     }
 

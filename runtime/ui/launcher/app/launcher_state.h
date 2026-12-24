@@ -11,6 +11,7 @@
 #include "../domain/party_reader.h"
 #include "../domain/saves_model.h"
 #include "../infra/file_size_cache.h"
+#include "../infra/font_store.h"
 
 #include <string>
 #include <vector>
@@ -87,11 +88,14 @@ enum class PendingConfirmKind {
     None = 0,
     DeleteGameFiles,
     ClearBuildCache,
+    RestoreBackup,
 };
 
 struct PendingConfirmModal {
     PendingConfirmKind kind = PendingConfirmKind::None;
     GameSlot target_slot = GameSlot::Violet;
+    std::string target_path;
+    std::string target_label;
     bool open_requested = false;
 };
 
@@ -121,6 +125,7 @@ struct LauncherAppState {
     ResolvedGameplayProfile resolved_profile[kGameSlotCount];
 
     BuildStateSnapshot build;
+    FontStatus font_status;
     std::vector<ModEntry> mods;
     DiagnosticsSummary diagnostics;
 
@@ -146,6 +151,7 @@ struct LauncherAppState {
     // Session, maintenance & modal coordination
     bool booted_once = false;
     bool maintenance_busy = false;
+    bool save_op_busy = false;
     bool exit_for_updater_requested = false;
     bool restart_requested = false;
     bool focus_play_requested = false;

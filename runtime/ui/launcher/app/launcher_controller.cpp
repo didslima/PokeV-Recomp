@@ -26,6 +26,25 @@ LauncherController::LauncherController(LauncherBackendHooks hooks, IUpdaterServi
     };
     build_workflow_ = std::make_unique<BuildWorkflow>(jobs_, std::move(bh));
 
+    SaveBackendHooks sh = hooks_.save_hooks;
+    auto user_save_finished = sh.on_finished;
+    sh.on_finished = [this, user_save_finished](const SaveOpResult &res) {
+        if (user_save_finished) user_save_finished(res);
+        if (res.ok) {
+            const char *title = res.kind == SaveOpKind::Import  ? "Save imported"
+                              : res.kind == SaveOpKind::Restore ? "Backup restored"
+                                                                : "Save exported";
+            notifications_.push(ToastKind::Success, title, res.message);
+        } else {
+            const char *title = res.kind == SaveOpKind::Import  ? "Save import failed"
+                              : res.kind == SaveOpKind::Restore ? "Backup restore failed"
+                                                                : "Save export failed";
+            notifications_.push(ToastKind::Error, title, res.message);
+        }
+        refresh_pending_.store(true, std::memory_order_release);
+    };
+    save_workflow_ = std::make_unique<SaveWorkflow>(jobs_, std::move(sh));
+
     state_.games[0].slot = GameSlot::Violet;
     state_.games[1].slot = GameSlot::Scarlet;
     state_.saves[0].slot = GameSlot::Violet;
@@ -90,11 +109,16 @@ void LauncherController::shutdown() {
     if (build_workflow_) build_workflow_->request_cancel();
     jobs_.shutdown();
     state_.maintenance_busy = false;
+    state_.save_op_busy = false;
     initialized_ = false;
 }
 
 bool LauncherController::is_maintenance_busy() const {
     return jobs_.is_running("delete_game_files") || jobs_.is_running("clear_build_cache");
+}
+
+bool LauncherController::is_save_busy() const {
+    return (save_workflow_ && save_workflow_->is_busy()) || jobs_.is_running(SaveWorkflow::kJobKey);
 }
 
 void LauncherController::invalidate_size_caches() {
@@ -127,6 +151,11 @@ void LauncherController::refresh_all() {
     if (hooks_.probe_session_summary) {
         hooks_.probe_session_summary(state_.active_mods_count, state_.total_mods_count,
                                      state_.battle_tower_enabled, state_.fps60_enabled);
+    }
+    if (hooks_.probe_fonts) {
+        state_.font_status = hooks_.probe_fonts();
+    } else {
+        state_.font_status = font_store_status("fonts");
     }
     resolve_profiles();
 }
@@ -171,6 +200,7 @@ void LauncherController::tick() {
     if (!initialized_) return;
 
     state_.maintenance_busy = is_maintenance_busy();
+    state_.save_op_busy = is_save_busy();
 
     if (!use_external_build_ && build_workflow_) {
         state_.build = build_workflow_->snapshot();
@@ -234,7 +264,10 @@ void LauncherController::set_updates_subtab(UpdatesSubTab tab) {
 }
 
 bool LauncherController::switch_active_game(GameSlot slot) {
-    if (state_.build.busy || state_.maintenance_busy || is_maintenance_busy()) return false;
+    if (state_.build.busy || state_.maintenance_busy || is_maintenance_busy() ||
+        state_.save_op_busy || is_save_busy()) {
+        return false;
+    }
     if (state_.active_game == slot) return true;
 
     state_.active_game = slot;
@@ -334,6 +367,7 @@ void LauncherController::request_choose_folder() {
 
 bool LauncherController::request_setup(GameSlot slot) {
     if (state_.build.busy || state_.maintenance_busy || is_maintenance_busy() ||
+        state_.save_op_busy || is_save_busy() ||
         state_.setup_source_dir.empty() || !build_workflow_) {
         return false;
     }
@@ -343,7 +377,8 @@ bool LauncherController::request_setup(GameSlot slot) {
 }
 
 bool LauncherController::request_compile_only(GameSlot slot) {
-    if (state_.build.busy || state_.maintenance_busy || is_maintenance_busy() || !build_workflow_) {
+    if (state_.build.busy || state_.maintenance_busy || is_maintenance_busy() ||
+        state_.save_op_busy || is_save_busy() || !build_workflow_) {
         return false;
     }
     const std::string &dir = state_.games[slot_index(slot)].install_dir;
@@ -352,7 +387,8 @@ bool LauncherController::request_compile_only(GameSlot slot) {
 }
 
 bool LauncherController::request_recompile(GameSlot slot) {
-    if (state_.build.busy || state_.maintenance_busy || is_maintenance_busy() || !build_workflow_) {
+    if (state_.build.busy || state_.maintenance_busy || is_maintenance_busy() ||
+        state_.save_op_busy || is_save_busy() || !build_workflow_) {
         return false;
     }
     const std::string &dir = state_.games[slot_index(slot)].install_dir;
@@ -365,16 +401,38 @@ void LauncherController::request_cancel_build() {
 }
 
 void LauncherController::open_confirm_delete_files(GameSlot slot) {
-    if (state_.build.busy || state_.maintenance_busy || is_maintenance_busy()) return;
+    if (state_.build.busy || state_.maintenance_busy || is_maintenance_busy() ||
+        state_.save_op_busy || is_save_busy()) {
+        return;
+    }
+    state_.confirm_modal = PendingConfirmModal{};
     state_.confirm_modal.kind = PendingConfirmKind::DeleteGameFiles;
     state_.confirm_modal.target_slot = slot;
     state_.confirm_modal.open_requested = true;
 }
 
 void LauncherController::open_confirm_clear_cache(GameSlot slot) {
-    if (state_.build.busy || state_.maintenance_busy || is_maintenance_busy()) return;
+    if (state_.build.busy || state_.maintenance_busy || is_maintenance_busy() ||
+        state_.save_op_busy || is_save_busy()) {
+        return;
+    }
+    state_.confirm_modal = PendingConfirmModal{};
     state_.confirm_modal.kind = PendingConfirmKind::ClearBuildCache;
     state_.confirm_modal.target_slot = slot;
+    state_.confirm_modal.open_requested = true;
+}
+
+void LauncherController::open_confirm_restore_backup(GameSlot slot, const std::string &backup_dir,
+                                                     const std::string &backup_label) {
+    if (backup_dir.empty() || state_.build.busy || state_.maintenance_busy || is_maintenance_busy() ||
+        state_.save_op_busy || is_save_busy()) {
+        return;
+    }
+    state_.confirm_modal = PendingConfirmModal{};
+    state_.confirm_modal.kind = PendingConfirmKind::RestoreBackup;
+    state_.confirm_modal.target_slot = slot;
+    state_.confirm_modal.target_path = backup_dir;
+    state_.confirm_modal.target_label = backup_label;
     state_.confirm_modal.open_requested = true;
 }
 
@@ -389,7 +447,19 @@ void LauncherController::cancel_pending_modal() {
 void LauncherController::confirm_pending_modal() {
     const PendingConfirmKind kind = state_.confirm_modal.kind;
     const GameSlot slot = state_.confirm_modal.target_slot;
+    const std::string target_path = state_.confirm_modal.target_path;
     state_.confirm_modal = PendingConfirmModal{};
+
+    if (kind == PendingConfirmKind::RestoreBackup) {
+        if (!save_workflow_ || target_path.empty()) return;
+        if (save_workflow_->start_restore(slot, target_path)) {
+            state_.save_op_busy = true;
+        } else {
+            notifications_.push(ToastKind::Warning, "Save operation already running",
+                                "Wait for the current save operation to finish first.");
+        }
+        return;
+    }
 
     if (state_.build.busy || state_.maintenance_busy || is_maintenance_busy()) {
         notifications_.push(ToastKind::Warning, "Maintenance already running",
@@ -453,6 +523,75 @@ void LauncherController::confirm_pending_modal() {
     }
 }
 
+void LauncherController::set_saves_slot(GameSlot slot) {
+    // Independent slot selection for Saves & Backups: never changes active Play game.
+    state_.saves_slot = slot;
+}
+
+void LauncherController::request_choose_save_import(GameSlot slot) {
+    if (state_.save_op_busy || is_save_busy()) return;
+    if (hooks_.open_save_import_picker) hooks_.open_save_import_picker(slot);
+}
+
+void LauncherController::request_choose_save_export(GameSlot slot) {
+    if (state_.save_op_busy || is_save_busy()) return;
+    if (hooks_.open_save_export_picker) hooks_.open_save_export_picker(slot);
+}
+
+bool LauncherController::request_import_save(GameSlot slot, const std::string &source_path) {
+    if (!save_workflow_ || source_path.empty() || state_.save_op_busy || is_save_busy()) return false;
+    if (save_workflow_->start_import(slot, source_path)) {
+        state_.save_op_busy = true;
+        return true;
+    }
+    return false;
+}
+
+bool LauncherController::request_export_save(GameSlot slot, const std::string &out_zip_path) {
+    if (!save_workflow_ || out_zip_path.empty() || state_.save_op_busy || is_save_busy()) return false;
+    if (save_workflow_->start_export(slot, out_zip_path)) {
+        state_.save_op_busy = true;
+        return true;
+    }
+    return false;
+}
+
+void LauncherController::request_open_save_folder(GameSlot slot) {
+    const std::string &sr = state_.saves[slot_index(slot)].save_root;
+    if (!sr.empty() && hooks_.reveal_folder) {
+        hooks_.reveal_folder(sr);
+    }
+}
+
+void LauncherController::request_choose_fonts() {
+    if (hooks_.open_font_picker) hooks_.open_font_picker();
+}
+
+void LauncherController::request_import_fonts(const std::vector<std::string> &paths) {
+    if (paths.empty()) return;
+    FontImportResult res = hooks_.import_fonts ? hooks_.import_fonts(paths) : font_store_import(paths, "fonts");
+    state_.font_status = hooks_.probe_fonts ? hooks_.probe_fonts() : font_store_status("fonts");
+    if (res.imported > 0) {
+        notifications_.push(ToastKind::Success, "Game fonts imported",
+                            "Imported fonts will be used on the next game start.");
+    } else if (res.failed > 0) {
+        notifications_.push(ToastKind::Error, "Could not import fonts",
+                            "Check file permissions and try again.");
+    } else {
+        notifications_.push(ToastKind::Warning, "No Nintendo fonts recognized",
+                            "Select nintendo_udsg-r_std_003.bfttf or nintendo_ext_003.bfttf (.ttf also supported).");
+    }
+}
+
+void LauncherController::request_remove_fonts() {
+    const int removed = hooks_.remove_fonts ? hooks_.remove_fonts() : font_store_remove_all("fonts");
+    state_.font_status = hooks_.probe_fonts ? hooks_.probe_fonts() : font_store_status("fonts");
+    if (removed > 0) {
+        notifications_.push(ToastKind::Info, "Substitute font restored",
+                            "Imported Nintendo fonts were removed from fonts/.");
+    }
+}
+
 void LauncherController::request_open_game_folder(GameSlot slot) {
     const std::string &dir = state_.games[slot_index(slot)].install_dir;
     if (!dir.empty() && hooks_.reveal_folder) {
@@ -473,7 +612,11 @@ void LauncherController::handle_file_drop(const std::string &path, bool is_direc
         return;
     }
     if (state_.active_section == NavSection::Games && state_.games_tab == GamesSubTab::Saves) {
-        if (hooks_.handle_save_drop) hooks_.handle_save_drop(path);
+        if (hooks_.save_hooks.resolve_save_root) {
+            request_import_save(state_.saves_slot, path);
+        } else if (hooks_.handle_save_drop) {
+            hooks_.handle_save_drop(path);
+        }
         return;
     }
     if ((state_.active_section == NavSection::Home ||
@@ -489,7 +632,10 @@ void LauncherController::handle_file_drop(const std::string &path, bool is_direc
 }
 
 bool LauncherController::can_play(GameSlot slot) const {
-    if (state_.build.busy || state_.maintenance_busy || is_maintenance_busy()) return false;
+    if (state_.build.busy || state_.maintenance_busy || is_maintenance_busy() ||
+        state_.save_op_busy || is_save_busy()) {
+        return false;
+    }
     if (state_.restart_requested || state_.exit_for_updater_requested) return false;
     if (state_.update_recovery_blocked) return false;
     return state_.games[slot_index(slot)].readiness == GameReadiness::Ready;
