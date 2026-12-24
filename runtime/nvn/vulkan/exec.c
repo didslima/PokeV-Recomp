@@ -894,7 +894,13 @@ VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout layout) {
 // game with "out of device memory").
 #define CHUNK_SIZE (64ull << 20)
 typedef struct { VkBuffer buf; VmaAllocation mem; uint8_t *ptr; uint64_t size, used, seq; } Chunk;
-static Chunk *chunks;
+// A fixed table, never moved: vk_transient reads its thread's own chunk without ring_mu, while another thread (a shadow
+// worker, the render thread) may be making one. As a realloc'ed list, that read could land in the freed old list, whose
+// first words the allocator overwrites with its own pointers: a uniform buffer bound at a CPU address or at 0, and the
+// GPU stopped (NVIDIA Xid 69, SET_CONSTANT_BUFFER_SELECTOR_B 0x7f..; Xid 31) - or an allocation noted in the old list
+// alone, whose bytes the next one then overwrote.
+#define MAX_CHUNKS 4096  // (256 GB of them)
+static Chunk chunks[MAX_CHUNKS];
 static int nchunks, active_t[NCTX] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
 #define active (active_t[sw_ctx()])
 static pthread_mutex_t ring_mu = PTHREAD_MUTEX_INITIALIZER;  // (picking / making chunks: shadow workers too)
@@ -916,7 +922,7 @@ static void mv_unpin(void) {
 }
 
 static int new_chunk(uint64_t size) {
-    chunks = realloc(chunks, (nchunks + 1) * sizeof *chunks);
+    if (nchunks == MAX_CHUNKS) return -1;  // (vk_transient waits for one to come free, as when memory runs out)
     Chunk *c = &chunks[nchunks];
     memset(c, 0, sizeof *c);
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size,
