@@ -5,7 +5,7 @@
 # around it. Polled, the log never held open: the game renames it to play-anterior.log at each start (runtime/main.c).
 #   GAME=<install folder> (needed: the PokeV-Recomp folder with PokeV-Recomp.exe and logs/)
 #   FROM=start: the current log from its first line (default: only what is written from now on)
-[ -n "$GAME" ] || { echo "GAME=<the ZA Recomp folder> needed"; exit 1; }
+[ -n "$GAME" ] || { echo "GAME=<the PokeV-Recomp folder> needed"; exit 1; }
 L="$GAME/logs/play.log"
 size() { stat -c %s "$L" 2>/dev/null || echo 0; }
 # (the log so far ends a line: a marker line between the log's own)

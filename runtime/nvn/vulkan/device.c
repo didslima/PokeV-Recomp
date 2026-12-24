@@ -104,7 +104,7 @@ static bool lazy_heap_predicted(bool budget_ext, bool *probe) {
     const char *e = getenv("LARECOMP_VK_GMEM_LAZY");
     if (e) return atoi(e) != 0;
     if (getenv("LARECOMP_VK_NO_GMEM")) return false;
-    // Pokémon Z-A has no heap: its window is one import (exec.c gmem_chunk_decide), and this prediction - sized on
+    // The game has no heap: its window is one import (exec.c gmem_chunk_decide), and this prediction - sized on
     // Link's Awakening's heap - only turned the lazy machinery on beside it: on a Steam Deck (heap 0 holds 2892 MB) the
     // player, statues, trees and banner text went undrawn, complete with LARECOMP_VK_GMEM_LAZY=0 (#50). (Asked of the
     // data root's files: the boot comes after the device)
@@ -1459,8 +1459,8 @@ static int screen_watch(void *arg) {
 // hidden windows (a test: a hidden window shows nothing). Runs where the presents are made, right after one (the
 // recorder thread, rec_QueuePresentKHR: vkWaitForPresentKHR wants the swapchain synchronised with them); what it finds
 // goes to vk_frame_end (g_present_unseen), which makes the new swapchain.
-// The 30 fps display lock's measure (present_lock.c): when the game presents every other vsync (its 30 fps mode,
-// present interval 2), when each image was shown. vk_present_shown, on the recorder right after a present, only hands
+// The measure of the 30 fps display lock (present_lock.c; present interval 2) and of the 60 fps display queue
+// (queue60.c; interval 1): when each image was shown. vk_present_shown, on the recorder right after a present, only hands
 // the present's id and time to the present waiter (present_wait.c: a thread of its own, one slot - a newer present
 // replaces one not yet waited for -, vkWaitForPresentKHR in 1 ms slices under a lock that only the making of a
 // swapchain takes too: acquires and presents never wait for it). Only while the window is shown (a hidden or minimised
@@ -1468,11 +1468,11 @@ static int screen_watch(void *arg) {
 // 2 s (LARECOMP_PRESENT_WATCH_ANY=1: hidden windows too, to test that). Nothing at all with LARECOMP_PRESENT_LOCK=0
 // or no VK_KHR_present_wait: the timer as before.
 // Controller latency, for the "[pc] latency" line (perfmon.c): per image, from the game's first controller poll of its
-// frame (objects.c g_lat_poll) to the vkQueuePresentKHR that sent it and, when known (a shown window at 30 fps: the
+// frame (objects.c g_lat_poll) to the vkQueuePresentKHR that sent it and, when known (a shown window: the
 // present waiter), to the vsync it was shown on - and the parts: the game's frame (poll -> its present), the pacer's
 // hold (-> the image let go), the render thread and GPU (-> vkQueuePresentKHR), the display (-> shown: the GPU's last
-// work, then the wait for the vsync). And the images' times on the display: how many weren't shown 2 vsyncs after
-// the one before (consecutive presents only) - the 30 fps mode's real steadiness: the "[pc]" line's fps and 1% low
+// work, then the wait for the vsync). And the images' times on the display: how many weren't shown 2 vsyncs (at
+// 60 fps: one) after the one before (consecutive presents only) - the real steadiness: the "[pc]" line's fps and 1% low
 // are the game's present calls.
 typedef struct { uint64_t poll, done, go; } LatStamp;
 static LatStamp lat_ring[64];  // (by frame: written by the game thread at backend_present, read on the render thread)
@@ -1491,8 +1491,10 @@ static void vk_lat_add(uint64_t id, const uint64_t lat[4], uint64_t queued, uint
     static uint64_t prev_id, prev_shown;
     if (shown && prev_shown && id && id == prev_id + 1 && shown > prev_shown) {
         uint64_t d = shown - prev_shown;
+        extern int g_out_present_interval;
+        bool one = g_out_present_interval == 1;  // (60 fps: one vsync each)
         lat_shown_n++;
-        lat_shown_off += d < 25000000ull || d > 42000000ull;
+        lat_shown_off += one ? d < 8000000ull || d > 25000000ull : d < 25000000ull || d > 42000000ull;
     }
     prev_id = id, prev_shown = shown;
     if (lat[0]) {
@@ -1515,8 +1517,8 @@ static bool vk_lat_summary(char *out, size_t n) {  // (and starts the next stret
     pthread_mutex_unlock(&lat_mu);
     if (!c[0]) return false;
     for (int k = 0; k < 8; k++) qsort(v[k], (size_t)c[k], sizeof(float), lat_cmp);
-    char sh[160] = "not known (a hidden window, or not 30 fps)";
-    if (c[1]) snprintf(sh, sizeof sh, "median %.1f, 95%% %.1f, worst %.1f; %d of %d images off the 2-vsync beat", lat_pct(v[1], c[1], .5),
+    char sh[160] = "not known (a hidden window)";
+    if (c[1]) snprintf(sh, sizeof sh, "median %.1f, 95%% %.1f, worst %.1f; %d of %d images off the beat", lat_pct(v[1], c[1], .5),
                        lat_pct(v[1], c[1], .95), v[1][c[1] - 1], shoff, shn);
     snprintf(out, n, "controller to screen (ms): %s | to the present: median %.1f, 95%% %.1f | parts (median): game frame %.1f, "
              "pacer hold %.1f, render %.1f, display %.1f (GPU's last work %.1f, then to the vsync %.1f; 5%% %.1f, 95%% %.1f) | %d images",
@@ -1541,10 +1543,39 @@ _Static_assert(VK_SUBOPTIMAL_KHR == 1000001003 && VK_TIMEOUT == 2 && VK_ERROR_OU
 static uint64_t pwv_current(void *u) { (void)u; return (uint64_t)(uintptr_t)g_vk.swapchain; }
 static uint64_t pwv_now(void *u) { (void)u; return plat_now_ns(); }
 static void pwv_yield(void *u) { (void)u; SDL_DelayNS(20000); }
+// The 60 fps mode's display queue (queue60.c): each image shown moves the pacer's timer (objects.c present_pace takes
+// g_q60_move). FIFO only: with mailbox no image waits in a queue. LARECOMP_QUEUE60=0: off, the images wait as before.
+// A "[pace] display queue" line for each period left out (the first 40) and when it goes off.
+#include "../queue60.h"
+_Atomic int64_t g_q60_move;  // (ns the pacer has yet to move its timer: later, or earlier < 0)
+_Atomic bool g_q60_on;       // (steering: objects.c present_pace then makes up a late frame's time)
+static Q60 q60;              // (the present waiter's thread only)
+static void queue60_reset(void) {
+    q60_init(&q60);
+    atomic_store(&g_q60_on, false);
+    atomic_store(&g_q60_move, 0);
+}
+static void queue60_image(uint64_t id, uint64_t ready, uint64_t shown) {
+    static int on = -1;
+    if (on < 0) {
+        on = !ENV("LARECOMP_QUEUE60") || atoi(ENV("LARECOMP_QUEUE60")) != 0;
+        LOG("[pace] display queue at 60 fps: %s\n", on ? "kept short" : "left alone");
+    }
+    if (!on || !present_fifo_made) { if (atomic_load(&g_q60_on)) queue60_reset(); return; }
+    int64_t mv;
+    bool off = q60.off;
+    int r = q60_shown(&q60, id, ready, shown, &mv);
+    if (r != Q60_NONE) atomic_fetch_add(&g_q60_move, mv);
+    static int logs;
+    if (r == Q60_SKIP && logs < 40) logs++, LOG("[pace] display queue: an image waited in it, one period left out (the room for a late one: %.1f ms)\n", q60.target / 1e6);
+    if (q60.off && !off) LOG("[pace] display queue: this display shows images as they come (VRR?): left alone\n");
+    atomic_store(&g_q60_on, q60.on && !q60.off);
+}
 static void pwv_begin(void *u, uint64_t id, uint64_t ns, uint64_t data[4]) {
     (void)u, (void)id, (void)ns;
     static uint32_t gen;
     uint32_t g = atomic_load(&sc_gen);
+    if (g != gen) queue60_reset();
     if (g != gen) gen = g, plock_reset(atomic_load(&sc_refresh_mhz) / 1000.0, atomic_load(&sc_immediate));
     // The phase steered is from the GPU finishing the frame's last submission (its timeline value, waited for
     // first) to the vsync: the image goes out before the render thread has made its commands (objects.c
@@ -1559,13 +1590,16 @@ static void pwv_begin(void *u, uint64_t id, uint64_t ns, uint64_t data[4]) {
 }
 static void pwv_shown(void *u, uint64_t id, uint64_t ns, uint64_t shown, const uint64_t data[4]) {
     (void)u;
-    plock_shown(id, data[3] > ns ? data[3] : ns, shown);
+    extern int g_out_present_interval;
+    if (g_out_present_interval == 2) plock_shown(id, data[3] > ns ? data[3] : ns, shown);
+    else queue60_image(id, data[3] > ns ? data[3] : ns, shown);
     vk_lat_add(id, data, ns, data[3], shown);
 }
 static void pwv_missed(void *u, uint64_t id, uint64_t ns, bool timed_out, const uint64_t data[4]) {
     (void)u, (void)timed_out;
+    extern int g_out_present_interval;
     vk_lat_add(id, data, ns, data[3], 0);
-    plock_missed();
+    if (g_out_present_interval == 2) plock_missed();
 }
 static void pwv_dropped(void *u, uint64_t id, uint64_t ns, const uint64_t data[4]) {  // (not taken: not known shown)
     (void)u;
@@ -1579,7 +1613,7 @@ void vk_present_shown(uint64_t id, VkSwapchainKHR sc, const uint64_t lat[4]) {
     if (on < 0) on = !ENV("LARECOMP_PRESENT_LOCK") || atoi(ENV("LARECOMP_PRESENT_LOCK")) != 0;
     extern int g_out_present_interval;
     uint64_t now = plat_now_ns();
-    if (!on || !g_present_wait || !id || g_out_present_interval != 2) { vk_lat_add(id, lat, now, 0, 0); return; }
+    if (!on || !g_present_wait || !id || g_out_present_interval < 1 || g_out_present_interval > 2) { vk_lat_add(id, lat, now, 0, 0); return; }
     static int any = -1;  // (LARECOMP_PRESENT_WATCH_ANY=1, a test: hidden windows too - every wait runs out)
     if (any < 0) any = ENV("LARECOMP_PRESENT_WATCH_ANY") != NULL;
     if (!any && (SDL_GetWindowFlags(window) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN | SDL_WINDOW_OCCLUDED))) { vk_lat_add(id, lat, now, 0, 0); return; }
@@ -2088,6 +2122,8 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         VkCommandBuffer cb = vk_cmd();
         float pv[8] = {renderer_origin_lower_left() ? 1.0f : 0.0f, 0, 0, 0, crop[0], crop[1], crop[2], crop[3]};
         memcpy(g_shot_crop, crop, sizeof crop);
+        extern float g_picture_rect[4];
+        g_picture_rect[0] = (float)vx, g_picture_rect[1] = (float)vy, g_picture_rect[2] = (float)vw, g_picture_rect[3] = (float)vh;
         vk_present_draw(cb, b, (float)vx, (float)vy, (float)vw, (float)vh, pv);
         pp_mark(PP_BLIT);
         static long menu_at = -1;

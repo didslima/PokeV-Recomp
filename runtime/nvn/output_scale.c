@@ -21,7 +21,7 @@
 #include "../settings.h"
 #include "output_scale.h"
 
-extern bool g_za_frame_hook;  // (hle/framepace.c) the game is Pokémon Z-A
+extern bool g_za_frame_hook;  // (hle/framepace.c) set by the game's frame-mode hooks
 extern bool am_handheld(void);  // (services/am.c) the mode the game was told
 
 #define MAX_TEX 16384.0
@@ -33,8 +33,10 @@ int rt_game_dynres(void) {
     if (on < 0) on = getenv("LARECOMP_GAME_DYNRES") && atoi(getenv("LARECOMP_GAME_DYNRES"));
     return on;
 }
-// (objects.c: vsyncs per presented frame the game asks for - 2 when Pokémon Z-A runs at 30 fps: its frame budget)
+// (objects.c: vsyncs per presented frame the game asks for - 2 when the game runs at 30 fps: its frame budget)
 int g_out_present_interval = 1;
+// (device.c, metal.m: where the picture last went in the window, x y w h in pixels - without the bars; for the overlay)
+float g_picture_rect[4];
 
 // Dynamic resolution: a factor on the Match display scale, from the floor to 1 in coarse 0.1 steps. The floor: 1/3 of
 // the Match display, but never under 540 lines (half the Switch's 1080): a 1080p window 0.50 (960x540), 1440 lines
@@ -225,7 +227,7 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
     double prev = g_dyn;
     static int log = -1;  // LARECOMP_LOG_DYNRES=1: every decision, not only the steps
     if (log < 0) log = getenv("LARECOMP_LOG_DYNRES") != NULL;
-    // the budget is the game's frame period: Pokémon Z-A at 30 fps (interval 2) takes 33 ms a frame by design - judged
+    // the budget is the game's frame period: 30 fps (interval 2) takes 33 ms a frame by design - judged
     // against 60 fps it read as too slow, lowering the resolution to the floor (#18)
     double iv = g_out_present_interval >= 1 && g_out_present_interval <= 4 ? g_out_present_interval : 1;
     double budget = DYN_BUDGET * iv;
@@ -448,7 +450,7 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
     if (!reshape) shape = 1.0;
     // render height in units of the Switch's 1080 lines
     double h, dyn = 1.0;
-    bool hh = g_za_frame_hook && am_handheld();  // (Pokémon Z-A told it runs handheld: its image is 720 lines)
+    bool hh = g_za_frame_hook && am_handheld();  // (the game told it runs handheld: its image is 720 lines)
     int mode = g_settings.res_mode;
     // The user changed a setting that changes the GPU's load (the menu, the start screen; Dynamic's own steps are g_dyn,
     // not a setting): the frame pacer's 30 fps hold and backoff were learned under the old load (pace.c).

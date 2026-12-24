@@ -17,6 +17,7 @@
 
 #include "../hle.h"
 #include "../ipc.h"
+#include "../hle/sv_nuzlocke.h"
 #include "linkplay.h"
 #include "net_common.h"
 
@@ -277,6 +278,15 @@ static void ldn_user_on_close(Service *s) {
 }
 
 static void ldn_user_handler(Service *s, IpcReq *req, IpcResp *resp) {
+    // A Nuzlocke run is played alone: no room is made or joined, as with no wireless at all. Before anything of the network's
+    // is touched, so there is nothing to undo; looking for rooms and leaving one still work.
+    const uint32_t c = req->cmd;
+    if ((c == 200 || c == 202 || c == 203 || c == 300 || c == 302 || c == 303) && rt_sv_nuzlocke_active()) {
+        LOG("[ldn] %s refused: a Nuzlocke run is on\n", ldn_cmd_name(c));
+        menu_nuzlocke_alone();
+        resp->result = LDN_RESULT_DISABLED;
+        return;
+    }
     coop_node *n = linkplay_node();
     if (n) {
         ldn_coop_handler(n, req, resp);

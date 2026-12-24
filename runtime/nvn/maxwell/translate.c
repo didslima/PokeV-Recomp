@@ -1806,7 +1806,7 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         case 0x26: set_reg(c, d, "ctaid.y"); break;
         case 0x27: set_reg(c, d, "ctaid.z"); break;
         // SR_LANEID and the lane masks (eq, lt, le, gt, ge: per Ryujinx's register numbering) - warp-aggregated atomics
-        // (ballot, a leader lane adds the popcount: Pokémon Z-A's culling counts instances so). (MSL vertex functions
+        // (ballot, a leader lane adds the popcount: the game's culling counts instances so). (MSL vertex functions
         // have no SIMD-group index: lane 0 there.)
         case 0x00: case 0x38: case 0x39: case 0x3a: case 0x3b: case 0x3c: {
             static const char *const fmt[] = {"lane", "(1u << lane)", "((1u << lane) - 1u)", "((2u << lane) - 1u)",
@@ -2368,7 +2368,7 @@ static bool glsl_early_tests(const Ctx *c) {
 
 // Declarations + entry point around the (rewritten) body; mirrors the MSL assembly in maxwell_translate.
 // ---- straight-line form (Vulkan / GLSL). A shader with branches is translated as a `switch (pc)` state machine in a
-// loop, with the SSY / PBK reconvergence stacks as 16 shifted variables each: drivers compile that poorly (Pokémon Z-A's
+// loop, with the SSY / PBK reconvergence stacks as 16 shifted variables each: drivers compile that poorly (the game's
 // deferred lighting pass took 5.2 ms of an RTX 4060 at 2x; written as plain code, 1.7 ms). When every branch goes
 // forward, the stacks are resolved here, at translation time (each SYNC / BRK gets the one target every path to it
 // agrees on), and the dispatcher becomes straight-line code: one variable, tgt, holds the address being skipped to
@@ -2928,7 +2928,7 @@ static bool brx_table_labels(const uint8_t *code, size_t i, size_t end, const ui
     return n > 0;
 }
 
-// compute programs have no SPH: code starts at the blob, or (newer SDKs, e.g. Pokémon Z-A's 19) after a 0x100-byte
+// compute programs have no SPH: code starts at the blob, or (newer SDKs, e.g. 19) after a 0x100-byte
 // header whose first word is 0x12345679
 static const uint8_t *code_start(const uint8_t *blob, int stage) {
     if (stage == STAGE_COMPUTE) return *(const uint32_t *)blob == 0x12345679 ? blob + 0x100 : blob;

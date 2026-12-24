@@ -1,6 +1,8 @@
 // PokeV-Recomp entry: load modules, set up the kernel, run nn::init::Start on the main thread.
 #include <SDL3/SDL.h>
+#include <errno.h>
 #include <limits.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -138,8 +140,37 @@ void rt_request_reboot(int kind) {
 }
 int rt_reboot_requested(void) { return g_reboot; }
 
-// LARECOMP_REBOOT_AT=<frame>:<seed | vanilla | title>[,...] (test): at that presented frame, switch to the seed /
-// vanilla in place, or go back to the start screen (with LARECOMP_LAUNCHER_AUTOPLAY it plays the saved choice).
+// A new adventure (the Nuzlocke mode's game over screen; Scarlet / Violet have no such option while there is a save). The
+// save is moved, never deleted, to where the start screen's Saves tab lists and restores backups (runtime/ui/launcher.mm
+// save_set_aside: the same names), once the old game is torn down and has no file of it open.
+static _Atomic bool g_new_game;
+void rt_request_new_game(void) {
+    g_new_game = true;
+    rt_request_reboot(RT_REBOOT_GAME);
+}
+// The prologue skipped (runtime/hle/sv_prologue.c): the save is changed between two boots too
+static _Atomic bool g_skip_prologue;
+void rt_request_skip_prologue(void) {
+    g_skip_prologue = true;
+    rt_request_reboot(RT_REBOOT_GAME);
+}
+static void save_set_aside(const char *save_root) {
+    char from[1100], to[1200], date[32];
+    struct stat st;
+    time_t now = time(NULL);
+    snprintf(from, sizeof from, "%s/save_0", save_root);
+    if (stat(from, &st)) return;  // (no save)
+    strftime(date, sizeof date, "%Y%m%d-%H%M%S", localtime(&now));
+    int n = snprintf(to, sizeof to, "%s/backup-%s", save_root, date);
+    for (int i = 2; !stat(to, &st) && i < 100; i++) snprintf(to + n, sizeof to - (size_t)n, "-%d", i);
+    if (!rename(from, to)) { LOG("[main] new game: the save is now %s\n", to); return; }
+    LOG("[main] new game: %s can't be moved aside (%s): it stays as it is\n", from, strerror(errno));
+    extern void menu_notice(const char *text, int seconds);  // runtime/ui/menu.mm
+    menu_notice(UI_TR("The save couldn't be moved aside: nothing changed.", "Não deu para guardar o save: nada mudou."), 8);
+}
+
+// LARECOMP_REBOOT_AT=<frame>:<seed | vanilla | title | newgame | skip>[,...] (test): at that presented frame, switch to the seed /
+// vanilla in place, start a new game (rt_request_new_game), skip the prologue (rt_request_skip_prologue), or go back to the start screen (with LARECOMP_LAUNCHER_AUTOPLAY it plays the saved choice).
 // Frames count on across reboots. Called by the presenter every frame.
 void reboot_test_frame(uint64_t frame) {
     static const char *next;
@@ -151,6 +182,8 @@ void reboot_test_frame(uint64_t frame) {
     next = strchr(next, ',');
     if (next) next++;
     if (!strcmp(what, "title")) { rt_request_reboot(RT_REBOOT_TITLE); return; }
+    if (!strcmp(what, "newgame")) { rt_request_new_game(); return; }
+    if (!strcmp(what, "skip")) { rt_request_skip_prologue(); return; }
     // (a test run: the next boot's seed without saving it - larecomp.ini is the player's choice)
     strlcpy(g_settings.rando_seed, strcmp(what, "vanilla") ? what : "", sizeof g_settings.rando_seed);
     unsetenv("LARECOMP_RANDO_SEED");
@@ -233,6 +266,12 @@ static void boot(const char *root) {
         SaveLockResult lk = save_lock_game(sd, 10000);
         if (lk != SAVE_LOCK_OK)
             LOG("[main] save folder %s: %s\n", sd, lk == SAVE_LOCK_BUSY ? "still being edited by another program" : "can't be locked");
+        if (atomic_exchange(&g_new_game, false)) save_set_aside(sd);
+        if (atomic_exchange(&g_skip_prologue, false)) {
+            extern bool sv_prologue_skip(const char *save_root);
+            extern void menu_notice(const char *text, int seconds);  // runtime/ui/menu.mm
+            if (!sv_prologue_skip(sd)) menu_notice(UI_TR("The prologue couldn't be skipped: nothing changed.", "Não deu para pular o prólogo: nada mudou."), 8);
+        }
     }
     if (!gamelib_load(root, why, sizeof why)) FATAL("%s\n", why);
     loader_load(exefs);
@@ -268,7 +307,7 @@ static void boot(const char *root) {
     { extern void bcat_set_title_id(uint64_t program_id); bcat_set_title_id(g_program_id); }
     LOG("main thread: prio %d, stack 0x%x, program 0x%016llx\n", prio, stack_size, (unsigned long long)g_program_id);
 
-    // nn::init::Start(thread_handle, args_region, init_sdk, init_main); newer SDKs (19: Pokémon Legends Z-A) add a
+    // nn::init::Start(thread_handle, args_region, init_sdk, init_main); newer SDKs (19) add a
     // third callback, run after nnMain returns (the modules' finalizers: nothing to do here)
     uint64_t start = loader_find_symbol("_ZN2nn4init5StartEmmPFvvES2_");
     if (!start) start = loader_find_symbol("_ZN2nn4init5StartEmmPFvvES2_S2_");
@@ -426,14 +465,14 @@ int main(int argc, char **argv) {
                                     const char *keys_path, const char *title_keys_path);
         return launcher_prepare(root, prep_game, prep_upd, prep_dlcs, prep_dlc_count, prep_keys, prep_tkeys);
     }
-    {   // Pokémon Violet 4.0.0 (runtime/game_identity.h; until v0.0.24 this list was Z-A's and Arceus's builds, copied
-        // over, and Violet's own wasn't in it): the start screen sets its files up from the player's packages
+    {   // Pokémon Violet 4.0.0 (runtime/game_identity.h; until v0.0.24 this list was other games' builds, copied
+        // over from the fork, and Violet's own wasn't in it): the start screen sets its files up from the player's packages
         // (zaimport). Started without a log redirect (a double click): the log goes to logs/play.log.
         char mp[1100];
         uint8_t id[8] = {0};
         snprintf(mp, sizeof mp, "%s/exefs/main", root);
         if (game_identity_read(mp, id) && game_identity_supported(id)) {
-            // (the start screen is ZA Recomp's own since v0.1.9: shown on every start, set up or not - Play,
+            // (the start screen is PokeV-Recomp's own since v0.1.9: shown on every start, set up or not - Play,
             // Mods, Saves; --play still goes straight into the game)
 #ifdef _WIN32
             extern int rt_stderr_is_console(void);

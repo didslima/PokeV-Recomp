@@ -577,7 +577,7 @@ static const char *builtin_src(const char *name, int *stage) {
                "  o = vec4((lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0), 1.0);\n"
                "}\n";
     }
-    // GTAO (exec.c gtao_*): ambient occlusion from Pokémon Z-A's scene depth, after XeGTAO (Intel, MIT licence). The
+    // GTAO (exec.c gtao_*): ambient occlusion from the game's scene depth, after XeGTAO (Intel, MIT licence). The
     // push constants (all three passes): m0..m3 the game's own reconstruction - world position (homogeneous) =
     // ndc.x * m0 + ndc.y * m1 + depth * m2 + m3 -, cam the camera's world position, prm (radius in metres, intensity,
     // ndc y sign, frame), sz (AO image size, depth image size), prj (tan of the half field of view x / y).
@@ -1115,7 +1115,7 @@ static const char *builtin_src(const char *name, int *stage) {
                 "  mat4 vp = inverse(mat4(pc.m0, pc.m1, pc.m2, pc.m3));\n"
                 "  vec3 P = wpos(uv, dn);\n"
                 // (window panes are drawn just like water, and being upright they'd be all mirror to the straight-up normal
-                // below: only what is level gets a reflection - within about 11 degrees, as Z-A's water is: a car's
+                // below: only what is level gets a reflection - within about 11 degrees, as level water is: a car's
                 // windshield, laid back 25-40 degrees, passed the old 45 and mirrored the street, #333. Each axis takes its
                 // nearer neighbour, so an edge doesn't tilt it)
                 "  vec2 px = 1.0 / pc.sz.zw, ex = vec2(px.x, 0.0), ey = vec2(0.0, px.y);\n"
@@ -1151,7 +1151,7 @@ static const char *builtin_src(const char *name, int *stage) {
                 // What the width doesn't cover - the ripples tilting the mirror ray under the surface - is R's, below)
                 "  ws *= smoothstep(0.0, 0.002, V.y);\n"
                 "  if (ws <= 0.0) { if (pc.prj.z > 2.5) { o = vec4(0.0, 0.0, 1.0, 1.0); return; } discard; }\n"
-                // (Z-A's water is level: straight up - the depth's own slope left thin lines at its triangles' seams -
+                // (level water: straight up - the depth's own slope left thin lines at its triangles' seams -
                 // tilted by gentle moving ripples, prm.w the time)
                 "  float tm = pc.prm.w;\n"
                 "  vec2 rs = ripple_slope(P.xz, tm);\n"
@@ -1194,7 +1194,7 @@ static const char *builtin_src(const char *name, int *stage) {
                 "      }\n"
                 "    }\n"
                 "  }\n"
-                // (64 steps from 10 cm, x1.14 each: ~400 m. Z-A's 48 x1.13 reached ~35 m, its plazas' size; Scarlet /
+                // (64 steps from 10 cm, x1.14 each: ~400 m. The earlier 48 x1.13 reached ~35 m; Scarlet /
                 // Violet's lakes and rivers have their banks farther than that, and the search ended short of them)
                 "  for (int i = 0; i < 64 && !mir; i++) {\n"
                 "    vec3 Q = P + R * t;\n"
@@ -1306,7 +1306,7 @@ static const char *builtin_src(const char *name, int *stage) {
                 "  float edge = found * clamp(min(e.x, e.y) * 12.0, 0.0, 1.0);\n"
                 // (off the picture: the game's reflection cube. Its probe sits elsewhere, and at night it holds the lamps
                 // around it as bright spots that would show up where there is no lamp: capped at 3x its face's mean)
-                // (pc.cam.w: the cube's brightness matched to the sky drawn - exec.c water_sky_probe; 1 in Z-A)
+                // (pc.cam.w: the cube's brightness matched to the sky drawn - exec.c water_sky_probe; 1 before that)
                 "  vec3 env = textureLod(t3, R, 0.0).rgb * pc.cam.w, avg = textureLod(t3, R, 16.0).rgb * pc.cam.w;\n"
                 "  env *= min(1.0, 3.0 * max(avg.r, max(avg.g, avg.b)) / max(max(env.r, max(env.g, env.b)), 1e-4));\n"
                 "  env = mix(env, textureLod(t2, occ_q, 0.0).rgb * 0.35, hidden);\n"

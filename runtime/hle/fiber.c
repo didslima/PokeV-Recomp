@@ -1,4 +1,4 @@
-// nn::os fibers (Pokémon Z-A's job system runs its jobs on them). The SDK switches fibers in
+// nn::os fibers (the game's job system runs its jobs on them). The SDK switches fibers in
 // nn::os::detail::DispatchFiberContext: push the callee-saved registers on the current stack, store that sp in the
 // current fiber's context, load the other fiber's sp, pop its registers and `ret` to its x30. Recompiled, that `ret`
 // is a C return into the *current* host stack, which belongs to the fiber being left - so each guest fiber gets a
@@ -182,11 +182,11 @@ static void tramp_main(void) {
 }
 #endif
 
-// nn::os::detail::FiberImplByHorizon::InitializeImpl(FiberType *fiber, void *entry) (Z-A's SDK), and the same
+// nn::os::detail::FiberImplByHorizon::InitializeImpl(FiberType *fiber, void *entry) (the game's SDK), and the same
 // function as Scarlet/Violet 4.0.0's SDK names it (709BFD66...): FiberImplByHorizon::Initialize(FiberType *,
 // void (*)(FiberType *)), reached through its PLT (GOT 0x7008ce1040), the same 0x18 bytes (the 0xf0 frame at the stack
 // top: the FiberType, the entry at +0x60, its sp in FiberType+0x50). As the SDK, and a reused FiberType starts afresh.
-// Until 2026-12-04 only Z-A's name was hooked: in Scarlet/Violet the runtime never heard of a FiberType set up again,
+// Until 2026-12-04 only another SDK's name was hooked: in Scarlet/Violet the runtime never heard of a FiberType set up again,
 // and the next switch to one that had finished resumed it - the SDK trampoline after its last switch, which aborts
 // (svcBreak(0) under VAbortImpl / AbortImpl / the fiber entry, after a few NPLN connection attempts; tools/test_fiber.c).
 static void fiber_initialize(Cpu *c);

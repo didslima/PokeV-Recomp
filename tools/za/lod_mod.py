@@ -1,4 +1,4 @@
-# Makes mods/MaxLOD (runtime/services/fs.c layers it over the game's files): Pokémon Z-A's models always at their
+# Makes mods/MaxLOD (runtime/services/fs.c layers it over the game's files): the game's models always at their
 # full detail. A model (.trmdl, flatbuffers) lists its meshes - the full one and its simpler LODs (<name>_lod1.trmsh,
 # _lod2, ...) - and its LOD levels pick among them by distance; here every mesh slot is pointed at the full mesh
 # (the list's entries are offsets: the file keeps its size and everything else). Costs GPU time and memory with many

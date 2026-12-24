@@ -1,4 +1,4 @@
-"""ZA Recomp's icon: docs/icon/icon_1024.png (window icon at run time) and docs/icon/icon.ico (the .exe's).
+"""The fork's old icon (PokeV-Recomp's own: tools/sv/make_icon.py): docs/icon/icon_1024.png (window icon at run time) and docs/icon/icon.ico (the .exe's).
 An original drawing - a lit tower over a city skyline at night and "ZA" - in the style of LAS Recomp's icon (rounded
 square, night gradient). Lettering: Baloo 2 SemiBold (OFL, third_party/fonts/Baloo2). Needs Pillow.
 Usage: python tools/za/make_icon.py

@@ -17,7 +17,7 @@ enum { UPSCALE_BILINEAR = 0, UPSCALE_METALFX = 1 /* macOS */, UPSCALE_FSR1 = 2 /
 enum { AA_OFF = 0, AA_SMAA = 1 };
 // Sharpening (AMD FSR 1's RCAS, runtime/nvn/vulkan/exec.c post_process): Auto = FSR's own after its upscale only
 enum { SHARPEN_AUTO = 0, SHARPEN_OFF, SHARPEN_LOW, SHARPEN_MEDIUM, SHARPEN_HIGH, SHARPEN_N };
-enum { PROMPTS_AUTO = 0, PROMPTS_NINTENDO = 1, PROMPTS_XBOX = 2, PROMPTS_PLAYSTATION = 3, PROMPTS_KEYBOARD = 4, PROMPTS_STEAMDECK = 5 };  // (keyboard: Pokémon Z-A's font glyphs, runtime/hle/pl.c)
+enum { PROMPTS_AUTO = 0, PROMPTS_NINTENDO = 1, PROMPTS_XBOX = 2, PROMPTS_PLAYSTATION = 3, PROMPTS_KEYBOARD = 4, PROMPTS_STEAMDECK = 5 };  // (keyboard: the game's font glyphs, runtime/hle/pl.c)
 enum { MOUSE_CAM_OFF = 0, MOUSE_CAM_HOLD = 1 /* right button held */, MOUSE_CAM_CAPTURED = 2 /* cursor held by the window */ };
 // Which face button confirms in our own menus (runtime/ui/pad_nav.mm); the game's input is never affected
 enum { MENU_CONFIRM_GAME = 0, MENU_CONFIRM_CONTROLLER = 1 };
@@ -64,14 +64,14 @@ typedef struct {
     bool reverb;         // room reverb effect
     bool movie_audio;
     bool show_fps;
-    bool fps60;  // Pokémon Z-A: its frame clock at 1/60 s per frame (runtime/hle/framepace.c)
+    bool fps60;  // The game: its frame clock at 1/60 s per frame (runtime/hle/framepace.c)
     bool aniso16;  // Texture filtering High: 16x anisotropic and trilinear on every mipmapped sampler (runtime/nvn/vulkan/textures.c)
     bool hdr;            // HDR output when Windows has the display in HDR mode (vulkan/device.c, exec.c vk_hdr_encode)
     int hdr_peak;        // HDR: the brightest highlights, nits
     int hdr_paper;       // HDR: white in the HUD and menus, and the scene below its highlights, nits ("paper white")
     bool present_fifo;   // Frame pacing Smooth: FIFO presents, each frame shown on its own refresh (vulkan/device.c present_mode)
     int opmode;     // the mode the game is told it runs in (runtime/services/am.c): 0 auto (handheld on a Steam Deck), 1 docked (1080p), 2 handheld (720p)
-    bool game_drs;  // Pokémon Z-A: its own dynamic resolution (else always full: runtime/nvn/vulkan/exec.c)
+    bool game_drs;  // The game: its own dynamic resolution (else always full: runtime/nvn/vulkan/exec.c)
     int gtao;            // ambient occlusion (GTAO): 0 off, 1 low, 2 medium, 3 high (vulkan/exec.c)
     int gtao_strength;   // its strength, percent (25-100; 100 the default look)
     int ssgi;            // indirect light (screen-space GI): 0 off, 1 low, 2 medium, 3 high (vulkan/exec.c ssgi_apply)
@@ -156,6 +156,9 @@ typedef struct {
     bool sv_higher_shiny_rate;  // Scarlet/Violet Higher Shiny Rate (launcher: Cheats > Shiny): wild encounters only, off
     bool sv_tera_raid_shiny;  // Scarlet/Violet Tera Raid Shiny Cheat (launcher: Cheats > Shiny): normal offline Paldea raids,
                               // a legal shiny seed in place of the den's at generation (runtime/hle/sv_tera_raid_shiny.c); off
+    bool battle_tower;      // Scarlet/Violet Battle Tower (runtime/hle/sv_battle_tower.c): the academy's tournament, from the next start
+    bool nuzlocke_watermark;  // Scarlet/Violet Nuzlocke mode: its mark in the corner while playing (runtime/hle/sv_nuzlocke_mark.c); on
+    int battle_tower_mode;  // TOWER_*: climb (UU, OU, Ubers, AG) or one tier
     int sv_shiny_rate;  // its multiplier of the wild shiny draws while on (default 64, 1..4096; runtime/hle/sv_shiny_rate.c)
     int ui_lang;      // UI_LANG_*: the start screen's language (runtime/ui/launcher.mm); auto = the system's
     int active_game;  // ACTIVE_GAME_*: selected game in the launcher (auto / violet / scarlet)
@@ -176,11 +179,16 @@ enum { N_ENEMY_COLOUR_MODES = 3, N_SCREEN_FILTERS = 4 };
 enum { ACTIVE_GAME_AUTO = 0, ACTIVE_GAME_VIOLET = 1, ACTIVE_GAME_SCARLET = 2 };
 extern const char *const g_screen_filters[N_SCREEN_FILTERS];  // (the menu's names)
 extern const char *const g_enemy_colour_modes[N_ENEMY_COLOUR_MODES];  // (the menu's names)
-enum { UI_LANG_AUTO = 0, UI_LANG_EN = 1, UI_LANG_PT = 2 };
-// Our own screens (the start screen, the F1 menu) in Portuguese: ui_lang, or for auto the system's language.
-// UI_TR("English", "Português") picks the line.
-bool settings_ui_portuguese(void);
-#define UI_TR(en, pt) (settings_ui_portuguese() ? (pt) : (en))
+enum { UI_LANG_AUTO = 0, UI_LANG_EN = 1, UI_LANG_PT = 2, UI_LANG_ZH = 3, UI_LANG_ES = 4 };  // (ZH: Simplified Chinese)
+// Our own screens' language (the start screen, the F1 menu): ui_lang, or for auto the system's - never UI_LANG_AUTO.
+int settings_ui_language(void);
+// UI_TR("English", "Português") picks the line; the Chinese and Spanish ones are found by the English text (runtime/ui_text.c).
+#ifdef __GNUC__
+__attribute__((format_arg(1)))
+#endif
+const char *ui_tr(const char *en, const char *pt);
+const char *ui_text_zh(int i);  // the table's Chinese lines, NULL after the last (runtime/ui/cjk_font.mm: their characters)
+#define UI_TR(en, pt) ui_tr(en, pt)
 // name is one of list's '|'-separated entries
 bool settings_list_has(const char *list, const char *name);
 

@@ -311,6 +311,7 @@ jobs:
             tools/test_perfmon_threads.py
             tools/test_present_lock.py
             tools/test_present_wait.py
+            tools/test_queue60.py
             tools/test_vcache.py
             tools/test_recomplauncher.py
             tools/test_regpromote.py
@@ -322,12 +323,14 @@ jobs:
             tools/test_sw_water.py
             tools/test_updater.py
             tools/test_vulkan_overlap.py
+            tools/test_vulkan_ring.py
             tools/test_widescreen_proj.py
             tools/test_xbox_attack_prepare.py
             tools/test_zaprompts_font.py
             tools/test_zaimport_nup.py
             tools/test_pokemon_editor.py
             tools/test_pokemon_tab.py
+            tools/test_ui_text.py
             tools/test_edit_lock.py
           )
           if [ "${{ matrix.platform }}" = "linux" ]; then
@@ -339,12 +342,18 @@ jobs:
               tools/test_sv_indoor_camera.py
               tools/test_sv_move_arrival.py
               tools/test_sv_timeline.py
+              tools/test_sv_turn_steps.py
               tools/test_sv_shiny_c.py
               tools/test_sv_shiny_model.py
               tools/test_sv_shiny_rate_patches.py
               tools/test_sv_tera_raid_shiny_patches.py
+              tools/test_sv_nuzlocke.py
+            tools/test_sv_nuzlocke_mark.py
+              tools/test_sv_prologue.py
               tools/test_sv_raid_tables.py
               tools/test_sv_zukan_units.py
+              tools/test_sv_battle_tower.py
+              tools/test_sv_battle_tower_c.py
               tools/test_cheats.py
               tools/test_scarlet_support.py
               tools/test_sv_trade_evo.py

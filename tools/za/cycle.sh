@@ -1,5 +1,5 @@
 #!/bin/bash
-# build + boot Pokémon Z-A once; log in $S/run.log
+# build + boot the game once; log in $S/run.log
 S=$HOME/recomp/za-tools
 cd $HOME/recomp/LASRecomp
 rm -f build/obj/tools/gamelib_entry.o build/rt/gamelib.o build/rt/gamebuild.o  # (they embed GAMELIB_ID, which make does not track)

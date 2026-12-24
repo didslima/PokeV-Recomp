@@ -11,6 +11,7 @@ struct PkJob {
     std::atomic<int> state{0};  // 0 none, 1 running, 2 done (the UI thread takes the answer and sets 0)
     int kind;
     bool want_catalog;
+    std::string lang;           // the names' language (PKHeX.Core's: it has no Portuguese)
     std::string slot, key, edits;
     unsigned rev;               // (CHECK: the edits' revision it is about)
     bool ok;
@@ -27,6 +28,7 @@ static struct {
     bool loaded;
     pk::Save save;
     pk::Catalog cat;
+    std::string lang;           // the language the names were read in
     std::string error;          // why there is nothing to show
     std::string msg;
     bool msg_bad;
@@ -87,10 +89,10 @@ static void *pk_thread(void *) {
     const char *odd = TR("unexpected answer from the save editor helper", "resposta inesperada do utilitário de edição de save");
     j.ok = false, j.error.clear(), j.backup.clear(), j.mons.clear();
     if (j.kind == PKJ_LIST) {
-        j.ok = pk_run(sr, {"--save", main_path, "--game", j.slot, "--list"}, out, j.error);
+        j.ok = pk_run(sr, {"--save", main_path, "--game", j.slot, "--lang", j.lang, "--list"}, out, j.error);
         if (j.ok && !pk::read_save(out, j.save)) j.ok = false, j.error = odd;
         if (j.ok && j.want_catalog) {
-            j.ok = pk_run(sr, {"--catalog"}, out, j.error);
+            j.ok = pk_run(sr, {"--lang", j.lang, "--catalog"}, out, j.error);
             if (j.ok && !pk::read_catalog(out, j.cat)) j.ok = false, j.error = odd;
         }
     } else {
@@ -109,7 +111,7 @@ static void *pk_thread(void *) {
         if (f) {
             bool wrote = fwrite(j.edits.data(), 1, j.edits.size(), f) == j.edits.size();
             wrote = fclose(f) == 0 && wrote;
-            if (wrote) j.ok = pk_run(sr, {"--save", main_path, "--game", j.slot, j.kind == PKJ_APPLY ? "--apply" : "--check", file}, out, j.error);
+            if (wrote) j.ok = pk_run(sr, {"--save", main_path, "--game", j.slot, "--lang", j.lang, j.kind == PKJ_APPLY ? "--apply" : "--check", file}, out, j.error);
             else j.error = TR("the save folder can't be written", "não dá para gravar na pasta do save");
             remove(file.c_str());
         } else if (go) j.error = TR("the save folder can't be written", "não dá para gravar na pasta do save");
@@ -119,10 +121,13 @@ static void *pk_thread(void *) {
     j.state = 2;
     return NULL;
 }
+static const char *pk_lang(void) { int l = settings_ui_language(); return l == UI_LANG_ZH ? "zh-Hans" : l == UI_LANG_ES ? "es" : "en"; }
+static const char *pk_stat(int k) { return TR(pk::STAT_NAMES[k], pk::STAT_NAMES[k]); }
 static bool pk_start(int kind) {
     if (g_pkj.state != 0) return false;
     g_pkj.kind = kind, g_pkj.slot = g_pk.slot, g_pkj.key = pk_save_key(g_pk.slot.c_str()), g_pkj.rev = g_pk.rev;
-    g_pkj.want_catalog = !g_pk.cat.ok();
+    g_pkj.lang = kind == PKJ_LIST || g_pk.lang.empty() ? pk_lang() : g_pk.lang;
+    g_pkj.want_catalog = !g_pk.cat.ok() || g_pkj.lang != g_pk.lang;
     g_pkj.edits = "{\"edits\": [";
     bool first = true;
     if (kind != PKJ_LIST)
@@ -150,7 +155,12 @@ static void pk_update(void) {
         if (j.kind == PKJ_LIST) {
             if (j.ok && j.want_catalog) {
                 g_pk.cat = std::move(j.cat);
-                for (auto &n : g_pk.cat.natures) n.name = pk::nature_label(n);
+                g_pk.lang = j.lang;
+                const char *stats[6];
+                for (int k = 0; k < 6; k++) stats[k] = j.lang == "en" ? pk::STAT_NAMES[k] : pk_stat(k);
+                for (auto &n : g_pk.cat.natures) n.name = pk::nature_label(n, stats);
+                for (auto *v : {&g_pk.cat.moves, &g_pk.cat.items, &g_pk.cat.abilities, &g_pk.cat.natures, &g_pk.cat.types, &g_pk.cat.balls})
+                    for (auto &n : *v) cjk_want_name(n.name.c_str());  // (the lists: ImGui's own drawing)
             }
             if (mine) {
                 g_pk.loaded = j.ok, g_pk.error = j.ok ? "" : j.error;
@@ -192,7 +202,8 @@ static void pk_update(void) {
         g_pk.loaded = false, g_pk.key.clear(), pk_drop_edits();
         g_pk.error = TR("No save file found for this game yet. Launch it and save at least once first.",
                         "Nenhum save encontrado para este jogo ainda. Abra o jogo e salve pelo menos uma vez antes.");
-    } else if (key != (g_pk.loaded ? g_pk.key : g_pk.tried)) {
+    } else if (key != (g_pk.loaded ? g_pk.key : g_pk.tried) ||
+               (g_pk.loaded && g_pk.edits.empty() && g_pk.lang != pk_lang())) {  // (another language: its names)
         if (!g_pk.edits.empty()) {
             pk_drop_edits();
             g_pk.msg = TR("The save changed: it was read again and the unsaved edits were dropped.",
@@ -210,7 +221,7 @@ static void pk_update(void) {
 // ---- drawing
 static const char *pk_shown_name(const pk::Mon &m, const std::string &nick) {
     if (m.egg) return TR("Egg", "Ovo");
-    return pk::drawable(nick) ? nick.c_str() : m.name.c_str();
+    return cjk_can_draw(nick) ? nick.c_str() : m.name.c_str();
 }
 static void pk_sparkle(ImDrawList *dl, float x, float y, float size) {  // (shiny: the fonts have no U+2728)
     ImVec2 c = P(x, y), pts[8];
@@ -235,7 +246,7 @@ static void pk_icon(ImDrawList *dl, const pk::Mon &m, bool shiny, float x, float
 }
 static std::string pk_box_name(int b) {
     const std::string &n = g_pk.save.box_names[(size_t)b];
-    return pk::drawable(n) ? n : "Box " + std::to_string(b + 1);
+    return cjk_can_draw(n) ? n : TR("Box ", "Box ") + std::to_string(b + 1);
 }
 static void pk_cell(ImDrawList *dl, int box, int slot, float x, float y, float w, float h) {
     const pk::Mon *m = g_pk.save.at(box, slot);
@@ -487,7 +498,7 @@ static void pk_editor(ImDrawList *dl, float x, float y, float w, float h) {
     std::string where = TR("Party", "Time");
     if (base->box >= 0) where = pk_box_name(base->box);
     snprintf(sub, sizeof sub, "%s · %s %d · %s", base->name.c_str(), TR("Lv.", "Nv."), v.level, where.c_str());
-    if (pk::drawable(base->trainer)) {
+    if (cjk_can_draw(base->trainer)) {
         size_t n = strlen(sub);
         snprintf(sub + n, sizeof sub - n, " · %s %s", TR("OT", "TO"), base->trainer.c_str());
     }
@@ -511,7 +522,7 @@ static void pk_editor(ImDrawList *dl, float x, float y, float w, float h) {
     if (pk_text("##nick", L, cy + 16, c2, nick, sizeof nick, false, en, TR("Nickname", "Apelido"))) v.nickname = nick;
     text(dl, F_SMALL, 11, X2, cy - 1, C_MUTED, TR("Level", "Nível"));
     pk_number("##level", X2, cy + 16, 90, &v.level, 1, 100, en, TR("Level", "Nível"));
-    text(dl, F_SMALL, 11, X2 + 120, cy - 1, C_MUTED, "Shiny");
+    text(dl, F_SMALL, 11, X2 + 120, cy - 1, C_MUTED, TR("Shiny", "Shiny"));
     ImGui::BeginDisabled(!en);
     toggle("##shiny", &v.shiny, X2 + 120, cy + 15);
     ImGui::EndDisabled();
@@ -532,7 +543,7 @@ static void pk_editor(ImDrawList *dl, float x, float y, float w, float h) {
     pk_pick(dl, "ability", TR("Ability", "Habilidade"), L, cy, c2, &v.ability_slot, abilities, NULL, en);
     pk_pick(dl, "item", TR("Held item", "Item"), X2, cy, c2, &v.item, g_pk.cat.items, TR("None", "Nenhum"), en);
     cy += 50;
-    pk_pick(dl, "tera", "Tera Type", L, cy, c2, &v.tera, g_pk.cat.types, NULL, en && base->tera_editable);
+    pk_pick(dl, "tera", TR("Tera Type", "Tera Type"), L, cy, c2, &v.tera, g_pk.cat.types, NULL, en && base->tera_editable);
     pk_pick(dl, "ball", TR("Ball", "Bola"), X2, cy, c2, &v.ball, g_pk.cat.balls, NULL, en);
     cy += 50;
     text(dl, F_SMALL, 11, L, cy - 1, C_MUTED, TR("Moves", "Golpes"));
@@ -570,7 +581,7 @@ static void pk_editor(ImDrawList *dl, float x, float y, float w, float h) {
         char id[8], st[12];
         // the stat's name says what the nature does to it, and a click changes that (mouse only: the lists above do the same)
         int up = pk::nature_up(v.stat_nature), down = pk::nature_down(v.stat_nature);
-        std::string nm = std::string(pk::STAT_NAMES[k]) + (k && k == up ? " +" : k && k == down ? " -" : "");
+        std::string nm = std::string(pk_stat(k)) + (k && k == up ? " +" : k && k == down ? " -" : "");
         bool hot = false;
         if (k && en) {
             snprintf(id, sizeof id, "##st%d", k);
@@ -602,8 +613,8 @@ static void pk_editor(ImDrawList *dl, float x, float y, float w, float h) {
         snprintf(st, sizeof st, "%d", now.stats[k]);
         text(dl, F_LABEL, 13, sx + 8, cy + 76, now.stats[k] != base->stats[k] ? C_GOLD_HI : C_TEXT, st);
     }
-    text(dl, F_LABEL, 12, L, cy + 20, C_SOFT, "IVs");
-    text(dl, F_LABEL, 12, L, cy + 51, C_SOFT, "EVs");
+    text(dl, F_LABEL, 12, L, cy + 20, C_SOFT, TR("IVs", "IVs"));
+    text(dl, F_LABEL, 12, L, cy + 51, C_SOFT, TR("EVs", "EVs"));
     text(dl, F_LABEL, 12, L, cy + 77, C_SOFT, TR("Stats", "Status"));
     if (button("##max_ivs", TR("Max", "Máx"), L + CW - 58, cy + 15, 58, 27, BTN_SECONDARY, en, IC_NONE, F_LABEL, 12))
         for (int &i : v.ivs) i = 31;
@@ -670,7 +681,7 @@ static void pokemon_page(ImDrawList *dl, Status &bar) {
     pk_update();
     float x = 36, y = 76, h = H_ - 134, lw = fminf(560, W_ * 0.45f), rx = x + lw + 14, rw = W_ - 36 - rx;
     panel(dl, x, y, lw, h);
-    text(dl, F_H2, 24, x + 22, y + 14, C_TEXT, "Pokémon");
+    text(dl, F_H2, 24, x + 22, y + 14, C_TEXT, TR("Pokémon", "Pokémon"));
     struct { const char *slot, *label; } games[2] = {{"violet", "Violet"}, {"scarlet", "Scarlet"}};
     for (int i = 0; i < 2; i++) {
         bool on = g_pk.slot == games[i].slot;
@@ -711,7 +722,7 @@ static void pokemon_page(ImDrawList *dl, Status &bar) {
     int shinies = 0, illegals = 0;
     for (auto &m : g_pk.save.mons) shinies += !m.egg && m.v.shiny, illegals += !m.egg && !m.legal;
     float left = pk_chip(dl, "##find_illegal", TR("Not legal", "Ilegais"), illegals, &g_pk.find_illegal, x + lw - 22, y + 54, C_RED);
-    left = pk_chip(dl, "##find_shiny", "Shiny", shinies, &g_pk.find_shiny, left - 6, y + 54, C_GOLD_HI);
+    left = pk_chip(dl, "##find_shiny", TR("Shiny", "Shiny"), shinies, &g_pk.find_shiny, left - 6, y + 54, C_GOLD_HI);
     if (was_on) {
         bool clear = false;
         pk_chip(dl, "##find_clear", TR("Clear the search", "Limpar busca"), -1, &clear, left - 6, y + 54, C_TEXT);

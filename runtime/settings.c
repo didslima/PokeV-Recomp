@@ -48,6 +48,7 @@ Settings g_settings = {
     .controller_light = true,
     .menu_confirm = MENU_CONFIRM_CONTROLLER,
     .show_fps = false,
+    .nuzlocke_watermark = true,
     .fps60_lock = true,  // ("Drop to 30 fps when needed" off unless the player turns it on)
     .ff_speed = 2,
     .ff_toggle = {true, false},  // (a controller switches it, the keyboard holds it)
@@ -300,7 +301,8 @@ void settings_load(void) {
         if (!strcmp(key, "net_redirect_host")) { strlcpy(g_settings.net_redirect_host, val, sizeof g_settings.net_redirect_host); continue; }
         if (!strcmp(key, "net_ca_file")) { strlcpy(g_settings.net_ca_file, val, sizeof g_settings.net_ca_file); continue; }
         if (!strcmp(key, "launcher_language")) {
-            g_settings.ui_lang = !strcmp(val, "pt") ? UI_LANG_PT : !strcmp(val, "en") ? UI_LANG_EN : UI_LANG_AUTO;
+            g_settings.ui_lang = !strcmp(val, "pt") ? UI_LANG_PT : !strcmp(val, "en") ? UI_LANG_EN
+                               : !strcmp(val, "zh") ? UI_LANG_ZH : !strcmp(val, "es") ? UI_LANG_ES : UI_LANG_AUTO;
             continue;
         }
         if (!strcmp(key, "active_game")) {
@@ -322,6 +324,9 @@ void settings_load(void) {
         else if (!strcmp(key, "ff_key_toggle")) g_settings.ff_toggle[1] = atoi(val) != 0;
         else if (!strcmp(key, "sv_higher_shiny_rate")) g_settings.sv_higher_shiny_rate = atoi(val) != 0;
         else if (!strcmp(key, "sv_tera_raid_shiny")) g_settings.sv_tera_raid_shiny = atoi(val) != 0;
+        else if (!strcmp(key, "battle_tower")) g_settings.battle_tower = atoi(val) != 0;
+        else if (!strcmp(key, "nuzlocke_watermark")) g_settings.nuzlocke_watermark = atoi(val) != 0;
+        else if (!strcmp(key, "battle_tower_mode")) { int n = atoi(val); g_settings.battle_tower_mode = n < 0 || n > 4 ? 0 : n; }
         else if (!strcmp(key, "sv_shiny_rate")) { int n = atoi(val); g_settings.sv_shiny_rate = n < 1 ? 1 : n > 4096 ? 4096 : n; }
         else if (!strcmp(key, "hdr")) g_settings.hdr = atoi(val) != 0;
         else if (!strcmp(key, "hdr_peak_nits")) { int n = atoi(val); g_settings.hdr_peak = n < 200 ? 200 : n > 10000 ? 10000 : n; }
@@ -483,6 +488,9 @@ void settings_save(void) {
     fprintf(f, "ff_key_toggle = %d\n", g_settings.ff_toggle[1]);
     fprintf(f, "sv_higher_shiny_rate = %d\n", g_settings.sv_higher_shiny_rate);
     fprintf(f, "sv_shiny_rate = %d\n", g_settings.sv_shiny_rate);
+    fprintf(f, "battle_tower = %d\n", g_settings.battle_tower);
+    fprintf(f, "nuzlocke_watermark = %d\n", g_settings.nuzlocke_watermark);
+    fprintf(f, "battle_tower_mode = %d\n", g_settings.battle_tower_mode);
     fprintf(f, "sv_tera_raid_shiny = %d\n", g_settings.sv_tera_raid_shiny);
     fprintf(f, "aniso16 = %d\n", g_settings.aniso16);
     fprintf(f, "hdr = %d\n", g_settings.hdr);
@@ -588,8 +596,8 @@ void settings_save(void) {
     bind_settings_save(f);
     fprintf(f, "rando_seed = %s\n", g_settings.rando_seed);
     if (g_settings.rando_options[0]) fprintf(f, "rando_options = %s\n", g_settings.rando_options);
-    static const char *const ui_lang[] = {"auto", "en", "pt"};
-    fprintf(f, "launcher_language = %s\n", ui_lang[g_settings.ui_lang <= UI_LANG_PT ? g_settings.ui_lang : 0]);
+    static const char *const ui_lang[] = {"auto", "en", "pt", "zh", "es"};
+    fprintf(f, "launcher_language = %s\n", ui_lang[g_settings.ui_lang <= UI_LANG_ES ? g_settings.ui_lang : 0]);
     static const char *const active_game[] = {"auto", "violet", "scarlet"};
     fprintf(f, "active_game = %s\n", active_game[g_settings.active_game <= ACTIVE_GAME_SCARLET ? g_settings.active_game : 0]);
     fprintf(f, "mods_order = %s\nmods_off = %s\nmods_violet_off = %s\nmods_scarlet_off = %s\n",
@@ -604,34 +612,47 @@ __declspec(dllimport) unsigned short __stdcall GetUserDefaultUILanguage(void);
 #elif defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
 #endif
-// the system's display language is Portuguese (asked once)
-static bool system_is_portuguese(void) {
-    static int pt = -1;
-    if (pt >= 0) return pt;
+// the system's display language, when it is one of ours (asked once), else English. Traditional Chinese (Taiwan, Hong
+// Kong, Macau) isn't ours: English, with the Simplified one a click away
+static int ui_language_of(const char *tag) {  // "pt_BR.UTF-8", "zh-Hans-CN", "zh_CN"...
+    if (!strncmp(tag, "pt", 2)) return UI_LANG_PT;
+    if (!strncmp(tag, "es", 2) && !isalpha((unsigned char)tag[2])) return UI_LANG_ES;
+    if (strncmp(tag, "zh", 2) || isalpha((unsigned char)tag[2])) return UI_LANG_EN;
+    if (strstr(tag, "Hans")) return UI_LANG_ZH;
+    return strstr(tag, "Hant") || strstr(tag, "TW") || strstr(tag, "HK") || strstr(tag, "MO") ? UI_LANG_EN : UI_LANG_ZH;
+}
+static int system_ui_language(void) {
+    static int lang = -1;
+    if (lang >= 0) return lang;
 #ifdef _WIN32
-    pt = (GetUserDefaultUILanguage() & 0x3ff) == 0x16;  // (LANG_PORTUGUESE, any region)
+    unsigned id = GetUserDefaultUILanguage(), sub = id >> 10;
+    lang = (id & 0x3ff) == 0x16 ? UI_LANG_PT  // (LANG_PORTUGUESE, any region)
+         : (id & 0x3ff) == 0x0a ? UI_LANG_ES  // (LANG_SPANISH, any region)
+         : (id & 0x3ff) == 0x04 && (sub == 2 || sub == 4) ? UI_LANG_ZH : UI_LANG_EN;  // (LANG_CHINESE: China, Singapore)
 #elif defined(__APPLE__)
-    pt = 0;
+    int l = UI_LANG_EN;
     CFArrayRef langs = CFLocaleCopyPreferredLanguages();
     if (langs && CFArrayGetCount(langs) > 0) {
-        char b[16] = "";
+        char b[32] = "";
         CFStringGetCString((CFStringRef)CFArrayGetValueAtIndex(langs, 0), b, sizeof b, kCFStringEncodingUTF8);
-        pt = !strncmp(b, "pt", 2);
+        l = ui_language_of(b);
     }
     if (langs) CFRelease(langs);
+    lang = l;
 #else
-    pt = 0;
+    int l = UI_LANG_EN;
     const char *const vars[] = {"LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"};
     for (int i = 0; i < 4; i++) {
         const char *e = getenv(vars[i]);
-        if (e && *e) { pt = !strncmp(e, "pt", 2); break; }
+        if (e && *e) { l = ui_language_of(e); break; }
     }
+    lang = l;
 #endif
-    return pt;
+    return lang;
 }
 
-bool settings_ui_portuguese(void) {
-    return g_settings.ui_lang == UI_LANG_PT || (g_settings.ui_lang == UI_LANG_AUTO && system_is_portuguese());
+int settings_ui_language(void) {
+    return g_settings.ui_lang == UI_LANG_AUTO ? system_ui_language() : g_settings.ui_lang;
 }
 
 bool settings_list_has(const char *list, const char *name) {

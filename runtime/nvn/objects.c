@@ -593,7 +593,7 @@ NVN(nvnTextureCompare) { RET(A(0) == A(1)); }
 NVN(nvnTextureFlushTexels) { (void)c; static int seen_; if (!seen_++ && ENV("LARECOMP_LOG_NOOP")) LOG("[nvn] no-op called: nvnTextureFlushTexels\n"); }
 NVN(nvnTextureInvalidateTexels) { (void)c; static int seen_; if (!seen_++ && ENV("LARECOMP_LOG_NOOP")) LOG("[nvn] no-op called: nvnTextureInvalidateTexels\n"); }
 
-// Texture views (our layout inside the guest struct: only our fields are written - Pokémon Legends Z-A keeps
+// Texture views (our layout inside the guest struct: only our fields are written - the game keeps
 // views in 32-byte pool slots, and clearing 0x28 bytes broke the next slot's free-list link)
 // (the view's fields by name: its layout is packed into the guest's 16 bytes, nvn.h)
 NVN(nvnTextureViewSetDefaults) { memset(AP(0), 0, sizeof(NvnTextureView)); }
@@ -634,7 +634,7 @@ NVN(nvnTextureWriteTexels) {
     }
 }
 NVN(nvnTextureWriteTexelsStrided) { LOG("[nvn] WriteTexelsStrided not implemented\n"); (void)c; }
-// The CPU reading a texture (#64: Royale Z-A's profile photo stayed black - a picture the game draws and then reads back
+// The CPU reading a texture (#64: a profile photo stayed black - a picture the game draws and then reads back
 // to keep; both were no-ops, the second one silent). The contents live in the backend's image, not in the texture's
 // pool memory: read there, on the render thread after the lists queued so far (the game waits for its GPU work
 // before reading), at the game's size (render-scaled targets filtered down: copy_texture_to_buffer).
@@ -754,7 +754,7 @@ NVN(nvnTexturePoolGetMemoryOffset) { RET(G(uint64_t, A(0), 16)); }
 NVN(nvnTexturePoolGetSize) { RET(G(uint32_t, A(0), 24)); }
 // A registration takes effect in render-queue order: queued with the next item (rq_submit, a present, a texture's
 // destruction...), so the lists submitted before it are translated with the slot as it was. The render thread runs
-// about a frame behind the game, and Pokémon Z-A's UI registers another texture in the same slot from one frame to
+// about a frame behind the game, and the game's UI registers another texture in the same slot from one frame to
 // the next (a layout's texture pattern animation: the battle moves' type symbols all showed the first one, Normal's,
 // whenever the translation saw the next frame's registration). LARECOMP_POOL_IMMEDIATE=1: applied at once, as before.
 typedef struct { NvnDescPool *d; int id; NvnTexture *tex; bool has_view; NvnTextureView view; } PoolReg;
@@ -838,7 +838,7 @@ static void register_texture(Cpu *c) {
     pthread_mutex_unlock(&g_pool_lock);
     // Its data uploaded ahead of its first draw, on the render thread (textures.c backend_prefetch_texture). Not render
     // targets (NVN flags display 1, compressible 8, linear render target 0x40: the GPU fills those). The image flag (4)
-    // is on nearly all of Pokémon Z-A's textures: kept - a GPU write after the upload replaces it, one before skips it.
+    // is on nearly all of the game's textures: kept - a GPU write after the upload replaces it, one before skips it.
     // (Queued after the lock: enqueue takes the registrations above with it.)
     static int prefetch = -1;
     // (F1 > Compatibility)
@@ -1013,7 +1013,7 @@ NVN(nvnQueueAcquireTexture) {
     w->next = (w->next + 1) % (w->active ? w->active : 1);
     RET(0);
 }
-// The console presents once per `interval` vsyncs of its 60 Hz display (Pokémon Z-A: 2, 30 fps) and the game steps its
+// The console presents once per `interval` vsyncs of its 60 Hz display (the game: 2, 30 fps) and the game steps its
 // world a fixed amount per frame, so presenting at the host's pace (mailbox, a 75 / 144 Hz monitor) sped it up.
 // LARECOMP_PRESENT_INTERVAL=<n> overrides the game's interval (0: no pacing).
 //
@@ -1093,6 +1093,13 @@ static int low_latency(void) {
     return on;
 }
 
+#ifndef __APPLE__
+extern _Atomic int64_t g_q60_move;  // (vulkan/device.c)
+extern _Atomic bool g_q60_on;
+#else
+static _Atomic int64_t g_q60_move;
+static _Atomic bool g_q60_on;
+#endif
 static void present_pace(int interval) {
     static int forced = -2;
     static uint64_t next;
@@ -1108,7 +1115,19 @@ static void present_pace(int interval) {
     if (interval > 4) interval = 1;  // (not a sane interval: the console's default)
     uint64_t period = 16666667ull * (uint64_t)interval, now = plat_now_ns();
     if (interval == 2) { uint64_t p = plock_period30(); if (p) period = p; }
-    if (next > now && next - now <= period) plat_sleep_until_ns(next);
+    // (the 60 fps display queue: queue60.c, by device.c - a hair later or earlier a frame, or a period left out)
+    uint64_t room = period;
+    if (interval == 1 && next) {
+        int64_t mv = atomic_exchange_explicit(&g_q60_move, 0, memory_order_relaxed);
+        next += (uint64_t)mv;
+        if (mv > 0) room += (uint64_t)mv;
+    }
+    if (next > now && next - now <= room) plat_sleep_until_ns(next);
+    else if (interval == 1 && atomic_load_explicit(&g_q60_on, memory_order_relaxed) && next && next <= now && now - next < period)
+        // (a frame a few ms late, with the queue kept short: the next ones, made faster than a period, get it back -
+        // the schedule starting over at it would leave every later image that much closer to missing its vsync. A part
+        // of the lateness is let go, so a display a hair slower than 60 Hz does not leave the pacer always behind)
+        next += (now - next) / 16;
     else { next = now; if (interval == 2) plock_rephase(); }  // (first frame, or more than a period late: no catching up)
     next += period;
 }
@@ -1118,12 +1137,28 @@ static void present_pace(int interval) {
 // image go. The backend carries them to the image's vkQueuePresentKHR and the vsync it was shown on.
 _Atomic uint64_t g_lat_poll_first;
 uint64_t g_lat_poll, g_lat_done, g_lat_go;  // (this present's: the game thread's, taken by backend_present on it)
+// At 60 fps the next step's read comes within a ms of the present of the image before it, on either side of it: "the
+// first since the last present" then took that one for this image about half the time (a game frame of 0.3 ms in the
+// line). So there: the times the steps began - a read 8 ms or more after the last one's -, and an image's is the newest
+// that is at least 5 ms old at its present.
+static _Atomic uint64_t lat_step[2];  // (the newest, the one before)
+void lat_step_read(void) {  // (input.c: each of the game's controller reads)
+    uint64_t now = plat_now_ns(), t = atomic_load_explicit(&lat_step[0], memory_order_relaxed);
+    if (now - t < 8000000ull) return;
+    if (atomic_compare_exchange_strong(&lat_step[0], &t, now)) atomic_store_explicit(&lat_step[1], t, memory_order_relaxed);
+}
+static uint64_t lat_step_of(uint64_t done) {
+    uint64_t a = atomic_load_explicit(&lat_step[0], memory_order_relaxed), b = atomic_load_explicit(&lat_step[1], memory_order_relaxed);
+    uint64_t t = a + 5000000ull <= done ? a : b;
+    return t && done - t < 100000000ull ? t : 0;
+}
 NVN(nvnQueuePresentTexture) {
     NvnWindow *w = HOST(NvnWindow, A(1));
     int i = (int)A(2);
     if (i >= 0 && i < w->num) {
         g_lat_done = plat_now_ns();
         g_lat_poll = atomic_exchange_explicit(&g_lat_poll_first, 0, memory_order_relaxed);
+        { extern int g_out_present_interval; if (g_out_present_interval == 1) g_lat_poll = lat_step_of(g_lat_done); }
         static uint64_t returned;  // (when this thread's last present call returned: low latency, the pacer's wait in it)
         late_read_steer(returned && low_latency() ? g_lat_done - returned : 0, w->interval);
         atomic_store_explicit(&main_read_done, false, memory_order_relaxed);

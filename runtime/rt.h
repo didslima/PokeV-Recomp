@@ -31,14 +31,14 @@ static inline void __attribute__((format(printf, 1, 2))) rt_log(const char *fmt,
 #define GUEST_LO     0x7000000000ull
 #ifdef __APPLE__
 #define GUEST_HI     0x7320000000ull
-#else  // room for an SDK's virtual address memory too (Pokémon Legends Z-A reserves 12 GB, Pokémon Legends Arceus
+#else  // room for an SDK's virtual address memory too (a game can reserve
        // 32 GB in one piece for its main StandardAllocator, in the alias region below; MAP_NORESERVE). The top of the
        // Switch's 39-bit address space.
 #define GUEST_HI     0x8000000000ull
 #endif
 #define MAIN_BASE    0x7000000000ull
-#define SDK_BASE     0x7008000000ull   // (128 MB for main: Pokémon Legends Z-A's image is 0x5f7a000)
-#define SUBSDK_BASE  0x700a000000ull   // subsdk0, then one every SUBSDK_STEP (Pokémon Legends Arceus: 5.5 and 9.8 MB)
+#define SDK_BASE     0x7008000000ull   // (128 MB for main)
+#define SUBSDK_BASE  0x700a000000ull   // subsdk0, then one every SUBSDK_STEP (Scarlet / Violet: subsdk0)
 #define SUBSDK_STEP  0x0001000000ull
 #define HLE_BASE     0x7080000000ull   // fake addresses for host-implemented functions
 #define HLE_SIZE     0x0000100000ull
@@ -51,7 +51,7 @@ static inline void __attribute__((format(printf, 1, 2))) rt_log(const char *fmt,
 #define ALIAS_SIZE   0x0100000000ull
 #else  // alias region (svcMapMemory targets; an SDK's virtual address memory reserves its address regions here)
 #define ALIAS_BASE   0x7400000000ull
-#define ALIAS_SIZE   0x0C00000000ull   // 48 GB, up to GUEST_HI (16 GB fit Z-A; Arceus reserves 32 GB in one piece)
+#define ALIAS_SIZE   0x0C00000000ull   // 48 GB, up to GUEST_HI (a game may reserve 32 GB in one piece)
 #endif
 #define HEAP_BASE    0x7240000000ull
 #define HEAP_MAX     0x00FF800000ull   // 4088 MB (3.25 GB + kernel.c extra_memory for Scarlet / Violet: under 4 GB)
@@ -126,6 +126,7 @@ uint32_t ipc_connect_named_port(const char *name);
 // ---- in-place reboot (main.c): switch seeds or go back to the start screen without leaving the process
 enum { RT_REBOOT_NONE, RT_REBOOT_GAME, RT_REBOOT_TITLE };  // GAME: boot again at once (new seed); TITLE: start screen
 void rt_request_reboot(int kind);  // any thread; the window loop (ui_run) returns it and main() carries it out
+void rt_request_new_game(void);  // any thread: reboot into a game without a save; the one there becomes a backup
 int rt_reboot_requested(void);
 extern volatile int g_rt_unwind;   // set while guest threads are being stopped (kernel.c)
 void rt_unwind_point(void);        // guest threads: unwind to thread_main if a reboot is stopping them

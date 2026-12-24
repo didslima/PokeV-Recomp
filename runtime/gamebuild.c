@@ -326,14 +326,15 @@ static void add_unit(Units *us, const char *src, const char *work, const char *s
 }
 
 // Giant functions. The generator gives a function of thousands of instructions a file of its own, and clang -O1
-// takes minutes on some of them (its optimizations grow faster than the function: Pokémon Z-A's slowest, f_7000cc0310,
-// 10 minutes alone - 0.7 s at -O0). 166 such files were half the compile time and held the end of the build (the
+// takes minutes on some of them (its optimizations grow faster than the function: one game's slowest
+// took 10 minutes alone - 0.7 s at -O0). 166 such files were half the compile time and held the end of the build (the
 // bar standing at ~96%). Those are compiled at -O0: they run once in a while (setup, loading tables), and the game
 // doesn't notice. The few that do run every frame are listed (HOT_GIANTS, found with the sampling profiler over a
 // recorded play: ~3x slower at -O0) and stay at -O1. LARECOMP_GAMEBUILD_GIANT=<instructions> (0: none) for tests.
 #define GIANT_INSNS 1000
 static const char *const HOT_GIANTS[] = {
-    // Pokémon Z-A 2.0.0 (a recorded 7-minute play: city, Pokémon Center, menus); other builds: all at -O0, slower
+    // Found on the build this runtime was forked for (a recorded 7-minute play); other builds, Scarlet / Violet's
+    // included: all at -O0, slower
     "f_70000064b0", "f_700001ee3c", "f_7000028b70", "f_7000035f20", "f_7000048720", "f_700009f010",
     "f_700012ee50", "f_70002182f0", "f_700021bb80", "f_7000435b10", "f_7000b11660", "f_7000da8320",
     "f_7000e74fb0", "f_7000f15740", "f_7001810840", "f_7001835870", "f_7001b51e18",
@@ -451,7 +452,7 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
     char input_paths[8][1100], spec[4096];
     snprintf(input_paths[0], sizeof input_paths[0], "%s" SEP "exefs" SEP "main", game_dir);
     snprintf(input_paths[1], sizeof input_paths[1], "%s" SEP "exefs" SEP "sdk", game_dir);
-    // subsdkN: only some games have them (Pokémon Legends Arceus: subsdk0, subsdk1), numbered from 0 without gaps as the
+    // subsdkN: only some games have them (Scarlet / Violet: subsdk0), numbered from 0 without gaps as the
     // loader reads them (runtime/loader.c), each generated at its load address (SUBSDK_BASE + N * SUBSDK_STEP)
     int nsub = 0;
     for (; nsub < 2; nsub++) {

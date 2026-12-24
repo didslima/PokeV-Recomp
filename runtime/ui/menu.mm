@@ -13,19 +13,23 @@
 #include <vector>
 
 #include "imgui.h"
+#include "cjk_font.h"
 #include "option_rows.h"
 #include "imgui_internal.h"  // (NavCursorVisible)
 #include "osk.h"
 #include "pad_nav.h"
 #ifdef __APPLE__
 #include "imgui_impl_metal.h"
+extern "C" void *ui_metal_device(void);  // runtime/nvn/metal.m
 #else
 #include "imgui_impl_vulkan.h"
 extern "C" bool vk_imgui_backend_init(void);  // runtime/nvn/vulkan/imgui_glue.cpp
+extern "C" void vk_imgui_fonts_refresh(void);
 // runtime/nvn/vulkan/device.c: the command buffer ImGui records into (a secondary one the recorder thread executes in
 // the window image's commands, or that buffer itself after the recorder caught up), then handed back
 extern "C" void *vk_overlay_begin(void *window_cmd);
 extern "C" void vk_overlay_end(void *window_cmd, void *cmd);
+extern "C" uint64_t vk_imgui_texture_rgba(const void *rgba, int w, int h);  // imgui_glue.cpp
 extern "C" int vk_hdr_state(void);  // device.c: 0 the display isn't in HDR mode, 1 it is, 2 HDR output on
 #endif
 
@@ -49,6 +53,10 @@ void controls_tab_draw(float scale);  // controls_ui.mm
 bool controls_ui_took_back(void);
 bool rando_tab_took_back(void);  // rando_tab.mm: B went back from the Triforce hunt's count
 #include "../fast_forward.h"
+#include "../hle/sv_battle_tower.h"
+#include "../hle/sv_nuzlocke.h"
+#include "../hle/sv_nuzlocke_mark.h"
+#include "nuzlocke_mark_image.h"
 #include "../input_bind.h"
 #include "../paths.h"
 extern "C" bool vk_dlaa_wanted(void);  // (runtime/nvn/vulkan/dlaa.c: F1 > Temporal anti-aliasing DLAA)
@@ -155,7 +163,13 @@ static std::atomic<int> g_kbd{0};  // 1 open, 2 confirmed, 3 cancelled
 static std::atomic<bool> g_last_pad{false};
 static char g_kbd_text[96];
 static int g_kbd_max = 8;
-static bool capturing() { return g_open.load() || g_kbd.load() == 1; }
+// (rt_sv_nuzlocke_screen, sv_nuzlocke.h: the Nuzlocke mode's game over screen is up)
+extern "C" bool rt_sv_prologue_screen(void);  // runtime/hle/sv_prologue.c: asking whether to skip the prologue
+extern "C" bool rt_sv_prologue_busy(void);     // skipping: waiting for the save
+extern "C" int rt_sv_prologue_question(void);  // 1: normal or Nuzlocke, 2: skip the prologue
+extern "C" void rt_sv_prologue_choose(bool nuzlocke);
+extern "C" void rt_sv_prologue_answer(bool skip);
+static bool capturing() { return g_open.load() || g_kbd.load() == 1 || rt_sv_nuzlocke_screen() || rt_sv_prologue_screen(); }
 // The game's name limit counts characters as the console's keyboard does, in UTF-16 units (a character past U+FFFF
 // takes two); the text is UTF-8. Cuts s after max_units of them, only between characters (a character left incomplete
 // - a cut inside it, or bytes that are no character - goes too, with the rest), and returns how many units are left.
@@ -191,7 +205,8 @@ bool menu_handle_event(const SDL_Event *e) {
         return true;
     }
     // typing (a text field, the on-screen keyboard, the name entry): keys are text, not menu shortcuts
-    bool typing = g_kbd.load() == 1 || (g_open.load() && g_text_busy.load());
+    bool typing = g_kbd.load() == 1 || (g_open.load() && g_text_busy.load()) ||
+                  ((rt_sv_nuzlocke_screen() || rt_sv_prologue_screen()) && !g_open.load());  // (the game over screen: the menu doesn't open over it)
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN:
         if (!e->key.repeat && (e->key.scancode == SDL_SCANCODE_F1 ||
@@ -325,7 +340,7 @@ void menu_tabs_focus(bool first_tab) {
 }
 int g_tab_request_ext = -1;
 
-// ZA Recomp's look, as its start screen: night blue panels, gold for what's selected, teal for headings
+// PokeV-Recomp's look, as its start screen: night blue panels, gold for what's selected, teal for headings
 static void style_init(void) {
     ImGuiStyle &s = ImGui::GetStyle();
     ImGui::StyleColorsDark();
@@ -369,6 +384,46 @@ static void style_init(void) {
 }
 
 
+static int g_fonts_lang;  // the language they were loaded for
+static void fonts_load(void) {
+    ImGuiIO &io = ImGui::GetIO();
+    static std::vector<ImVector<ImWchar>> keep;  // (the Chinese glyph lists: until the atlas is built)
+    keep.clear();
+    keep.reserve(8);
+    io.Fonts->Clear();
+    g_font = g_font_big = g_menu_font = g_menu_font_big = NULL;
+    g_fonts_lang = settings_ui_language();
+    ImFontConfig cfg;
+    cfg.OversampleH = 2;
+    char dejavu[1024];  // none of the system's: the bundled DejaVu Sans (third_party/fonts/DejaVu, in every release)
+    const char *bundled = rt_resource("DejaVuSans.ttf", "third_party/fonts/DejaVu/DejaVuSans.ttf", dejavu, sizeof dejavu) ? dejavu : NULL;
+    const char *paths[] = {"/System/Library/Fonts/Avenir Next.ttc", "/System/Library/Fonts/Helvetica.ttc",
+                           "C:/Windows/Fonts/segoeui.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                           "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", bundled};
+    for (const char *p : paths) {
+        if (!p) continue;
+        if (FILE *f = fopen(p, "rb")) fclose(f);  // a missing file is an assertion in ImGui, not a NULL return
+        else continue;
+        if (!g_font && (g_font = io.Fonts->AddFontFromFileTTF(p, 34, &cfg))) cjk_merge(io.Fonts, 34, CJK_ALL, keep);
+        if (g_font && !g_font_big) {
+            ImFontConfig b = cfg;
+            b.FontNo = 0;
+            if ((g_font_big = io.Fonts->AddFontFromFileTTF(p, 56, &b))) cjk_merge(io.Fonts, 56, CJK_SHORT, keep);
+        }
+    }
+    // the menu window itself: Baloo 2 SemiBold, as on the start screen (shipped, OFL), at its Settings window's sizes; the
+    // FPS counter, overlays and on-screen keyboard keep the fonts above
+    char baloo[1024];
+    if (const char *f = getenv("LARECOMP_MENU_FONT")) strlcpy(baloo, f, sizeof baloo);  // (test) another weight / face
+    if (getenv("LARECOMP_MENU_FONT") || rt_resource("Baloo2-SemiBold.ttf", "third_party/fonts/Baloo2/Baloo2-SemiBold.ttf", baloo, sizeof baloo)) {
+        if ((g_menu_font = io.Fonts->AddFontFromFileTTF(baloo, 39, &cfg))) cjk_merge(io.Fonts, 39, CJK_ALL, keep);
+        if ((g_menu_font_big = io.Fonts->AddFontFromFileTTF(baloo, 72, &cfg))) cjk_merge(io.Fonts, 72, CJK_SHORT, keep);
+    }
+    if (!g_font) g_font = io.Fonts->AddFontDefault();
+    if (!g_font_big) g_font_big = g_font;
+    if (!g_menu_font || !g_menu_font_big) g_menu_font = g_font, g_menu_font_big = g_font_big;
+}
+
 #ifdef __APPLE__
 static void init(id<MTLDevice> dev) {
 #else
@@ -381,31 +436,7 @@ static void init(void) {
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
     io.IniFilename = NULL;
-    ImFontConfig cfg;
-    cfg.OversampleH = 2;
-    char dejavu[1024];  // none of the system's: the bundled DejaVu Sans (third_party/fonts/DejaVu, in every release)
-    const char *bundled = rt_resource("DejaVuSans.ttf", "third_party/fonts/DejaVu/DejaVuSans.ttf", dejavu, sizeof dejavu) ? dejavu : NULL;
-    const char *paths[] = {"/System/Library/Fonts/Avenir Next.ttc", "/System/Library/Fonts/Helvetica.ttc",
-                           "C:/Windows/Fonts/segoeui.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                           "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", bundled};
-    for (const char *p : paths) {
-        if (!p) continue;
-        if (FILE *f = fopen(p, "rb")) fclose(f);  // a missing file is an assertion in ImGui, not a NULL return
-        else continue;
-        if (!g_font) g_font = io.Fonts->AddFontFromFileTTF(p, 34, &cfg);
-        if (g_font && !g_font_big) { ImFontConfig b = cfg; b.FontNo = 0; g_font_big = io.Fonts->AddFontFromFileTTF(p, 56, &b); }
-    }
-    // the menu window itself: Baloo 2 SemiBold, as on the start screen (shipped, OFL), at its Settings window's sizes; the
-    // FPS counter, overlays and on-screen keyboard keep the fonts above
-    char baloo[1024];
-    if (const char *f = getenv("LARECOMP_MENU_FONT")) strlcpy(baloo, f, sizeof baloo);  // (test) another weight / face
-    if (getenv("LARECOMP_MENU_FONT") || rt_resource("Baloo2-SemiBold.ttf", "third_party/fonts/Baloo2/Baloo2-SemiBold.ttf", baloo, sizeof baloo)) {
-        g_menu_font = io.Fonts->AddFontFromFileTTF(baloo, 39, &cfg);
-        g_menu_font_big = io.Fonts->AddFontFromFileTTF(baloo, 72, &cfg);
-    }
-    if (!g_font) g_font = io.Fonts->AddFontDefault();
-    if (!g_font_big) g_font_big = g_font;
-    if (!g_menu_font || !g_menu_font_big) g_menu_font = g_font, g_menu_font_big = g_font_big;
+    fonts_load();
     style_init();
 #ifdef __APPLE__
     ImGui_ImplMetal_Init(dev);
@@ -432,7 +463,7 @@ static void drain_events(ImGuiIO &io) {
     }
 }
 
-static bool menu_la_tabs = true;  // tabs_body: Link's Awakening's tabs and rows are shown (false: ZA Recomp's own set)
+static bool menu_la_tabs = true;  // tabs_body: Link's Awakening's tabs and rows are shown (false: PokeV-Recomp's own set)
 extern "C" bool menu_la_rows(void) { return menu_la_tabs; }  // (runtime/ui/controls_ui.mm)
 extern "C" void renderer_get_scale(float *sx, float *sy);
 extern "C" int input_pad_family(void);  // runtime/hle/input.c
@@ -457,7 +488,7 @@ static void tab_display(bool in_game) {
     }
     opt_toggle(TR("Show FPS", "Mostrar FPS"), &g_settings.show_fps, false,
                TR("Shows the frame rate in the top right corner.", "Mostra a taxa de quadros no canto superior direito."));
-    {   // Pokémon Z-A's frame mode (runtime/hle/framepace.c rt_za_frame_cfg): applies from the next frame. Two rows: the
+    {   // The game's frame mode (runtime/hle/framepace.c rt_za_frame_cfg): applies from the next frame. Two rows: the
         // rate, and whether 60 falls back to 30 by itself (fps60_lock off) - that fallback is the player's own choice,
         // the recommended settings (settings.c) set 60 without it. Shown on the start screen too (saved for the next
         // start); in game only with the frame hook (a supported game version).
@@ -547,7 +578,7 @@ static void tab_display(bool in_game) {
             g_settings.present_fifo = fp == 1;
     }
 #endif
-    {   // Pokémon Z-A's dynamic resolution (runtime/nvn/vulkan/exec.c vk_counter_mode)
+    {   // The game's dynamic resolution (runtime/nvn/vulkan/exec.c vk_counter_mode)
         extern bool g_za_frame_hook;
         if (g_za_frame_hook) {
             int dr = g_settings.game_drs ? 1 : 0;
@@ -578,7 +609,7 @@ static void tab_display(bool in_game) {
     }
     {   // HD texture pack (textures/hd: runtime/nvn/vulkan/textures.c hd_switch, tools/za/hd_pack.py): switches at once
         int tx = g_settings.tex_hd ? 1 : 0;
-        const char *tex[] = {TR("Original", "Originais"), "HD"};
+        const char *tex[] = {TR("Original", "Originais"), TR("HD", "HD")};
         if (opt_choice(TR("Textures", "Texturas"), &tx, tex, 2, 1,
                        TR("Original: the game's own. HD: the HD texture pack (textures/hd), where it has a texture - "
                           "sharper, more GPU memory. Create it on the start screen: Files > HD Textures.",
@@ -639,7 +670,7 @@ static void tab_display(bool in_game) {
             ud = udm;
             opt_disable_next();
         }
-        if (opt_choice("Upscaler", &ui, ups, 2, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud))
+        if (opt_choice(TR("Upscaler", "Upscaler"), &ui, ups, 2, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud))
             g_settings.upscaler = ui ? UPSCALE_SHARP : UPSCALE_BILINEAR, g_settings.upscaler_auto = false;
 #else
         const char *ups[] = {TR("Bilinear", "Bilinear"), "AMD FSR 1", "Intel XeSS"};
@@ -658,7 +689,7 @@ static void tab_display(bool in_game) {
             ud = udm;
             opt_disable_next();
         }
-        if (opt_choice("Upscaler", &ui, ups, 3, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud)) {
+        if (opt_choice(TR("Upscaler", "Upscaler"), &ui, ups, 3, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud)) {
             g_settings.upscaler = ui == 0 ? UPSCALE_BILINEAR : ui == 2 ? UPSCALE_XESS : UPSCALE_FSR1;
             g_settings.upscaler_auto = false;
         }
@@ -675,7 +706,7 @@ static void tab_display(bool in_game) {
 #endif
     }
     const char *aa[] = {TR("Off", "Desligado"), "SMAA"};
-    opt_choice("Anti-aliasing", &g_settings.antialias, aa, 2, AA_OFF,
+    opt_choice(TR("Anti-aliasing", "Anti-aliasing"), &g_settings.antialias, aa, 2, AA_OFF,
                TR("Smooths jagged edges of the game image before it is scaled to the window. SMAA: finds the edges and "
                   "blends only along them, so textures stay sharp. Most useful at a lower internal resolution.",
                   "Suaviza as bordas serrilhadas da imagem antes de ela ser ampliada para a janela. SMAA: acha as bordas "
@@ -704,7 +735,7 @@ static void tab_display(bool in_game) {
     }
 #ifndef __APPLE__
     {   // (runtime/nvn/vulkan/exec.c post_process)
-        const char *sh[] = {"Auto", TR("Off", "Desligada"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
+        const char *sh[] = {TR("Auto", "Auto"), TR("Off", "Desligada"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
         opt_choice(TR("Sharpening", "Nitidez"), &g_settings.sharpen, sh, SHARPEN_N, SHARPEN_AUTO,
                    TR("Sharpens the image in the window (AMD FSR 1's contrast-adaptive sharpening), at any internal "
                       "resolution. Auto: only after the upscaler's own upscale, as before. Off: never. Low / Medium / High: "
@@ -714,7 +745,7 @@ static void tab_display(bool in_game) {
                       "Alta: sempre, mais forte a cada passo."));
     }
 #endif
-    {   // GTAO (vulkan/exec.c gtao_*): Pokémon Z-A has no ambient occlusion of its own
+    {   // GTAO (vulkan/exec.c gtao_*): The game has no ambient occlusion of its own
         const char *ao[] = {TR("Off", "Desligado"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
         opt_choice(TR("Ambient occlusion", "Oclusão ambiente"), &g_settings.gtao, ao, 4, 0,
                    TR("Soft shadows where things meet: the base of walls and lamp posts, under bushes and characters, in "
@@ -1005,7 +1036,7 @@ static void tab_display(bool in_game) {
 #ifndef __APPLE__
     {   // F1 > Rendering > Compatibility (settings.h GPU_*): GPU features some drivers fail with; from the next start
         opt_section(TR("Compatibility", "Compatibilidade"));
-        const char *aoo[] = {"Auto", TR("On", "Ligado"), TR("Off", "Desligado")};
+        const char *aoo[] = {TR("Auto", "Auto"), TR("On", "Ligado"), TR("Off", "Desligado")};
         static const char *const what[GPU_COMPAT_N][2] = {
             {"Dynamic vertex input", "Vertex input dinâmico"},
             {"CPU / GPU overlap", "Sobreposição CPU / GPU"},
@@ -1303,13 +1334,13 @@ static void tab_link_play(bool in_game) {
     opt_end();
 }
 
-// Pokémon Z-A's Game page: its text language, and how to reach this menu
+// The Game page: its text language, and how to reach this menu
 static void tab_game(bool in_game) {
     opt_begin("##game", ImGui::GetFontSize() / 34);
     opt_section(TR("Game", "Jogo"));  // (its button icons: the Controls tab, with the rest of the controller)
     {   // what the game is told the console's language is: its text follows this (runtime/settings.c)
         char autol[64];
-        snprintf(autol, sizeof autol, "Auto (%s)", settings_language_name());
+        snprintf(autol, sizeof autol, TR("Auto (%s)", "Auto (%s)"), settings_language_name());
         const char *names[N_LANGUAGES];
         names[0] = autol;
         for (int i = 1; i < N_LANGUAGES; i++) names[i] = g_language_names[i];
@@ -1337,20 +1368,20 @@ static void tab_game(bool in_game) {
         opt_section(TR("Fast forward", "Avanço rápido"));
         int ff = g_settings.ff_speed > 1 ? g_settings.ff_speed - 1 : 0;
         const char *speeds[] = {TR("Off", "Desligado"), "2x", "3x"};
-        const bool pt = settings_ui_portuguese(), pad = g_bind_ff[BIND_DEV_PAD] >= 0,
+        const bool pad = g_bind_ff[BIND_DEV_PAD] >= 0,
                    key = g_bind_ff[BIND_DEV_KEY] > 0;
-        const char *kn = key ? bind_key_label(g_bind_ff[BIND_DEV_KEY]) : pt ? "(nenhuma tecla)" : "(no key)",
-                   *pn = pad ? bind_pad_label(g_bind_ff[BIND_DEV_PAD], bind_label_family()) : pt ? "(nenhum botão)" : "(no button)";
-        const char *how[2][2] = {{"hold", "press to turn on / off"}, {"segure", "aperte para ligar / desligar"}};
+        const char *kn = key ? bind_key_label(g_bind_ff[BIND_DEV_KEY]) : TR("(no key)", "(nenhuma tecla)"),
+                   *pn = pad ? bind_pad_label(g_bind_ff[BIND_DEV_PAD], bind_label_family()) : TR("(no button)", "(nenhum botão)");
+        const char *how[2] = {TR("hold", "segure"), TR("press to turn on / off", "aperte para ligar / desligar")};
         static char desc[900];  // (what to press, as bound now)
         snprintf(desc, sizeof desc,
-                 pt ? "Controle: %s (%s)\nTeclado: %s (%s)\n\nPara mudar o botão: Controles > Configurar comandos > "
-                      "PokeV-Recomp.\n\nPrecisa de um PC que alcance 60 fps: a 30 fps chega a cerca de 1,5x. A música e as "
-                      "vozes mantêm a velocidade. Desligado ao jogar com outras pessoas."
-                    : "Controller: %s (%s)\nKeyboard: %s (%s)\n\nTo change the button: Controls > Configure inputs > "
-                      "PokeV-Recomp.\n\nIt needs a PC that reaches 60 fps: at 30 fps it gets to about 1.5x. Music and "
-                      "voices keep their speed. Off while playing with others.",
-                 pn, how[pt][g_settings.ff_toggle[BIND_DEV_PAD]], kn, how[pt][g_settings.ff_toggle[BIND_DEV_KEY]]);
+                 TR("Controller: %s (%s)\nKeyboard: %s (%s)\n\nTo change the button: Controls > Configure inputs > "
+                    "PokeV-Recomp.\n\nIt needs a PC that reaches 60 fps: at 30 fps it gets to about 1.5x. Music and "
+                    "voices keep their speed. Off while playing with others.",
+                    "Controle: %s (%s)\nTeclado: %s (%s)\n\nPara mudar o botão: Controles > Configurar comandos > "
+                    "PokeV-Recomp.\n\nPrecisa de um PC que alcance 60 fps: a 30 fps chega a cerca de 1,5x. A música e as "
+                    "vozes mantêm a velocidade. Desligado ao jogar com outras pessoas."),
+                 pn, how[g_settings.ff_toggle[BIND_DEV_PAD]], kn, how[g_settings.ff_toggle[BIND_DEV_KEY]]);
         const char *modes[] = {TR("Hold", "Segurar"), TR("On / off", "Ligar / desligar")};
         if (opt_choice(TR("Speed", "Velocidade"), &ff, speeds, 3, 1, desc))
             g_settings.ff_speed = ff ? ff + 1 : 0;
@@ -1434,6 +1465,162 @@ RT_ON_RESET(menu_reset) {
     pthread_mutex_unlock(&q_lock);
 }
 
+// ---- Nuzlocke mode (runtime/hle/sv_nuzlocke.c)
+extern "C" void rt_request_new_game(void);  // runtime/main.c
+extern "C" void menu_nuzlocke_died(const char *name, int level) {
+    char t[160];
+    snprintf(t, sizeof t, TR("%s (Lv. %d) has died.", "%s (Nv. %d) morreu."), name[0] ? name : "Pokémon", level);
+    menu_notice(t, 6);
+}
+extern "C" void menu_nuzlocke_started(void) {
+    menu_notice(TR("Nuzlocke: from now on, a Pokémon that faints is dead.", "Nuzlocke: a partir de agora, o Pokémon que desmaiar morre."), 8);
+}
+extern "C" void menu_nuzlocke_area(int what) {
+    menu_notice(what == 2   ? TR("Nuzlocke: a shiny Pokémon! It may be caught, and doesn't use up the area.",
+                                 "Nuzlocke: um Pokémon shiny! Pode ser capturado e não gasta a área.")
+                : what == 3 ? TR("Nuzlocke: you already caught one of this Pokémon's family. No Poké Balls; the area stays free.",
+                                 "Nuzlocke: você já capturou um Pokémon desta família. Sem Poké Bolas; a área continua livre.")
+                : what == 1 ? TR("Nuzlocke: you already caught a Pokémon in this area. No Poké Balls.",
+                                 "Nuzlocke: você já capturou um Pokémon nesta área. Sem Poké Bolas.")
+                            : TR("Nuzlocke: you can catch one Pokémon in this area.", "Nuzlocke: você pode capturar um Pokémon nesta área."), 5);
+}
+extern "C" void menu_nuzlocke_cap(int level) {
+    char t[160];
+    snprintf(t, sizeof t, level > 0 ? TR("Nuzlocke: the level cap is now %d.", "Nuzlocke: o limite de nível agora é %d.")
+                                    : TR("Nuzlocke: level cap %d reached. No more experience until the next boss is beaten.",
+                                         "Nuzlocke: limite de nível %d atingido. Sem mais experiência até vencer o próximo chefe."), level > 0 ? level : -level);
+    menu_notice(t, 6);
+}
+extern "C" void menu_nuzlocke_alone(void) {
+    menu_notice(TR("Nuzlocke: Link Play is off during the run.", "Nuzlocke: o Link Play fica bloqueado durante a jornada."), 6);
+}
+// The whole party died: the run's dead, and what now. It stays up until one of the two is picked.
+static void nuzlocke_draw(ImGuiIO &io, float scale) {
+    static int ask, was_ask;  // what is being confirmed: 0 nothing, 1 giving up, 2 a new game
+    static int last_frame = -2, up;
+    bool fresh = ImGui::GetFrameCount() != last_frame + 1;  // (just up)
+    up = fresh ? 0 : up + 1;
+    if (up == 2) ImGui::SetNavCursorVisible(true);  // (the button in focus shows, and a press works, from the start)
+    last_frame = ImGui::GetFrameCount();
+    if (fresh) ask = 0;
+    ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(12, 2, 4, 235));
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(fminf(io.DisplaySize.x * 0.9f, 1000 * scale), 0), ImGuiCond_Always);
+    if (fresh) ImGui::SetNextWindowFocus();
+    ImGui::Begin("##nuzlocke", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                                         ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::PushFont(g_font_big);
+    const char *title = "GAME OVER";
+    ImGui::SetCursorPosX((ImGui::GetWindowWidth() - ImGui::CalcTextSize(title).x) / 2);
+    ImGui::TextColored(ImVec4(0.90f, 0.22f, 0.20f, 1), "%s", title);
+    ImGui::PopFont();
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextUnformatted(TR("Your whole party has died. This Nuzlocke run is over.", "Seu time inteiro morreu. Esta jornada Nuzlocke acabou."));
+    ImGui::Spacing();
+    char name[48];
+    int level = 0, n = rt_sv_nuzlocke_dead(-1, name, sizeof name, &level), first = n > 12 ? n - 12 : 0;
+    ImGui::TextDisabled(TR("Lost on the way: %d", "Perdidos no caminho: %d"), n);
+    if (ImGui::BeginTable("##dead", 2, ImGuiTableFlags_SizingStretchSame)) {  // (the latest 12)
+        for (int i = first; i < n; i++) {
+            rt_sv_nuzlocke_dead(i, name, sizeof name, &level);
+            ImGui::TableNextColumn();
+            ImGui::Text(TR("%s  Lv. %d", "%s  Nv. %d"), name, level);
+        }
+        ImGui::EndTable();
+    }
+    ImGui::Spacing();
+    const ImVec2 wide(-FLT_MIN, 0);
+    if (ask && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))) ask = 0;
+    bool turned = ask != was_ask;
+    was_ask = ask;
+    if (!ask) {
+        if (ImGui::Button(TR("New game", "Novo jogo"), wide)) ask = 2;
+        if (fresh || turned) ImGui::SetKeyboardFocusHere(-1);
+        if (ImGui::Button(TR("Back to the start screen", "Voltar para a tela inicial"), wide)) rt_request_reboot(2);
+        if (ImGui::Button(TR("Give up the Nuzlocke and keep playing", "Desistir do Nuzlocke e continuar jogando"), wide)) ask = 1;
+    } else {
+        ImGui::TextUnformatted(ask == 2 ? TR("A new adventure starts from the beginning. This save becomes a backup: the start screen's "
+                                             "Saves tab can bring it back.",
+                                             "Uma nova aventura começa do zero. Este save vira um backup: a aba Saves da tela inicial "
+                                             "pode trazê-lo de volta.")
+                                        : TR("The adventure goes on as a normal game and the dead can be healed. This can't be undone.",
+                                             "A aventura continua como um jogo normal e os mortos podem ser curados. Não dá para desfazer."));
+        int what = ask;
+        if (ImGui::Button(TR("Cancel", "Cancelar"), wide)) ask = 0;
+        if (turned) ImGui::SetKeyboardFocusHere(-1);
+        if (ImGui::Button(what == 2 ? TR("Yes, start a new game", "Sim, começar um novo jogo") : TR("Yes, give up", "Sim, desistir"), wide)) {
+            if (what == 2) rt_request_new_game();
+            else rt_sv_nuzlocke_give_up(), input_reset();
+        }
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::End();
+}
+
+// A new adventure, the player enrolled (or its first save): normal or Nuzlocke? And for a Nuzlocke: skip the prologue?
+static void prologue_draw(ImGuiIO &io, float scale) {
+    static int last_frame = -2, up;
+    static uint64_t since;
+    static int was;
+    const int question = rt_sv_prologue_question();
+    bool fresh = ImGui::GetFrameCount() != last_frame + 1 || question != was;
+    was = question;
+    up = fresh ? 0 : up + 1;
+    if (fresh) since = SDL_GetTicks();
+    if (up == 2) ImGui::SetNavCursorVisible(true);  // (as nuzlocke_draw)
+    last_frame = ImGui::GetFrameCount();
+    ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 140));
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(fminf(io.DisplaySize.x * 0.9f, 900 * scale), 0), ImGuiCond_Always);
+    if (fresh) ImGui::SetNextWindowFocus();
+    ImGui::Begin("##prologue", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                                         ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::PushFont(g_font_big);
+    bool busy = rt_sv_prologue_busy();
+    ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s", busy ? TR("Skipping the prologue...", "Pulando o prólogo...")
+                                                                  : question == 1 ? TR("How do you want to play?", "Como você quer jogar?")
+                                                                                  : TR("Skip the prologue?", "Pular o prólogo?"));
+    ImGui::PopFont();
+    if (busy) { ImGui::End(); return; }
+    if (question == 1) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextUnformatted(TR("Nuzlocke: from your first Poké Balls on, a Pokémon that faints is dead for good, and nothing "
+                                  "revives it. If the whole party dies, it's game over. One catch per area, a level cap up to the "
+                                  "next boss, no items in battle and no Link Play. The choice is for this whole adventure.",
+                                  "Nuzlocke: a partir das primeiras Poké Balls, o Pokémon que desmaiar morre de vez, e nada o "
+                                  "revive. Se o time inteiro morrer, é game over. Uma captura por área, limite de nível até o "
+                                  "próximo chefe, sem itens em batalha e sem Link Play. A escolha vale para esta aventura toda."));
+        ImGui::Spacing();
+        int mode = -1;
+        if (ImGui::Button("Normal", ImVec2(-FLT_MIN, 0))) mode = 0;
+        if (fresh) ImGui::SetKeyboardFocusHere(-1);
+        if (ImGui::Button("Nuzlocke", ImVec2(-FLT_MIN, 0))) mode = 1;
+        if (mode >= 0 && SDL_GetTicks() - since > 700) {  // (as below)
+            rt_sv_prologue_choose(mode == 1);
+            if (!mode) input_reset();
+        }
+        ImGui::PopTextWrapPos();
+        ImGui::End();
+        return;
+    }
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextUnformatted(TR("The adventure continues at Nemona's house, just before you choose your first Pokémon. The game restarts: "
+                              "continue from its title screen.",
+                              "A aventura continua na casa da Nemona, logo antes de escolher o primeiro Pokémon. O jogo reinicia: "
+                              "continue pela tela de título."));
+    ImGui::Spacing();
+    const ImVec2 wide(-FLT_MIN, 0);
+    int answer = -1;
+    if (ImGui::Button(TR("Skip", "Pular"), wide)) answer = 1;
+    if (fresh) ImGui::SetKeyboardFocusHere(-1);
+    if (ImGui::Button(TR("Play the prologue", "Jogar o prólogo"), wide)) answer = 0;
+    // (a press meant for the game, just as this comes up, answers nothing. By the clock: ImGui's frames stop while nothing
+    // changes on the screen)
+    if (answer >= 0 && SDL_GetTicks() - since > 700) rt_sv_prologue_answer(answer == 1), input_reset();
+    ImGui::PopTextWrapPos();
+    ImGui::End();
+}
+
 static void keyboard_draw(ImGuiIO &io, float scale) {
     ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 120));
     float w = fminf(io.DisplaySize.x * 0.9f, 1100 * scale);
@@ -1476,7 +1663,7 @@ extern "C" int menu_keyboard_run(const char *initial, int max_len, char *out, in
     g_kbd = 1;
     // (test) LARECOMP_KBD_AUTO=<text>: answer at once
     if (getenv("LARECOMP_KBD_AUTO")) { snprintf(g_kbd_text, sizeof g_kbd_text, "%s", getenv("LARECOMP_KBD_AUTO")); g_kbd = 2; }
-    // Re-present only while the game itself doesn't: a game with its own render thread (Pokémon Z-A) keeps presenting
+    // Re-present only while the game itself doesn't: a game with its own render thread (the game) keeps presenting
     // (its menu_render draws this dialog), and two threads in the backend at once break it (ImGui, Vulkan)
     extern uint64_t renderer_present_count(void);
     uint64_t seen = renderer_present_count(), quiet_since = SDL_GetTicks();
@@ -1539,6 +1726,175 @@ static void focus_check(bool down, bool up, bool any_down, int focused_tab, int 
         from >= 0 ? opt_row_label(from) : "the tab bar", got, exp, ok ? "OK" : "FAIL");
 }
 
+// Battle Tower (runtime/hle/sv_battle_tower.c): the academy's tournament against level 100 teams of a tier, with its
+// streaks and statistics. The option is read when the game starts, the tier when a tournament begins.
+static void tower_team(const char *title, const TowerMon *m, const char *desc) {
+    opt_section(title);
+    if (!m[0].name[0]) opt_action("-", "", desc, false);
+    for (int i = 0; i < 6 && m[i].name[0]; i++) {
+        char lv[24] = "";
+        if (m[i].level) snprintf(lv, sizeof lv, TR("Lv. %d", "Nv. %d"), m[i].level);
+        opt_action(m[i].name, lv, desc, false);
+    }
+}
+
+static void tab_tower(bool in_game) {
+    static const char *const TIER[] = {"UU", "OU", "Ubers", "AG"};
+    static TowerStats st;
+    static double read_at = -10, reset_at = -10;
+    double now = ImGui::GetTime();
+    if (now - read_at > 0.5 || now < read_at) sv_tower_stats(&st), read_at = now;
+    opt_begin("##tower", ImGui::GetFontSize() / 34);
+    opt_section(TR("Battle Tower", "Battle Tower"));
+    if (opt_toggle(TR("Battle Tower", "Battle Tower"), &g_settings.battle_tower, false,
+                   TR("The Academy Ace Tournament (after the story) becomes a challenge in the style of the old Battle "
+                      "Towers: every opponent has a drawn team of six level 100 Pokémon. Only the tournament changes: "
+                      "all other trainers stay as they are. In it the game doesn't ask whether to switch when an opponent's "
+                      "Pokémon faints, and the bag can't be used. Your Pokémon keep their levels, so bring a level 100 team. "
+                      "Applies from the next start.",
+                      "O Torneio da Academia (depois da história) vira um desafio no estilo das antigas Battle Towers: cada "
+                      "adversário tem um time sorteado de seis Pokémon no nível 100. Só o torneio muda: todos os outros "
+                      "treinadores ficam como são. Nele o jogo não pergunta se você quer trocar quando um Pokémon do "
+                      "adversário é derrotado, e a mochila não pode ser usada. Os seus Pokémon mantêm o nível, então leve um time no nível 100. Vale "
+                      "a partir da próxima vez que abrir o jogo.")))
+        settings_save();
+    const char *modes[] = {TR("Climb", "Escalada"), "UU", "OU", "Ubers", "AG"};
+    if (opt_choice(TR("Difficulty", "Dificuldade"), &g_settings.battle_tower_mode, modes, TOWER_MODES, 0,
+                   TR("Climb: starts at UU; each tournament won in a row moves up, to OU, Ubers and then AG, and a loss goes "
+                      "back to UU. Or always the same tier: UU (strong), OU (the strongest usual ones), Ubers "
+                      "(legendaries), AG (Anything Goes: the strongest of all). Each has its own streak. Applies from the next tournament.",
+                      "Escalada: começa em UU; cada torneio vencido em sequência sobe para OU, Ubers e depois AG, e uma derrota "
+                      "volta para UU. Ou sempre o mesmo tier: UU (fortes), OU (os mais fortes entre os comuns), Ubers "
+                      "(lendários), AG (Anything Goes: os mais fortes de todos). Cada um tem a própria série. Vale a partir do próximo torneio.")))
+        settings_save();
+    if (in_game) {
+        int s = sv_tower_state();
+        if (s == TOWER_NOT_MADE || s == TOWER_OTHER_MOD) opt_warn_next();
+        opt_action(TR("Status", "Situação"),
+                   s == TOWER_RUNNING ? TR("tournament under way", "torneio em andamento")
+                   : s == TOWER_READY ? g_settings.battle_tower ? TR("ready", "pronta") : TR("off", "desligada")
+                   : s == TOWER_WAITING ? TR("loading", "carregando")
+                   : s == TOWER_NOT_MADE ? TR("files not made", "arquivos não criados")
+                   : s == TOWER_OTHER_MOD ? TR("blocked by a mod", "bloqueada por um mod")
+                   : g_settings.battle_tower ? TR("from the next start", "na próxima vez que abrir") : TR("off", "desligada"),
+                   TR("Files not made: open the start screen once and wait a few seconds; cache/battle_tower has the log. "
+                      "Blocked by a mod: another mod replaces the game's trainers.",
+                      "Arquivos não criados: abra a tela inicial uma vez e espere alguns segundos; o log fica em "
+                      "cache/battle_tower. Bloqueada por um mod: outro mod troca os treinadores do jogo."), false);
+    }
+    char b[96];
+    opt_section(TR("Record", "Recorde"));
+    int m = g_settings.battle_tower_mode < 0 || g_settings.battle_tower_mode >= TOWER_MODES ? 0 : g_settings.battle_tower_mode;
+    snprintf(b, sizeof b, TR("%d (best %d)", "%d (recorde %d)"), st.mode[m].streak, st.mode[m].best);
+    opt_action(TR("Win streak", "Vitórias seguidas"), b,
+               TR("Of the chosen difficulty: wins in a row, from one tournament to the next. A loss ends it.",
+                  "Da dificuldade escolhida: vitórias em sequência, de um torneio para o outro. Uma derrota encerra."), false);
+    snprintf(b, sizeof b, "%d", st.tournaments);
+    opt_action(TR("Tournaments won", "Torneios vencidos"), b, TR("All four battles won.", "As quatro lutas vencidas."), false);
+    int w = 0, l = 0;
+    for (int i = 0; i <= TOWER_TIERS; i++) {
+        int a = i < TOWER_TIERS ? st.tier[i].wins : w, c = i < TOWER_TIERS ? st.tier[i].losses : l;
+        w += i < TOWER_TIERS ? a : 0, l += i < TOWER_TIERS ? c : 0;
+        if (a + c) snprintf(b, sizeof b, TR("%d W / %d L (%d%%)", "%d V / %d D (%d%%)"), a, c, (int)(100.0 * a / (a + c) + 0.5));
+        else snprintf(b, sizeof b, "-");
+        opt_action(i < TOWER_TIERS ? TIER[i] : TR("Total", "Total"), b, TR("Wins, losses and win rate.", "Vitórias, derrotas e aproveitamento."), false);
+    }
+    if (st.when[0]) {
+        opt_section(TR("Last loss", "Última derrota"));
+        char streak[32];
+        snprintf(streak, sizeof streak, "%d", st.lost_streak);
+        opt_action(TR("When", "Quando"), (std::string(st.when) + "  " + TIER[st.lost_tier]).c_str(),
+                   TR("The day and the tier.", "O dia e o tier."), false);
+        opt_action(TR("Streak it ended", "Série encerrada"), streak, TR("Wins in a row before it.", "Vitórias seguidas até ela."), false);
+        tower_team(TR("Lost with", "Perdeu com"), st.yours,
+                   TR("The Pokémon you lost with, and their levels.", "Os Pokémon com que você perdeu, e os níveis deles."));
+        tower_team(TR("Beaten by", "Perdeu para"), st.theirs, TR("The team that beat you.", "O time que venceu você."));
+    }
+    opt_section(TR("Data", "Dados"));
+    bool sure = now - reset_at < 4;
+    if (opt_action(TR("Reset statistics", "Zerar estatísticas"),
+                   sure ? TR("press again", "aperte de novo") : TR("reset", "zerar"),
+                   TR("Clears the streaks, records, wins, losses and the last loss. Your save isn't touched.",
+                      "Apaga séries, recordes, vitórias, derrotas e a última derrota. O seu save não é tocado."))) {
+        if (sure) sv_tower_stats_reset(), read_at = reset_at = -10;
+        else reset_at = now;
+    }
+    opt_end();
+}
+
+// The Nuzlocke run of this save (runtime/hle/sv_nuzlocke.c): only shown while it has one. Nothing of the run can be changed here.
+static void tab_nuzlocke(void) {
+    static NuzlockeStatus st;
+    static double read_at = -10;
+    double now = ImGui::GetTime();
+    if (now - read_at > 0.5 || now < read_at) rt_sv_nuzlocke_status(&st), read_at = now;
+    char b[96];
+    opt_begin("##nuzlocke_tab", ImGui::GetFontSize() / 34);
+    opt_section(TR("Run", "Jornada"));
+    if (st.over && !st.given_up) opt_warn_next();
+    opt_action(TR("Status", "Situação"),
+               st.given_up ? TR("given up", "desistiu") : st.over ? TR("game over", "fim de jogo")
+               : !st.started ? TR("before the first Poké Balls", "antes das primeiras Poké Balls")
+               : st.tower ? TR("paused: Battle Tower", "em pausa: Battle Tower") : TR("under way", "em andamento"),
+               TR("The rules begin with your first Poké Balls. In the Battle Tower no faint counts as a death.",
+                  "As regras começam com as primeiras Poké Balls. Na Battle Tower nenhum desmaio conta como morte."), false);
+    snprintf(b, sizeof b, TR("%d of %d", "%d de %d"), st.alive, st.party);
+    opt_action(TR("Party alive", "Time vivo"), b,
+               TR("When the whole party is dead the run is over, whatever is in your Boxes. Eggs don't count.",
+                  "Quando o time inteiro morre, a jornada acaba, não importa o que há nas Boxes. Ovos não contam."), false);
+    snprintf(b, sizeof b, "%d", st.dead);
+    opt_action(TR("Dead", "Mortos"), b, TR("Pokémon lost since the run began.", "Pokémon perdidos desde o começo da jornada."), false);
+    snprintf(b, sizeof b, "%d", st.areas);
+    opt_action(TR("Areas used", "Áreas usadas"), b,
+               TR("Areas where you caught your one Pokémon. Fleeing, winning or missing doesn't use one up.",
+                  "Áreas onde você já capturou o seu único Pokémon. Fugir, vencer ou errar a bola não gasta a área."), false);
+    snprintf(b, sizeof b, "%d", st.families);
+    opt_action(TR("Families caught", "Famílias capturadas"), b,
+               TR("Evolutionary families you have caught a Pokémon of, Tera Raids and shiny ones too. They count even if it died or left.",
+                  "Famílias evolutivas de que você já capturou um Pokémon, inclusive em Tera Raids e shiny. Contam mesmo se ele morreu ou saiu."), false);
+    if (st.cap && st.boss) snprintf(b, sizeof b, TR("Lv. %d (%s)", "Nv. %d (%s)"), st.cap, st.boss);
+    else if (st.cap) snprintf(b, sizeof b, TR("Lv. %d", "Nv. %d"), st.cap);
+    else snprintf(b, sizeof b, "-");
+    opt_action(TR("Level cap", "Limite de nível"), b,
+               TR("The strongest Pokémon of the lowest-level Gym, Titan or Team Star boss you haven't beaten. No experience past it, and candies are spent all the same.",
+                  "O Pokémon mais forte do chefe de menor nível (Ginásio, Titã ou Equipe Estrela) que você ainda não venceu. Acima dele não se ganha experiência, e os doces são gastos mesmo assim."), false);
+    opt_section(TR("Display", "Exibição"));
+    if (opt_toggle(TR("Nuzlocke Watermark", "Marca d'água Nuzlocke"), &g_settings.nuzlocke_watermark, true,
+                   TR("A small mark in the bottom left corner while you play. Only to be seen: the rules are the same without it.",
+                      "Uma pequena marca no canto inferior esquerdo enquanto você joga. É só visual: sem ela as regras são as mesmas.")))
+        settings_save();
+    opt_section(TR("Rules", "Regras"));
+    const char *on = TR("on", "ligado");
+    opt_action(TR("Permanent death", "Morte permanente"), on,
+               TR("A Pokémon that faints can't be healed again: wild Pokémon, trainers and Tera Raids alike.",
+                  "O Pokémon que desmaia não pode mais ser curado: contra selvagens, treinadores e em Tera Raids."), false);
+    opt_action(TR("One catch per area", "Uma captura por área"), on,
+               TR("A shiny Pokémon may always be caught and doesn't use up the area.", "Um Pokémon shiny pode sempre ser capturado e não gasta a área."), false);
+    opt_action(TR("No duplicates", "Sem repetidos"), on,
+               TR("A Pokémon of a family you already caught can't be caught, and doesn't use up the area. Shiny ones can.",
+                  "Um Pokémon de uma família que você já capturou não pode ser capturado e não gasta a área. Os shiny podem."), false);
+    opt_action(TR("No switching between opponents", "Sem troca entre adversários"), on,
+               TR("The game doesn't ask whether to switch when an opponent's Pokémon faints.",
+                  "O jogo não pergunta se você quer trocar quando um Pokémon do adversário é derrotado."), false);
+    opt_action(TR("No items in battle", "Sem itens em batalha"), on,
+               TR("The bag can't be used in battle. Poké Balls still work.", "A mochila não pode ser usada em batalha. As Poké Balls continuam valendo."), false);
+    opt_action("Link Play", TR("blocked", "bloqueado"), TR("The run is played alone.", "A jornada é jogada sem outros jogadores."), false);
+    if (st.events) opt_section(TR("Recent events", "Últimos acontecimentos"));
+    NuzlockeEvent e;
+    for (int i = 0; i < 10 && rt_sv_nuzlocke_event(i, &e); i++) {
+        const char *what = !strcmp(e.kind, "dead")     ? TR("Died", "Morreu")
+                           : !strcmp(e.kind, "caught") ? TR("Caught", "Capturado")
+                           : !strcmp(e.kind, "shiny")  ? TR("Caught (shiny)", "Capturado (shiny)")
+                           : !strcmp(e.kind, "over")   ? TR("Game over", "Fim de jogo")
+                                                       : TR("Gave up", "Desistiu");
+        time_t t = (time_t)e.when;
+        char when[32] = "";
+        if (const struct tm *tm = localtime(&t)) strftime(when, sizeof when, "%Y-%m-%d %H:%M", tm);
+        opt_action(what, e.text[0] ? e.text : "-", when, false);
+    }
+    opt_end();
+}
+
 // The tab bar and its pages, into the current window: the in-game menu, and the start screen's Settings (in_game
 // false: nothing of the game is loaded yet - the tabs that need it are greyed out; prelaunch: the start screen's own
 // first tab, game files and fonts, drawn by launcher.mm).
@@ -1547,16 +1903,23 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     struct Tab { const char *name; int id; bool on; };
     Tab tabs[12];
     int ntabs = 0;
-    // Pokémon Z-A (ZA Recomp's start screen, or the game loaded): Controls, Video, Audio, Game, Quit. Link's Awakening
+    // PokeV-Recomp (its start screen, or the game loaded): Controls, Video, Audio, Game, Quit. Link's Awakening
     // keeps its own set (randomizer, cheats, warp, save editor...). (ids stay: test hooks)
     menu_la_tabs = in_game && g_game_is_la;
     if (prelaunch) tabs[ntabs++] = {TR("Files", "Arquivos"), -1, true};
     if (!menu_la_tabs) {
         const char *names[] = {TR("Controls", "Controles"), TR("Video", "Vídeo"), TR("Audio", "Áudio"), TR("Game", "Jogo"),
-                               "Link Play", TR("Quit", "Sair")};
-        static const int ids[] = {8, 0, 1, 10, 12, 9};
-        for (int i = 0; i < 6; i++)
+                               TR("Link Play", "Link Play"), TR("Battle Tower", "Battle Tower"), TR("Quit", "Sair")};
+        static const int ids[] = {8, 0, 1, 10, 12, 13, 9};
+        for (int i = 0; i < 7; i++)
             if (ids[i] != 9 || in_game) tabs[ntabs++] = {names[i], ids[i], true};
+        NuzlockeStatus run = {};
+        if (in_game) rt_sv_nuzlocke_status(&run);
+        if (run.on) {  // (before Quit, as Cheats)
+            tabs[ntabs] = tabs[ntabs - 1];
+            tabs[ntabs - 1] = {"Nuzlocke", 14, true};
+            ntabs++;
+        }
         if (in_game) {
             tabs[ntabs] = tabs[ntabs - 1];
             tabs[ntabs - 1] = {TR("Cheats", "Cheats"), 11, true};
@@ -1627,7 +1990,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
             ImGuiTabItemFlags f = g_tab_request == t.id && t.on ? ImGuiTabItemFlags_SetSelected : 0;
             char lbl[80];
             // (the tab's id after ###: its label changes with the language, its selection mustn't)
-            snprintf(lbl, sizeof lbl, menu_la_tabs ? (prelaunch ? " %s ###t%d" : "  %s  ###t%d") : "   %s   ###t%d", t.name, t.id);
+            snprintf(lbl, sizeof lbl, menu_la_tabs || ntabs > 7 ? (prelaunch || ntabs > 8 ? " %s ###t%d" : "  %s  ###t%d") : "   %s   ###t%d", t.name, t.id);
             ImGui::BeginDisabled(!t.on);  // (out of the game: Save Editor, Warp, Cheats)
             // focus (controller / keyboard): the tab lights up a little with a gold bar along its bottom, instead of
             // ImGui's outline (it sits 4 px outside the tab and the tab bar's clipping could cut its top off on macOS)
@@ -1687,6 +2050,8 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
                 case 10: tab_game(in_game); break;
                 case 11: sv_cheats_draw(scale); break;
                 case 12: tab_link_play(in_game); break;
+                case 13: tab_tower(in_game); break;
+                case 14: tab_nuzlocke(); break;
                 }
                 static const char *scroll_test = getenv("LARECOMP_MENU_SCROLL");  // test hook: page scroll, 0..1
                 if (scroll_test) ImGui::SetScrollY(ImGui::GetScrollMaxY() * (float)atof(scroll_test));
@@ -1895,6 +2260,39 @@ static void perfmon_draw(const ImVec2 &display, float scale) {
     }
 }
 
+// The Nuzlocke mode's mark (sv_nuzlocke_mark.h): white, its opacity from nuzlocke_mark_image.h (made from docs/nuzlocke/watermark.png).
+// Textures have no smaller levels here, and thin lines shrunk by more than two flicker away: halved until it is less than
+// twice the size asked for. Each size made is kept (three at the most), so a frame only draws one picture
+static void nuzlocke_mark_draw(const ImVec2 &display) {
+    static struct { bool tried; ImTextureID tex; } made[3];  // 128, 64, 32
+    float x, y, s;
+    nuzlocke_mark_place(g_picture_rect, display.x, display.y, &x, &y, &s);
+    int n = NUZLOCKE_MARK_SIZE, k = 0;
+    while (k < 2 && n / 2 >= s) n /= 2, k++;
+    if (!made[k].tried) {
+        made[k].tried = true;
+        std::vector<uint8_t> px((size_t)n * n * 4, 255);
+        const int f = 1 << k;
+        for (int i = 0; i < n * n; i++) {
+            int sum = 0;
+            for (int j = 0; j < f * f; j++) sum += kNuzlockeMark[(i / n * f + j / f) * NUZLOCKE_MARK_SIZE + i % n * f + j % f];
+            px[(size_t)i * 4 + 3] = (uint8_t)((sum + f * f / 2) / (f * f));
+        }
+#ifdef __APPLE__
+        id<MTLDevice> dev = (__bridge id<MTLDevice>)ui_metal_device();
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:n height:n mipmapped:NO];
+        id<MTLTexture> t = [dev newTextureWithDescriptor:td];
+        [t replaceRegion:MTLRegionMake2D(0, 0, n, n) mipmapLevel:0 withBytes:px.data() bytesPerRow:n * 4];
+        made[k].tex = (ImTextureID)(__bridge_retained void *)t;
+#else
+        made[k].tex = (ImTextureID)vk_imgui_texture_rgba(px.data(), n, n);
+#endif
+    }
+    if (made[k].tex)
+        ImGui::GetBackgroundDrawList()->AddImage(made[k].tex, ImVec2(x, y), ImVec2(x + s, y + s), ImVec2(0, 0), ImVec2(1, 1),
+                                                 IM_COL32(255, 255, 255, (int)(NUZLOCKE_MARK_ALPHA * 255 + 0.5f)));
+}
+
 // Whether menu_render draws anything: the menu, the keyboard, an overlay (FPS, inventory, tracker, chaos, race, a
 // pickup card).
 static bool render_needed(bool open, bool kbd, bool inv, bool trk, bool trkd, bool chaos, bool race, bool flyin) {
@@ -1914,11 +2312,14 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     bool trkd = !open && tracker_dungeon_wanted();
     bool chaos = !open && chaos_overlay_wanted();
     bool kbd = g_kbd.load() == 1;
+    bool nuz = !open && rt_sv_nuzlocke_screen();
+    bool pro = !open && !nuz && rt_sv_prologue_screen();
     bool notice = SDL_GetTicks() < g_notice_until.load();  // (menu_notice: a line at the bottom for a few seconds)
     bool race = race_overlay_wanted();  // (run timer, race seed hash: race_overlay.mm)
     bool flyin = pickup_flyin_wanted() && !open;  // (a silent pickup's card)
+    const bool mark = !open && !kbd && !nuz && !pro && rt_sv_nuzlocke_mark_wanted();  // (the Nuzlocke mode's, in the corner)
     const int ff = open ? 1 : ff_factor();  // (fast forward held: its mark in the corner)
-    if (!render_needed(open, kbd, inv, trk, trkd, chaos, race, flyin) && !notice && ff <= 1) {
+    if (!render_needed(open, kbd, inv, trk, trkd, chaos, race, flyin) && !notice && !nuz && !pro && !mark && ff <= 1) {
         if (g_inited) { pthread_mutex_lock(&q_lock); q_events.clear(); pthread_mutex_unlock(&q_lock); }
         g_ov_same = 0;  // (shown again: built afresh first)
         return;
@@ -1929,6 +2330,16 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     if (!g_inited) init();
 #endif
     ImGui::SetCurrentContext(g_ctx);
+    if (g_fonts_lang != settings_ui_language()) {  // (changed on the start screen, back there from a game: the menu outlives it)
+        fonts_load();
+        g_ov_same = 0;
+#ifdef __APPLE__
+        ImGui_ImplMetal_DestroyFontsTexture();
+        ImGui_ImplMetal_CreateFontsTexture(dev);
+#else
+        vk_imgui_fonts_refresh();
+#endif
+    }
     ImGuiIO &io = ImGui::GetIO();
     io.DisplaySize = ImVec2((float)tw, (float)th);
     io.DisplayFramebufferScale = ImVec2(1, 1);
@@ -1941,8 +2352,9 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     key[0] = 0;
     if (g_ov_cache) {
         char rk[64];
-        // (only the FPS counter and the run timer; input only reaches ImGui while the menu or the name entry is up)
-        if (!open && !kbd && !inv && !trk && !trkd && !chaos && !flyin && !perfmon_get_mode() && race_overlay_key(rk, sizeof rk)) {
+        // (only the FPS counter, the run timer and the Nuzlocke mark; no line of text up - it isn't in the key, and one that came
+        // with the counter on was never seen; input only reaches ImGui while the menu or the name entry is up)
+        if (!open && !kbd && !nuz && !pro && !notice && !inv && !trk && !trkd && !chaos && !flyin && !perfmon_get_mode() && race_overlay_key(rk, sizeof rk)) {
             pthread_mutex_lock(&q_lock);
             bool events = !q_events.empty();
             pthread_mutex_unlock(&q_lock);
@@ -1952,7 +2364,11 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
                 perfmon_snapshot(&ps);
                 fps_pill_text(ps, pill, sizeof pill);
             }
-            if (!events) snprintf(key, sizeof key, "%.0fx%.0f %d %s | %s", tw, th, ff, pill, rk);
+            if (!events) {
+                char mk[48] = "-";  // (the mark never changes but with the picture's place)
+                if (mark) snprintf(mk, sizeof mk, "%.0f %.0f %.0f", g_picture_rect[0], g_picture_rect[1] + g_picture_rect[3], g_picture_rect[3]);
+                snprintf(key, sizeof key, "%.0fx%.0f %d %s | %s | %s", tw, th, ff, mk, pill, rk);
+            }
         }
         ImDrawData *dd = ImGui::GetDrawData();
         if (key[0] && g_ov_same >= 3 && !strcmp(key, g_ov_key) && dd && dd->Valid) {
@@ -2004,6 +2420,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
 #endif
     ImGui::NewFrame();
 
+    if (mark) nuzlocke_mark_draw(io.DisplaySize);
     perfmon_draw(io.DisplaySize, scale);
 
     if (ff > 1) {  // fast forward: two triangles and the speed, top left (drawn: the font has no such sign)
@@ -2057,7 +2474,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ImGui::PushFont(g_menu_font);
         // header as on the start screen's Settings: the title, and a close X in the corner (B / Esc too). ("Title
         // screen" - rt_request_reboot(RT_REBOOT_TITLE) - is to find a new home; user 2026-10-11.)
-        {   // PLA Recomp's mark (the golden Arceus ring with an A), then the title
+        {   // the project's mark (a golden ring with an A), then the title
             float u = ImGui::GetFontSize() * 1.15f / 30;
             ImVec2 o = ImGui::GetCursorScreenPos();
             o.y += ImGui::GetFontSize() * 0.35f;
@@ -2106,6 +2523,8 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         osk_draw(g_font_big, scale);  // (a text field activated with the controller)
     }
 
+    if (nuz) nuzlocke_draw(io, scale);
+    if (pro) prologue_draw(io, scale);
     if (kbd) keyboard_draw(io, scale);
     ImGui::Render();
     g_text_busy = open && ui_text_busy();

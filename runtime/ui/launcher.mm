@@ -36,6 +36,7 @@
 #endif
 #include "imgui_impl_sdl3.h"
 
+#include "cjk_font.h"
 extern "C" {
 #include "platform.h"
 #include "paths.h"
@@ -47,6 +48,7 @@ extern "C" {
 #include "gamelib.h"
 #include "romfs_build.h"
 #include "settings.h"
+#include "../hle/sv_battle_tower.h"
 #include "input_bind.h"
 #include "xbox_attack_layout.h"
 #include "../nvn/hd_read.h"  // (hd_pack_check: the pack's texture hash)
@@ -65,6 +67,7 @@ void vk_frame_end(const char *shot_path);
 void *vk_frame_cmd(void);
 bool vk_imgui_backend_init(void);
 void vk_imgui_backend_shutdown(void);
+void vk_imgui_fonts_refresh(void);
 uint64_t vk_imgui_texture_rgba(const void *rgba, int w, int h);
 #endif
 }
@@ -101,23 +104,24 @@ static const char *build_version(const uint8_t id[8]) { return game_identity_sup
 static bool build_is_za(const uint8_t id[8]) { return build_version(id) != NULL; }
 // The release tag this build is (also names the release files; Makefile / tools/bundle_macos.sh / make_dmg.sh read
 // it): PokeV-Recomp's v<major>.<minor>.<patch> (didslima/PokeV-Recomp releases).
-#define LARECOMP_VERSION "v0.22.2-test.3"
+#define LARECOMP_VERSION "v0.25.1"
 extern "C" const char *rt_version(void) { return LARECOMP_VERSION; }  // (runtime/main.c: the log's first line)
 extern "C" const char *larecomp_version(void) { return LARECOMP_VERSION; }  // (the shader caches' tag)
 
 // ------------------------------------------------------------------ language
-// The start screen speaks English or Portuguese: settings ui_lang (the PT | EN switch in its top bar), auto = the
-// system's language (Portuguese when it is, else English). TR("English", "Português") picks the line. Logs stay English.
+// The start screen speaks English, Portuguese, Spanish or Simplified Chinese: settings ui_lang (the PT | EN | ES | 中文 switch in its
+// top bar), auto = the system's language when it is one of them, else English. TR("English", "Português") picks the line,
+// the Chinese and Spanish ones from the table in runtime/ui_text.c. Logs stay English.
 // The F1 menu follows the same setting (UI_TR, runtime/settings.h).
 static bool g_pt;
-#define TR(en, pt) (g_pt ? (pt) : (en))
-static void lang_update(void) { g_pt = settings_ui_portuguese(); }  // (runtime/settings.c: the F1 menu speaks it too)
+#define TR(en, pt) UI_TR(en, pt)
+static void lang_update(void) { g_pt = settings_ui_language() == UI_LANG_PT; }  // (runtime/settings.c: the F1 menu speaks it too)
 
 // ------------------------------------------------------------------ update check
 // The start screen asks GitHub for the project's releases once per launch (a background curl, which macOS and
 // Windows 10+ ship) and offers the best one if it outranks this build: any v<x.y.z> above every beta, betas by
 // number; other tags are ignored. Offline / no curl / anything unexpected: nothing is shown.
-// (PokeV-Recomp's own releases: until v0.0.15 this asked ZA Recomp's, so the start screen offered another project's
+// (PokeV-Recomp's own releases: until v0.0.15 this asked the releases of the project it was forked from, so the start screen offered another project's
 // versions as updates)
 #define RELEASE_PAGE "https://github.com/didslima/PokeV-Recomp/releases/tag/"
 
@@ -193,7 +197,8 @@ static void *upd_thread(void *) {
         PlatProc p = plat_spawn(av, NULL, false);
         if (!p || plat_proc_wait(p, true) != 0) return upd_fail("the zip couldn't be unpacked"), (void *)NULL;
     }
-    fs::path src = u8p(work) / u8p("ZA Recomp");
+    fs::path src = u8p(work) / u8p("PokeV-Recomp");  // (tools/za/dist.sh's folder; releases before it: "ZA Recomp")
+    if (!fs::exists(src)) src = u8p(work) / u8p("ZA Recomp");
     if (!fs::exists(src / "PokeV-Recomp.exe") && !fs::exists(src / "lasrecomp.exe")) return upd_fail("the zip isn't a PokeV-Recomp release"), (void *)NULL;
     g_upd_state = UPD_INSTALL;
     // every file first: a half-moved update would mix two versions - moves only once the list is complete
@@ -302,7 +307,7 @@ static std::string check_copied_files(const std::string &root) {
     uint8_t id[8];
     if (!read_build_id(root + "/exefs/main", id)) return "No game files";
     if (!build_version(id)) return "Wrong game version";
-    // (the game data: romfs.bin - Pokémon Z-A's packages, read by zaimport - or the copied romfs/ folder, which
+    // (the game data: romfs.bin - the game's packages, read by zaimport - or the copied romfs/ folder, which
     // runtime/services/fs.c serves itself)
     if (!file_exists(root + "/romfs.bin") && !file_exists(root + (build_is_za(id) ? "/romfs" : "/romfs/region_common")))
         return "Game data missing";
@@ -324,7 +329,7 @@ static std::string check_game_files(const std::string &root) {
 }
 
 // ------------------------------------------------------------------ setup (background thread)
-// The player brings their own game files: a folder holding exefs/ and romfs/ (or Pokémon Z-A's .xci / .nsp packages,
+// The player brings their own game files: a folder holding exefs/ and romfs/ (or the game's .xci / .nsp packages,
 // read by zaimport into exefs/ and romfs.bin). They're copied into the data root (APFS clones / hard links where the
 // file system allows); the game reads romfs/ in place (runtime/services/fs.c).
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -347,7 +352,7 @@ static void set_job(const std::string &s, bool failed = false, const std::string
 enum { FAIL_NOT_FOUND = 1, FAIL_UNUSABLE, FAIL_COPY, FAIL_VERSION, FAIL_MISSING, FAIL_BUILD, FAIL_KEYS, FAIL_IMPORT };
 static int g_fail;                 // the last failure's kind (0: none)
 static std::string g_fail_detail;  // (from zaimport or the check: technical, as it came)
-static const char *fail_head(int k, bool pt) {
+static const char *fail_head(int k, bool shown) {  // (shown: in the screen's language)
     static const char *const en[] = {"", "No game files found in that folder", "Those files can't be used",
                                      "Setup didn't finish", "Wrong version of the game", "Game files incomplete",
                                      "The game code didn't build", "prod.keys not found",
@@ -356,9 +361,9 @@ static const char *fail_head(int k, bool pt) {
                                       "A preparação não terminou", "Versão errada do jogo", "Arquivos do jogo incompletos",
                                       "O código do jogo não compilou", "prod.keys não encontrado",
                                       "Não deu para ler o jogo dos seus arquivos"};
-    return k >= 1 && k <= 8 ? (pt ? ptb : en)[k] : "";
+    return k >= 1 && k <= 8 ? (shown ? TR(en[k], ptb[k]) : en[k]) : "";
 }
-static const char *fail_hint(int k, bool pt) {
+static const char *fail_hint(int k, bool shown) {
     static const char *const en[] = {
         "",
         "Choose the folder with your Pok\xc3\xa9mon Violet as a .nup (no keys needed), extracted (exefs and romfs "
@@ -383,7 +388,7 @@ static const char *fail_hint(int k, bool pt) {
         "Coloque o prod.keys (e o title.keys) do seu próprio Switch na pasta dos arquivos do jogo. Qualquer nome serve "
         "(prod.keys.txt, keys.txt...): ele é reconhecido pelo conteúdo.",
         "O motivo completo está no lasrecomp.log, ao lado do programa."};
-    return k >= 1 && k <= 8 ? (pt ? ptb : en)[k] : "";
+    return k >= 1 && k <= 8 ? (shown ? TR(en[k], ptb[k]) : en[k]) : "";
 }
 static void set_failure(int k, const std::string &detail = "") {
     if (k < 1 || k > 8) return;
@@ -397,7 +402,7 @@ static bool is_dir(const std::string &p) {
 }
 
 // exefs: the folder with main and main.npdm; romfs: the folder with region_common (Link's Awakening's data root) or
-// arc/data.trpfs (Pokémon Z-A's: its packs). Found in the picked folder or a few levels below it (some folder layouts
+// arc/data.trpfs (the game's: its packs). Found in the picked folder or a few levels below it (some folder layouts
 // nest them).
 static void find_game(const std::string &dir, int depth, std::string &exefs, std::string &romfs, bool &unusable) {
     if (depth > 4 || (!exefs.empty() && !romfs.empty())) return;
@@ -435,7 +440,7 @@ static std::string build_id_detail(const std::string &main_path) {
     return std::string(TR("These files are ", "Esses arquivos são de ")) + what + ".";
 }
 
-// ------------------------------------------------------------------ Z-A: the player's packages -> game files
+// ------------------------------------------------------------------ the player's packages -> game files
 // A .nup package (github.com/a55uka/nup): the player's own dump unencrypted - base game, update and DLC in one file -
 // so zaimport --nup reads it without prod.keys or title.keys (tools/zaimport/NupPackage.cs)
 static bool is_nup(const std::string &p) {
@@ -572,7 +577,7 @@ static std::string find_title_keys(const std::string &src, const std::string &pr
 }
 
 static std::atomic<unsigned long long> g_done, g_total;  // (progress: below)
-static bool g_import_mode;                               // Z-A packages: the bar is the import, then the build
+static bool g_import_mode;                               // packages: the bar is the import, then the build
 
 // zaimport (tools/zaimport, shipped as zaimport/zaimport.exe) writes <root>/exefs, romfs.bin, aoc/; its progress
 // lines ("progress <done> <total>") go to the bar, its last line is the reason when it fails. Only .nup packages:
@@ -630,7 +635,7 @@ static bool import_packages(const std::vector<std::string> &pkgs, const std::str
     return true;
 }
 
-// Pokémon Z-A's button icons redrawn for the keyboard and the controllers (textures/prompts/<style>/, the one
+// The game's button icons redrawn for the keyboard and the controllers (textures/prompts/<style>/, the one
 // runtime/hle/pl.c picks at boot) from the player's own game files by zaprompts (tools/za/prompt_textures.py frozen,
 // with ooz: GPLv3, a program of its own - third_party/ooz/README.ZARecomp.md). Each icon names the key or button bound
 // to its input, so they are made for one set of bindings: textures/prompts/.made holds the stamp they were made for
@@ -877,7 +882,7 @@ static void build_progress(double f, const char *step) {
 }
 static float extract_progress(void) {
     unsigned long long t = g_total, d = g_done;
-    float pre = g_import_mode ? 0.25f : 0.1f;  // (Z-A: reading the packages is a quarter of it)
+    float pre = g_import_mode ? 0.25f : 0.1f;  // (the game: reading the packages is a quarter of it)
     float b = g_build_frac, f = b >= 0 ? (g_copy_skipped ? b : pre + (1 - pre) * b) : t ? pre * (float)((double)d / (double)t) : 0;
     return f < 0 ? 0 : f > 0.99f ? 0.99f : f;
 }
@@ -942,7 +947,7 @@ static void *extract_thread(void *) {
     set_job("Looking for the game files...");
     find_game(src, 0, exefs, romfs, unusable);
     if (!is_dir(src) && is_nup(src)) unusable = true;  // (a .nup dropped on the window: that file)
-    if ((exefs.empty() || romfs.empty()) && unusable) {  // packages: Pokémon Legends Z-A's (zaimport reads them)
+    if ((exefs.empty() || romfs.empty()) && unusable) {  // packages: the game's (zaimport reads them)
         int compressed = 0;
         if (is_dir(src)) find_packages(src, 0, pkgs, compressed);
         else pkgs.push_back(src);
@@ -1335,7 +1340,7 @@ static void tree_stat(const std::string &dir, time_t &newest, unsigned long long
 }
 static std::string fmt_time(time_t t) {
     char b[64];
-    strftime(b, sizeof b, g_pt ? "%d/%m/%Y, %H:%M" : "%Y-%m-%d, %H:%M", localtime(&t));
+    strftime(b, sizeof b, g_pt || settings_ui_language() == UI_LANG_ES ? "%d/%m/%Y, %H:%M" : "%Y-%m-%d, %H:%M", localtime(&t));
     return b;
 }
 static std::string fmt_size(unsigned long long n) {
@@ -1344,7 +1349,7 @@ static std::string fmt_size(unsigned long long n) {
     else if (n >= (1ull << 20)) snprintf(b, sizeof b, "%.1f MB", n / 1048576.0);
     else snprintf(b, sizeof b, "%llu KB", (n + 1023) / 1024);
     std::string s = b;
-    if (g_pt) for (auto &c : s) if (c == '.') c = ',';
+    if (g_pt || settings_ui_language() == UI_LANG_ES) for (auto &c : s) if (c == '.') c = ',';
     return s;
 }
 
@@ -1415,7 +1420,7 @@ static void mods_store(void) {
     settings_save();
 }
 
-// the mod's romfs inside dir (a few levels down): a folder named romfs, or one holding arc/ (Pokémon Z-A's packs).
+// the mod's romfs inside dir (a few levels down): a folder named romfs, or one holding arc/ (the game's packs).
 // exefs: a folder named exefs was seen (a code mod).
 static std::string find_mod_romfs(const std::string &dir, int depth, bool &exefs) {
     if (depth > 5) return "";
@@ -1683,6 +1688,7 @@ static bool *cheat_runtime_flag(const CheatEntry &c) {
 }
 static void raid_tables_kick(void);
 static void zukan_units_kick(void);
+static void battle_tower_kick(void);
 static int g_cheat_cat = CHEAT_CAT_ALL;
 static char g_cheat_search[64] = "";
 static std::string g_cheat_msg;
@@ -1911,7 +1917,7 @@ static bool cheats_apply(const char *slot, const std::vector<int> &indices, cons
 }
 
 // ------------------------------------------------------------------ screen
-// ZA Recomp's start screen (2026-10-27, its own look - not LAS Recomp's): a top bar (logo, version, the pages Play,
+// PokeV-Recomp's start screen (2026-10-27, its own look - not LAS Recomp's): a top bar (logo, version, the pages Play,
 // Mods, Saves, Settings and About, PT | EN), the page under it over a night city of our own (drawn here: nothing of
 // the game's), a status bar at the bottom. Layout in 1280 x 720 units scaled to the window's height.
 static ImFont *g_font_title, *g_font_menu, *g_font_small;  // (the in-game menu's tabs and the first-play questions)
@@ -1946,6 +1952,7 @@ static bool item_hot(void) { return ImGui::IsItemHovered() || (ImGui::IsItemFocu
 static ImVec2 S(float w, float h) { return ImVec2(w * g_s, h * g_s); }
 // text of `size` units (the design's px at 720p); wrap: units, 0 = one line. Returns its size in units.
 static ImVec2 text_size(ImFont *f, float size, const char *t, float wrap = 0) {
+    cjk_want(t, f, f == F_H1 || f == F_BTN ? CJK_TITLES : CJK_SEEN);  // (a name in Chinese or Japanese: the fonts get its characters before the next frame)
     ImVec2 v = f->CalcTextSizeA(size * g_fb * g_s, FLT_MAX, wrap * g_s, t);
     return ImVec2(v.x / g_s, v.y / g_s);
 }
@@ -2076,8 +2083,7 @@ static bool toggle(const char *id, bool *v, float x, float y) {
 
 // ---- the background: a night of our own for Pokémon Violet (a violet sky, an aurora, a crescent moon, a mountain with
 // a crater and a cyan light rising from it through rings and hexagons, a town's lights on the hills), drawn to cover the
-// window (a 1280 x 720 picture, cropped to the window's shape). No game artwork. tools/sv/make_icon.py draws the icon
-// from the same picture.
+// window (a 1280 x 720 picture, cropped to the window's shape). No game artwork.
 static void draw_art(ImDrawList *dl, ImVec2 o, ImVec2 ds) {
     float k = fmaxf(ds.x / 1280, ds.y / 720);
     ImVec2 off(o.x + (ds.x - 1280 * k) / 2, o.y + (ds.y - 720 * k) / 2);
@@ -2243,7 +2249,7 @@ static bool video_prompt(float s) {
         ImGui::PushTextWrapPos(0);
         ImGui::TextUnformatted(TR("Recommended video settings for your PC", "Configurações de vídeo recomendadas para o seu PC"));
         ImGui::Spacing();
-        ImGui::TextDisabled("%s (%s %s)", r->gpu, TR("profile", "perfil"), video_profile_name(r->profile, g_pt));
+        ImGui::TextDisabled("%s (%s %s)", r->gpu, TR("profile", "perfil"), ui_tr(video_profile_name(r->profile, false), video_profile_name(r->profile, true)));
         ImGui::Spacing();
         auto fps_text = [](bool fps60, bool lock) {
             return !fps60 ? "30 fps" : lock ? TR("60 fps (stays at 60)", "60 fps (sem cair para 30)")
@@ -2288,8 +2294,8 @@ static bool menu_tip(float s) {
         ImGui::TextUnformatted(TR("PokeV-Recomp has its own menu for settings: F1 (or Minus+Plus on a controller).",
                                   "O PokeV-Recomp tem um menu próprio de configurações: F1 (ou Menos+Mais no controle)."));
         ImGui::Spacing();
-        if (g_pt) ImGui::Text("Abra no jogo com F1 ou Esc, ou no controle com o %s (ou %s juntos).", home_pt[fam], pad[fam]);
-        else ImGui::Text("Open it in game with F1 or Esc, or on a controller with the %s (or %s together).", home_en[fam], pad[fam]);
+        ImGui::Text(TR("Open it in game with F1 or Esc, or on a controller with the %s (or %s together).",
+                       "Abra no jogo com F1 ou Esc, ou no controle com o %s (ou %s juntos)."), TR(home_en[fam], home_pt[fam]), pad[fam]);
         ImGui::PopTextWrapPos();
         ImGui::Dummy(ImVec2(0, 14 * s));
         ImGui::SetCursorPosX((ImGui::GetWindowWidth() - 180 * s) * 0.5f);
@@ -2513,7 +2519,7 @@ static time_t file_mtime(const std::string &path) {
     return stat(path.c_str(), &st) == 0 ? st.st_mtime : 0;
 }
 
-// Scarlet / Violet and Legends: Z-A number the Gen 9 species their own way (917 - 1025: 960 is Squawkabilly, Wiglett in the
+// Scarlet / Violet number the Gen 9 species their own way (917 - 1025: 960 is Squawkabilly, Wiglett in the
 // National Dex), in their saves and in their model catalog. PartyMon.species is always the National Dex number, as the
 // Pokémon page's (PKHeX) are: what comes from the game goes through this (PKHeX's SpeciesConverter.GetNational9).
 static int party_national(int internal) {
@@ -2714,6 +2720,41 @@ static void zukan_units_kick(void) {
     fprintf(stderr, "[launcher] Pokédex units: %s\n", g_zukan_units_proc ? "being made (" ZUKAN_UNITS ".log)" : "zaprompts didn't start");
 }
 
+// The Battle Tower's files (runtime/hle/sv_battle_tower.c): the game's trainer table and the teams' pool, drawn from the
+// player's romfs.bin into cache/battle_tower/<game>/ by zaprompts --battle-tower (tools/za/sv_battle_tower.py: a few
+// seconds, in the background; never shipped). Made once whatever the option says, as the units above; again when this
+// version makes them otherwise, or when the player's own sets (battle_tower_teams.txt) change (3 tries each).
+#define TOWER_TEAMS "battle_tower_teams.txt"
+static PlatProc g_battle_tower_proc;
+static void battle_tower_kick(void) {
+    static std::string last_root;  // (once per game root)
+    char tool[1100];
+    if (last_root == g_root) return;
+    std::string romfs = file_exists(g_root + "/romfs.bin") ? g_root + "/romfs.bin" : g_root + "/romfs";
+    std::string slot = active_slot_name(), out = std::string(TOWER_DIR "/") + slot;
+    if (!file_exists(romfs + (is_dir(romfs) ? "/arc/data.trpfs" : "")) ||
+        !rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool))
+        return;
+    last_root = g_root;
+    // (what it was made from: this version, and the player's file's size and date)
+    struct stat sb;
+    bool own = !stat(TOWER_TEAMS, &sb);
+    char want[96], got[96] = "";
+    snprintf(want, sizeof want, "%d-%lld-%lld", TOWER_VERSION, own ? (long long)sb.st_size : 0LL, own ? (long long)sb.st_mtime : 0LL);
+    int tries = 0;
+    if (FILE *f = fopen((out + ".tried").c_str(), "rb")) {
+        if (fscanf(f, "%95s %d", got, &tries) != 2) tries = 0;
+        fclose(f);
+    }
+    bool same = !strcmp(got, want);
+    if (same && (file_exists(out + "/.made") || tries >= 3)) return;
+    mkdir("cache", 0755), mkdir(TOWER_DIR, 0755);
+    if (FILE *f = fopen((out + ".tried").c_str(), "wb")) fprintf(f, "%s %d", want, same ? tries + 1 : 1), fclose(f);
+    const char *argv[] = {tool, "--romfs", romfs.c_str(), "--battle-tower", out.c_str(), own ? "--tower-teams" : NULL, TOWER_TEAMS, NULL};
+    g_battle_tower_proc = plat_spawn(argv, (out + ".log").c_str(), false);
+    fprintf(stderr, "[launcher] Battle Tower: %s\n", g_battle_tower_proc ? "being made" : "zaprompts didn't start");
+}
+
 #ifdef __APPLE__
 static uint64_t party_texture(const void *rgba, int w, int h) {
     id<MTLDevice> dev = (__bridge id<MTLDevice>)ui_metal_device();
@@ -2832,6 +2873,62 @@ static float party_panel(ImDrawList *dl, float x, float y, float w) {
 
 #include "pokemon_tab.h"  // (the Pokémon page)
 
+// The start screen's fonts, for the language it is in (again when that changes, or a name needs new characters).
+static int g_fonts_lang;
+static void launcher_fonts(ImGuiIO &io) {
+    g_fonts_lang = settings_ui_language();
+    static std::vector<ImVector<ImWchar>> keep;  // (the Chinese glyph lists: until the atlas is built)
+    keep.clear();
+    keep.reserve(16);
+    io.Fonts->Clear();
+    io.Fonts->Flags |= ImFontAtlasFlags_NoPowerOfTwoHeight;
+    cjk_want("中文", NULL);  // (the switch in the top bar, in every language)
+    cjk_changed();
+    // fonts belong to this context: back here via "Title screen" (in-place reboot) the previous run's are gone with
+    // its context, so load them again (a stale pointer here aborted in PushFont - user, 0.1 RC)
+    g_font_small = g_font_menu = g_font_title = NULL;
+    F_BODY = F_SMALL = F_LABEL = F_H2 = F_H1 = F_BTN = NULL;
+    // Baloo 2 SemiBold (OFL, shipped: third_party/fonts/Baloo2) - rounded, game-like; it runs small, hence the sizes
+    char baloo[1024];
+    std::string own = rt_resource("Baloo2-SemiBold.ttf", "third_party/fonts/Baloo2/Baloo2-SemiBold.ttf", baloo, sizeof baloo) ? baloo : "";
+    const char *fonts[] = {getenv("LARECOMP_LAUNCHER_FONT") ? getenv("LARECOMP_LAUNCHER_FONT") : "",  // (test)
+                           own.c_str(), "fonts/nintendo_udsgr_std_003.ttf", "/System/Library/Fonts/Avenir Next.ttc",
+                           "/System/Library/Fonts/Helvetica.ttc", "C:/Windows/Fonts/segoeui.ttf"};
+    // Latin-1 (Portuguese's accents) + ‹ › → ✓ ▸ — …
+    // (cjk_font.mm keeps the same list: latin())
+    static const ImWchar ranges[] = {0x20, 0xFF, 0x2014, 0x2014, 0x2026, 0x2026, 0x2039, 0x203A, 0x2192, 0x2192,
+                                     0x2713, 0x2713, 0x25B8, 0x25B8, 0};
+    for (const char *p : fonts) {
+        if (g_font_menu || !*p || !file_exists(p)) continue;
+        bool b2 = p == own.c_str() || getenv("LARECOMP_LAUNCHER_FONT");
+        auto load = [&](float size, int sets, const std::string &more = "") {
+            ImFont *f = io.Fonts->AddFontFromFileTTF(p, size, NULL, ranges);
+            cjk_merge(io.Fonts, size, sets, keep, more);
+            return f;
+        };
+        g_font_small = load(30 * (b2 ? 1.75f : 1), CJK_ALL);
+        g_font_menu = load(52 * (b2 ? 1.85f : 1), CJK_SHORT);
+        // the start screen's own sizes, built at 1.5x the 720p layout (sharp up to about 1080p)
+        g_fb = b2 ? 1.5f : 1;
+        auto add = [&](float units, int sets, const std::string &more = "") { return load(units * g_fb * 1.5f, sets, more); };
+        F_SMALL = add(13, CJK_ALL | CJK_SEEN), F_BODY = add(15, CJK_ALL | CJK_SEEN | CJK_NAMES);
+        F_LABEL = add(17, CJK_ALL | CJK_SEEN), F_H2 = add(26, CJK_SHORT | CJK_SEEN), F_BTN = add(28, CJK_TITLES, TR("PLAY", "JOGAR"));
+        // (the page titles alone: at this size every character costs the texture 60 KB)
+        F_H1 = add(56, CJK_TITLES, std::string(TR("Getting the game ready", "")) + TR("The game code needs a rebuild", "") + TR("Set up the game files to play", "") +
+                          TR("Set up the game", "") + TR("Ready to play", "") + TR("Mods", "") + TR("Saves · Scarlet", "") + TR("Saves · Violet", "") +
+                          TR("Cheats", "") + TR("Files · Scarlet", "") + TR("Files · Violet", ""));
+    }
+    if (!g_font_menu) {
+        g_font_small = g_font_menu = io.Fonts->AddFontDefault();
+        F_BODY = F_SMALL = F_LABEL = F_H2 = F_H1 = F_BTN = g_font_small;
+    }
+    g_font_title = g_font_menu;
+    uint64_t t0 = plat_now_ns();
+    io.Fonts->Build();
+    if (getenv("LARECOMP_LAUNCHER_SHOT"))
+        fprintf(stderr, "[launcher] fonts: %d x %d, %.0f ms\n", io.Fonts->TexWidth, io.Fonts->TexHeight, (double)(plat_now_ns() - t0) / 1e6);
+}
+
 extern "C" void launcher_run(char *root, size_t root_cap) {
     g_root = root;
     g_start_screen = 1;
@@ -2871,34 +2968,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     ImGuiIO &io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     io.IniFilename = NULL;
-    // fonts belong to this context: back here via "Title screen" (in-place reboot) the previous run's are gone with
-    // its context, so load them again (a stale pointer here aborted in PushFont - user, 0.1 RC)
-    g_font_small = g_font_menu = g_font_title = NULL;
-    F_BODY = F_SMALL = F_LABEL = F_H2 = F_H1 = F_BTN = NULL;
-    // Baloo 2 SemiBold (OFL, shipped: third_party/fonts/Baloo2) - rounded, game-like; it runs small, hence the sizes
-    char baloo[1024];
-    std::string own = rt_resource("Baloo2-SemiBold.ttf", "third_party/fonts/Baloo2/Baloo2-SemiBold.ttf", baloo, sizeof baloo) ? baloo : "";
-    const char *fonts[] = {getenv("LARECOMP_LAUNCHER_FONT") ? getenv("LARECOMP_LAUNCHER_FONT") : "",  // (test)
-                           own.c_str(), "fonts/nintendo_udsgr_std_003.ttf", "/System/Library/Fonts/Avenir Next.ttc",
-                           "/System/Library/Fonts/Helvetica.ttc", "C:/Windows/Fonts/segoeui.ttf"};
-    // Latin-1 (Portuguese's accents) + ‹ › → ✓ ▸ — …
-    static const ImWchar ranges[] = {0x20, 0xFF, 0x2014, 0x2014, 0x2026, 0x2026, 0x2039, 0x203A, 0x2192, 0x2192,
-                                     0x2713, 0x2713, 0x25B8, 0x25B8, 0};
-    for (const char *p : fonts) {
-        if (g_font_menu || !*p || !file_exists(p)) continue;
-        bool b2 = p == own.c_str() || getenv("LARECOMP_LAUNCHER_FONT");
-        g_font_small = io.Fonts->AddFontFromFileTTF(p, 30 * (b2 ? 1.75f : 1), NULL, ranges);
-        g_font_menu = io.Fonts->AddFontFromFileTTF(p, 52 * (b2 ? 1.85f : 1), NULL, ranges);
-        // the start screen's own sizes, built at 1.5x the 720p layout (sharp up to about 1080p)
-        g_fb = b2 ? 1.5f : 1;
-        auto add = [&](float units) { return io.Fonts->AddFontFromFileTTF(p, units * g_fb * 1.5f, NULL, ranges); };
-        F_SMALL = add(13), F_BODY = add(15), F_LABEL = add(17), F_H2 = add(26), F_BTN = add(28), F_H1 = add(56);
-    }
-    if (!g_font_menu) {
-        g_font_small = g_font_menu = io.Fonts->AddFontDefault();
-        F_BODY = F_SMALL = F_LABEL = F_H2 = F_H1 = F_BTN = g_font_small;
-    }
-    g_font_title = g_font_menu;
+    launcher_fonts(io);
     ImGuiStyle &st = ImGui::GetStyle();
     st.Colors[ImGuiCol_Header] = ImVec4(0, 0, 0, 0);
     st.Colors[ImGuiCol_HeaderHovered] = ImVec4(1, 1, 1, 0.08f);
@@ -2926,7 +2996,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     bool play = false;
     // LARECOMP_LAUNCHER_SHOT=<frame>[:<page>] (test): save build/launcher.png at that frame and exit; page: mods /
     // saves / about / pokemon / cheats / settings[:<tab>] / askdelete / hdask (the HD textures' question) / setup / extracting /
-    // fail<1-8> / tip / aspect / video / units; :pt or :en after it picks the language
+    // fail<1-8> / tip / aspect / video / units; ":pt", ":en", ":es" or ":zh" after it picks the language
     long shot_at = getenv("LARECOMP_LAUNCHER_SHOT") ? atol(getenv("LARECOMP_LAUNCHER_SHOT")) : 0, frame = 0;
     bool test_busy = false;
     if (shot_at) {
@@ -2936,6 +3006,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         const char *spec = getenv("LARECOMP_LAUNCHER_SHOT"), *pg = strchr(spec, ':');
         if (strstr(spec, ":pt")) g_settings.ui_lang = UI_LANG_PT, lang_update();
         if (strstr(spec, ":en")) g_settings.ui_lang = UI_LANG_EN, lang_update();
+        if (strstr(spec, ":es")) g_settings.ui_lang = UI_LANG_ES, lang_update();
+        if (strstr(spec, ":zh")) g_settings.ui_lang = UI_LANG_ZH, lang_update();
         if (pg && !strncmp(pg + 1, "mods", 4)) g_tab = TAB_MODS;
         if (pg && !strncmp(pg + 1, "saves", 5)) g_tab = TAB_SAVES;
         if (pg && !strncmp(pg + 1, "about", 5)) g_tab = TAB_ABOUT;
@@ -3071,6 +3143,15 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         // and setup go on in their threads; nothing to draw until the window is back
         if (SDL_GetWindowFlags(win) & SDL_WINDOW_MINIMIZED) { SDL_Delay(50); continue; }
 
+        if (cjk_changed() || g_fonts_lang != settings_ui_language()) {
+            launcher_fonts(io);
+#ifdef __APPLE__
+            ImGui_ImplMetal_DestroyFontsTexture();
+            ImGui_ImplMetal_CreateFontsTexture(dev);
+#else
+            vk_imgui_fonts_refresh();
+#endif
+        }
 #ifdef __APPLE__
         int w, h;
         SDL_GetWindowSizeInPixels(win, &w, &h);
@@ -3178,7 +3259,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
             float lx = 64 + text(dl, F_H2, 20, 64, 32 - text_size(F_H2, 20, "POKEV-RECOMP").y / 2, C_TEXT, "POKEV-RECOMP").x;
             text(dl, F_SMALL, 13, lx + 8, 32 - text_size(F_SMALL, 13, "v").y / 2 + 1, C_MUTED, LARECOMP_VERSION);
             const char *tab_names[N_TABS] = {TR("Play", "Jogar"), TR("Mods", "Mods"), TR("Saves", "Saves"),
-                                             "Pokémon", TR("Cheats", "Cheats"), TR("Settings", "Configurações"),
+                                             TR("Pokémon", "Pokémon"), TR("Cheats", "Cheats"), TR("Settings", "Configurações"),
                                              TR("Files", "Arquivos"), TR("About", "Sobre")};
             float tx = lx + 64;
             int prev_tab = g_tab;
@@ -3203,24 +3284,27 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                      tab_names[i]);
                 tx += tw + 4;
             }
-            {  // PT | EN
-                float sw = 92, sx = W_ - 24 - sw, sy = 17, sh = 30;
+            {  // PT | EN | ES | 中文
+                static const struct { const char *label; int lang; float w; } LANGS[] = {
+                    {"PT", UI_LANG_PT, 36}, {"EN", UI_LANG_EN, 36}, {"ES", UI_LANG_ES, 36}, {"中文", UI_LANG_ZH, 44}};
+                float sw = 158, sx = W_ - 24 - sw, sy = 17, sh = 30;
                 dl->AddRectFilled(P(sx, sy), P(sx + sw, sy + sh), IM_COL32(255, 255, 255, 18), sh / 2 * g_s);
-                for (int i = 0; i < 2; i++) {
-                    bool on = (i == 0) == g_pt;
-                    float bx = sx + 3 + i * (sw - 6) / 2, bw = (sw - 6) / 2;
+                float bx = sx + 3;
+                for (int i = 0; i < 4; bx += LANGS[i++].w) {
+                    bool on = settings_ui_language() == LANGS[i].lang;
+                    float bw = LANGS[i].w;
                     ImGui::SetCursorScreenPos(P(bx, sy + 3));
                     ImGui::PushID(100 + i);
                     if (ui_invisible_button("##lang", S(bw, sh - 6), ImGuiButtonFlags_EnableNav)) {
-                        g_settings.ui_lang = i == 0 ? UI_LANG_PT : UI_LANG_EN;
-    settings_save();
+                        g_settings.ui_lang = LANGS[i].lang;
+                        settings_save();
                         lang_update();
                     }
                     bool hot = item_hot();
                     ImGui::PopID();
                     if (on) dl->AddRectFilled(P(bx, sy + 3), P(bx + bw, sy + sh - 3), C_TEXT, (sh - 6) / 2 * g_s);
                     else if (hot) dl->AddRectFilled(P(bx, sy + 3), P(bx + bw, sy + sh - 3), IM_COL32(255, 255, 255, 30), (sh - 6) / 2 * g_s);
-                    const char *l = i == 0 ? "PT" : "EN";
+                    const char *l = LANGS[i].label;
                     ImVec2 ts = text_size(F_LABEL, 13, l);
                     text(dl, F_LABEL, 13, bx + (bw - ts.x) / 2, sy + (sh - ts.y) / 2, on ? IM_COL32(8, 19, 31, 255) : C_SOFT, l);
                 }
@@ -3404,13 +3488,13 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     }
                     ty += 74;
                     if (failed && g_fail) {  // what went wrong, and what to do
-                        std::string hint = g_fail_detail.empty() ? fail_hint(g_fail, g_pt) : g_fail_detail + "\n" + fail_hint(g_fail, g_pt);
+                        std::string hint = g_fail_detail.empty() ? fail_hint(g_fail, true) : g_fail_detail + "\n" + fail_hint(g_fail, true);
                         float hh = text_size(F_BODY, 14, hint.c_str(), w - 48).y;
                         panel(dl, x, ty, w, hh + 64, IM_COL32(40, 12, 10, 220), IM_COL32(255, 138, 112, 90));
-                        text(dl, F_LABEL, 16, x + 24, ty + 14, C_RED, fail_head(g_fail, g_pt));
+                        text(dl, F_LABEL, 16, x + 24, ty + 14, C_RED, fail_head(g_fail, true));
                         text(dl, F_BODY, 14, x + 24, ty + 42, C_SOFT, hint.c_str(), w - 48);
                     }
-                    bar = failed && g_fail ? Status{C_RED, fail_head(g_fail, g_pt)}
+                    bar = failed && g_fail ? Status{C_RED, fail_head(g_fail, true)}
                         : Status{C_GOLD, rebuild ? TR("The game code needs a rebuild", "O código do jogo precisa ser recompilado")
                                                  : TR("Set up the game files to play", "Prepare os arquivos do jogo para jogar")};
                 } else {
@@ -3479,6 +3563,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     party_icons_kick();
                     raid_tables_kick();
                     zukan_units_kick();
+                    battle_tower_kick();
                     party_panel(dl, x, ty + 68 + 34, w);
                     if (launch_blocked) {
                         pressed = false;
@@ -3883,7 +3968,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 ly += 64;
 
                 // Category filter pills + search box + Apply All in Category
-                const char *cat_names[N_CHEAT_CATS] = {TR("All", "Todos"), TR("Items", "Itens"), TR("Training", "Treino"), "TMs",
+                const char *cat_names[N_CHEAT_CATS] = {TR("All", "Todos"), TR("Items", "Itens"), TR("Training", "Treino"), TR("TMs", "TMs"),
                                                        TR("Shiny Cheats", "Cheats de Shiny")};
                 float cx = x + 26;
                 for (int ci = 0; ci < N_CHEAT_CATS; ci++) {
@@ -3919,7 +4004,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     if (g_cheat_cat != CHEAT_CAT_ALL && g_cheats[i].category != g_cheat_cat) continue;
                     if (!needle.empty()) {
                         std::string hay = lower(g_cheats[i].name_en) + " " + lower(g_cheats[i].name_pt) + " " +
-                                          lower(g_cheats[i].desc_en) + " " + lower(g_cheats[i].desc_pt);
+                                          lower(g_cheats[i].desc_en) + " " + lower(g_cheats[i].desc_pt) + " " +
+                                          lower(TR(g_cheats[i].name_en, "")) + " " + lower(TR(g_cheats[i].desc_en, ""));
                         if (hay.find(needle) == std::string::npos) continue;
                     }
                     visible.push_back(i);
@@ -3953,8 +4039,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     g_o = o;
                     float rw = w - 56, rh = 68;
                     cl->AddRectFilled(P(0, 0), P(rw, rh), IM_COL32(255, 255, 255, 13), 12 * g_s);
-                    const char *cname = g_pt ? c.name_pt : c.name_en;
-                    const char *cdesc = g_pt ? c.desc_pt : c.desc_en;
+                    const char *cname = TR(c.name_en, c.name_pt);
+                    const char *cdesc = TR(c.desc_en, c.desc_pt);
                     const char *ccat = cat_names[c.category >= 1 && c.category < N_CHEAT_CATS ? c.category : 0];
 
                     ImVec2 nt = text(cl, F_LABEL, 16, 18, 12, C_TEXT, cname);

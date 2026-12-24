@@ -19,7 +19,7 @@ static uint64_t sticks(int held, int ms) { now_ns += ms * MS; return ff_sticks((
 bool linkplay_in_room(void) { return room; }
 uint64_t plat_now_ns(void) { return now_ns; }
 void menu_notice(const char *t, int s) { (void)t, (void)s, notices++; }
-bool settings_ui_portuguese(void) { return false; }
+const char *ui_tr(const char *en, const char *pt) { (void)pt; return en; }
 int settings_on_steam_deck(void) { return 0; }
 int input_pad_family(void) { return 0; }
 int input_family_of_type(int t) { (void)t; return 0; }
