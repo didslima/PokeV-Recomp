@@ -37,8 +37,8 @@ def specs(s):
     return re.findall(r'%(?:%|[-0-9.]*l*[a-z])', s)
 
 
-sources = {p: p.read_text(encoding='utf-8') for d in ('runtime/ui', 'runtime/hle') for p in sorted((ROOT / d).iterdir())
-           if p.suffix in ('.c', '.h', '.mm', '.cpp')}
+sources = {p: p.read_text(encoding='utf-8') for d in ('runtime/ui', 'runtime/hle') for p in sorted((ROOT / d).rglob('*'))
+           if p.is_file() and p.suffix in ('.c', '.h', '.mm', '.cpp')}
 table_src = (ROOT / 'runtime/ui_text.c').read_text(encoding='utf-8')
 table, spanish = {}, {}
 i = table_src.index('T[] = {') + 7

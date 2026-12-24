@@ -1,0 +1,175 @@
+// Top-level application coordinator for the PokeV-Recomp launcher.
+// Pure C++17 (no ImGui / SDL / Vulkan / Metal dependencies): fully testable headless with mocked hooks.
+//
+// Responsibilities:
+// - Owns LauncherAppState, NotificationCenter, per-slot FileSizeCache[2], JobRunner, BuildWorkflow,
+//   and EnhancementRegistry + GameplayProfileConfig persistence.
+// - Orchestrates navigation, Scarlet/Violet switching (with post-reboot process restart safety),
+//   setup/compile/recompile/cancel workflows, async cache clear & game file deletion, and Play gating.
+// - Never blocks the UI thread on recursive disk scans or deletions.
+// - Never emits a success toast before the underlying backend operation verifies success.
+#pragma once
+
+#include "build_workflow.h"
+#include "launcher_state.h"
+#include "notifications.h"
+#include "../domain/gameplay_profile.h"
+#include "../infra/file_size_cache.h"
+#include "../infra/job_runner.h"
+#include "../infra/updater_adapter.h"
+
+#include <atomic>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace launcher {
+
+struct LauncherBackendHooks {
+    // Probes real installation metadata (readiness, install_dir, version, DLC count, cache presence).
+    std::function<GameInstallation(GameSlot)> probe_installation;
+
+    // Probes save metadata & party summary for a game slot (isolated Violet vs Scarlet).
+    std::function<SaveSummary(GameSlot)> probe_save;
+    std::function<std::vector<PartyMon>(GameSlot)> load_party;
+
+    // Queries real active mod counts and runtime flags (battle_tower, fps60).
+    std::function<void(int active_mods_out[kGameSlotCount], int &total_mods_out,
+                       bool &battle_tower_out, bool &fps60_out)>
+        probe_session_summary;
+
+    // Build hooks forwarded into BuildWorkflow.
+    BuildBackendHooks build_hooks;
+
+    // Destructive / filesystem operations (invoked on JobRunner worker threads!).
+    std::function<bool(const std::string &game_dir, std::string &out_err)> delete_game_files;
+    std::function<bool(const std::string &game_dir, std::string &out_err)> clear_build_cache;
+
+    // OS / UI callbacks (invoked on UI thread).
+    std::function<void(const std::string &dir)> reveal_folder;
+    std::function<void()> open_folder_picker;
+    std::function<void(GameSlot)> persist_active_game;
+    std::function<void(int ui_lang)> persist_ui_language;
+    std::function<void(const std::string &path)> handle_mod_drop;
+    std::function<void(const std::string &path)> handle_save_drop;
+    std::function<bool()> restart_for_slot_switch;
+    std::function<void()> on_installations_changed;
+    std::function<void()> on_section_changed;
+};
+
+class LauncherController {
+public:
+    LauncherController(LauncherBackendHooks hooks, IUpdaterService *updater = nullptr);
+    ~LauncherController();
+
+    LauncherController(const LauncherController &) = delete;
+    LauncherController &operator=(const LauncherController &) = delete;
+
+    // Initializes state, loads gameplay_profiles.ini, and performs initial slot probe.
+    void initialize(const std::string &current_version,
+                    const std::string &data_root,
+                    const std::string &backend_name,
+                    GameSlot initial_slot,
+                    int initial_ui_lang,
+                    bool booted_once);
+
+    // Polls async caches, active build state, and updater snapshot once per frame (non-blocking).
+    void tick();
+
+    // Stops background scanners, requests build cancellation, and joins worker threads cleanly.
+    void shutdown();
+
+    // Refreshes cached installation/save/party/mod state for both Violet and Scarlet.
+    void refresh_all();
+    void refresh_party(GameSlot slot);
+
+    // Navigation
+    bool navigate_to(NavSection section);
+    void set_games_subtab(GamesSubTab tab);
+    void set_tools_subtab(ToolsSubTab tab);
+    void set_settings_category(SettingsCategory cat);
+    void set_updates_subtab(UpdatesSubTab tab);
+
+    // Game context switching (strictly preserves Violet/Scarlet isolation; blocked while busy).
+    bool switch_active_game(GameSlot slot);
+
+    // Gameplay Profiles & Enhancements (independent of game installation state and cheats).
+    // Read-only registry accessor; mutations go through register_enhancement() so
+    // state_.resolved_profile[0..1] stays synchronized with registered descriptors.
+    const EnhancementRegistry &enhancement_registry() const { return enhancement_registry_; }
+    bool register_enhancement(EnhancementDescriptor desc);
+    bool select_gameplay_profile(GameplayProfileKind kind);
+    bool toggle_custom_enhancement(const std::string &id, bool enabled);
+
+    // Language
+    void set_ui_language(int ui_lang);
+
+    // Setup / Build / Recompile / Cancel
+    void set_setup_source_dir(const std::string &path);
+    void set_changing_game_folder(bool changing);
+    void request_choose_folder();
+    bool request_setup(GameSlot slot);
+    bool request_compile_only(GameSlot slot);
+    bool request_recompile(GameSlot slot);
+    void request_cancel_build();
+
+    // Confirmed destructive / maintenance actions
+    void open_confirm_delete_files(GameSlot slot);
+    void open_confirm_clear_cache(GameSlot slot);
+    void confirm_pending_modal();
+    void cancel_pending_modal();
+    void clear_confirm_open_flag();
+
+    // Folder reveal & file drops
+    void request_open_game_folder(GameSlot slot);
+    void request_open_data_folder();
+    void handle_file_drop(const std::string &path, bool is_directory_or_nup);
+
+    // Play & Update actions
+    bool can_play(GameSlot slot) const;
+    bool request_play();
+    bool request_update_recovery();
+    void request_open_updates_modal();
+    void consume_focus_play_request();
+    void consume_open_updates_modal_request();
+    bool consume_exit_for_updater_request();
+    bool consume_restart_request();
+
+    // Syncs external legacy state changes (e.g. legacy tab build progress or test overrides).
+    void sync_external_build_snapshot(const BuildStateSnapshot &snap);
+    void mark_refresh_needed() { refresh_pending_.store(true, std::memory_order_release); }
+    void invalidate_size_caches();
+
+    const LauncherAppState &state() const { return state_; }
+    LauncherAppState &mutable_state_for_tests() { return state_; }
+    NotificationCenter &notifications() { return notifications_; }
+    BuildWorkflow &build_workflow() { return *build_workflow_; }
+
+private:
+    std::string gameplay_profile_path() const;
+    bool is_maintenance_busy() const;
+    void resolve_profiles();
+    void refresh_updater_snapshot();
+    void sync_size_caches();
+
+    LauncherBackendHooks hooks_;
+    IUpdaterService *updater_ = nullptr;
+    EnhancementRegistry enhancement_registry_;
+    NotificationCenter notifications_;
+    FileSizeCache size_caches_[kGameSlotCount];
+    LauncherAppState state_;
+
+    std::atomic<bool> refresh_pending_{false};
+    bool was_build_busy_ = false;
+    bool use_external_build_ = false;
+    bool initialized_ = false;
+
+    // Destruction order: jobs_ is declared LAST so ~JobRunner() always joins all
+    // worker threads before build_workflow_, size_caches_, notifications_,
+    // refresh_pending_, or hooks_ can ever be destroyed.
+    std::unique_ptr<BuildWorkflow> build_workflow_;
+    JobRunner jobs_;
+};
+
+}  // namespace launcher

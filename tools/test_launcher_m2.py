@@ -1,0 +1,1047 @@
+#!/usr/bin/env python3
+"""Headless C++17 unit, isolation, concurrency & sanitizer test suite for Milestone 2 / 2.5 launcher architecture:
+- All 9 Gameplay Profile & Scarlet/Violet isolation scenarios (Vanilla / Complete Edition / Custom,
+  Scarlet-only / Violet-only / Both / None compatibility, H1 cross-slot CE->Custom preservation,
+  H2 incompatible toggle rejection, H3 is_non_vanilla vs is_modified, H4 BOM/version/duplicate/zero-leak recovery)
+- Save-file immutability canary check (save/save_0/main & save/scarlet/save_0/main byte-for-byte & mtime untouched)
+- C7 EnhancementDescriptor value-lifetime ASan regression test (survives vector reallocation)
+- C5/C6 Deferred Windows update recovery & post-reboot slot switch restart gating
+- H5 BuildWorkflow::update_step() post-finish guard
+- H7 Async delete/cache-clear maintenance_busy gating & FileSizeCache suspension
+- H8 FileSizeCache stop -> reset restart lifecycle
+- H12 JobRunner concurrent start/shutdown stress test & uninitialized LauncherController destruction
+- C1 & C2 Direct reproducer tests compiled against REAL runtime/nvn/vulkan/imgui_glue.cpp (context-scoped
+  ownership & between-frame deferred retirement)
+
+Runs under standard -O2 -Wall -Wextra -Werror, ASan+UBSan, and ThreadSanitizer (Linux/macOS; standard on Windows).
+"""
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+HARNESS_CPP = r'''
+#include "launcher/app/launcher_controller.h"
+#include "launcher/domain/gameplay_profile.h"
+
+#include <atomic>
+#include <cassert>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace fs = std::filesystem;
+using namespace launcher;
+
+class MockUpdater final : public IUpdaterService {
+public:
+    bool suppressed = false;
+    bool recovery_blocked = false;
+    bool recovery_ok = true;
+    int shutdown_calls = 0;
+    UpdaterSnapshot snap{};
+
+    void configure(const char *, const char *, bool, bool) override {}
+    bool is_suppressed_by_launcher() const override { return suppressed; }
+    void start_check(bool) override {}
+    void start_install() override {}
+    void cancel_install() override {}
+    bool launch_external_apply_and_exit_ready() override { return false; }
+    bool is_recovery_blocked() const override { return recovery_blocked; }
+    bool launch_windows_recovery_and_exit_ready() override { return recovery_ok; }
+    void shutdown() override { shutdown_calls++; }
+    UpdaterSnapshot snapshot() const override { return snap; }
+    std::vector<UpdaterMdBlock> parse_markdown(const std::string &) const override { return {}; }
+};
+
+static std::string read_bytes(const fs::path &p) {
+    std::ifstream f(p, std::ios::binary);
+    assert(f.is_open());
+    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+
+static void write_bytes(const fs::path &p, const std::string &data) {
+    fs::create_directories(p.parent_path());
+    std::ofstream f(p, std::ios::binary | std::ios::trunc);
+    assert(f.is_open());
+    f.write(data.data(), static_cast<std::streamsize>(data.size()));
+    assert(f.good());
+}
+
+static void test_gameplay_profiles_all_scenarios(const fs::path &tmp) {
+    // 1. Default registry starts empty; H3 separates is_non_vanilla from is_modified
+    EnhancementRegistry empty_reg;
+    assert(empty_reg.empty());
+    assert(empty_reg.size() == 0);
+
+    GameplayProfileConfig cfg;
+    assert(cfg.active_profile == GameplayProfileKind::Vanilla);
+    auto r0 = resolve_gameplay_profile(cfg, empty_reg, GameSlot::Violet);
+    assert(!r0.is_non_vanilla);
+    assert(!r0.is_modified);
+    assert(r0.registered_count == 0);
+    assert(r0.effective_count == 0);
+
+    select_gameplay_profile(cfg, GameplayProfileKind::CompleteEdition);
+    auto r0_ce = resolve_gameplay_profile(cfg, empty_reg, GameSlot::Violet);
+    assert(r0_ce.is_non_vanilla);
+    assert(!r0_ce.is_modified);  // H3: 0 enhancements registered -> gameplay not modified
+    assert(r0_ce.effective_count == 0);
+    select_gameplay_profile(cfg, GameplayProfileKind::Vanilla);
+
+    // 2. Register synthetic enhancements covering Both, Violet-only, Scarlet-only, and None
+    EnhancementRegistry reg;
+    assert(!reg.register_enhancement({"", "Bad", "empty id"}));
+    assert(!reg.register_enhancement({"bad id!", "Bad", "invalid chars"}));
+    assert(reg.register_enhancement({
+        "both-unified", "Unified Encounters", "Applies to both Violet and Scarlet.",
+        EnhancementCategory::Encounters, GameCompatibility::Both, true, true}));
+    assert(reg.register_enhancement({
+        "violet-only-ce", "Violet Complete Hook", "Only applies to Violet.",
+        EnhancementCategory::World, GameCompatibility::Violet, true, true}));
+    assert(reg.register_enhancement({
+        "scarlet-only-ce", "Scarlet Complete Hook", "Only applies to Scarlet.",
+        EnhancementCategory::World, GameCompatibility::Scarlet, true, true}));
+    assert(reg.register_enhancement({
+        "scarlet-only-opt", "Scarlet Optional Hook", "Optional Scarlet enhancement.",
+        EnhancementCategory::QualityOfLife, GameCompatibility::Scarlet, false, true}));
+    assert(reg.register_enhancement({
+        "violet-only-opt", "Violet Optional Hook", "Optional Violet enhancement.",
+        EnhancementCategory::QualityOfLife, GameCompatibility::Violet, false, true}));
+    assert(reg.register_enhancement({
+        "none-compat", "Unsupported Hook", "Compatible with neither slot.",
+        EnhancementCategory::Battle, GameCompatibility::None, false, true}));
+    assert(!reg.register_enhancement({"both-unified", "Dup", "Dup"}));
+    assert(reg.size() == 6);
+
+    // 3. Complete Edition compatibility resolution on both slots
+    select_gameplay_profile(cfg, GameplayProfileKind::CompleteEdition);
+    auto rv_ce = resolve_gameplay_profile(cfg, reg, GameSlot::Violet);
+    assert(rv_ce.is_non_vanilla && rv_ce.is_modified);
+    assert(rv_ce.effective_count == 2);              // both-unified + violet-only-ce
+    assert(rv_ce.incompatible_selected_count == 1);  // scarlet-only-ce
+
+    auto rs_ce = resolve_gameplay_profile(cfg, reg, GameSlot::Scarlet);
+    assert(rs_ce.is_non_vanilla && rs_ce.is_modified);
+    assert(rs_ce.effective_count == 2);              // both-unified + scarlet-only-ce
+    assert(rs_ce.incompatible_selected_count == 1);  // violet-only-ce
+
+    // 4. H2: Incompatible & GameCompatibility::None enabling is strictly rejected before mutating cfg
+    GameplayProfileConfig h2_cfg = cfg;
+    assert(!set_custom_enhancement_enabled(h2_cfg, reg, GameSlot::Scarlet, "violet-only-opt", true));
+    assert(h2_cfg.active_profile == GameplayProfileKind::CompleteEdition);  // Unmutated!
+    assert(!set_custom_enhancement_enabled(h2_cfg, reg, GameSlot::Violet, "scarlet-only-opt", true));
+    assert(!set_custom_enhancement_enabled(h2_cfg, reg, GameSlot::Violet, "none-compat", true));
+    assert(!set_custom_enhancement_enabled(h2_cfg, reg, GameSlot::Scarlet, "none-compat", true));
+    assert(h2_cfg.active_profile == GameplayProfileKind::CompleteEdition);
+
+    // 5. H1: CompleteEdition -> Custom on Scarlet MUST preserve violet-only-ce (cross-slot preset item)
+    assert(set_custom_enhancement_enabled(cfg, reg, GameSlot::Scarlet, "scarlet-only-opt", true));
+    assert(cfg.active_profile == GameplayProfileKind::Custom);
+    auto rs_custom = resolve_gameplay_profile(cfg, reg, GameSlot::Scarlet);
+    assert(rs_custom.effective_count == 3);          // both-unified + scarlet-only-ce + scarlet-only-opt
+    assert(rs_custom.incompatible_selected_count == 1);  // violet-only-ce preserved!
+    auto rv_custom = resolve_gameplay_profile(cfg, reg, GameSlot::Violet);
+    assert(rv_custom.effective_count == 2);          // both-unified + violet-only-ce preserved!
+    assert(rv_custom.incompatible_selected_count == 2);  // scarlet-only-ce + scarlet-only-opt
+
+    // 6. Custom -> Vanilla -> Custom lossless preservation
+    select_gameplay_profile(cfg, GameplayProfileKind::Vanilla);
+    assert(!resolve_gameplay_profile(cfg, reg, GameSlot::Scarlet).is_modified);
+    assert(resolve_gameplay_profile(cfg, reg, GameSlot::Violet).effective_count == 0);
+    select_gameplay_profile(cfg, GameplayProfileKind::Custom);
+    assert(resolve_gameplay_profile(cfg, reg, GameSlot::Scarlet).effective_count == 3);
+    assert(resolve_gameplay_profile(cfg, reg, GameSlot::Violet).effective_count == 2);
+
+    // 7. Custom -> Complete Edition -> Custom lossless preservation
+    select_gameplay_profile(cfg, GameplayProfileKind::CompleteEdition);
+    assert(resolve_gameplay_profile(cfg, reg, GameSlot::Scarlet).effective_count == 2);
+    select_gameplay_profile(cfg, GameplayProfileKind::Custom);
+    assert(resolve_gameplay_profile(cfg, reg, GameSlot::Scarlet).effective_count == 3);
+    assert(resolve_gameplay_profile(cfg, reg, GameSlot::Violet).effective_count == 2);
+
+    // 8. C8 & H4: Atomic persistence, non-ASCII UTF-8 directory, BOM, CRLF, bad version, duplicate key, zero partial-state leak
+    fs::path utf8_dir = tmp / fs::u8path("pok\xc3\xa9_profiles");
+    fs::create_directories(utf8_dir);
+    fs::path ini_path = utf8_dir / "gameplay_profiles.ini";
+    std::string err;
+    assert(save_gameplay_profile_file(ini_path.u8string(), cfg, &err));
+    assert(fs::exists(ini_path));
+    assert(!fs::exists(fs::u8path(ini_path.u8string() + ".tmp")));
+
+    GameplayProfileConfig loaded;
+    assert(load_gameplay_profile_file_status(ini_path.u8string(), loaded) == ProfileLoadStatus::Ok);
+    assert(loaded.active_profile == GameplayProfileKind::Custom);
+    assert(loaded.custom_enabled_ids.size() == 4);
+
+    // UTF-8 BOM + CRLF must parse cleanly
+    GameplayProfileConfig bom_cfg;
+    assert(parse_gameplay_profile_ini(
+        "\xEF\xBB\xBFversion = 1\r\nprofile = complete_edition\r\ncustom_enabled = both-unified\r\n", bom_cfg));
+    assert(bom_cfg.active_profile == GameplayProfileKind::CompleteEdition);
+    assert(bom_cfg.custom_enabled_ids.size() == 1);
+
+    // Unsupported version rejected with complete reset (zero partial-state leak)
+    GameplayProfileConfig bad_ver;
+    bad_ver.active_profile = GameplayProfileKind::Custom;
+    bad_ver.custom_enabled_ids = {"stale-id"};
+    assert(!parse_gameplay_profile_ini("version = 99\nprofile = custom\ncustom_enabled = both-unified\n", bad_ver));
+    assert(bad_ver.active_profile == GameplayProfileKind::Vanilla);
+    assert(bad_ver.custom_enabled_ids.empty());
+
+    // Invalid profile MUST NOT leak custom_enabled_ids
+    GameplayProfileConfig bad_prof;
+    assert(!parse_gameplay_profile_ini("version = 1\nprofile = CORRUPT\ncustom_enabled = both-unified\n", bad_prof));
+    assert(bad_prof.active_profile == GameplayProfileKind::Vanilla);
+    assert(bad_prof.custom_enabled_ids.empty());
+
+    // Duplicate corrupt profile invalidates earlier valid profile
+    GameplayProfileConfig dup_prof;
+    assert(!parse_gameplay_profile_ini("version = 1\nprofile = complete_edition\nprofile = CORRUPT\n", dup_prof));
+    assert(dup_prof.active_profile == GameplayProfileKind::Vanilla);
+    assert(dup_prof.custom_enabled_ids.empty());
+
+    // 0-byte & truncated files report CorruptFallback and reset cleanly
+    fs::path empty_ini = tmp / "empty.ini";
+    write_bytes(empty_ini, "");
+    GameplayProfileConfig empty_out;
+    assert(load_gameplay_profile_file_status(empty_ini.u8string(), empty_out) == ProfileLoadStatus::CorruptFallback);
+    assert(empty_out.active_profile == GameplayProfileKind::Vanilla);
+
+    fs::path trunc_ini = tmp / "trunc.ini";
+    write_bytes(trunc_ini, "version = 1\nprofile = cus");
+    GameplayProfileConfig trunc_out;
+    assert(load_gameplay_profile_file_status(trunc_ini.u8string(), trunc_out) == ProfileLoadStatus::CorruptFallback);
+    assert(trunc_out.active_profile == GameplayProfileKind::Vanilla);
+
+    // Missing file reports NotFound (no false corruption warning on first run)
+    GameplayProfileConfig missing_out;
+    assert(load_gameplay_profile_file_status((tmp / "no_such_profiles.ini").u8string(), missing_out) ==
+           ProfileLoadStatus::NotFound);
+}
+
+static void test_controller_save_isolation_c7_and_workflows(const fs::path &tmp) {
+    fs::path data_root = tmp / "data_root";
+    fs::path violet_dir = data_root / "extracted";
+    fs::path scarlet_dir = data_root / "games" / "scarlet";
+    fs::path violet_save = data_root / "save" / "save_0" / "main";
+    fs::path scarlet_save = data_root / "save" / "scarlet" / "save_0" / "main";
+    fs::create_directories(violet_dir);
+    fs::create_directories(scarlet_dir);
+
+    const std::string violet_canary = "VIOLET_SAVE_CANARY_BYTES_0123456789";
+    const std::string scarlet_canary = "SCARLET_SAVE_CANARY_BYTES_9876543210";
+    write_bytes(violet_save, violet_canary);
+    write_bytes(scarlet_save, scarlet_canary);
+    const auto violet_mtime_before = fs::last_write_time(violet_save);
+    const auto scarlet_mtime_before = fs::last_write_time(scarlet_save);
+
+    write_bytes(violet_dir / "romfs.bin", std::string(4096, 'V'));
+
+    // H12: Destroying an uninitialized LauncherController must be safe
+    {
+        LauncherBackendHooks empty_hooks;
+        LauncherController uninit_ctrl(std::move(empty_hooks), nullptr);
+    }
+
+    MockUpdater updater;
+    updater.snap.state = UPD_CHK_UP_TO_DATE;
+
+    std::atomic<int> persisted_slot{0};
+    std::atomic<int> persisted_lang{0};
+    std::atomic<int> remove_lib_calls{0};
+    std::atomic<int> import_calls{0};
+    std::atomic<int> compile_calls{0};
+    std::atomic<int> delete_calls{0};
+    std::atomic<int> cache_clear_calls{0};
+    std::string last_mod_drop;
+    std::string last_save_drop;
+    std::atomic<bool> block_compile{false};
+    std::atomic<bool> block_delete{false};
+    std::atomic<bool> release_delete{false};
+    std::atomic<bool> fail_delete{false};
+    std::atomic<bool> violet_ready{true};
+
+    auto make_hooks = [&]() {
+        LauncherBackendHooks hooks;
+        hooks.probe_installation = [&](GameSlot s) {
+            GameInstallation gi;
+            gi.slot = s;
+            gi.install_dir = (s == GameSlot::Violet) ? violet_dir.u8string() : scarlet_dir.u8string();
+            if (s == GameSlot::Violet) {
+                gi.readiness = violet_ready.load() ? GameReadiness::Ready : GameReadiness::NotInstalled;
+                gi.version = violet_ready.load() ? "4.0.0" : "";
+                gi.has_dlc = violet_ready.load();
+                gi.dlc_count = violet_ready.load() ? 2 : 0;
+                gi.build_cache_present = true;
+            } else {
+                gi.readiness = GameReadiness::NotInstalled;
+            }
+            return gi;
+        };
+        hooks.probe_save = [&](GameSlot s) {
+            SaveSummary ss;
+            ss.slot = s;
+            ss.save_root = slot_default_save_root(s);
+            ss.exists = true;
+            ss.mtime = 1735000000;
+            return ss;
+        };
+        hooks.load_party = [&](GameSlot s) {
+            std::vector<PartyMon> p;
+            if (s == GameSlot::Violet) {
+                PartyMon m;
+                m.species = 1008;
+                m.level = 82;
+                m.name = "Miraidon";
+                p.push_back(m);
+            }
+            return p;
+        };
+        hooks.probe_session_summary = [](int active_mods[2], int &total, bool &bt, bool &fps60) {
+            active_mods[0] = 3;
+            active_mods[1] = 1;
+            total = 4;
+            bt = false;
+            fps60 = true;
+        };
+        hooks.persist_active_game = [&](GameSlot s) { persisted_slot.store(slot_to_active_game_setting(s)); };
+        hooks.persist_ui_language = [&](int l) { persisted_lang.store(l); };
+        hooks.handle_mod_drop = [&](const std::string &p) { last_mod_drop = p; };
+        hooks.handle_save_drop = [&](const std::string &p) { last_save_drop = p; };
+        hooks.build_hooks.remove_gamelib = [&](const std::string &, std::string &) {
+            remove_lib_calls.fetch_add(1);
+            return true;
+        };
+        hooks.build_hooks.import_files = [&](const std::string &, const std::string &, const JobContext &,
+                                             SetupFailure &, std::string &) {
+            import_calls.fetch_add(1);
+            return true;
+        };
+        hooks.build_hooks.compile_code = [&](const std::string &, const JobContext &ctx,
+                                             SetupFailure &, std::string &) {
+            compile_calls.fetch_add(1);
+            if (block_compile.load()) {
+                for (int i = 0; i < 200 && !ctx.is_cancelled(); i++) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                return !ctx.is_cancelled();
+            }
+            return true;
+        };
+        hooks.delete_game_files = [&](const std::string &, std::string &err) {
+            delete_calls.fetch_add(1);
+            if (block_delete.load()) {
+                for (int i = 0; i < 400 && !release_delete.load(); i++) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+            }
+            if (fail_delete.load()) {
+                err = "Permission denied";
+                return false;
+            }
+            violet_ready.store(false);
+            return true;
+        };
+        hooks.clear_build_cache = [&](const std::string &, std::string &) {
+            cache_clear_calls.fetch_add(1);
+            return true;
+        };
+        return hooks;
+    };
+
+    // Seed corrupt gameplay_profiles.ini first to verify H4 startup warning toast
+    write_bytes(data_root / "gameplay_profiles.ini", "version = 1\nprofile = BROKEN\ncustom_enabled = a\n");
+
+    {
+        LauncherController ctrl(make_hooks(), &updater);
+        assert(ctrl.register_enhancement({
+            "both-seed", "Unified Encounters", "Both versions.",
+            EnhancementCategory::Encounters, GameCompatibility::Both, true, true}));
+        ctrl.initialize("v0.25.0", data_root.u8string(), "Vulkan", GameSlot::Violet, 0, false);
+
+        // H4: Corrupt INI triggered fallback to Vanilla + Warning toast
+        assert(ctrl.state().gameplay_profile.active_profile == GameplayProfileKind::Vanilla);
+        assert(ctrl.state().gameplay_profile.custom_enabled_ids.empty());
+        {
+            auto ts = ctrl.notifications().snapshot();
+            assert(!ts.empty() && ts.back().kind == ToastKind::Warning);
+        }
+
+        // C7 REPRODUCER (previously crashed under ASan with heap-use-after-free):
+        // Hold a copy of resolved_profile[0] and register 64 more enhancements after initialize(),
+        // forcing multiple std::vector reallocations inside EnhancementRegistry.
+        auto snap_before = ctrl.state().resolved_profile[0];
+        for (int i = 0; i < 64; i++) {
+            std::string id = "extra-enh-" + std::to_string(i);
+            assert(ctrl.register_enhancement({
+                id, "Extra " + std::to_string(i), "Desc",
+                EnhancementCategory::QualityOfLife,
+                (i % 2 == 0) ? GameCompatibility::Violet : GameCompatibility::Scarlet,
+                false, true}));
+        }
+        // Both previous snapshot AND live state_.resolved_profile must be completely valid (value semantics).
+        assert(snap_before.items.size() == 1);
+        assert(snap_before.items[0].descriptor.id == "both-seed");
+        assert(ctrl.state().resolved_profile[0].items.size() == 65);
+        assert(ctrl.state().resolved_profile[0].items[0].descriptor.id == "both-seed");
+
+        // Switch to Custom, enable Violet-only & Both enhancements, switch games while Custom is active
+        assert(ctrl.toggle_custom_enhancement("both-seed", true));
+        assert(ctrl.toggle_custom_enhancement("extra-enh-0", true));   // Violet-only
+        assert(!ctrl.toggle_custom_enhancement("extra-enh-1", true));  // Scarlet-only rejected on Violet (H2)
+        assert(ctrl.switch_active_game(GameSlot::Scarlet));
+        assert(ctrl.toggle_custom_enhancement("extra-enh-1", true));   // Allowed on Scarlet
+        assert(ctrl.state().resolved_profile[0].effective_count == 2); // both-seed + extra-enh-0
+        assert(ctrl.state().resolved_profile[1].effective_count == 2); // both-seed + extra-enh-1
+        assert(ctrl.switch_active_game(GameSlot::Violet));
+
+        // Update recovery blocker + C5 deferred exit (MUST NOT call updater->shutdown() prematurely!)
+        updater.recovery_blocked = true;
+        ctrl.tick();
+        assert(!ctrl.can_play(GameSlot::Violet));
+        assert(ctrl.request_update_recovery());
+        assert(updater.shutdown_calls == 0);  // C5: launcher.mm owns teardown after end_frame()
+        assert(ctrl.state().exit_for_updater_requested);
+        assert(!ctrl.can_play(GameSlot::Violet));
+        assert(ctrl.consume_exit_for_updater_request());
+        assert(!ctrl.consume_exit_for_updater_request());
+        updater.recovery_blocked = false;
+        ctrl.tick();
+        assert(ctrl.can_play(GameSlot::Violet));
+
+        // H5: Recompile + BuildWorkflow::update_step() post-finish guard
+        assert(ctrl.request_recompile(GameSlot::Violet));
+        for (int i = 0; i < 200; i++) {
+            ctrl.tick();
+            if (!ctrl.state().build.busy) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        assert(!ctrl.state().build.busy);
+        assert(ctrl.state().build.step == BuildStep::Idle);
+        ctrl.build_workflow().update_step(BuildStep::CompilingCode, 0.5f, 0.5, "stale clobber");
+        assert(ctrl.build_workflow().snapshot().step == BuildStep::Idle);
+        assert(ctrl.build_workflow().snapshot().status_line != "stale clobber");
+
+        // Cancel build + busy navigation guard
+        block_compile.store(true);
+        assert(ctrl.request_recompile(GameSlot::Violet));
+        ctrl.tick();
+        assert(ctrl.state().build.busy);
+        assert(!ctrl.switch_active_game(GameSlot::Scarlet));
+        assert(!ctrl.navigate_to(NavSection::Pokemon));
+        assert(!ctrl.navigate_to(NavSection::Settings));
+        assert(ctrl.navigate_to(NavSection::Games));
+        ctrl.request_cancel_build();
+        for (int i = 0; i < 200; i++) {
+            ctrl.tick();
+            if (!ctrl.state().build.busy) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        assert(!ctrl.state().build.busy && ctrl.state().build.cancelled);
+        block_compile.store(false);
+
+        // H7: Async delete sets maintenance_busy immediately & gates Play / Switch / Build / Modals
+        ctrl.notifications().clear();
+        block_delete.store(true);
+        release_delete.store(false);
+        fail_delete.store(true);
+        ctrl.open_confirm_delete_files(GameSlot::Violet);
+        ctrl.confirm_pending_modal();
+        assert(ctrl.state().maintenance_busy);
+        assert(!ctrl.can_play(GameSlot::Violet));
+        assert(!ctrl.switch_active_game(GameSlot::Scarlet));
+        assert(!ctrl.request_recompile(GameSlot::Violet));
+        release_delete.store(true);
+        for (int i = 0; i < 200; i++) {
+            ctrl.tick();
+            if (!ctrl.state().maintenance_busy) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        assert(!ctrl.state().maintenance_busy);
+        assert(violet_ready.load());  // Untouched on failure
+        auto toasts = ctrl.notifications().snapshot();
+        assert(!toasts.empty() && toasts.back().kind == ToastKind::Error);
+        block_delete.store(false);
+
+        // File drop routing
+        ctrl.set_tools_subtab(ToolsSubTab::Mods);
+        assert(ctrl.navigate_to(NavSection::Tools));
+        ctrl.handle_file_drop("/tmp/my_mod.zip", false);
+        assert(last_mod_drop == "/tmp/my_mod.zip");
+
+        ctrl.set_games_subtab(GamesSubTab::Saves);
+        assert(ctrl.navigate_to(NavSection::Games));
+        ctrl.handle_file_drop("/tmp/my_save.zip", false);
+        assert(last_save_drop == "/tmp/my_save.zip");
+
+        assert(ctrl.navigate_to(NavSection::Home));
+        ctrl.handle_file_drop("/tmp/dumps/game.nsp", false);
+        assert(ctrl.state().setup_source_dir == "/tmp/dumps");
+
+        // C6: Post-reboot Scarlet/Violet switch sets deferred restart_requested & blocks Play
+        ctrl.mutable_state_for_tests().booted_once = true;
+        assert(ctrl.switch_active_game(GameSlot::Scarlet));
+        assert(ctrl.state().restart_requested);
+        assert(!ctrl.can_play(GameSlot::Violet));
+        assert(!ctrl.can_play(GameSlot::Scarlet));
+        assert(ctrl.consume_restart_request());
+        assert(!ctrl.consume_restart_request());
+
+        ctrl.shutdown();
+    }
+
+    // 9. Restarting launcher on same data_root restores saved Custom profile & IDs cleanly
+    {
+        LauncherController restarted(make_hooks(), &updater);
+        assert(restarted.register_enhancement({
+            "both-seed", "Unified Encounters", "Both versions.",
+            EnhancementCategory::Encounters, GameCompatibility::Both, true, true}));
+        assert(restarted.register_enhancement({
+            "extra-enh-0", "Extra 0", "Desc",
+            EnhancementCategory::QualityOfLife, GameCompatibility::Violet, false, true}));
+        assert(restarted.register_enhancement({
+            "extra-enh-1", "Extra 1", "Desc",
+            EnhancementCategory::QualityOfLife, GameCompatibility::Scarlet, false, true}));
+        restarted.initialize("v0.25.0", data_root.u8string(), "Vulkan", GameSlot::Violet, 0, false);
+
+        assert(restarted.state().gameplay_profile.active_profile == GameplayProfileKind::Custom);
+        assert(restarted.state().resolved_profile[0].effective_count == 2);
+        assert(restarted.state().resolved_profile[1].effective_count == 2);
+        restarted.shutdown();
+    }
+
+    // Save-file immutability canary verification (Violet & Scarlet completely untouched)
+    assert(read_bytes(violet_save) == violet_canary);
+    assert(read_bytes(scarlet_save) == scarlet_canary);
+    assert(fs::last_write_time(violet_save) == violet_mtime_before);
+    assert(fs::last_write_time(scarlet_save) == scarlet_mtime_before);
+}
+
+static void test_h8_file_size_cache_restart_and_h12_job_runner(const fs::path &tmp) {
+    // H8: FileSizeCache stop() -> reset() resumes cleanly (simulating in-place Title Screen reboot)
+    fs::path dir = tmp / "reboot_size_dir";
+    write_bytes(dir / "payload.bin", std::string(2048, 'X'));
+    FileSizeCache cache;
+    cache.reset(dir.u8string());
+    FileSizeCache::Value v{};
+    for (int i = 0; i < 200; i++) {
+        v = cache.get();
+        if (v.state == FileSizeCache::State::Ready) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    assert(v.state == FileSizeCache::State::Ready && v.bytes == 2048);
+
+    cache.stop();
+    write_bytes(dir / "payload2.bin", std::string(1024, 'Y'));
+    cache.reset(dir.u8string());
+    v = {};
+    for (int i = 0; i < 200; i++) {
+        v = cache.get();
+        if (v.state == FileSizeCache::State::Ready) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    assert(v.state == FileSizeCache::State::Ready && v.bytes == 3072);
+    cache.stop();
+
+    // H12: Concurrent JobRunner::start() racing with shutdown() never deadlocks or leaks threads
+    for (int round = 0; round < 20; round++) {
+        JobRunner runner;
+        std::atomic<bool> go{false};
+        std::thread spawner([&] {
+            while (!go.load(std::memory_order_acquire)) {}
+            for (int i = 0; i < 8; i++) {
+                runner.start("slot_" + std::to_string(i % 2), [](const JobContext &ctx) -> JobResult {
+                    for (int k = 0; k < 5 && !ctx.is_cancelled(); k++) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    }
+                    return {true, ctx.is_cancelled(), ""};
+                });
+            }
+        });
+        std::thread stopper([&] {
+            go.store(true, std::memory_order_release);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            runner.shutdown();
+        });
+        spawner.join();
+        stopper.join();
+        assert(!runner.any_running());
+    }
+}
+
+int main(int argc, char **argv) {
+    assert(argc >= 2);
+    fs::path tmp = fs::u8path(argv[1]);
+    fs::create_directories(tmp);
+
+    test_gameplay_profiles_all_scenarios(tmp);
+    test_controller_save_isolation_c7_and_workflows(tmp);
+    test_h8_file_size_cache_restart_and_h12_job_runner(tmp);
+
+    std::printf("ok: milestone 2.5 domain, isolation, concurrency & controller tests passed\n");
+    return 0;
+}
+'''
+
+# Direct empirical reproducer test compiled against the REAL runtime/nvn/vulkan/imgui_glue.cpp
+# using lightweight mock headers for Vulkan + ImGui, proving C1 (cross-context shutdown isolation)
+# and C2 (between-frame deferred retirement without mid-frame vkDeviceWaitIdle or GPU UAF).
+VK_MOCK_IMGUI_H = r'''
+#pragma once
+#include <cstdint>
+struct ImGuiContext { int id; };
+struct ImGuiIO { void *BackendRendererUserData = nullptr; };
+namespace ImGui {
+    ImGuiContext *GetCurrentContext();
+    void SetCurrentContext(ImGuiContext *ctx);
+    ImGuiIO &GetIO();
+}
+'''
+
+VK_MOCK_IMGUI_VK_H = r'''
+#pragma once
+#include <cstdint>
+#include "imgui.h"
+typedef void *VkInstance;
+typedef void *VkPhysicalDevice;
+typedef void *VkDevice;
+typedef void *VkQueue;
+typedef void *VkPipelineCache;
+typedef void *VkRenderPass;
+typedef void *VkCommandBuffer;
+typedef void *VkSampler;
+typedef void *VkBuffer;
+typedef uint64_t VkImage;
+typedef uint64_t VkImageView;
+typedef uint64_t VkDescriptorSet;
+typedef uint64_t VmaAllocator;
+typedef uint64_t VmaAllocation;
+#define VK_NULL_HANDLE 0
+enum VkResult { VK_SUCCESS = 0, VK_ERROR_OUT_OF_DEVICE_MEMORY = -2 };
+enum VkFormat { VK_FORMAT_UNDEFINED = 0, VK_FORMAT_R8G8B8A8_UNORM = 37 };
+enum VkImageLayout { VK_IMAGE_LAYOUT_UNDEFINED = 0, VK_IMAGE_LAYOUT_GENERAL = 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL = 2 };
+enum VkImageType { VK_IMAGE_TYPE_2D = 1 };
+enum VkImageViewType { VK_IMAGE_VIEW_TYPE_2D = 1 };
+enum VkImageTiling { VK_IMAGE_TILING_OPTIMAL = 0 };
+enum VkSampleCountFlagBits { VK_SAMPLE_COUNT_1_BIT = 1 };
+enum VkImageUsageFlagBits { VK_IMAGE_USAGE_TRANSFER_DST_BIT = 2, VK_IMAGE_USAGE_SAMPLED_BIT = 4 };
+enum VkImageAspectFlagBits { VK_IMAGE_ASPECT_COLOR_BIT = 1 };
+enum VkStructureType {
+    VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO = 14,
+    VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO = 15,
+    VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR = 1000044002
+};
+enum VmaMemoryUsage { VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE = 8 };
+struct VkExtent3D { uint32_t width, height, depth; };
+struct VkImageCreateInfo {
+    VkStructureType sType;
+    VkImageType imageType;
+    VkFormat format;
+    VkExtent3D extent;
+    uint32_t mipLevels, arrayLayers;
+    VkSampleCountFlagBits samples;
+    VkImageTiling tiling;
+    uint32_t usage;
+};
+struct VmaAllocationCreateInfo { VmaMemoryUsage usage; };
+struct VkImageSubresourceLayers { uint32_t aspectMask, mipLevel, baseArrayLayer, layerCount; };
+struct VkBufferImageCopy { uint64_t bufferOffset; VkImageSubresourceLayers imageSubresource; VkExtent3D imageExtent; };
+struct VkImageSubresourceRange { uint32_t aspectMask, baseMipLevel, levelCount, baseArrayLayer, layerCount; };
+struct VkImageViewCreateInfo {
+    VkStructureType sType;
+    VkImage image;
+    VkImageViewType viewType;
+    VkFormat format;
+    VkImageSubresourceRange subresourceRange;
+};
+struct VkPipelineRenderingCreateInfoKHR {
+    VkStructureType sType;
+    uint32_t colorAttachmentCount;
+    const VkFormat *pColorAttachmentFormats;
+};
+struct ImGui_ImplVulkan_InitInfo {
+    uint32_t ApiVersion;
+    VkInstance Instance;
+    VkPhysicalDevice PhysicalDevice;
+    VkDevice Device;
+    uint32_t QueueFamily;
+    VkQueue Queue;
+    uint32_t DescriptorPoolSize;
+    uint32_t MinImageCount;
+    uint32_t ImageCount;
+    VkSampleCountFlagBits MSAASamples;
+    VkPipelineCache PipelineCache;
+    bool UseDynamicRendering;
+    VkRenderPass RenderPass;
+    VkPipelineRenderingCreateInfoKHR PipelineRenderingCreateInfo;
+};
+bool ImGui_ImplVulkan_Init(ImGui_ImplVulkan_InitInfo *info);
+void ImGui_ImplVulkan_Shutdown();
+bool ImGui_ImplVulkan_CreateFontsTexture();
+VkDescriptorSet ImGui_ImplVulkan_AddTexture(VkSampler sampler, VkImageView view, VkImageLayout layout);
+void ImGui_ImplVulkan_RemoveTexture(VkDescriptorSet desc);
+'''
+
+VK_MOCK_VK_H = r'''
+#pragma once
+#include "imgui_impl_vulkan.h"
+#include <cstdio>
+#define LOG(...) do {} while (0)
+#ifdef __cplusplus
+extern "C" {
+#endif
+struct VkSpan { VkBuffer buf; uint64_t off; };
+struct VkDeviceState {
+    VkInstance inst;
+    VkPhysicalDevice phys;
+    VkDevice dev;
+    uint32_t qfam;
+    VkQueue queue;
+    uint32_t sc_count;
+    VkPipelineCache pcache;
+    VkFormat sc_format;
+    VmaAllocator vma;
+    int vids;
+};
+struct VkCapsState { uint32_t api; int render_pass; };
+extern VkDeviceState g_vk;
+extern VkCapsState g_vkc;
+VkRenderPass vkc_render_pass_for(int, const VkFormat *, VkFormat, VkFormat, VkSampleCountFlagBits, VkImageLayout);
+VkResult vmaCreateImage(VmaAllocator, const VkImageCreateInfo *, const VmaAllocationCreateInfo *, VkImage *, VmaAllocation *, void *);
+void vmaDestroyImage(VmaAllocator, VkImage, VmaAllocation);
+VkResult vkCreateImageView(VkDevice, const VkImageViewCreateInfo *, const void *, VkImageView *);
+void vkDestroyImageView(VkDevice, VkImageView, const void *);
+VkResult vkDeviceWaitIdle(VkDevice);
+VkCommandBuffer vk_upload_cmd(void);
+void vk_image_init_layout(VkCommandBuffer, VkImage, uint32_t);
+VkSpan vk_transient_copy(const void *, uint64_t, uint64_t);
+VkSampler vk_default_sampler(bool);
+#ifdef __cplusplus
+}
+#endif
+'''
+
+VK_MOCK_RECORD_H = r'''
+#pragma once
+#include "vk.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+void rec_drain(void);
+void rec_CmdCopyBufferToImage(VkCommandBuffer, VkBuffer, VkImage, VkImageLayout, uint32_t, const VkBufferImageCopy *);
+#ifdef __cplusplus
+}
+#endif
+'''
+
+VK_GLUE_TEST_CPP = r'''
+#include "imgui.h"
+#include "imgui_impl_vulkan.h"
+#include "vk.h"
+#include "record.h"
+
+#include <cassert>
+#include <cstdio>
+#include <unordered_map>
+#include <unordered_set>
+
+extern "C" {
+bool vk_imgui_backend_init(void);
+void vk_imgui_backend_shutdown(void);
+uint64_t vk_imgui_texture_rgba(const void *rgba, int w, int h);
+void vk_imgui_texture_destroy(uint64_t tex_id);
+void vk_imgui_textures_destroy_all(void);
+void vk_imgui_textures_flush_retired(void);
+}
+
+extern "C" {
+VkDeviceState g_vk{};
+VkCapsState g_vkc{1, 0};
+}
+
+static ImGuiContext *g_cur_ctx = nullptr;
+static std::unordered_map<ImGuiContext *, ImGuiIO> g_ctx_io;
+static uint64_t g_next_handle = 100;
+static std::unordered_map<VkDescriptorSet, ImGuiContext *> g_live_descs;
+static std::unordered_set<VkImageView> g_live_views;
+static std::unordered_set<VkImage> g_live_images;
+static int g_wait_idle_calls = 0;
+static int g_rec_drain_calls = 0;
+static int g_cross_ctx_errors = 0;
+static int g_midframe_free_errors = 0;
+static bool g_in_frame = false;
+
+namespace ImGui {
+ImGuiContext *GetCurrentContext() { return g_cur_ctx; }
+void SetCurrentContext(ImGuiContext *ctx) { g_cur_ctx = ctx; }
+ImGuiIO &GetIO() { return g_ctx_io[g_cur_ctx]; }
+}
+
+bool ImGui_ImplVulkan_Init(ImGui_ImplVulkan_InitInfo *) {
+    ImGui::GetIO().BackendRendererUserData = reinterpret_cast<void *>(0x1);
+    return true;
+}
+void ImGui_ImplVulkan_Shutdown() { ImGui::GetIO().BackendRendererUserData = nullptr; }
+bool ImGui_ImplVulkan_CreateFontsTexture() { return true; }
+
+VkDescriptorSet ImGui_ImplVulkan_AddTexture(VkSampler, VkImageView, VkImageLayout) {
+    VkDescriptorSet d = g_next_handle++;
+    g_live_descs[d] = ImGui::GetCurrentContext();
+    return d;
+}
+void ImGui_ImplVulkan_RemoveTexture(VkDescriptorSet desc) {
+    if (g_in_frame) g_midframe_free_errors++;
+    auto it = g_live_descs.find(desc);
+    assert(it != g_live_descs.end());
+    if (it->second != ImGui::GetCurrentContext()) g_cross_ctx_errors++;
+    g_live_descs.erase(it);
+}
+
+extern "C" {
+VkRenderPass vkc_render_pass_for(int, const VkFormat *, VkFormat, VkFormat, VkSampleCountFlagBits, VkImageLayout) { return nullptr; }
+VkResult vmaCreateImage(VmaAllocator, const VkImageCreateInfo *, const VmaAllocationCreateInfo *, VkImage *img, VmaAllocation *alloc, void *) {
+    *img = g_next_handle++;
+    *alloc = *img;
+    g_live_images.insert(*img);
+    return VK_SUCCESS;
+}
+void vmaDestroyImage(VmaAllocator, VkImage img, VmaAllocation) {
+    if (g_in_frame) g_midframe_free_errors++;
+    assert(g_live_images.erase(img) == 1);
+}
+VkResult vkCreateImageView(VkDevice, const VkImageViewCreateInfo *, const void *, VkImageView *view) {
+    *view = g_next_handle++;
+    g_live_views.insert(*view);
+    return VK_SUCCESS;
+}
+void vkDestroyImageView(VkDevice, VkImageView view, const void *) {
+    if (g_in_frame) g_midframe_free_errors++;
+    assert(g_live_views.erase(view) == 1);
+}
+VkResult vkDeviceWaitIdle(VkDevice) {
+    g_wait_idle_calls++;
+    return VK_SUCCESS;
+}
+VkCommandBuffer vk_upload_cmd(void) { return nullptr; }
+void vk_image_init_layout(VkCommandBuffer, VkImage, uint32_t) {}
+VkSpan vk_transient_copy(const void *, uint64_t, uint64_t) { return {nullptr, 0}; }
+VkSampler vk_default_sampler(bool) { return nullptr; }
+void rec_drain(void) { g_rec_drain_calls++; }
+void rec_CmdCopyBufferToImage(VkCommandBuffer, VkBuffer, VkImage, VkImageLayout, uint32_t, const VkBufferImageCopy *) {}
+}
+
+int main() {
+    uint8_t px[16] = {255};
+    ImGuiContext menu_ctx{1};
+    ImGuiContext launcher_ctx{2};
+
+    // ---- C1 Reproducer: menu.mm F1 context + launcher in-place reboot context
+    ImGui::SetCurrentContext(&menu_ctx);
+    assert(vk_imgui_backend_init());
+    uint64_t menu_tex1 = vk_imgui_texture_rgba(px, 2, 2);
+    uint64_t menu_tex2 = vk_imgui_texture_rgba(px, 2, 2);
+    assert(menu_tex1 != 0 && menu_tex2 != 0);
+
+    ImGui::SetCurrentContext(&launcher_ctx);
+    assert(vk_imgui_backend_init());
+    uint64_t l_tex1 = vk_imgui_texture_rgba(px, 2, 2);
+    uint64_t l_tex2 = vk_imgui_texture_rgba(px, 2, 2);
+    assert(l_tex1 != 0 && l_tex2 != 0);
+    assert(g_live_descs.size() == 4 && g_live_images.size() == 4 && g_live_views.size() == 4);
+
+    // Shutdown launcher context: MUST destroy ONLY launcher_ctx's 2 textures, NEVER menu_ctx's!
+    vk_imgui_backend_shutdown();
+    assert(g_cross_ctx_errors == 0);
+    assert(g_live_descs.size() == 2 && g_live_images.size() == 2 && g_live_views.size() == 2);
+    assert(g_live_descs.count(menu_tex1) == 1 && g_live_descs.count(menu_tex2) == 1);
+
+    // ---- C2 Reproducer: mid-frame destroy & destroy_all defer until after vk_frame_end()
+    ImGui::SetCurrentContext(&launcher_ctx);
+    assert(vk_imgui_backend_init());
+    g_wait_idle_calls = 0;
+    g_in_frame = true;
+    uint64_t batch[10];
+    for (int i = 0; i < 10; i++) {
+        batch[i] = vk_imgui_texture_rgba(px, 2, 2);
+        assert(batch[i] != 0);
+    }
+    for (int i = 0; i < 5; i++) vk_imgui_texture_destroy(batch[i]);
+    vk_imgui_textures_destroy_all();  // retires remaining 5 launcher textures, leaves menu_ctx untouched!
+
+    // Zero mid-frame vkDeviceWaitIdle stalls and zero mid-frame frees!
+    assert(g_wait_idle_calls == 0);
+    assert(g_midframe_free_errors == 0);
+    assert(g_live_descs.size() == 12);  // 2 menu + 10 retired-pending
+
+    // Between frames (after vk_frame_end()): single batched wait frees all 10 launcher textures
+    g_in_frame = false;
+    vk_imgui_textures_flush_retired();
+    assert(g_wait_idle_calls == 1);  // Single batched wait, NOT 10!
+    assert(g_cross_ctx_errors == 0);
+    assert(g_midframe_free_errors == 0);
+    assert(g_live_descs.size() == 2 && g_live_images.size() == 2 && g_live_views.size() == 2);
+    assert(g_live_descs.count(menu_tex1) == 1 && g_live_descs.count(menu_tex2) == 1);
+
+    // Cleanly shut down both contexts -> zero leaks
+    vk_imgui_backend_shutdown();
+    ImGui::SetCurrentContext(&menu_ctx);
+    vk_imgui_backend_shutdown();
+    assert(g_cross_ctx_errors == 0);
+    assert(g_live_descs.empty() && g_live_images.empty() && g_live_views.empty());
+
+    std::printf("ok: real imgui_glue.cpp C1 cross-context & C2 deferred-retire tests passed\n");
+    return 0;
+}
+'''
+
+
+def find_cxx():
+    env_cxx = os.environ.get("CXX", "").strip()
+    if env_cxx:
+        return shlex.split(env_cxx)
+    for cand in ("clang++", "g++", "c++"):
+        p = shutil.which(cand)
+        if p:
+            return [p]
+    raise RuntimeError("No C++17 compiler found")
+
+
+def find_sanitizer_cxx(primary_cxx, flag):
+    candidates = [primary_cxx]
+    for cand in ("clang++", "g++"):
+        p = shutil.which(cand)
+        if p and [p] != primary_cxx:
+            candidates.append([p])
+    probe_src = "int main() { return 0; }\n"
+    with tempfile.TemporaryDirectory(prefix="m2-san-probe-") as td:
+        src = Path(td) / "probe.cpp"
+        exe = Path(td) / "probe"
+        src.write_text(probe_src, encoding="utf-8")
+        for cand in candidates:
+            r = subprocess.run([*cand, "-std=c++17", flag, str(src), "-o", str(exe)],
+                               capture_output=True, text=True)
+            if r.returncode == 0:
+                return cand
+    return None
+
+
+def exe_name(td, base):
+    suffix = ".exe" if os.name == "nt" else ""
+    return Path(td) / f"{base}{suffix}"
+
+
+def build_and_run_controller_suite(cxx, extra_flags, label, td):
+    src = Path(td) / "harness.cpp"
+    src.write_text(HARNESS_CPP, encoding="utf-8")
+    exe = exe_name(td, f"test_m2_{label}")
+    scratch = Path(td) / f"scratch_{label}"
+    scratch.mkdir(parents=True, exist_ok=True)
+
+    sources = [
+        str(src),
+        str(ROOT / "runtime/ui/launcher/domain/gameplay_profile.cpp"),
+        str(ROOT / "runtime/ui/launcher/app/build_workflow.cpp"),
+        str(ROOT / "runtime/ui/launcher/app/launcher_controller.cpp"),
+        str(ROOT / "runtime/ui/launcher/app/notifications.cpp"),
+        str(ROOT / "runtime/ui/launcher/infra/file_size_cache.cpp"),
+        str(ROOT / "runtime/ui/launcher/infra/job_runner.cpp"),
+    ]
+    cmd = [
+        *cxx, "-std=c++17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+        "-pthread",
+        f"-I{ROOT / 'runtime/ui'}",
+        f"-I{ROOT / 'runtime'}",
+        *extra_flags,
+        *sources,
+        "-o", str(exe),
+    ]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"FAIL compile ({label}):\n{r.stdout}\n{r.stderr}", file=sys.stderr)
+        sys.exit(1)
+    run = subprocess.run([str(exe), str(scratch)], capture_output=True, text=True)
+    if run.returncode != 0:
+        print(f"FAIL run ({label}):\n{run.stdout}\n{run.stderr}", file=sys.stderr)
+        sys.exit(1)
+    print(f"PASS [{label}] ({Path(cxx[0]).name}): {run.stdout.strip()}")
+
+
+def build_and_run_vk_glue_suite(cxx, extra_flags, label, td):
+    mock_dir = Path(td) / f"vk_mock_{label}"
+    mock_dir.mkdir(parents=True, exist_ok=True)
+    (mock_dir / "imgui.h").write_text(VK_MOCK_IMGUI_H, encoding="utf-8")
+    (mock_dir / "imgui_impl_vulkan.h").write_text(VK_MOCK_IMGUI_VK_H, encoding="utf-8")
+    (mock_dir / "vk.h").write_text(VK_MOCK_VK_H, encoding="utf-8")
+    (mock_dir / "record.h").write_text(VK_MOCK_RECORD_H, encoding="utf-8")
+    test_cpp = mock_dir / "test_vk_glue.cpp"
+    test_cpp.write_text(VK_GLUE_TEST_CPP, encoding="utf-8")
+    # Copy verbatim real imgui_glue.cpp into mock_dir so quoted #include "vk.h"/"record.h"
+    # resolves to our mock headers instead of the system Vulkan headers next to the original file.
+    sut_cpp = mock_dir / "imgui_glue_sut.cpp"
+    sut_cpp.write_text((ROOT / "runtime/nvn/vulkan/imgui_glue.cpp").read_text(encoding="utf-8"), encoding="utf-8")
+    exe = exe_name(td, f"test_vk_glue_{label}")
+
+    cmd = [
+        *cxx, "-std=c++17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+        "-pthread",
+        f"-I{mock_dir}",
+        *extra_flags,
+        str(test_cpp),
+        str(sut_cpp),
+        "-o", str(exe),
+    ]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"FAIL compile vk_glue ({label}):\n{r.stdout}\n{r.stderr}", file=sys.stderr)
+        sys.exit(1)
+    run = subprocess.run([str(exe)], capture_output=True, text=True)
+    if run.returncode != 0:
+        print(f"FAIL run vk_glue ({label}):\n{run.stdout}\n{run.stderr}", file=sys.stderr)
+        sys.exit(1)
+    print(f"PASS [vk_glue:{label}] ({Path(cxx[0]).name}): {run.stdout.strip()}")
+
+
+def main():
+    require_san = os.environ.get("REQUIRE_SANITIZERS", "0") == "1"
+    skip_san = os.environ.get("SKIP_SANITIZERS", "0") == "1" or os.name == "nt"
+    with tempfile.TemporaryDirectory(prefix="pokev-m2-test-") as td:
+        cxx = find_cxx()
+        build_and_run_controller_suite(cxx, ["-O2"], "standard", td)
+        build_and_run_vk_glue_suite(cxx, ["-O2"], "standard", td)
+
+        if not skip_san:
+            asan_cxx = find_sanitizer_cxx(cxx, "-fsanitize=address,undefined")
+            if asan_cxx:
+                build_and_run_controller_suite(
+                    asan_cxx, ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"], "asan_ubsan", td)
+                build_and_run_vk_glue_suite(
+                    asan_cxx, ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"], "asan_ubsan", td)
+            elif require_san:
+                print("FAIL: ASan/UBSan unavailable", file=sys.stderr)
+                sys.exit(1)
+
+            tsan_cxx = find_sanitizer_cxx(cxx, "-fsanitize=thread")
+            if tsan_cxx:
+                build_and_run_controller_suite(
+                    tsan_cxx, ["-fsanitize=thread", "-fno-omit-frame-pointer"], "tsan", td)
+                build_and_run_vk_glue_suite(
+                    tsan_cxx, ["-fsanitize=thread", "-fno-omit-frame-pointer"], "tsan", td)
+            elif require_san:
+                print("FAIL: TSan unavailable", file=sys.stderr)
+                sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

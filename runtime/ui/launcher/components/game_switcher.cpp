@@ -1,0 +1,99 @@
+#include "game_switcher.h"
+
+#include "primitives.h"
+#include "../../design/theme.h"
+#include "../../option_rows.h"
+
+#include "imgui.h"
+#include <algorithm>
+#include <string>
+
+namespace launcher::ui {
+
+bool game_switcher(const char *id, GameSlot *slot, bool enabled, bool full_width) {
+    if (!slot) return false;
+    const auto &t = ui_design::tokens();
+    const float h = 34.0f;
+    const float pad = 3.0f;
+    const float total_w = full_width ? std::max(180.0f, ImGui::GetContentRegionAvail().x) : 260.0f;
+    const float seg_w = (total_w - pad * 2.0f) * 0.5f;
+
+    ImGui::PushID(id);
+    ImVec2 origin = ImGui::GetCursorScreenPos();
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+
+    // Outer track
+    dl->AddRectFilled(origin, ImVec2(origin.x + total_w, origin.y + h),
+                      ui_design::to_u32(t.surface_2), ui_design::RAD_MD);
+    dl->AddRect(origin, ImVec2(origin.x + total_w, origin.y + h),
+                ui_design::to_u32(t.border_subtle), ui_design::RAD_MD, 0, 1.0f);
+
+    bool changed = false;
+    const GameSlot order[2] = {GameSlot::Violet, GameSlot::Scarlet};
+    const char *ids[2] = {"##slot_violet", "##slot_scarlet"};
+
+    ImGui::BeginDisabled(!enabled);
+    for (int i = 0; i < 2; i++) {
+        const GameSlot s = order[i];
+        const bool is_scarlet = (s == GameSlot::Scarlet);
+        const bool active = (*slot == s);
+        ImVec2 a(origin.x + pad + i * seg_w, origin.y + pad);
+        ImVec2 b(a.x + seg_w, origin.y + h - pad);
+
+        ImGui::SetCursorScreenPos(a);
+        bool pressed = ui_invisible_button(ids[i], ImVec2(seg_w, h - pad * 2.0f), ImGuiButtonFlags_EnableNav);
+        bool hovered = ImGui::IsItemHovered();
+        bool focused = ImGui::IsItemFocused();
+
+        if (active) {
+            dl->AddRectFilled(a, b, ui_design::game_tint_u32(is_scarlet), ui_design::RAD_SM);
+            dl->AddRect(a, b, ui_design::game_accent_u32(is_scarlet), ui_design::RAD_SM, 0, 1.0f);
+        } else if (hovered && enabled) {
+            dl->AddRectFilled(a, b, ui_design::to_u32(t.surface_hover), ui_design::RAD_SM);
+        }
+        if (focused && enabled) {
+            dl->AddRect(ImVec2(a.x - 1.0f, a.y - 1.0f), ImVec2(b.x + 1.0f, b.y + 1.0f),
+                        ui_design::to_u32(t.focus_ring), ui_design::RAD_SM + 1.0f, 0, 2.0f);
+        }
+
+        const char *label = full_width ? slot_short_name(s) : slot_display_name(s);
+        ImVec2 tsz = ImGui::CalcTextSize(label);
+        const float dot_r = 3.5f;
+        const float group_w = dot_r * 2.0f + 6.0f + tsz.x;
+        const float cx = a.x + (seg_w - group_w) * 0.5f;
+        const float cy = (a.y + b.y) * 0.5f;
+
+        ImVec4 dot_col = ui_design::game_accent(is_scarlet);
+        ImVec4 text_col = active ? t.text_primary : t.text_secondary;
+        if (!enabled) {
+            dot_col.w *= 0.45f;
+            text_col.w *= 0.45f;
+        }
+        dl->AddCircleFilled(ImVec2(cx + dot_r, cy), dot_r, ui_design::to_u32(dot_col), 12);
+        dl->AddText(ImVec2(cx + dot_r * 2.0f + 6.0f, cy - tsz.y * 0.5f), ui_design::to_u32(text_col), label);
+
+        if (enabled && pressed && !active) {
+            *slot = s;
+            changed = true;
+        }
+    }
+    ImGui::EndDisabled();
+
+    ImGui::SetCursorScreenPos(origin);
+    ImGui::Dummy(ImVec2(total_w, h));
+    ImGui::PopID();
+    return changed;
+}
+
+void game_target_banner(GameSlot slot, const char *save_path, const char *status_detail) {
+    const bool is_scarlet = (slot == GameSlot::Scarlet);
+    std::string title = std::string(slot_display_name(slot));
+    if (save_path && *save_path) {
+        title += "  ·  ";
+        title += save_path;
+    }
+    banner("##target_slot", is_scarlet ? SemanticTone::Scarlet : SemanticTone::Violet,
+           title.c_str(), status_detail ? status_detail : "");
+}
+
+}  // namespace launcher::ui

@@ -270,6 +270,8 @@ jobs:
           REQUIRE_DOTNET: ${{ matrix.platform != 'macos' && '1' || '0' }}
           # Linux and Windows: tools/test_water_sky.py compiles the water's GLSL with shaderc and fails, never skips, without it
           REQUIRE_SHADERC: ${{ matrix.platform != 'macos' && '1' || '0' }}
+          # Run standard fast pass in parallel here; Linux runs strict ASan+UBSan+TSan in the dedicated sanitizer job below.
+          SKIP_SANITIZERS: "1"
         run: |
           set -euo pipefail
           if [ "${{ matrix.platform }}" = "windows" ]; then
@@ -329,6 +331,8 @@ jobs:
             tools/test_pokemon_tab.py
             tools/test_ui_text.py
             tools/test_edit_lock.py
+            tools/test_launcher_foundation.py
+            tools/test_launcher_m2.py
           )
           if [ "${{ matrix.platform }}" = "linux" ]; then
             tests+=(
@@ -418,6 +422,19 @@ jobs:
           EXTRA_CFLAGS="-fsanitize=thread -fno-sanitize-recover=all -g -O1" \
             TSAN_OPTIONS="halt_on_error=1" \
             python3 tools/test_ngword2_romfs.py
+
+      - name: Run Launcher Sanitizers (ASan+UBSan, TSan)
+        if: matrix.platform == 'linux'
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+          REQUIRE_SANITIZERS: "1"
+          ASAN_OPTIONS: "detect_leaks=0:abort_on_error=1"
+          TSAN_OPTIONS: "halt_on_error=1"
+        run: |
+          set -euo pipefail
+          python3 tools/test_launcher_foundation.py
+          python3 tools/test_launcher_m2.py
 
       - name: Validate recomplauncher.json Against Official Schema
         shell: bash

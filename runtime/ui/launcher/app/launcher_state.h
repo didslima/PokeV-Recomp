@@ -1,0 +1,156 @@
+// Centralized launcher navigation & application state snapshots.
+// Designed so Presentation views read immutable per-frame snapshots without touching globals or filesystems.
+#pragma once
+
+#include "../domain/cheats_model.h"
+#include "../domain/diagnostics_model.h"
+#include "../domain/game_slot.h"
+#include "../domain/gameplay_profile.h"
+#include "../domain/mods_model.h"
+#include "../domain/nuzlocke_reader.h"
+#include "../domain/party_reader.h"
+#include "../domain/saves_model.h"
+#include "../infra/file_size_cache.h"
+
+#include <string>
+#include <vector>
+
+namespace launcher {
+
+// Approved 7-section left sidebar navigation (separating Gameplay Enhancements, Tools/Cheats, and Updates/Diagnostics).
+enum class NavSection {
+    Home = 0,
+    Games,
+    Pokemon,
+    GameplayEnhancements,
+    Tools,
+    Settings,
+    UpdatesDiagnostics,
+    Count,
+};
+
+enum class GamesSubTab {
+    Installations = 0,
+    Saves,
+    SharedAssets,
+};
+
+enum class ToolsSubTab {
+    Mods = 0,
+    Cheats,
+    BattleTower,
+    HdTextures,
+    Nuzlocke,
+};
+
+enum class SettingsCategory {
+    General = 0,
+    Graphics,
+    Performance,
+    Controls,
+    Audio,
+    LinkPlay,
+    Advanced,
+};
+
+enum class UpdatesSubTab {
+    Updates = 0,
+    Diagnostics,
+    About,
+};
+
+enum class BuildStep {
+    Idle = 0,
+    ReadingFiles,
+    CompilingCode,
+    PreparingPrompts,
+};
+
+struct BuildStateSnapshot {
+    bool busy = false;
+    bool cancel_requested = false;
+    bool failed = false;
+    bool cancelled = false;
+    bool copy_skipped = false;
+    bool import_mode = false;
+    GameSlot target_slot = GameSlot::Violet;
+    BuildStep step = BuildStep::Idle;
+    float progress = 0.0f;       // 0..1 overall progress
+    double build_frac = -1.0;    // <0 before compile starts, 0..1 during compile
+    SetupFailure failure_code = SetupFailure::None;
+    std::string failure_detail;
+    std::string status_line;
+    std::string hint_line;
+};
+
+enum class PendingConfirmKind {
+    None = 0,
+    DeleteGameFiles,
+    ClearBuildCache,
+};
+
+struct PendingConfirmModal {
+    PendingConfirmKind kind = PendingConfirmKind::None;
+    GameSlot target_slot = GameSlot::Violet;
+    bool open_requested = false;
+};
+
+struct LauncherAppState {
+    NavSection active_section = NavSection::Home;
+    GamesSubTab games_tab = GamesSubTab::Installations;
+    ToolsSubTab tools_tab = ToolsSubTab::Mods;
+    SettingsCategory settings_category = SettingsCategory::General;
+    UpdatesSubTab updates_tab = UpdatesSubTab::Updates;
+
+    GameSlot active_game = GameSlot::Violet;
+    GameSlot saves_slot = GameSlot::Violet;
+    GameSlot pokemon_slot = GameSlot::Violet;
+    GameSlot cheats_slot = GameSlot::Violet;
+    GameSlot nuzlocke_slot = GameSlot::Violet;
+
+    GameInstallation games[kGameSlotCount];
+    FileSizeCache::Value game_sizes[kGameSlotCount];
+    SaveSummary saves[kGameSlotCount];
+    std::vector<PartyMon> party[kGameSlotCount];
+    NuzlockeSummary nuzlocke[kGameSlotCount];
+    int active_mods_count[kGameSlotCount] = {0, 0};
+    int total_mods_count = 0;
+
+    // Gameplay Profiles & Enhancements (independent of game installation state and cheats)
+    GameplayProfileConfig gameplay_profile;
+    ResolvedGameplayProfile resolved_profile[kGameSlotCount];
+
+    BuildStateSnapshot build;
+    std::vector<ModEntry> mods;
+    DiagnosticsSummary diagnostics;
+
+    // Real runtime / environment / update metadata
+    std::string current_version;
+    std::string data_root;
+    std::string backend_name;
+    std::string setup_source_dir;
+    bool changing_game_folder = false;
+    bool battle_tower_enabled = false;
+    bool fps60_enabled = false;
+    int ui_lang = 0;
+
+    // Update status summary (from IUpdaterService snapshot)
+    bool update_suppressed = false;
+    bool update_recovery_blocked = false;
+    bool update_available = false;
+    bool update_checking = false;
+    std::string update_latest_tag;
+    std::string update_recovery_error;
+    std::string update_notice;
+
+    // Session, maintenance & modal coordination
+    bool booted_once = false;
+    bool maintenance_busy = false;
+    bool exit_for_updater_requested = false;
+    bool restart_requested = false;
+    bool focus_play_requested = false;
+    bool open_updates_modal_requested = false;
+    PendingConfirmModal confirm_modal;
+};
+
+}  // namespace launcher

@@ -1,0 +1,147 @@
+#include "cheats_model.h"
+
+#include <cctype>
+#include <cstring>
+
+namespace launcher {
+
+namespace {
+
+std::string to_lower_ascii(const char *s) {
+    std::string out;
+    if (!s) return out;
+    for (; *s; ++s) out.push_back((char)std::tolower((unsigned char)*s));
+    return out;
+}
+
+}  // namespace
+
+std::vector<CheatEntry> default_cheat_catalog() {
+    return {
+        {"master_ball", CHEAT_CAT_ITEMS, "Master Balls", "Master Balls",
+         "Set Master Ball quantity in your Balls pocket (1-999).",
+         "Define a quantidade de Master Balls na mochila (1-999).",
+         true, 99, 999, true, 99, false, false, false},
+        {"shiny_charm", CHEAT_CAT_SHINY, "Shiny Charm", "Shiny Charm",
+         "Adds the Shiny Charm to your Key Items. Can be turned off only while the Paldea Pok\xc3\xa9""dex is incomplete.",
+         "Adiciona o Shiny Charm aos Itens-chave. S\xc3\xb3 pode ser desligado enquanto a Pok\xc3\xa9""dex de Paldea estiver incompleta.",
+         false, 1, 1, true, 1, false, true, false},
+        {"gold_bottle_cap", CHEAT_CAT_ITEMS, "Golden Bottle Caps", "Tampas Douradas",
+         "Set Gold Bottle Cap quantity for Hyper Training (1-999).",
+         "Define a quantidade de Gold Bottle Caps para Hyper Training (1-999).",
+         true, 99, 999, true, 99, false, false, false},
+        {"rare_candy", CHEAT_CAT_TRAINING, "Rare Candies", "Rare Candies",
+         "Set Rare Candy quantity in your Items pocket (1-999).",
+         "Define a quantidade de Rare Candies na mochila (1-999).",
+         true, 99, 999, true, 99, false, false, false},
+        {"exp_candy_xs", CHEAT_CAT_TRAINING, "Exp. Candies XS", "Exp. Candies XS",
+         "Set Exp. Candy XS quantity in your Items pocket (1-999); replaces the current amount, not added to it.",
+         "Define a quantidade de Exp. Candy XS na mochila (1-999); substitui a quantidade atual, n\xc3\xa3o soma.",
+         true, 99, 999, true, 99, false, false, false},
+        {"exp_candy_s", CHEAT_CAT_TRAINING, "Exp. Candies S", "Exp. Candies S",
+         "Set Exp. Candy S quantity in your Items pocket (1-999); replaces the current amount, not added to it.",
+         "Define a quantidade de Exp. Candy S na mochila (1-999); substitui a quantidade atual, n\xc3\xa3o soma.",
+         true, 99, 999, true, 99, false, false, false},
+        {"exp_candy_m", CHEAT_CAT_TRAINING, "Exp. Candies M", "Exp. Candies M",
+         "Set Exp. Candy M quantity in your Items pocket (1-999); replaces the current amount, not added to it.",
+         "Define a quantidade de Exp. Candy M na mochila (1-999); substitui a quantidade atual, n\xc3\xa3o soma.",
+         true, 99, 999, true, 99, false, false, false},
+        {"exp_candy_l", CHEAT_CAT_TRAINING, "Exp. Candies L", "Exp. Candies L",
+         "Set Exp. Candy L quantity in your Items pocket (1-999); replaces the current amount, not added to it.",
+         "Define a quantidade de Exp. Candy L na mochila (1-999); substitui a quantidade atual, n\xc3\xa3o soma.",
+         true, 99, 999, true, 99, false, false, false},
+        {"exp_candy_xl", CHEAT_CAT_TRAINING, "Exp. Candies XL", "Exp. Candies XL",
+         "Set Exp. Candy XL quantity in your Items pocket (1-999); replaces the current amount, not added to it.",
+         "Define a quantidade de Exp. Candy XL na mochila (1-999); substitui a quantidade atual, n\xc3\xa3o soma.",
+         true, 99, 999, true, 99, false, false, false},
+        {"ability_capsule", CHEAT_CAT_TRAINING, "Ability Capsules", "C\xc3\xa1psulas de Habilidade",
+         "Set Ability Capsule quantity to switch standard abilities (1-999).",
+         "Define a quantidade de Ability Capsules para trocar habilidades padr\xc3\xa3o (1-999).",
+         true, 99, 999, true, 99, false, false, false},
+        {"ability_patch", CHEAT_CAT_TRAINING, "Ability Patches", "Patches de Habilidade",
+         "Set Ability Patch quantity to switch Hidden Abilities (1-999).",
+         "Define a quantidade de Ability Patches para trocar habilidades ocultas (1-999).",
+         true, 99, 999, true, 99, false, false, false},
+        {"all_tms", CHEAT_CAT_TMS, "All TMs", "Todas as TMs",
+         "Unlock all legal Technical Machines for your save revision with at least this quantity (1-999).",
+         "Desbloqueia todas as TMs legais para a revis\xc3\xa3o do seu save com pelo menos esta quantidade (1-999).",
+         true, 1, 999, true, 1, false, false, false},
+        {"higher_shiny_rate", CHEAT_CAT_SHINY, "Higher Shiny Rate", "Higher Shiny Rate",
+         "Wild Pok\xc3\xa9mon only: 64x the shiny draws (192 with the Shiny Charm). Not raids, eggs or fixed encounters.",
+         "S\xc3\xb3 Pok\xc3\xa9mon selvagens: 64x os sorteios de shiny (192 com o Shiny Charm). N\xc3\xa3o vale para raids, ovos ou encontros fixos.",
+         false, 0, 0, true, 0, false, false, true},
+        {"tera_raid_shiny", CHEAT_CAT_SHINY, "Tera Raid Shiny Cheat", "Tera Raid Shiny Cheat",
+         "Normal Paldea Tera Raids, offline: the raid Pok\xc3\xa9mon is shiny. Same species, stars and Tera Type; its IVs, nature, "
+         "ability and size are those of the shiny version. Not event or black raids.",
+         "Tera Raids normais de Paldea, offline: o Pok\xc3\xa9mon da raid \xc3\xa9 shiny. Mesma esp\xc3\xa9""cie, estrelas e Tera Type; IVs, "
+         "natureza, habilidade e tamanho s\xc3\xa3o os da vers\xc3\xa3o shiny. N\xc3\xa3o vale para raids de evento ou pretas.",
+         false, 0, 0, true, 0, false, false, true},
+    };
+}
+
+int cheat_parse_clamp_qty(const char *text, int current_qty, int max_qty) {
+    if (!text) return current_qty;
+    while (*text == ' ' || *text == '\t') text++;
+    if (!*text) return current_qty;
+    long long val = 0;
+    for (const char *p = text; *p; p++) {
+        if (*p == ' ' || *p == '\t') {
+            while (*p == ' ' || *p == '\t') p++;
+            if (*p) return current_qty;
+            break;
+        }
+        if (*p < '0' || *p > '9') return current_qty;
+        val = val * 10 + (*p - '0');
+        if (val > max_qty) return max_qty;
+    }
+    if (val < 1) return current_qty;
+    return (int)val;
+}
+
+bool cheat_parse_state(const char *line, CheatToggleState &st) {
+    if (!line || std::strncmp(line, "state:", 6) != 0) return false;
+    struct Field {
+        const char *name;
+        bool *dst;
+    } fields[4] = {
+        {"owned=", &st.owned},
+        {"pokedex_known=", &st.dex_known},
+        {"pokedex_complete=", &st.dex_complete},
+        {"can_remove=", &st.can_remove},
+    };
+    for (const auto &e : fields) {
+        const char *p = std::strstr(line, e.name);
+        if (!p) return false;
+        p += std::strlen(e.name);
+        if (*p != '0' && *p != '1') return false;
+        *e.dst = (*p == '1');
+    }
+    if (st.can_remove && !(st.owned && st.dex_known && !st.dex_complete)) return false;
+    return true;
+}
+
+bool cheat_matches_filter(const CheatEntry &c, int category, const std::string &query) {
+    if (category != CHEAT_CAT_ALL && c.category != category) return false;
+    if (query.empty()) return true;
+    std::string q = to_lower_ascii(query.c_str());
+    return to_lower_ascii(c.name_en).find(q) != std::string::npos ||
+           to_lower_ascii(c.name_pt).find(q) != std::string::npos ||
+           to_lower_ascii(c.desc_en).find(q) != std::string::npos ||
+           to_lower_ascii(c.id).find(q) != std::string::npos;
+}
+
+std::vector<int> cheat_batch_indices(const std::vector<CheatEntry> &entries, int category, const std::string &query) {
+    std::vector<int> batch;
+    for (size_t i = 0; i < entries.size(); i++) {
+        const auto &e = entries[i];
+        if (!e.supported || e.toggle || e.runtime) continue;
+        if (cheat_matches_filter(e, category, query)) batch.push_back((int)i);
+    }
+    return batch;
+}
+
+bool cheat_shiny_charm_enabled(bool has_save, bool supported, const CheatToggleState &st) {
+    return has_save && supported && st.valid && (!st.owned || st.can_remove);
+}
+
+}  // namespace launcher

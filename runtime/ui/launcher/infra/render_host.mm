@@ -1,0 +1,373 @@
+#include "render_host.h"
+
+#include "../../design/theme.h"
+#include "../../design/tokens.h"
+
+#include "imgui_impl_sdl3.h"
+#ifdef __APPLE__
+#import <ImageIO/ImageIO.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include "imgui_impl_metal.h"
+#else
+#include "imgui_impl_vulkan.h"
+#endif
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <sys/stat.h>
+#include <vector>
+
+extern "C" {
+#include "platform.h"
+#include "settings.h"
+void input_mouse_release(SDL_Window *win);
+void ui_window_init(void);
+SDL_Window *ui_window(void);
+#ifdef __APPLE__
+void *ui_metal_layer(void);
+void *ui_metal_device(void);
+#else
+bool vk_frame_begin(const float clear[4]);
+void vk_frame_end(const char *shot_path);
+void *vk_frame_cmd(void);
+bool vk_imgui_backend_init(void);
+void vk_imgui_backend_shutdown(void);
+void vk_imgui_fonts_refresh(void);
+void vk_imgui_textures_flush_retired(void);
+#endif
+}
+
+namespace launcher {
+
+namespace {
+
+#ifdef __APPLE__
+void save_metal_png(id<MTLTexture> tex, const char *path) {
+    if (!tex || !path || !*path) return;
+    @autoreleasepool {
+        size_t w = tex.width, h = tex.height;
+        if (w == 0 || h == 0) return;
+        std::vector<uint8_t> px(w * h * 4);
+        [tex getBytes:px.data() bytesPerRow:w * 4 fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0];
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        if (!cs) return;
+        CGContextRef gc = CGBitmapContextCreate(px.data(), w, h, 8, w * 4, cs,
+                                                kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst);
+        CGImageRef im = gc ? CGBitmapContextCreateImage(gc) : NULL;
+        CFURLRef url = CFURLCreateFromFileSystemRepresentation(
+            NULL, reinterpret_cast<const UInt8 *>(path), static_cast<CFIndex>(std::strlen(path)), false);
+        if (im && url) {
+            CGImageDestinationRef dst = CGImageDestinationCreateWithURL(
+                url, (__bridge CFStringRef)UTTypePNG.identifier, 1, NULL);
+            if (dst) {
+                CGImageDestinationAddImage(dst, im, NULL);
+                CGImageDestinationFinalize(dst);
+                CFRelease(dst);
+            }
+        }
+        if (url) CFRelease(url);
+        if (im) CGImageRelease(im);
+        if (gc) CGContextRelease(gc);
+        CGColorSpaceRelease(cs);
+    }
+}
+#endif
+
+}  // namespace
+
+RenderHost::~RenderHost() {
+    shutdown(false);
+}
+
+float RenderHost::compute_raster_scale() const {
+    if (!win_) return raster_scale_;
+    if (SDL_GetWindowFlags(win_) & SDL_WINDOW_MINIMIZED) return raster_scale_;
+    int lw = 0, lh = 0, pw = 0, ph = 0;
+    SDL_GetWindowSize(win_, &lw, &lh);
+    SDL_GetWindowSizeInPixels(win_, &pw, &ph);
+    if (lw <= 0 || lh <= 0 || pw <= 0 || ph <= 0) return raster_scale_;
+    float fb = static_cast<float>(pw) / static_cast<float>(lw);
+    float disp = SDL_GetWindowDisplayScale(win_);
+    if (disp < 1.0f) disp = 1.0f;
+    return std::clamp(std::max(fb, disp), 1.0f, 3.0f);
+}
+
+void RenderHost::upload_fonts_to_gpu() {
+#ifdef __APPLE__
+    @autoreleasepool {
+        id<MTLDevice> dev = (__bridge id<MTLDevice>)metal_device_;
+        ImGui_ImplMetal_DestroyFontsTexture();
+        ImGui_ImplMetal_CreateFontsTexture(dev);
+    }
+#else
+    vk_imgui_fonts_refresh();
+#endif
+}
+
+bool RenderHost::init(int initial_ui_lang, bool enable_screenshot_readback) {
+    if (initialized_) return true;
+
+    ui_window_init();
+    win_ = ui_window();
+    if (!win_) return false;
+    input_mouse_release(win_);
+
+#ifdef __APPLE__
+    @autoreleasepool {
+        CAMetalLayer *layer = (__bridge CAMetalLayer *)ui_metal_layer();
+        id<MTLDevice> dev = (__bridge id<MTLDevice>)ui_metal_device();
+        id<MTLCommandQueue> queue = dev ? [dev newCommandQueue] : nil;
+        if (!layer || !dev || !queue) return false;
+        if (enable_screenshot_readback) layer.framebufferOnly = NO;
+        metal_layer_ = (__bridge void *)layer;
+        metal_device_ = (__bridge void *)dev;
+        metal_queue_ = (__bridge_retained void *)queue;
+    }
+#else
+    (void)enable_screenshot_readback;
+#endif
+
+    IMGUI_CHECKVERSION();
+    prev_ctx_ = ImGui::GetCurrentContext();
+    ctx_ = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx_);
+
+    ImGuiIO &io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+    io.IniFilename = nullptr;
+
+    raster_scale_ = compute_raster_scale();
+    ui_design::build_font_set(io, raster_scale_, initial_ui_lang, fonts_);
+    ui_design::apply_imgui_style(ImGui::GetStyle(), 1.0f);
+
+#ifdef __APPLE__
+    @autoreleasepool {
+        ImGui_ImplSDL3_InitForMetal(win_);
+        if (!ImGui_ImplMetal_Init((__bridge id<MTLDevice>)metal_device_)) {
+            ImGui_ImplSDL3_Shutdown();
+            ImGui::DestroyContext(ctx_);
+            ctx_ = nullptr;
+            ImGui::SetCurrentContext(prev_ctx_);
+            prev_ctx_ = nullptr;
+            id<MTLCommandQueue> q = (__bridge_transfer id<MTLCommandQueue>)metal_queue_;
+            (void)q;
+            metal_queue_ = metal_layer_ = metal_device_ = nullptr;
+            win_ = nullptr;
+            return false;
+        }
+    }
+#else
+    ImGui_ImplSDL3_InitForVulkan(win_);
+    if (!vk_imgui_backend_init()) {
+        ImGui_ImplSDL3_Shutdown();
+        ImGui::DestroyContext(ctx_);
+        ctx_ = nullptr;
+        ImGui::SetCurrentContext(prev_ctx_);
+        prev_ctx_ = nullptr;
+        win_ = nullptr;
+        return false;
+    }
+#endif
+
+    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, nullptr, 0);
+    io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+
+    initialized_ = true;
+    return true;
+}
+
+bool RenderHost::refresh_fonts_if_needed(int ui_lang) {
+    if (!initialized_ || !win_) return false;
+    if (SDL_GetWindowFlags(win_) & SDL_WINDOW_MINIMIZED) return false;
+    const float rs = compute_raster_scale();
+    if (!ui_design::font_set_needs_rebuild(fonts_, rs, ui_lang)) return false;
+
+    raster_scale_ = rs;
+    ui_design::build_font_set(ImGui::GetIO(), raster_scale_, ui_lang, fonts_);
+    upload_fonts_to_gpu();
+    return true;
+}
+
+bool RenderHost::begin_frame(bool &out_minimized) {
+    out_minimized = false;
+    if (!initialized_ || !win_) return false;
+
+    if (SDL_GetWindowFlags(win_) & SDL_WINDOW_MINIMIZED) {
+        out_minimized = true;
+        SDL_Delay(50);
+        return false;
+    }
+
+    const auto &bg = ui_design::tokens().bg_canvas;
+
+#ifdef __APPLE__
+    bool metal_ok = false;
+    @autoreleasepool {
+        int w = 0, h = 0;
+        SDL_GetWindowSizeInPixels(win_, &w, &h);
+        if (w <= 0 || h <= 0) {
+            SDL_Delay(16);
+            return false;
+        }
+        CAMetalLayer *layer = (__bridge CAMetalLayer *)metal_layer_;
+        layer.drawableSize = CGSizeMake(w, h);
+        id<CAMetalDrawable> drawable = [layer nextDrawable];
+        if (!drawable) {
+            SDL_Delay(16);
+            return false;
+        }
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = drawable.texture;
+        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+        rp.colorAttachments[0].clearColor = MTLClearColorMake(bg.x, bg.y, bg.z, 1.0);
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLCommandQueue> queue = (__bridge id<MTLCommandQueue>)metal_queue_;
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLRenderCommandEncoder> enc = cb ? [cb renderCommandEncoderWithDescriptor:rp] : nil;
+        if (!cb || !enc) {
+            SDL_Delay(16);
+            return false;
+        }
+        ImGui_ImplMetal_NewFrame(rp);
+        metal_drawable_ = (__bridge_retained void *)drawable;
+        metal_cb_ = (__bridge_retained void *)cb;
+        metal_enc_ = (__bridge_retained void *)enc;
+        metal_ok = true;
+    }
+    if (!metal_ok) return false;
+#else
+    const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win_));
+    const uint64_t period =
+        static_cast<uint64_t>(1e9 / (dm && dm->refresh_rate > 1.0f ? dm->refresh_rate : 60.0f));
+    const uint64_t now = plat_now_ns();
+    const bool on_time = next_frame_ns_ > now && (next_frame_ns_ - now) <= period;
+    if (on_time) plat_sleep_until_ns(next_frame_ns_);
+    next_frame_ns_ = (on_time ? next_frame_ns_ : now) + period;
+
+    const float clear_col[4] = {bg.x, bg.y, bg.z, 1.0f};
+    if (!vk_frame_begin(clear_col)) {
+        SDL_Delay(16);
+        return false;
+    }
+    ImGui_ImplVulkan_NewFrame();
+#endif
+
+    ImGui_ImplSDL3_NewFrame();
+    if (SDL_HasGamepad()) {
+        ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_HasGamepad;
+    }
+    ImGui::NewFrame();
+    frame_active_ = true;
+    return true;
+}
+
+bool RenderHost::end_frame(const char *screenshot_path) {
+    if (!initialized_ || !frame_active_) return false;
+    frame_active_ = false;
+
+    ImGui::Render();
+
+    bool wrote_shot = false;
+#ifdef __APPLE__
+    @autoreleasepool {
+        id<CAMetalDrawable> drawable = (__bridge_transfer id<CAMetalDrawable>)metal_drawable_;
+        id<MTLCommandBuffer> cb = (__bridge_transfer id<MTLCommandBuffer>)metal_cb_;
+        id<MTLRenderCommandEncoder> enc = (__bridge_transfer id<MTLRenderCommandEncoder>)metal_enc_;
+        metal_drawable_ = metal_cb_ = metal_enc_ = nullptr;
+
+        ImGui_ImplMetal_RenderDrawData(ImGui::GetDrawData(), cb, enc);
+        [enc endEncoding];
+        id<MTLTexture> shot = nil;
+        if (screenshot_path && *screenshot_path) {
+            id<MTLDevice> dev = (__bridge id<MTLDevice>)metal_device_;
+            MTLTextureDescriptor *td = [MTLTextureDescriptor
+                texture2DDescriptorWithPixelFormat:drawable.texture.pixelFormat
+                                             width:drawable.texture.width
+                                            height:drawable.texture.height
+                                         mipmapped:NO];
+            td.storageMode = MTLStorageModeShared;
+            shot = [dev newTextureWithDescriptor:td];
+            id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+            [bl copyFromTexture:drawable.texture toTexture:shot];
+            [bl endEncoding];
+        }
+        [cb presentDrawable:drawable];
+        [cb commit];
+        if (shot && screenshot_path) {
+            [cb waitUntilCompleted];
+            save_metal_png(shot, screenshot_path);
+            wrote_shot = true;
+        }
+    }
+#else
+    ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), static_cast<VkCommandBuffer>(vk_frame_cmd()));
+    const bool want_shot = (screenshot_path && *screenshot_path);
+    if (want_shot) std::remove(screenshot_path);
+    vk_frame_end(want_shot ? screenshot_path : nullptr);
+    // Safe between-frame flush of any UI textures retired during this frame (after upload + draw submission).
+    vk_imgui_textures_flush_retired();
+    if (want_shot) {
+        long last = -1;
+        for (int i = 0; i < 100; i++) {
+            SDL_Delay(50);
+            struct stat st;
+            long size = (stat(screenshot_path, &st) == 0) ? static_cast<long>(st.st_size) : -1;
+            if (size > 0 && size == last) {
+                wrote_shot = true;
+                break;
+            }
+            last = size;
+        }
+    }
+#endif
+    return wrote_shot;
+}
+
+void RenderHost::shutdown(bool apply_fullscreen_on_play) {
+    if (!initialized_) return;
+
+    if (apply_fullscreen_on_play && win_ && g_settings.fullscreen &&
+        !std::getenv("LARECOMP_WINDOW") && !std::getenv("LARECOMP_HIDDEN")) {
+        SDL_SetWindowFullscreen(win_, true);
+    }
+
+#ifdef __APPLE__
+    @autoreleasepool {
+        if (frame_active_) {
+            frame_active_ = false;
+            id<MTLRenderCommandEncoder> enc = (__bridge_transfer id<MTLRenderCommandEncoder>)metal_enc_;
+            id<MTLCommandBuffer> cb = (__bridge_transfer id<MTLCommandBuffer>)metal_cb_;
+            id<CAMetalDrawable> drawable = (__bridge_transfer id<CAMetalDrawable>)metal_drawable_;
+            metal_enc_ = metal_cb_ = metal_drawable_ = nullptr;
+            if (enc) [enc endEncoding];
+            (void)cb;
+            (void)drawable;
+        }
+        ImGui_ImplMetal_Shutdown();
+        if (metal_queue_) {
+            id<MTLCommandQueue> q = (__bridge_transfer id<MTLCommandQueue>)metal_queue_;
+            (void)q;
+            metal_queue_ = nullptr;
+        }
+        metal_layer_ = metal_device_ = nullptr;
+    }
+#else
+    frame_active_ = false;
+    vk_imgui_backend_shutdown();
+#endif
+    ImGui_ImplSDL3_Shutdown();
+    if (ctx_) {
+        ImGui::DestroyContext(ctx_);
+        ctx_ = nullptr;
+    }
+    ImGui::SetCurrentContext(prev_ctx_);
+    prev_ctx_ = nullptr;
+    win_ = nullptr;
+    initialized_ = false;
+}
+
+}  // namespace launcher

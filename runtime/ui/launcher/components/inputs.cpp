@@ -1,0 +1,126 @@
+#include "inputs.h"
+
+#include "primitives.h"
+#include "../../design/icons.h"
+#include "../../design/theme.h"
+#include "../../option_rows.h"
+#include "../../osk.h"
+
+#include <algorithm>
+#include <cstdio>
+
+namespace launcher::ui {
+
+bool text_field(const char *id, char *buf, size_t cap, const char *placeholder,
+                float width, ImGuiInputTextFlags flags, const char *osk_title) {
+    ImGui::PushItemWidth(width);
+    bool changed = ui_input_text(id, buf, cap, flags, osk_title, placeholder ? placeholder : "");
+    ImGui::PopItemWidth();
+    return changed;
+}
+
+bool search_bar(const char *id, char *buf, size_t cap, const char *placeholder, float width) {
+    const auto &t = ui_design::tokens();
+    bool changed = false;
+    ImGui::PushID(id);
+    const float clear_w = (buf && buf[0] != '\0') ? 28.0f : 0.0f;
+    const float input_w = std::max(80.0f, width - clear_w - (clear_w > 0.0f ? 4.0f : 0.0f));
+
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(28.0f, ui_design::SP_2));
+    changed = text_field("##search_in", buf, cap, placeholder, input_w, 0, placeholder);
+    ImGui::PopStyleVar();
+
+    ImVec2 rmin = ImGui::GetItemRectMin();
+    ImVec2 rmax = ImGui::GetItemRectMax();
+    ui_design::draw_icon(ImGui::GetWindowDrawList(), ui_design::Icon::Search,
+                         ImVec2(rmin.x + 14.0f, (rmin.y + rmax.y) * 0.5f), 14.0f,
+                         ui_design::to_u32(t.text_muted));
+    (void)p;
+
+    if (clear_w > 0.0f) {
+        ImGui::SameLine(0.0f, 4.0f);
+        if (button("##clear_search", "", ButtonVariant::Ghost, true, ui_design::Icon::Close, clear_w, rmax.y - rmin.y)) {
+            buf[0] = '\0';
+            changed = true;
+        }
+    }
+    ImGui::PopID();
+    return changed;
+}
+
+bool toggle_switch(const char *id, bool *value, bool enabled) {
+    if (!value) return false;
+    const auto &t = ui_design::tokens();
+    const float w = 38.0f;
+    const float h = 20.0f;
+
+    ImGui::BeginDisabled(!enabled);
+    ImVec2 pos = ImGui::GetCursorScreenPos();
+    bool pressed = ui_invisible_button(id, ImVec2(w, h), ImGuiButtonFlags_EnableNav);
+    bool focused = ImGui::IsItemFocused();
+    ImGui::EndDisabled();
+
+    if (enabled && pressed) *value = !(*value);
+
+    const bool on = *value;
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    ImVec2 b(pos.x + w, pos.y + h);
+
+    ImVec4 track = on ? t.status_success : t.surface_active;
+    ImVec4 knob = ImVec4(1, 1, 1, 1);
+    if (!enabled) {
+        track.w *= 0.45f;
+        knob.w *= 0.45f;
+    }
+
+    dl->AddRectFilled(pos, b, ui_design::to_u32(track), ui_design::RAD_PILL);
+    dl->AddRect(pos, b, ui_design::to_u32(t.border_subtle), ui_design::RAD_PILL, 0, 1.0f);
+    if (focused && enabled) {
+        dl->AddRect(ImVec2(pos.x - 1.5f, pos.y - 1.5f), ImVec2(b.x + 1.5f, b.y + 1.5f),
+                    ui_design::to_u32(t.focus_ring), ui_design::RAD_PILL, 0, 2.0f);
+    }
+    const float kr = 7.0f;
+    const float kx = on ? (b.x - 10.0f) : (pos.x + 10.0f);
+    dl->AddCircleFilled(ImVec2(kx, pos.y + h * 0.5f), kr, ui_design::to_u32(knob), 16);
+
+    return enabled && pressed;
+}
+
+bool numeric_stepper(const char *id, int *value, int min_val, int max_val, int step, bool enabled) {
+    if (!value) return false;
+    bool changed = false;
+    ImGui::PushID(id);
+    ImGui::BeginDisabled(!enabled);
+
+    if (button("##minus", "-", ButtonVariant::Secondary, enabled && *value > min_val, std::nullopt, 30.0f, 30.0f)) {
+        *value = std::max(min_val, *value - step);
+        changed = true;
+    }
+    ImGui::SameLine(0.0f, 4.0f);
+
+    char buf[16];
+    std::snprintf(buf, sizeof buf, "%d", *value);
+    ImGui::PushItemWidth(64.0f);
+    if (ui_input_text("##val", buf, sizeof buf, ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_EnterReturnsTrue)) {
+        int parsed = std::atoi(buf);
+        int clamped = std::clamp(parsed, min_val, max_val);
+        if (clamped != *value) {
+            *value = clamped;
+            changed = true;
+        }
+    }
+    ImGui::PopItemWidth();
+
+    ImGui::SameLine(0.0f, 4.0f);
+    if (button("##plus", "+", ButtonVariant::Secondary, enabled && *value < max_val, std::nullopt, 30.0f, 30.0f)) {
+        *value = std::min(max_val, *value + step);
+        changed = true;
+    }
+
+    ImGui::EndDisabled();
+    ImGui::PopID();
+    return changed;
+}
+
+}  // namespace launcher::ui

@@ -136,6 +136,7 @@ File.WriteAllBytes(Path.Combine(outDir, "scarlet_2"), MakeSav(GameVersion.SL, ne
 '''
 
     cpp_test = r'''
+#include <atomic>
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -143,6 +144,8 @@ File.WriteAllBytes(Path.Combine(outDir, "scarlet_2"), MakeSav(GameVersion.SL, ne
 #include <string>
 #include <vector>
 #include <sys/stat.h>
+
+static std::atomic<bool> g_controller_refresh_needed{false};
 
 ''' + party_helpers + r'''
 
@@ -340,6 +343,10 @@ struct SDL_Surface {{ int w, h, pitch; uint8_t *pixels; }};
 static int g_load_calls = 0;
 static std::string g_last;
 static uint64_t g_next_tex = 100;
+static int g_destroyed_tex = 0;
+namespace launcher {{
+void backend_ui_texture_destroy(uint64_t id) {{ if (id) g_destroyed_tex++; }}
+}}
 static bool file_exists(const char *p) {{
     FILE *f = fopen(p, "rb");
     if (!f) return false;

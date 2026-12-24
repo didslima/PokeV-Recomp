@@ -37,6 +37,17 @@
 #include "imgui_impl_sdl3.h"
 
 #include "cjk_font.h"
+#include "design/tokens.h"
+#include "launcher/app/launcher_controller.h"
+#include "launcher/domain/cheats_model.h"
+#include "launcher/domain/mods_model.h"
+#include "launcher/domain/party_reader.h"
+#include "launcher/infra/file_size_cache.h"
+#include "launcher/infra/font_store.h"
+#include "launcher/infra/render_host.h"
+#include "launcher/infra/texture_store.h"
+#include "launcher/infra/updater_adapter.h"
+#include "launcher/views/app_shell.h"
 extern "C" {
 #include "platform.h"
 #include "paths.h"
@@ -254,7 +265,7 @@ static void *upd_cleanup(void *) {
     for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
         if (it->is_directory(ec)) {
             std::string name = it->path().filename().u8string();
-            if (name == "extracted" || name == "save" || name == "cache" || name == "mods" || name == "textures" || name == "logs")
+            if (name == "extracted" || name == "games" || name == "save" || name == "cache" || name == "mods" || name == "textures" || name == "logs")
                 it.disable_recursion_pending();
             continue;
         }
@@ -333,7 +344,9 @@ static std::string check_game_files(const std::string &root) {
 // read by zaimport into exefs/ and romfs.bin). They're copied into the data root (APFS clones / hard links where the
 // file system allows); the game reads romfs/ in place (runtime/services/fs.c).
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
-static std::string g_src;           // the picked folder
+static std::string g_src;           // the picked folder (legacy shell)
+static std::string g_picked_dir;    // one-shot folder picker inbox consumed by AppShell's LauncherController
+static std::atomic<bool> g_controller_refresh_needed{false};
 static std::string g_job;           // current setup step / result for the status line
 static std::string g_job_hint;      // a failure: what to do about it (shown under it)
 static bool g_busy, g_job_failed;
@@ -392,8 +405,13 @@ static const char *fail_hint(int k, bool shown) {
 }
 static void set_failure(int k, const std::string &detail = "") {
     if (k < 1 || k > 8) return;
-    g_fail = k, g_fail_detail = detail;
-    set_job(fail_head(k, false), true, detail.empty() ? fail_hint(k, false) : detail + "\n" + fail_hint(k, false));
+    pthread_mutex_lock(&g_lock);
+    g_fail = k;
+    g_fail_detail = detail;
+    g_job = fail_head(k, false);
+    g_job_failed = true;
+    g_job_hint = detail.empty() ? fail_hint(k, false) : detail + "\n" + fail_hint(k, false);
+    pthread_mutex_unlock(&g_lock);
 }
 
 static bool is_dir(const std::string &p) {
@@ -577,13 +595,14 @@ static std::string find_title_keys(const std::string &src, const std::string &pr
 }
 
 static std::atomic<unsigned long long> g_done, g_total;  // (progress: below)
-static bool g_import_mode;                               // packages: the bar is the import, then the build
+static std::atomic<bool> g_import_mode{false};           // packages: the bar is the import, then the build
 
 // zaimport (tools/zaimport, shipped as zaimport/zaimport.exe) writes <root>/exefs, romfs.bin, aoc/; its progress
 // lines ("progress <done> <total>") go to the bar, its last line is the reason when it fails. Only .nup packages:
 // --nup, and no keys (they're never read for those)
 static bool import_packages(const std::vector<std::string> &pkgs, const std::string &keys, const std::string &title_keys,
-                            std::string &err, bool aoc_only = false) {
+                            std::string &err, bool aoc_only = false, const std::string &target_root = g_root,
+                            const std::function<bool()> &is_cancelled = nullptr) {
     bool nup = !pkgs.empty() && only_nups(pkgs).size() == pkgs.size();
     char tool[1100];
     if (!rt_resource("zaimport/zaimport" PLAT_EXE_SUFFIX, "build/zaimport/zaimport" PLAT_EXE_SUFFIX,
@@ -591,13 +610,13 @@ static bool import_packages(const std::vector<std::string> &pkgs, const std::str
         err = "the game file importer is missing from this copy of PokeV-Recomp";
         return false;
     }
-    std::string log = g_root + "/import.log";
+    std::string log = target_root + "/import.log";
     std::vector<const char *> argv = {tool};
     if (nup) argv.push_back("--nup");
     if (aoc_only) argv.push_back("--aoc-only");
     if (!nup && !title_keys.empty()) argv.push_back("--title-keys"), argv.push_back(title_keys.c_str());
     if (!nup) argv.push_back(keys.c_str());
-    argv.push_back(g_root.c_str());
+    argv.push_back(target_root.c_str());
     for (auto &p : pkgs) argv.push_back(p.c_str());
     argv.push_back(NULL);
     PlatProc p = plat_spawn(argv.data(), log.c_str(), false);
@@ -605,6 +624,12 @@ static bool import_packages(const std::vector<std::string> &pkgs, const std::str
     int r;
     char last[512] = "";
     for (;;) {
+        if (is_cancelled && is_cancelled()) {
+            plat_proc_kill(p);
+            remove(log.c_str());
+            err = "cancelled";
+            return false;
+        }
         r = plat_proc_wait(p, false);
         FILE *f = fopen(log.c_str(), "rb");
         if (f) {  // the newest progress line
@@ -647,7 +672,7 @@ static bool import_packages(const std::vector<std::string> &pkgs, const std::str
 #define PROMPTS_VERSION "4-xbox1"
 static std::atomic<bool> g_prompts_busy{false};
 static PlatProc g_prompts_proc;  // (the one left running: a newer rebind ends it and starts over)
-static std::string prompts_stamp(void) {
+static std::string prompts_stamp(const std::string &target_root = g_root) {
     uint64_t h = 0xcbf29ce484222325ull;
     auto mix = [&](const void *p, size_t n) {
         for (size_t i = 0; i < n; i++) h = (h ^ ((const uint8_t *)p)[i]) * 0x100000001b3ull;
@@ -659,11 +684,11 @@ static std::string prompts_stamp(void) {
     for (const char *name : {"/romfs.bin", "/exefs/main"}) {
         struct stat sb;
         uint64_t identity[2] = {0, 0};
-        if (!stat((g_root + name).c_str(), &sb)) identity[0] = sb.st_size, identity[1] = sb.st_mtime;
+        if (!stat((target_root + name).c_str(), &sb)) identity[0] = sb.st_size, identity[1] = sb.st_mtime;
         mix(identity, sizeof identity);
     }
     uint8_t build_id[32] = {0};  // NSO build ID: updates with preserved size/mtime must not reuse old assets
-    if (FILE *f = fopen((g_root + "/exefs/main").c_str(), "rb")) {
+    if (FILE *f = fopen((target_root + "/exefs/main").c_str(), "rb")) {
         if (!fseek(f, 0x40, SEEK_SET)) fread(build_id, 1, sizeof build_id, f);
         fclose(f);
     }
@@ -673,12 +698,12 @@ static std::string prompts_stamp(void) {
     return s;
 }
 // a marker file holding this stamp, and (textures/prompts.tried: "<stamp> <tries>") its count
-static bool prompts_marked(const char *path, int *tries = NULL) {
+static bool prompts_marked(const char *path, int *tries = NULL, const std::string &target_root = g_root) {
     FILE *f = fopen(path, "rb");
     if (!f) return false;
     char v[48] = "";
     int n = 0;
-    bool ok = fscanf(f, "%47s %d", v, &n) >= (tries ? 2 : 1) && prompts_stamp() == v;
+    bool ok = fscanf(f, "%47s %d", v, &n) >= (tries ? 2 : 1) && prompts_stamp(target_root) == v;
     fclose(f);
     if (tries) *tries = ok ? n : 0;
     return ok;
@@ -701,15 +726,15 @@ static bool xbox_layout_wanted(void) {
     return !ok || stat(XBOX_ATTACK_HOST, &sb) || (uint64_t)sb.st_size != xr.arc_size;
 }
 // (3 tries: a game closed before zaprompts is done may end it with the process)
-static bool prompts_wanted(void) {
+static bool prompts_wanted(const std::string &target_root = g_root) {
     char tool[1100];
     int tries = 0;
-    prompts_marked("textures/prompts.tried", &tries);
+    prompts_marked("textures/prompts.tried", &tries, target_root);
     return rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool) &&
-           file_exists(g_root + "/romfs.bin") && !prompts_marked("textures/prompts/.made") && tries < 3;
+           file_exists(target_root + "/romfs.bin") && !prompts_marked("textures/prompts/.made", NULL, target_root) && tries < 3;
 }
 // wait: until made (the setup), else started and left running (a boot, a rebind)
-static bool make_prompts(bool wait) {
+static bool make_prompts(bool wait, const std::string &target_root = g_root) {
     char tool[1100];
     if (g_prompts_busy.exchange(true)) return false;
     if (!rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool)) {
@@ -719,11 +744,11 @@ static bool make_prompts(bool wait) {
     if (g_prompts_proc && plat_proc_wait(g_prompts_proc, false) < 0) plat_proc_kill(g_prompts_proc);  // (made for old bindings)
     g_prompts_proc = 0;
     mkdir("textures", 0755);
-    std::string stamp = prompts_stamp();
+    std::string stamp = prompts_stamp(target_root);
     int tries = 0;
-    prompts_marked("textures/prompts.tried", &tries);
+    prompts_marked("textures/prompts.tried", &tries, target_root);
     if (FILE *f = fopen("textures/prompts.tried", "wb")) fprintf(f, "%s %d", stamp.c_str(), tries + 1), fclose(f);
-    std::string romfs = g_root + "/romfs.bin";
+    std::string romfs = target_root + "/romfs.bin";
     const char *ini = getenv("LARECOMP_SETTINGS");  // (as runtime/settings.c: the bindings the icons name)
     if (!ini || !*ini) ini = "larecomp.ini";
     const char *argv[] = {tool, "--romfs", romfs.c_str(), "--settings", ini, "--mods", "mods", "--out", "textures/prompts",
@@ -859,8 +884,12 @@ extern "C" void launcher_prompts_refresh(void) {
 static unsigned long long g_phase_base;
 static std::atomic<float> g_build_frac{-1};  // -1: not building
 static std::atomic<bool> g_cancel_build{false};  // (the Play page's Cancel while compiling)
-static bool build_cancelled(void) { return g_cancel_build.load(); }
-static bool g_copy_skipped;                  // (only the game code to build: the bar is all of that)
+static thread_local const std::function<bool()> *t_build_cancel_fn = nullptr;
+static bool build_cancelled(void) {
+    if (g_cancel_build.load(std::memory_order_acquire)) return true;
+    return t_build_cancel_fn && *t_build_cancel_fn && (*t_build_cancel_fn)();
+}
+static std::atomic<bool> g_copy_skipped{false};  // (only the game code to build: the bar is all of that)
 static bool g_prep_stdout_progress = false;
 static double g_prep_base = 0.0;
 static void setup_progress(uint64_t done, uint64_t) { g_done = g_phase_base + done; }
@@ -887,8 +916,42 @@ static float extract_progress(void) {
     return f < 0 ? 0 : f > 0.99f ? 0.99f : f;
 }
 
-// Builds the game code from the copied files (a few minutes); false = failed (the job line says so)
-static bool build_game_code(void) {
+static launcher::SetupFailure map_legacy_fail_code(int fc, const std::string &detail) {
+    switch (fc) {
+        case FAIL_NOT_FOUND: return launcher::SetupFailure::NotFound;
+        case FAIL_UNUSABLE:
+            return (detail.find(".nsz") != std::string::npos || detail.find(".xcz") != std::string::npos)
+                       ? launcher::SetupFailure::Compressed
+                       : launcher::SetupFailure::ImportFailed;
+        case FAIL_COPY:      return launcher::SetupFailure::ImportFailed;
+        case FAIL_VERSION:
+            return (detail.find("another app") != std::string::npos ||
+                    detail.find("de outro programa") != std::string::npos)
+                       ? launcher::SetupFailure::ForeignGame
+                       : launcher::SetupFailure::WrongVersion;
+        case FAIL_MISSING:   return launcher::SetupFailure::NotFound;
+        case FAIL_BUILD:     return launcher::SetupFailure::CompileFailed;
+        case FAIL_KEYS:
+            return (detail.find("header_key") != std::string::npos)
+                       ? launcher::SetupFailure::BadKeys
+                       : launcher::SetupFailure::NoKeys;
+        case FAIL_IMPORT:    return launcher::SetupFailure::ImportFailed;
+        default:             return launcher::SetupFailure::None;
+    }
+}
+
+// Builds the game code from the copied files (a few minutes); false = failed (the job line says so).
+// Takes explicit target_root & cancellation callback so JobRunner worker threads never touch global g_root.
+static bool build_game_code(const std::string &target_root = g_root,
+                            const std::function<bool()> &is_cancelled = nullptr) {
+    struct ScopedCancel {
+        const std::function<bool()> *prev;
+        explicit ScopedCancel(const std::function<bool()> *fn) : prev(t_build_cancel_fn) {
+            t_build_cancel_fn = fn;
+        }
+        ~ScopedCancel() { t_build_cancel_fn = prev; }
+    } scoped_cancel(is_cancelled ? &is_cancelled : nullptr);
+
     int cores = SDL_GetNumLogicalCPUCores(), ram_gb = SDL_GetSystemRAM() / 1024;
     // Each compiler job needs ~2 GB RAM. Limit parallel jobs to prevent OOM termination:
     int ram_jobs = ram_gb >= 4 ? (ram_gb - 2) / 2 : 1;
@@ -896,54 +959,44 @@ static bool build_game_code(void) {
     if (jobs < 1) jobs = 1;
     if (jobs > 10) jobs = 10;
     GameBuildOpts o = {build_progress, jobs, build_cancelled};
-    // (only Pokémon Violet 4.0.0's code is ever compiled: every path here checked it already - this is the last
-    // word, so no other game's files in the data folder can reach the generator, issue #1)
-    if (!build_id_ok(g_root + "/exefs/main")) {
-        set_failure(FAIL_VERSION, build_id_detail(g_root + "/exefs/main"));
+    // (only Pokémon Violet / Scarlet 4.0.0's code is ever compiled: every path here checked it already - this is the
+    // last word, so no other game's files in the data folder can reach the generator, issue #1)
+    if (!build_id_ok(target_root + "/exefs/main")) {
+        set_failure(FAIL_VERSION, build_id_detail(target_root + "/exefs/main"));
         return false;
     }
     char why[256] = "";
     g_build_frac = 0;
     std::string shared = std::string(rt_data_root()) + "/cache/objects";
     gamebuild_set_shared_cache(shared.c_str());
-    bool ok = gamebuild_run(g_root.c_str(), &o, why, sizeof why);
+    bool ok = gamebuild_run(target_root.c_str(), &o, why, sizeof why);
     if (!ok) {
         fprintf(stderr, "[launcher] game code: %s\n", why);
-        if (g_cancel_build) set_job("Compilation cancelled. Completed files are kept.");
+        if (build_cancelled()) set_job("Compilation cancelled. Completed files are kept.");
         else set_failure(FAIL_BUILD, why[0] ? why : "");
     }
     return ok;
 }
 
-static void *extract_thread(void *) {
-    std::string src;
-    pthread_mutex_lock(&g_lock);
-    src = g_src;
-    pthread_mutex_unlock(&g_lock);
-    g_done = 0, g_total = 0, g_phase_base = 0, g_build_frac = -1, g_copy_skipped = false, g_import_mode = false;
-    g_fail = 0, g_fail_detail.clear();
-    g_cancel_build = false;
+// Imports or copies game files from source_dir into target_root (never mutates global g_root or g_src).
+static bool import_game_files_step(const std::string &target_root, const std::string &src,
+                                   const std::function<bool()> &is_cancelled = nullptr) {
     std::string exefs, romfs;
     std::vector<std::string> pkgs;
-    bool unusable = false;  // (game packages rather than its files)
-    {   // the data folder holds another recomp's game files (its folder used as PokeV-Recomp's: LARECOMP_DATA_ROOT,
-        // data_root.txt, or started from inside it): nothing is deleted, imported over or compiled there (issue #1)
+    bool unusable = false;
+    {
         char what[160];
-        if (rt_game_files_foreign(g_root.c_str(), what, sizeof what)) {
+        if (rt_game_files_foreign(target_root.c_str(), what, sizeof what)) {
             fprintf(stderr, "[launcher] %s holds %s's game files (another app's): not set up over them\n",
-                    g_root.c_str(), what);
+                    target_root.c_str(), what);
             set_failure(FAIL_VERSION, std::string(TR("The data folder holds ", "A pasta de dados tem os arquivos de ")) +
                                           what + TR("'s files, from another app: they are left as they are. Start "
                                                     "PokeV-Recomp with its own data folder.", ", de outro programa: eles "
                                                     "ficam como estão. Abra o PokeV-Recomp com a pasta de dados dele."));
-            goto done;
+            return false;
         }
     }
-    if (src.empty() && check_copied_files(g_root).empty()) {  // copied already (an update needs new game code)
-        g_copy_skipped = true;
-        if (!build_game_code()) goto done;
-        goto check;
-    }
+    if (is_cancelled && is_cancelled()) return false;
     set_job("Looking for the game files...");
     find_game(src, 0, exefs, romfs, unusable);
     if (!is_dir(src) && is_nup(src)) unusable = true;  // (a .nup dropped on the window: that file)
@@ -955,72 +1008,104 @@ static void *extract_thread(void *) {
             set_failure(FAIL_UNUSABLE, TR("Your dump is compressed (.nsz / .xcz): decompress it to .nsp / .xci with "
                                           "NSZ first.", "O seu dump está comprimido (.nsz / .xcz): descomprima para .nsp / "
                                           ".xci com o NSZ antes."));
-            goto done;
+            return false;
         }
-        // a .nup there: the game from it (and any other .nup beside it: an update's), no keys; an .xci / .nsp in the
-        // same folder isn't used
         std::vector<std::string> nups = only_nups(pkgs);
         if (!nups.empty()) pkgs = nups;
         std::string bad, keys = nups.empty() ? find_keys(src, &bad) : "", err;
         if (nups.empty() && keys.empty()) {
             set_failure(FAIL_KEYS, bad.empty() ? "" : "\"" + bad + TR("\" isn't a prod.keys: it has no header_key line.",
                                                                        "\" não é um prod.keys: não tem a linha header_key."));
-            goto done;
+            return false;
         }
         std::string title_keys = keys.empty() ? "" : find_title_keys(src, keys);
         fprintf(stderr, "[launcher] %zu package(s)%s, keys %s, title keys %s\n", pkgs.size(), nups.empty() ? "" : " (.nup)",
                 keys.empty() ? "-" : keys.c_str(), title_keys.empty() ? "-" : title_keys.c_str());
-        rt_remove_game_files(g_root.c_str());
-        ensure_dir_for_root(g_root);
+        rt_remove_game_files(target_root.c_str());
+        ensure_dir_for_root(target_root);
         g_import_mode = true;
         set_job("Reading your game files...");
-        if (!import_packages(pkgs, keys, title_keys, err)) {
+        if (!import_packages(pkgs, keys, title_keys, err, false, target_root, is_cancelled)) {
+            if (is_cancelled && is_cancelled()) return false;
             set_failure(err.find("base game") != std::string::npos || err.find("no game packages") != std::string::npos
                             ? FAIL_UNUSABLE : FAIL_IMPORT, err);
-            goto done;
+            return false;
         }
-        if (!build_id_ok(g_root + "/exefs/main")) {
-            set_failure(FAIL_VERSION, build_id_detail(g_root + "/exefs/main"));
-            goto done;
+        if (!build_id_ok(target_root + "/exefs/main")) {
+            set_failure(FAIL_VERSION, build_id_detail(target_root + "/exefs/main"));
+            return false;
         }
-        if (!build_game_code()) goto done;
-        goto check;
+        return true;
     }
-    if (exefs.empty() || romfs.empty()) { set_failure(unusable ? FAIL_UNUSABLE : FAIL_NOT_FOUND); goto done; }
-    if (!build_id_ok(exefs + "/main")) { set_failure(FAIL_VERSION, build_id_detail(exefs + "/main")); goto done; }
+    if (exefs.empty() || romfs.empty()) {
+        set_failure(unusable ? FAIL_UNUSABLE : FAIL_NOT_FOUND);
+        return false;
+    }
+    if (!build_id_ok(exefs + "/main")) {
+        set_failure(FAIL_VERSION, build_id_detail(exefs + "/main"));
+        return false;
+    }
     {
-        // (the picked folder can't be LAS Recomp's own copy: setting up again deletes that first)
         char a[4096], b[4096];
-        ensure_dir_for_root(g_root);
-        if (realpath(exefs.c_str(), a) && realpath(g_root.c_str(), b) && !strncmp(a, b, strlen(b)) &&
+        ensure_dir_for_root(target_root);
+        if (realpath(exefs.c_str(), a) && realpath(target_root.c_str(), b) && !strncmp(a, b, strlen(b)) &&
             (a[strlen(b)] == '/' || a[strlen(b)] == '\\' || !a[strlen(b)])) {
             set_failure(FAIL_NOT_FOUND);
-            goto done;
+            return false;
         }
-        rt_remove_game_files(g_root.c_str());  // (an earlier or interrupted setup's; removes the folder too)
-        ensure_dir_for_root(g_root);
+        rt_remove_game_files(target_root.c_str());
+        ensure_dir_for_root(target_root);
         unsigned long long rbytes = romfs_dir_bytes(romfs.c_str());
         g_total = rbytes;
         set_job("Copying the game files...");
-        if (!romfs_copy_tree(exefs.c_str(), (g_root + "/exefs").c_str(), NULL) ||
-            !romfs_copy_tree(romfs.c_str(), (g_root + "/romfs").c_str(), setup_progress)) {
+        if (!romfs_copy_tree(exefs.c_str(), (target_root + "/exefs").c_str(), NULL) ||
+            !romfs_copy_tree(romfs.c_str(), (target_root + "/romfs").c_str(), setup_progress)) {
             set_failure(FAIL_COPY);
-            goto done;
+            return false;
         }
         g_phase_base = rbytes, g_done = rbytes;
-        // (no data image: runtime/services/fs.c serves the copied romfs/ folder itself.) Retrying a cancelled
-        // compilation then uses the copied files and their build cache.
-        pthread_mutex_lock(&g_lock);
-        g_src.clear();
-        pthread_mutex_unlock(&g_lock);
-        if (!build_game_code()) goto done;
     }
+    return true;
+}
+
+static void *extract_thread(void *) {
+    std::string src;
+    const std::string target_root = g_root;
+    pthread_mutex_lock(&g_lock);
+    src = g_src;
+    g_fail = 0;
+    g_fail_detail.clear();
+    pthread_mutex_unlock(&g_lock);
+    g_done = 0, g_total = 0, g_phase_base = 0, g_build_frac = -1, g_copy_skipped = false, g_import_mode = false;
+    g_cancel_build = false;
+    {
+        char what[160];
+        if (rt_game_files_foreign(target_root.c_str(), what, sizeof what)) {
+            fprintf(stderr, "[launcher] %s holds %s's game files (another app's): not set up over them\n",
+                    target_root.c_str(), what);
+            set_failure(FAIL_VERSION, std::string(TR("The data folder holds ", "A pasta de dados tem os arquivos de ")) +
+                                          what + TR("'s files, from another app: they are left as they are. Start "
+                                                    "PokeV-Recomp with its own data folder.", ", de outro programa: eles "
+                                                    "ficam como estão. Abra o PokeV-Recomp com a pasta de dados dele."));
+            goto done;
+        }
+    }
+    if (src.empty() && check_copied_files(target_root).empty()) {  // copied already (an update needs new game code)
+        g_copy_skipped = true;
+        if (!build_game_code(target_root)) goto done;
+        goto check;
+    }
+    if (!import_game_files_step(target_root, src)) goto done;
+    pthread_mutex_lock(&g_lock);
+    g_src.clear();
+    pthread_mutex_unlock(&g_lock);
+    if (!build_game_code(target_root)) goto done;
 check:
     {
-        std::string why = check_game_files(g_root);
-        if (why.empty() && prompts_wanted()) {
+        std::string why = check_game_files(target_root);
+        if (why.empty() && prompts_wanted(target_root)) {
             set_job("Drawing the button icons for your controller...");
-            make_prompts(true);
+            make_prompts(true, target_root);
         }
         if (why.empty()) set_job("Game files ready.");
         else set_failure(why.find("version") != std::string::npos ? FAIL_VERSION : FAIL_MISSING);
@@ -1037,6 +1122,7 @@ static void SDLCALL picked(void *, const char *const *files, int) {
     if (!files || !files[0]) return;
     pthread_mutex_lock(&g_lock);
     g_src = files[0];
+    g_picked_dir = files[0];
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -1208,6 +1294,16 @@ static void import_save() {
                  (backup.empty() ? "" : std::string(TR(" Your previous save was kept as a backup.", " O seu save anterior virou um backup.")));
 }
 
+static launcher::FileSizeCache g_files_size_cache;
+static bool g_files_size_cache_suspended = false;
+
+static void files_size_cache_sync_busy(bool busy) {
+    if (g_files_size_cache_suspended != busy) {
+        g_files_size_cache_suspended = busy;
+        g_files_size_cache.set_suspended(busy);
+    }
+}
+
 // ------------------------------------------------------------------ the user's own Nintendo fonts (not shipped)
 // runtime/hle/pl.c loads fonts/ first, else a close substitute (Hiragino Sans). Import copies recognized files only.
 static const char *FONT_STD[] = {"nintendo_udsg-r_std_003.bfttf", "nintendo_udsg-r_std_003.ttf",
@@ -1235,32 +1331,15 @@ static void import_fonts() {
     picks.swap(g_font_picks);
     pthread_mutex_unlock(&g_lock);
     if (picks.empty()) return;
-    mkdir("fonts", 0755);
-    int ok = 0, skipped = 0;
-    for (auto &src : picks) {
-        std::string base = src.substr(src.find_last_of('/') + 1), low = base;
-        for (auto &c : low) c = (char)tolower(c);
-        bool known = false;
-        for (auto n : FONT_STD) known |= low == n;
-        for (auto n : FONT_EXT) known |= low == n;
-        if (!known) { skipped++; continue; }
-        FILE *in = fopen(src.c_str(), "rb"), *out = fopen(("fonts/" + low).c_str(), "wb");
-        if (in && out) {
-            char buf[65536];
-            size_t n;
-            while ((n = fread(buf, 1, sizeof buf, in)) > 0) fwrite(buf, 1, n, out);
-            ok++;
-        }
-        if (in) fclose(in);
-        if (out) fclose(out);
-    }
-    g_font_msg = std::to_string(ok) + " font file(s) imported" + (skipped ? ", " + std::to_string(skipped) + " not recognized" : "") +
+    launcher::FontImportResult r = launcher::font_store_import(picks, "fonts");
+    g_font_msg = std::to_string(r.imported) + " font file(s) imported" +
+                 (r.skipped ? ", " + std::to_string(r.skipped) + " not recognized" : "") +
+                 (r.failed ? ", " + std::to_string(r.failed) + " failed" : "") +
                  ". Used from the next game start.";
 }
 
 static void remove_fonts() {
-    for (auto n : FONT_STD) unlink((std::string("fonts/") + n).c_str());
-    for (auto n : FONT_EXT) unlink((std::string("fonts/") + n).c_str());
+    launcher::font_store_remove_all("fonts");
     g_font_msg = "Imported fonts removed: the substitute font is used.";
 }
 
@@ -1696,24 +1775,7 @@ static bool g_cheat_failed;
 
 // Parse a manually entered cheat quantity; rejects empty/non-digit/non-positive text (keeps current_qty)
 // and clamps values above max_qty to max_qty.
-static int cheat_parse_clamp_qty(const char *text, int current_qty, int max_qty) {
-    if (!text) return current_qty;
-    while (*text == ' ' || *text == '\t') text++;
-    if (!*text) return current_qty;
-    long long val = 0;
-    for (const char *p = text; *p; p++) {
-        if (*p == ' ' || *p == '\t') {
-            while (*p == ' ' || *p == '\t') p++;
-            if (*p) return current_qty;
-            break;
-        }
-        if (*p < '0' || *p > '9') return current_qty;
-        val = val * 10 + (*p - '0');
-        if (val > max_qty) return max_qty;
-    }
-    if (val < 1) return current_qty;
-    return (int)val;
-}
+using launcher::cheat_parse_clamp_qty;
 
 // Copy current save_0 into backup-YYYYMMDD-HHMMSS without removing save_0 (so Saves tab can restore it anytime).
 static bool cheat_backup_save(const std::string &slot, std::string &backup_dir) {
@@ -1733,29 +1795,9 @@ static bool cheat_backup_save(const std::string &slot, std::string &backup_dir) 
 // The Shiny Charm toggle's state, read from the save itself (zaimport --cheat --query shiny_charm: read-only) whenever
 // the selected game or its save file changes, and after every edit. Nothing is offered while it can't be read: no OFF
 // from a presumed state. can_remove comes from zaimport (owned, and the Paldea Pokédex known to be incomplete).
-struct CheatToggleState {
-    std::string key;  // slot | save size | save mtime: re-queried when it changes
-    bool valid, owned, dex_known, dex_complete, can_remove;
-    std::string err;
-};
+using launcher::CheatToggleState;
+using launcher::cheat_parse_state;
 static CheatToggleState g_shiny_state;
-
-// Parses "state: owned=1 pokedex_known=1 pokedex_complete=0 can_remove=1 ..."; false unless every field is there.
-static bool cheat_parse_state(const char *line, CheatToggleState &st) {
-    if (!line || strncmp(line, "state:", 6)) return false;
-    struct { const char *name; bool *dst; } f[4] = {{"owned=", &st.owned}, {"pokedex_known=", &st.dex_known},
-                                                    {"pokedex_complete=", &st.dex_complete}, {"can_remove=", &st.can_remove}};
-    for (auto &e : f) {
-        const char *p = strstr(line, e.name);
-        if (!p) return false;
-        p += strlen(e.name);
-        if (*p != '0' && *p != '1') return false;
-        *e.dst = *p == '1';
-    }
-    // (never trust a remove the helper didn't vouch for)
-    if (st.can_remove && !(st.owned && st.dex_known && !st.dex_complete)) return false;
-    return true;
-}
 
 // Runs the save helper with args (after "--cheat --save <main> --game <slot>"); returns its exit status (-1 when it
 // couldn't start) and its last output line.
@@ -1799,7 +1841,7 @@ static void cheat_refresh_shiny(const char *slot, bool force) {
     CheatToggleState st = {};
     st.key = key;
     pthread_mutex_lock(&g_lock);
-    bool job_busy = !g_job.empty();
+    bool job_busy = g_busy;
     pthread_mutex_unlock(&g_lock);
     if (!file_exists(main_path)) {
         st.err = TR("No save file found for this game yet.", "Nenhum save encontrado para este jogo ainda.");
@@ -1829,7 +1871,7 @@ static bool cheats_apply(const char *slot, const std::vector<int> &indices, cons
         return false;
     }
     pthread_mutex_lock(&g_lock);
-    bool job_busy = !g_job.empty();
+    bool job_busy = g_busy;
     pthread_mutex_unlock(&g_lock);
     if (game_in_play() || job_busy) {
         g_cheat_msg = TR("Close the game and wait for setup to finish before editing saves.",
@@ -2435,6 +2477,7 @@ static void party_invalidate(void) {
     g_party.clear();
     g_party_path.clear();
     g_party_time = -1;
+    g_controller_refresh_needed.store(true, std::memory_order_release);
 }
 
 struct SaveXs {  // the blocks' xorshift32 stream: bytes LSB first, the state advanced popcount(key) times first
@@ -2755,20 +2798,17 @@ static void battle_tower_kick(void) {
     fprintf(stderr, "[launcher] Battle Tower: %s\n", g_battle_tower_proc ? "being made" : "zaprompts didn't start");
 }
 
-#ifdef __APPLE__
 static uint64_t party_texture(const void *rgba, int w, int h) {
-    id<MTLDevice> dev = (__bridge id<MTLDevice>)ui_metal_device();
-    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                                                                  width:w height:h mipmapped:NO];
-    id<MTLTexture> t = [dev newTextureWithDescriptor:td];
-    [t replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:rgba bytesPerRow:w * 4];
-    return (uint64_t)(__bridge_retained void *)t;
+    return launcher::backend_ui_texture_create_rgba(rgba, w, h);
 }
-#else
-static uint64_t party_texture(const void *rgba, int w, int h) { return vk_imgui_texture_rgba(rgba, w, h); }
-#endif
 
 static std::vector<std::pair<std::string, uint64_t>> g_party_icons;  // (mon -> texture, 0 = none: emptied when made)
+static void party_icons_clear(void) {
+    for (auto &l : g_party_icons) {
+        if (l.second) launcher::backend_ui_texture_destroy(l.second);
+    }
+    g_party_icons.clear();
+}
 static uint64_t party_icon(const PartyMon &m) {  // 0: none (yet)
     int model = 0, mform = 0, region = 0;
     if (!m.egg && !party_resolve_icon_model(m.species, m.form, &model, &mform, &region)) return 0;
@@ -2829,7 +2869,7 @@ static float party_panel(ImDrawList *dl, float x, float y, float w) {
         return 26 + eh;
     }
     if (g_party_icons_proc && plat_proc_wait(g_party_icons_proc, false) >= 0)
-        g_party_icons_proc = 0, g_party_icons.clear(), g_party_species_map_loaded = false;  // (made: looked for again)
+        g_party_icons_proc = 0, party_icons_clear(), g_party_species_map_loaded = false;  // (made: looked for again)
     float gap = 10, cw = (w - gap * 5) / 6, ch = cw + 44;
     for (size_t i = 0; i < g_party.size(); i++) {
         const PartyMon &m = g_party[i];
@@ -2929,6 +2969,87 @@ static void launcher_fonts(ImGuiIO &io) {
         fprintf(stderr, "[launcher] fonts: %d x %d, %.0f ms\n", io.Fonts->TexWidth, io.Fonts->TexHeight, (double)(plat_now_ns() - t0) / 1e6);
 }
 
+static void sync_legacy_fonts_from_fontset(const ui_design::FontSet &fs) {
+    ImFont *fallback = ImGui::GetFont();
+    g_font_small = fs.body ? fs.body : fallback;
+    g_font_menu = fs.h2 ? fs.h2 : g_font_small;
+    g_font_title = fs.h1 ? fs.h1 : g_font_menu;
+    F_SMALL = fs.caption ? fs.caption : g_font_small;
+    F_BODY = fs.body ? fs.body : g_font_small;
+    F_LABEL = fs.body_bold ? fs.body_bold : F_BODY;
+    F_H2 = fs.h2 ? fs.h2 : F_LABEL;
+    F_H1 = fs.h1 ? fs.h1 : F_H2;
+    F_BTN = fs.h2 ? fs.h2 : F_H2;
+    g_fb = 1.0f;
+}
+
+static int count_aoc_bins(const std::string &game_dir) {
+    DIR *d = opendir((game_dir + "/aoc").c_str());
+    if (!d) return 0;
+    int count = 0;
+    while (struct dirent *e = readdir(d)) {
+        size_t n = strlen(e->d_name);
+        if (n > 4 && !strcmp(e->d_name + n - 4, ".bin")) count++;
+    }
+    closedir(d);
+    return count;
+}
+
+static launcher::GameInstallation probe_slot_installation(launcher::GameSlot slot) {
+    launcher::GameInstallation inst;
+    inst.slot = slot;
+    inst.install_dir = resolve_slot_dir(launcher::slot_key(slot));
+
+    char foreign[160] = "";
+    if (rt_game_files_foreign(inst.install_dir.c_str(), foreign, sizeof foreign)) {
+        inst.readiness = launcher::GameReadiness::ForeignFiles;
+        inst.foreign_description = foreign;
+        return inst;
+    }
+
+    inst.build_cache_present = build_cache_present(inst.install_dir.c_str());
+    inst.build_resumable = build_cache_resumable(inst.install_dir.c_str());
+    inst.dlc_count = count_aoc_bins(inst.install_dir);
+    inst.has_dlc = inst.dlc_count > 0 || is_dir(inst.install_dir + "/aoc");
+
+    if (check_game_files(inst.install_dir).empty()) {
+        inst.readiness = launcher::GameReadiness::Ready;
+        inst.version = game_version(inst.install_dir);
+    } else if (check_copied_files(inst.install_dir).empty()) {
+        inst.readiness = inst.build_resumable ? launcher::GameReadiness::ResumableBuild
+                                              : launcher::GameReadiness::NeedsRebuild;
+        inst.version = game_version(inst.install_dir);
+    } else {
+        inst.readiness = launcher::GameReadiness::NotInstalled;
+    }
+    return inst;
+}
+
+static launcher::SaveSummary probe_slot_save(launcher::GameSlot slot) {
+    launcher::SaveSummary sum;
+    sum.slot = slot;
+    sum.save_root = save_root_for_slot(launcher::slot_key(slot));
+    const std::string s0 = sum.save_root + "/save_0";
+    sum.slot0_path = s0;
+    if (is_dir(s0.c_str())) {
+        time_t mt = 0;
+        unsigned long long bytes = 0;
+        tree_stat(s0.c_str(), mt, bytes);
+        sum.exists = true;
+        sum.has_main = file_exists((s0 + "/main").c_str());
+        sum.mtime = mt;
+        sum.bytes = static_cast<uint64_t>(bytes);
+    }
+    return sum;
+}
+
+static std::vector<launcher::PartyMon> load_slot_party(launcher::GameSlot slot) {
+    const std::string main_path = save_slot0_for_slot(launcher::slot_key(slot)) + "/main";
+    std::vector<launcher::PartyMon> out;
+    launcher::party_read_save_file(main_path, out);
+    return out;
+}
+
 extern "C" void launcher_run(char *root, size_t root_cap) {
     g_root = root;
     g_start_screen = 1;
@@ -2949,43 +3070,35 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         pthread_t t;
         if (pthread_create(&t, NULL, upd_cleanup, NULL) == 0) pthread_detach(t);
 #endif
+    } else {
+        // Re-arm updater after in-place "Quit to Start Screen" reboot (updater_shutdown sets g_shutting_down=true).
+        updater_configure(LARECOMP_VERSION, rt_data_root(), false, false);
     }
-    ui_window_init();
-    SDL_Window *win = ui_window();
-    g_launcher_win = win;
-    input_mouse_release(win);  // (back from the game: its mouse camera held the cursor)
-    if (file_exists("textures/hd.wanted")) hd_start();  // (HD textures being made when a game started: on from there)
-#ifdef __APPLE__
-    CAMetalLayer *layer = (__bridge CAMetalLayer *)ui_metal_layer();
-    id<MTLDevice> dev = (__bridge id<MTLDevice>)ui_metal_device();
-    id<MTLCommandQueue> queue = [dev newCommandQueue];
-#endif
 
-    IMGUI_CHECKVERSION();
-    ImGuiContext *prev_ctx = ImGui::GetCurrentContext();  // the in-game menu's, when back here after a reboot
-    ImGuiContext *ctx = ImGui::CreateContext();
-    ImGui::SetCurrentContext(ctx);
+    const bool use_legacy_shell = (getenv("LARECOMP_LEGACY_LAUNCHER") != NULL);
+    long shot_at = getenv("LARECOMP_LAUNCHER_SHOT") ? atol(getenv("LARECOMP_LAUNCHER_SHOT")) : 0, frame = 0;
+
+    launcher::RenderHost render_host;
+    if (!render_host.init(settings_ui_language(), shot_at > 0)) {
+        g_start_screen = 0;
+        return;
+    }
+    SDL_Window *win = render_host.window();
+    g_launcher_win = win;
+    if (file_exists("textures/hd.wanted")) hd_start();  // (HD textures being made when a game started: on from there)
+
     ImGuiIO &io = ImGui::GetIO();
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
-    io.IniFilename = NULL;
-    launcher_fonts(io);
-    ImGuiStyle &st = ImGui::GetStyle();
-    st.Colors[ImGuiCol_Header] = ImVec4(0, 0, 0, 0);
-    st.Colors[ImGuiCol_HeaderHovered] = ImVec4(1, 1, 1, 0.08f);
-    st.Colors[ImGuiCol_HeaderActive] = ImVec4(1, 1, 1, 0.14f);
-    st.Colors[ImGuiCol_NavCursor] = ImVec4(0.95f, 0.71f, 0.27f, 1);
-    st.Colors[ImGuiCol_Button] = ImVec4(1, 1, 1, 0.07f);
-    st.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.95f, 0.71f, 0.27f, 0.35f);
-    st.Colors[ImGuiCol_ButtonActive] = ImVec4(0.95f, 0.71f, 0.27f, 0.55f);
-    st.FrameRounding = st.WindowRounding = 10;
+    if (use_legacy_shell) {
+        launcher_fonts(io);
 #ifdef __APPLE__
-    ImGui_ImplSDL3_InitForMetal(win);
-    ImGui_ImplMetal_Init(dev);
+        ImGui_ImplMetal_DestroyFontsTexture();
+        ImGui_ImplMetal_CreateFontsTexture((__bridge id<MTLDevice>)ui_metal_device());
 #else
-    ImGui_ImplSDL3_InitForVulkan(win);
-    vk_imgui_backend_init();
+        vk_imgui_fonts_refresh();
 #endif
-    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, NULL, 0);  // (controllers: launcher_pad_event)
+    } else {
+        sync_legacy_fonts_from_fontset(render_host.fonts());
+    }
     launcher_pad_open_all();
     io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
 
@@ -2994,31 +3107,227 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     g_tab = TAB_PLAY, g_focus_play = true, g_changing_folder = false;
     g_mods_changed = true, g_save_scanned = false;
     bool play = false;
-    // LARECOMP_LAUNCHER_SHOT=<frame>[:<page>] (test): save build/launcher.png at that frame and exit; page: mods /
-    // saves / about / pokemon / cheats / settings[:<tab>] / askdelete / hdask (the HD textures' question) / setup / extracting /
-    // fail<1-8> / tip / aspect / video / units; ":pt", ":en", ":es" or ":zh" after it picks the language
-    long shot_at = getenv("LARECOMP_LAUNCHER_SHOT") ? atol(getenv("LARECOMP_LAUNCHER_SHOT")) : 0, frame = 0;
-    bool test_busy = false;
-    if (shot_at) {
+
+    static int runs;  // (test: =once - only the first time, so a "Title screen" reboot lands on the start screen)
+    const bool booted_once = (runs > 0);
+    mods_reload();
+
+    launcher::DefaultUpdaterService updater_svc;
+    launcher::LauncherBackendHooks ctrl_hooks;
+    ctrl_hooks.probe_installation = [](launcher::GameSlot s) { return probe_slot_installation(s); };
+    ctrl_hooks.probe_save = [](launcher::GameSlot s) { return probe_slot_save(s); };
+    ctrl_hooks.load_party = [](launcher::GameSlot s) { return load_slot_party(s); };
+    ctrl_hooks.probe_session_summary = [](int active_mods_out[launcher::kGameSlotCount], int &total_mods_out,
+                                          bool &battle_tower_out, bool &fps60_out) {
+        int v_on = 0, s_on = 0;
+        for (const auto &m : g_mods) {
+            if (m.on && m.violet) v_on++;
+            if (m.on && m.scarlet) s_on++;
+        }
+        active_mods_out[0] = v_on;
+        active_mods_out[1] = s_on;
+        total_mods_out = static_cast<int>(g_mods.size());
+        battle_tower_out = g_settings.battle_tower;
+        fps60_out = g_settings.fps60;
+    };
+    ctrl_hooks.build_hooks.remove_gamelib = [](const std::string &game_dir, std::string &out_err) {
+        std::string lib = game_dir + "/" + GAMELIB_NAME;
+        std::string lib_id = lib + ".id";
+        if (remove(lib.c_str()) != 0 && file_exists(lib)) {
+            out_err = "Could not remove existing compiled game library (is it in use?)";
+            return false;
+        }
+        remove(lib_id.c_str());
+        return true;
+    };
+    ctrl_hooks.build_hooks.import_files = [](const std::string &source_dir, const std::string &game_dir,
+                                             const launcher::JobContext &ctx, launcher::SetupFailure &out_fail,
+                                             std::string &out_detail) {
+        if (ctx.is_cancelled()) return false;
+        g_done = 0, g_total = 0, g_phase_base = 0, g_build_frac = -1, g_copy_skipped = false, g_import_mode = false;
+        pthread_mutex_lock(&g_lock);
+        g_job_failed = false;
+        g_fail = 0;
+        g_fail_detail.clear();
+        pthread_mutex_unlock(&g_lock);
+        auto is_cancelled = [&ctx]() { return ctx.is_cancelled(); };
+        if (!import_game_files_step(game_dir, source_dir, is_cancelled)) {
+            if (ctx.is_cancelled()) return false;
+            pthread_mutex_lock(&g_lock);
+            int fc = g_fail;
+            std::string fd = g_fail_detail;
+            pthread_mutex_unlock(&g_lock);
+            out_fail = map_legacy_fail_code(fc, fd);
+            out_detail = fd.empty() ? fail_hint(fc, true) : fd;
+            return false;
+        }
+        return true;
+    };
+    ctrl_hooks.build_hooks.compile_code = [](const std::string &game_dir, const launcher::JobContext &ctx,
+                                             launcher::SetupFailure &out_fail, std::string &out_detail) {
+        if (ctx.is_cancelled()) return false;
+        char what[160];
+        if (rt_game_files_foreign(game_dir.c_str(), what, sizeof what)) {
+            out_fail = launcher::SetupFailure::ForeignGame;
+            out_detail = std::string(what) + " files are present in this folder and were left untouched.";
+            return false;
+        }
+        std::string copied_why = check_copied_files(game_dir);
+        if (!copied_why.empty()) {
+            out_fail = (copied_why.find("version") != std::string::npos)
+                           ? launcher::SetupFailure::WrongVersion
+                           : launcher::SetupFailure::NotFound;
+            out_detail = copied_why;
+            return false;
+        }
+        g_cancel_build = false;
+        pthread_mutex_lock(&g_lock);
+        g_job_failed = false;
+        g_fail = 0;
+        g_fail_detail.clear();
+        pthread_mutex_unlock(&g_lock);
+        auto is_cancelled = [&ctx]() { return ctx.is_cancelled(); };
+        bool ok = build_game_code(game_dir, is_cancelled);
+        if (ctx.is_cancelled() || g_cancel_build.load(std::memory_order_acquire)) return false;
+        if (!ok) {
+            pthread_mutex_lock(&g_lock);
+            int fc = g_fail;
+            std::string fd = g_fail_detail;
+            pthread_mutex_unlock(&g_lock);
+            out_fail = map_legacy_fail_code(fc, fd);
+            out_detail = fd.empty() ? fail_hint(fc, true) : fd;
+            return false;
+        }
+        std::string why = check_game_files(game_dir);
+        if (!why.empty()) {
+            out_fail = (why.find("version") != std::string::npos)
+                           ? launcher::SetupFailure::WrongVersion
+                           : launcher::SetupFailure::CompileFailed;
+            out_detail = why;
+            return false;
+        }
+        return true;
+    };
+    ctrl_hooks.build_hooks.prepare_prompts = [](const std::string &game_dir, const launcher::JobContext &ctx) -> bool {
+        if (ctx.is_cancelled()) return false;
+        if (prompts_wanted(game_dir)) {
+            set_job("Drawing the button icons for your controller...");
+            return make_prompts(true, game_dir);
+        }
+        return true;
+    };
+    ctrl_hooks.delete_game_files = [](const std::string &game_dir, std::string &out_err) {
+        if (!rt_remove_game_files(game_dir.c_str())) {
+            out_err = "Could not remove files in " + game_dir;
+            return false;
+        }
+        return true;
+    };
+    ctrl_hooks.clear_build_cache = [](const std::string &game_dir, std::string &out_err) {
+        char why[256] = "";
+        if (!build_cache_clear(game_dir.c_str(), why, sizeof why)) {
+            out_err = why;
+            return false;
+        }
+        return true;
+    };
+    ctrl_hooks.reveal_folder = [](const std::string &dir) { reveal_folder(dir); };
+    ctrl_hooks.open_folder_picker = [win]() { SDL_ShowOpenFolderDialog(picked, NULL, win, NULL, false); };
+    ctrl_hooks.persist_active_game = [](launcher::GameSlot slot) {
+        g_settings.active_game = launcher::slot_to_active_game_setting(slot);
+        settings_save();
+        g_root = resolve_slot_dir(launcher::slot_key(slot));
+        g_changing_folder = false;
+        g_save_scanned = false;
+        party_invalidate();
+    };
+    ctrl_hooks.persist_ui_language = [](int ui_lang) {
+        g_settings.ui_lang = ui_lang;
+        settings_save();
+        lang_update();
+    };
+    ctrl_hooks.handle_mod_drop = [](const std::string &path) { mod_install(path); };
+    ctrl_hooks.handle_save_drop = [](const std::string &path) {
+        pthread_mutex_lock(&g_lock);
+        g_save_pick = path;
+        pthread_mutex_unlock(&g_lock);
+    };
+    ctrl_hooks.on_installations_changed = [&status]() {
+        status = check_game_files(g_root);
+    };
+    ctrl_hooks.on_section_changed = []() {
+        bind_capture_cancel();
+        settings_save();
+        g_controller_refresh_needed.store(true, std::memory_order_release);
+    };
+
+    launcher::LauncherController controller(std::move(ctrl_hooks), &updater_svc);
+    const launcher::GameSlot initial_slot = launcher::slot_from_name(active_slot_name());
 #ifdef __APPLE__
-        layer.framebufferOnly = NO;
+    const char *backend_label = "Metal";
+#else
+    const char *backend_label = "Vulkan";
 #endif
+    controller.initialize(LARECOMP_VERSION, rt_data_root(), backend_label,
+                          initial_slot, settings_ui_language(), booted_once);
+
+    // LARECOMP_LAUNCHER_SHOT=<frame>[:<page>] (test): save build/launcher.png at that frame and exit
+    bool test_busy = false;
+    bool test_shot_compiling = false;
+    bool test_shot_ready = false;
+    if (shot_at) {
         const char *spec = getenv("LARECOMP_LAUNCHER_SHOT"), *pg = strchr(spec, ':');
-        if (strstr(spec, ":pt")) g_settings.ui_lang = UI_LANG_PT, lang_update();
-        if (strstr(spec, ":en")) g_settings.ui_lang = UI_LANG_EN, lang_update();
-        if (strstr(spec, ":es")) g_settings.ui_lang = UI_LANG_ES, lang_update();
-        if (strstr(spec, ":zh")) g_settings.ui_lang = UI_LANG_ZH, lang_update();
-        if (pg && !strncmp(pg + 1, "mods", 4)) g_tab = TAB_MODS;
-        if (pg && !strncmp(pg + 1, "saves", 5)) g_tab = TAB_SAVES;
-        if (pg && !strncmp(pg + 1, "about", 5)) g_tab = TAB_ABOUT;
-        if (pg && !strncmp(pg + 1, "pokemon", 7)) g_tab = TAB_POKEMON;
-        if (pg && !strncmp(pg + 1, "cheats", 6)) g_tab = TAB_CHEATS, g_cheat_cat = CHEAT_CAT_ITEMS;
-        if (pg && (!strncmp(pg + 1, "files", 5) || !strcmp(pg + 1, "askdelete") || !strncmp(pg + 1, "hdask", 5))) g_tab = TAB_FILES;
-        if (pg && !strncmp(pg + 1, "settings", 8)) g_tab = TAB_SETTINGS, menu_tabs_focus(true);
+        if (strstr(spec, ":pt")) { g_settings.ui_lang = UI_LANG_PT; lang_update(); controller.set_ui_language(UI_LANG_PT); }
+        if (strstr(spec, ":en")) { g_settings.ui_lang = UI_LANG_EN; lang_update(); controller.set_ui_language(UI_LANG_EN); }
+        if (strstr(spec, ":es")) { g_settings.ui_lang = UI_LANG_ES; lang_update(); controller.set_ui_language(UI_LANG_ES); }
+        if (strstr(spec, ":zh")) { g_settings.ui_lang = UI_LANG_ZH; lang_update(); controller.set_ui_language(UI_LANG_ZH); }
+        if (strstr(spec, ":scarlet")) controller.switch_active_game(launcher::GameSlot::Scarlet);
+        if (pg && !strncmp(pg + 1, "home", 4)) controller.navigate_to(launcher::NavSection::Home);
+        if (pg && !strncmp(pg + 1, "games", 5)) {
+            controller.set_games_subtab(launcher::GamesSubTab::Installations);
+            controller.navigate_to(launcher::NavSection::Games);
+        }
+        if (pg && !strncmp(pg + 1, "enhancements", 12)) controller.navigate_to(launcher::NavSection::GameplayEnhancements);
+        if (pg && !strncmp(pg + 1, "mods", 4)) {
+            g_tab = TAB_MODS;
+            controller.set_tools_subtab(launcher::ToolsSubTab::Mods);
+            controller.navigate_to(launcher::NavSection::Tools);
+        }
+        if (pg && !strncmp(pg + 1, "saves", 5)) {
+            g_tab = TAB_SAVES;
+            controller.set_games_subtab(launcher::GamesSubTab::Saves);
+            controller.navigate_to(launcher::NavSection::Games);
+        }
+        if (pg && !strncmp(pg + 1, "about", 5)) {
+            g_tab = TAB_ABOUT;
+            controller.navigate_to(launcher::NavSection::UpdatesDiagnostics);
+        }
+        if (pg && !strncmp(pg + 1, "pokemon", 7)) {
+            g_tab = TAB_POKEMON;
+            controller.navigate_to(launcher::NavSection::Pokemon);
+        }
+        if (pg && !strncmp(pg + 1, "cheats", 6)) {
+            g_tab = TAB_CHEATS, g_cheat_cat = CHEAT_CAT_ITEMS;
+            controller.set_tools_subtab(launcher::ToolsSubTab::Cheats);
+            controller.navigate_to(launcher::NavSection::Tools);
+        }
+        if (pg && (!strncmp(pg + 1, "files", 5) || !strcmp(pg + 1, "askdelete") || !strncmp(pg + 1, "hdask", 5))) {
+            g_tab = TAB_FILES;
+            controller.set_games_subtab(launcher::GamesSubTab::SharedAssets);
+            controller.navigate_to(launcher::NavSection::Games);
+        }
+        if (pg && !strncmp(pg + 1, "settings", 8)) {
+            g_tab = TAB_SETTINGS, menu_tabs_focus(true);
+            controller.navigate_to(launcher::NavSection::Settings);
+        }
         if (pg && !strncmp(pg + 1, "settings", 8) && pg[9] == ':' && isdigit((unsigned char)pg[10])) g_tab_request_ext = atoi(pg + 10);
-        if (pg && !strncmp(pg + 1, "setup", 5)) g_changing_folder = true;
-        if (pg && !strncmp(pg + 1, "extracting", 10)) test_busy = true;
-        if (pg && !strncmp(pg + 1, "ready", 5)) status.clear();  // (the ready page without a built game library)
+        if (pg && !strncmp(pg + 1, "setup", 5)) { g_changing_folder = true; controller.set_changing_game_folder(true); }
+        if (pg && !strncmp(pg + 1, "extracting", 10)) { test_busy = true; test_shot_compiling = true; }
+        if (strstr(spec, ":compiling")) test_shot_compiling = true;
+        if (strstr(spec, ":ready")) {
+            status.clear();
+            test_shot_ready = true;
+        }
         if (pg && !strncmp(pg + 1, "fail", 4)) g_changing_folder = true, set_failure(atoi(pg + 5));  // (the failure messages)
         if (pg && !strncmp(pg + 1, "tip", 3)) g_settings.menu_tip_seen = false, g_tip_test = true;
         if (pg && !strncmp(pg + 1, "aspect", 6)) g_settings.aspect_asked = g_settings.menu_tip_seen = false, g_tip_test = true;
@@ -3026,7 +3335,6 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         if (pg && !strncmp(pg + 1, "units", 5)) g_units_test = true;
     }
 
-    static int runs;  // (test: =once - only the first time, so a "Title screen" reboot lands on the start screen)
     const char *ap = getenv("LARECOMP_LAUNCHER_AUTOPLAY");
     if (ap && status.empty() && !(runs && !strcmp(ap, "once")) &&
         !updater_is_recovery_blocked())
@@ -3090,11 +3398,25 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     }
     static bool typed_before;
     while (!play) {
+#ifdef __APPLE__
+        @autoreleasepool {
+#endif
         menu_apply_window_requests(win);  // (the Video tab's Fullscreen)
+        if (g_party_icons_proc && plat_proc_wait(g_party_icons_proc, false) >= 0) {
+            // Drain finished icon extraction strictly between frames (never mid-frame).
+            g_party_icons_proc = 0;
+            party_icons_clear();
+            g_party_species_map_loaded = false;
+        }
         if (g_files_deleted) {  // (Settings > Prelaunch deleted them)
             g_files_deleted = false;
             status = check_game_files(g_root);
+            controller.invalidate_size_caches();
+            controller.mark_refresh_needed();
             if (!status.empty()) { bind_capture_cancel(); settings_save(); g_tab = TAB_PLAY; }
+        }
+        if (g_controller_refresh_needed.exchange(false, std::memory_order_acq_rel)) {
+            controller.mark_refresh_needed();
         }
         if (g_mods_changed.exchange(false)) {  // (an install finished, or a mod was deleted)
             pthread_mutex_lock(&g_mod_lock);
@@ -3107,96 +3429,121 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
             }
             mods_reload();
             if (!fresh.empty()) mods_store();
+            controller.mark_refresh_needed();
         }
         pthread_mutex_lock(&g_lock);
         bool busy = g_busy;
+        std::string fresh_pick;
+        if (!use_legacy_shell) fresh_pick.swap(g_picked_dir);
+        std::string cur_job = g_job;
         pthread_mutex_unlock(&g_lock);
+        if (!use_legacy_shell && !fresh_pick.empty()) {
+            controller.set_setup_source_dir(fresh_pick);
+        }
+        if (!use_legacy_shell) {
+            if (controller.build_workflow().is_busy()) {
+                if (controller.build_workflow().snapshot().cancel_requested) g_cancel_build = true;
+                float frac = extract_progress();
+                bool icons = cur_job.find("button icons") != std::string::npos;
+                bool building = g_build_frac >= 0;
+                launcher::BuildStep step = icons ? launcher::BuildStep::PreparingPrompts
+                                         : building ? launcher::BuildStep::CompilingCode
+                                                    : launcher::BuildStep::ReadingFiles;
+                controller.build_workflow().update_step(step, frac, g_build_frac, cur_job);
+            }
+            controller.tick();
+            if (test_shot_ready) {
+                auto &st = controller.mutable_state_for_tests();
+                st.games[0].readiness = launcher::GameReadiness::Ready;
+                st.games[0].version = "4.0.0";
+                st.games[0].has_dlc = true;
+                st.games[0].dlc_count = 2;
+                st.games[0].build_cache_present = true;
+            }
+            if (test_shot_compiling) {
+                launcher::BuildStateSnapshot sim;
+                sim.busy = true;
+                sim.target_slot = (controller.state().active_section == launcher::NavSection::Games)
+                                      ? launcher::GameSlot::Scarlet
+                                      : controller.state().active_game;
+                sim.step = launcher::BuildStep::CompilingCode;
+                sim.progress = 0.64f;
+                sim.build_frac = 0.55;
+                sim.status_line = "Compiling native game code (reusing shared objects)";
+                controller.sync_external_build_snapshot(sim);
+            }
+        }
+
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
-            if (g_tab == TAB_SETTINGS && bind_capture_event(&e)) continue;  // (waiting for a new binding: controls_ui.mm)
+            const bool in_settings = use_legacy_shell ? (g_tab == TAB_SETTINGS)
+                                                      : (controller.state().active_section == launcher::NavSection::Settings);
+            if (in_settings && bind_capture_event(&e)) continue;  // (waiting for a new binding: controls_ui.mm)
             if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) {
-                // a file or folder dropped on the window: a mod on the Mods page, a save on the Saves page, the game's
-                // folder on the Play page while it isn't set up
                 std::string path = e.drop.data;
-                if (g_tab == TAB_MODS) mod_install(path);
-                else if (g_tab == TAB_SAVES) { pthread_mutex_lock(&g_lock); g_save_pick = path; pthread_mutex_unlock(&g_lock); }
-                else if (g_tab == TAB_PLAY && !busy && (!status.empty() || g_changing_folder)) {
-                    pthread_mutex_lock(&g_lock);
-                    g_src = is_dir(path) || is_nup(path) ? path : path.substr(0, path.find_last_of("/\\"));
-                    pthread_mutex_unlock(&g_lock);
+                if (!use_legacy_shell) {
+                    controller.handle_file_drop(path, is_dir(path) || is_nup(path));
+                } else {
+                    if (g_tab == TAB_MODS) mod_install(path);
+                    else if (g_tab == TAB_SAVES) { pthread_mutex_lock(&g_lock); g_save_pick = path; pthread_mutex_unlock(&g_lock); }
+                    else if (g_tab == TAB_PLAY && !busy && (!status.empty() || g_changing_folder)) {
+                        pthread_mutex_lock(&g_lock);
+                        g_src = is_dir(path) || is_nup(path) ? path : path.substr(0, path.find_last_of("/\\"));
+                        pthread_mutex_unlock(&g_lock);
+                    }
                 }
                 continue;
             }
             if (!launcher_pad_event(e)) ImGui_ImplSDL3_ProcessEvent(&e);
-            if (e.type == SDL_EVENT_QUIT) { updater_shutdown(); exit(0); }
+            if (e.type == SDL_EVENT_QUIT) {
+                g_cancel_build = true;
+                controller.shutdown();
+                g_files_size_cache.stop();
+                party_icons_clear();
+                render_host.shutdown(false);
+                updater_shutdown();
+                exit(0);
+            }
         }
         // setup finished: check again
         static bool was_busy;
         if (was_busy && !busy) {
+            g_files_size_cache.invalidate();
             status = check_game_files(g_root);
             if (status.empty()) g_changing_folder = false, g_focus_play = true;
+            controller.mark_refresh_needed();
         }
+        files_size_cache_sync_busy(busy || controller.state().build.busy || controller.state().maintenance_busy);
         was_busy = busy;
         busy |= test_busy;
-        // minimised, the window has no size: DisplaySize 0 made g_s 0 and every button zero-sized, and ImGui's assert
-        // in InvisibleButton then stopped the start screen in the middle of a game code build (#39, #53). The build
-        // and setup go on in their threads; nothing to draw until the window is back
-        if (SDL_GetWindowFlags(win) & SDL_WINDOW_MINIMIZED) { SDL_Delay(50); continue; }
 
-        if (cjk_changed() || g_fonts_lang != settings_ui_language()) {
-            launcher_fonts(io);
+        if (use_legacy_shell) {
+            if (cjk_changed() || g_fonts_lang != settings_ui_language()) {
+                launcher_fonts(io);
 #ifdef __APPLE__
-            ImGui_ImplMetal_DestroyFontsTexture();
-            ImGui_ImplMetal_CreateFontsTexture(dev);
+                ImGui_ImplMetal_DestroyFontsTexture();
+                ImGui_ImplMetal_CreateFontsTexture((__bridge id<MTLDevice>)ui_metal_device());
 #else
-            vk_imgui_fonts_refresh();
+                vk_imgui_fonts_refresh();
 #endif
+            }
+        } else {
+            if (render_host.refresh_fonts_if_needed(settings_ui_language())) {
+                sync_legacy_fonts_from_fontset(render_host.fonts());
+            }
         }
-#ifdef __APPLE__
-        int w, h;
-        SDL_GetWindowSizeInPixels(win, &w, &h);
-        layer.drawableSize = CGSizeMake(w, h);
-        @autoreleasepool {
-            id<CAMetalDrawable> drawable = [layer nextDrawable];
-            if (!drawable) { SDL_Delay(16); continue; }
-            MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-            rp.colorAttachments[0].texture = drawable.texture;
-            rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-            rp.colorAttachments[0].clearColor = MTLClearColorMake(0.02, 0.04, 0.09, 1);
-            rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-            id<MTLCommandBuffer> cb = [queue commandBuffer];
-            id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
-            ImGui_ImplMetal_NewFrame(rp);
-#else
+
+        bool minimized = false;
+        if (!render_host.begin_frame(minimized)) continue;
         {
-            // one frame per refresh of the window's display: the swapchain presents without waiting (mailbox, for the
-            // game's own pacing: device.c), so the start screen alone would draw as fast as the GPU goes
-            static uint64_t next_frame;
-            const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win));
-            uint64_t period = (uint64_t)(1e9 / (dm && dm->refresh_rate > 1 ? dm->refresh_rate : 60.0f)), now = plat_now_ns();
-            bool on_time = next_frame > now && next_frame - now <= period;  // (else late, or the rate changed: start over)
-            if (on_time) plat_sleep_until_ns(next_frame);
-            next_frame = (on_time ? next_frame : now) + period;
-            static const float clear_col[4] = {0.02f, 0.04f, 0.09f, 1};
-            if (!vk_frame_begin(clear_col)) { SDL_Delay(16); continue; }
-            ImGui_ImplVulkan_NewFrame();
-#endif
-            ImGui_ImplSDL3_NewFrame();
-            // the backend (manual mode, no gamepads of its own) clears HasGamepad every frame, and ImGui then drops the
-            // controller presses launcher_pad_event fed in and turns gamepad navigation off: set it again while a
-            // controller is connected
-            if (SDL_HasGamepad()) io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
-            // LARECOMP_LAUNCHER_CLICK=<x>,<y>@<frame>[;...] (test, with LARECOMP_LAUNCHER_SHOT): a left click at that
-            // point of the 1280 x 720 layout - the pointer is there from <frame>, presses one frame later, releases the
-            // next (what a real click is to ImGui), whatever the window system does with synthetic input
+            // LARECOMP_LAUNCHER_CLICK=<x>,<y>@<frame>[;...] (test, with LARECOMP_LAUNCHER_SHOT)
             if (const char *ck = shot_at ? getenv("LARECOMP_LAUNCHER_CLICK") : NULL) {
                 float sc = io.DisplaySize.y > 0 ? io.DisplaySize.y / 720.0f : 1;
                 for (const char *p = ck; p && *p;) {
                     float cx = 0, cy = 0;
                     long cf = 0;
                     if (sscanf(p, "%f,%f@%ld", &cx, &cy, &cf) == 3) {
-                        if (frame >= cf && frame <= cf + 2) io.AddMousePosEvent(cx * sc, cy * sc);  // (held: the backend
-                        // queues the real pointer every frame)
+                        if (frame >= cf && frame <= cf + 2) io.AddMousePosEvent(cx * sc, cy * sc);
                         if (frame == cf + 1) io.AddMouseButtonEvent(0, true);
                         if (frame == cf + 2) io.AddMouseButtonEvent(0, false), fprintf(stderr, "[launcher] test click %.0f,%.0f\n", cx, cy);
                     }
@@ -3204,7 +3551,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     if (p) p++;
                 }
             }
-            // LARECOMP_LAUNCHER_PAD=<button>@<frame>[;...] (test, likewise): a controller button held for 3 frames
+            // LARECOMP_LAUNCHER_PAD=<button>@<frame>[;...] (test, likewise)
             if (const char *pd = shot_at ? getenv("LARECOMP_LAUNCHER_PAD") : NULL) {
                 static const struct { const char *name; ImGuiKey key; } B[] = {{"south", ImGuiKey_GamepadFaceDown}, {"east", ImGuiKey_GamepadFaceRight},
                     {"north", ImGuiKey_GamepadFaceUp}, {"start", ImGuiKey_GamepadStart}, {"up", ImGuiKey_GamepadDpadUp},
@@ -3220,39 +3567,179 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     if (p) p++;
                 }
             }
-            ImGui::NewFrame();
 
             ImVec2 ds = io.DisplaySize;
             float s = ds.y / 720.0f;
-            g_s = s, g_o = ImVec2(0, 0), W_ = ds.x / s, H_ = 720;
-            io.FontGlobalScale = s * 0.5f;  // (the in-game menu's tabs and the questions: fonts built for ~2x)
             bool typing = typed_before || ui_text_busy();
             bool popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
 
-            ImDrawList *bg = ImGui::GetBackgroundDrawList();
-            draw_art(bg, ImVec2(0, 0), ds);
-            if (g_tab == TAB_PLAY) {  // the left side darkened under the text, the city open on the right
-                float a = W_ * 0.42f, b = W_ * 0.72f;
-                bg->AddRectFilledMultiColor(P(0, 0), P(a, H_), IM_COL32(4, 10, 19, 235), IM_COL32(4, 10, 19, 150),
-                                            IM_COL32(4, 10, 19, 150), IM_COL32(4, 10, 19, 235));
-                bg->AddRectFilledMultiColor(P(a, 0), P(b, H_), IM_COL32(4, 10, 19, 150), IM_COL32(4, 10, 19, 0),
-                                            IM_COL32(4, 10, 19, 0), IM_COL32(4, 10, 19, 150));
-            } else {
-                bg->AddRectFilled(P(0, 0), P(W_, H_), IM_COL32(4, 10, 19, 150));
+            bool shell_input_captured = typing;
+            if (!use_legacy_shell) {
+                int cap_dev_now = -1;
+                bind_capture_active(&cap_dev_now, NULL, NULL);
+                shell_input_captured = typing || cap_dev_now >= 0;
+                bool shell_play_clicked = false;
+                if (controller.state().games[launcher::slot_index(controller.state().active_game)].readiness ==
+                    launcher::GameReadiness::Ready) {
+                    party_icons_kick();
+                    raid_tables_kick();
+                    zukan_units_kick();
+                    battle_tower_kick();
+                }
+
+                launcher::views::AppShellCallbacks shell_cb;
+                shell_cb.home.lookup_party_icon = [](uint16_t species, uint8_t form, bool shiny, bool egg) -> uint64_t {
+                    PartyMon m;
+                    m.species = species;
+                    m.form = form;
+                    m.level = 1;
+                    m.shiny = shiny;
+                    m.egg = egg;
+                    return party_icon(m);
+                };
+                shell_cb.home.on_play_triggered = [&]() { shell_play_clicked = true; };
+                shell_cb.games.on_play_slot = [&](launcher::GameSlot) {
+                    if (controller.request_play()) shell_play_clicked = true;
+                };
+                shell_cb.is_input_captured = [&]() { return shell_input_captured; };
+                shell_cb.render_legacy_section = [&](launcher::NavSection sec, ImVec2 origin, ImVec2 size) {
+                    const auto &cst = controller.state();
+                    int target_tab = TAB_ABOUT;
+                    if (sec == launcher::NavSection::Pokemon) target_tab = TAB_POKEMON;
+                    else if (sec == launcher::NavSection::Settings) target_tab = TAB_SETTINGS;
+                    else if (sec == launcher::NavSection::Games) {
+                        target_tab = (cst.games_tab == launcher::GamesSubTab::Saves) ? TAB_SAVES : TAB_FILES;
+                    } else if (sec == launcher::NavSection::Tools) {
+                        target_tab = (cst.tools_tab == launcher::ToolsSubTab::Cheats) ? TAB_CHEATS
+                                   : (cst.tools_tab == launcher::ToolsSubTab::HdTextures) ? TAB_FILES
+                                                                                          : TAB_MODS;
+                    } else if (sec == launcher::NavSection::UpdatesDiagnostics) {
+                        target_tab = TAB_ABOUT;
+                    }
+                    if (g_tab != target_tab) {
+                        bind_capture_cancel();
+                        settings_save();
+                        g_tab = target_tab;
+                        if (g_tab == TAB_SETTINGS) menu_tabs_focus(true);
+                        if (g_tab == TAB_SAVES) g_save_scanned = false;
+                        if (g_tab == TAB_MODS) g_mods_changed = true;
+                    }
+                    // Map legacy virtual coordinates cleanly into AppShell's clipped legacy pane
+                    g_s = std::clamp(std::min(size.x / 1060.0f, size.y / 600.0f), 0.72f, 1.35f);
+                    g_o = ImVec2(origin.x, origin.y - 72.0f * g_s);
+                    W_ = size.x / g_s;
+                    H_ = size.y / g_s + 120.0f;
+                    // Draw a lightweight placeholder banner only when tab is rendered in the shared host below
+                    ImGui::SetCursorScreenPos(ImVec2(origin.x + 16.0f, origin.y + 8.0f));
+                };
+
+                // Defer toasts until after hosted legacy ##launcher and modals render (prevents z-order occlusion).
+                launcher::views::render_app_shell(controller, render_host.fonts(), shell_cb, false);
+
+                // Onboarding modals on Play (preserved 100% identically)
+                const bool launch_blocked = updater_is_recovery_blocked();
+                if (!launch_blocked && g_play_pending) shell_play_clicked = true, g_play_pending = false;
+                if (g_settings.video_rec == VREC_ASK && g_video_rec.known && settings_video_matches_recommended())
+                    g_settings.video_rec = VREC_DONE, settings_save();
+                bool offer_video = g_settings.video_rec == VREC_ASK && g_video_rec.known;
+                if (shell_play_clicked && !launch_blocked) {
+                    if (offer_video) ImGui::OpenPopup("##videorec");
+                    else if (!g_settings.aspect_asked) ImGui::OpenPopup("##aspect");
+                    else if (units_question_due()) ImGui::OpenPopup("##units");
+                    else if (!g_settings.menu_tip_seen) ImGui::OpenPopup("##menutip");
+                    else play = true;
+                }
+                if (g_tip_test) ImGui::OpenPopup(g_settings.aspect_asked ? "##menutip" : "##aspect"), g_tip_test = false;
+                if (g_video_test && g_video_rec.known) ImGui::OpenPopup("##videorec"), g_video_test = false;
+                if (g_units_test) ImGui::OpenPopup("##units"), g_units_test = false;
+                if (video_prompt(s)) {
+                    if (!g_settings.aspect_asked) ImGui::OpenPopup("##aspect");
+                    else if (units_question_due()) ImGui::OpenPopup("##units");
+                    else if (!g_settings.menu_tip_seen) ImGui::OpenPopup("##menutip");
+                    else if (!launch_blocked) play = true;
+                }
+                if (aspect_prompt(s)) {
+                    if (units_question_due()) ImGui::OpenPopup("##units");
+                    else if (g_settings.menu_tip_seen) { if (!launch_blocked) play = true; }
+                    else ImGui::OpenPopup("##menutip");
+                }
+                if (units_prompt(s)) {
+                    if (g_settings.menu_tip_seen) { if (!launch_blocked) play = true; }
+                    else ImGui::OpenPopup("##menutip");
+                }
+                if (menu_tip(s) && !launch_blocked) play = true;
             }
 
-            ImGui::SetNextWindowPos(ImVec2(0, 0));
-            ImGui::SetNextWindowSize(ds);
+            // Legacy launcher window OR legacy tab overlay inside AppShell
+            const bool want_upd_modal = controller.state().open_updates_modal_requested;
+            const bool render_legacy_window =
+                use_legacy_shell ||
+                want_upd_modal ||
+                (controller.state().active_section != launcher::NavSection::Home &&
+                 controller.state().active_section != launcher::NavSection::GameplayEnhancements &&
+                 !(controller.state().active_section == launcher::NavSection::Games &&
+                   controller.state().games_tab == launcher::GamesSubTab::Installations)) ||
+                ImGui::IsPopupOpen("##updnotes", ImGuiPopupFlags_AnyPopupId);
+
+            if (render_legacy_window) {
+            if (use_legacy_shell) {
+                g_s = s, g_o = ImVec2(0, 0), W_ = ds.x / s, H_ = 720;
+                io.FontGlobalScale = s * 0.5f;  // (the in-game menu's tabs and the questions: fonts built for ~2x)
+                ImDrawList *bg = ImGui::GetBackgroundDrawList();
+                draw_art(bg, ImVec2(0, 0), ds);
+                if (g_tab == TAB_PLAY) {  // the left side darkened under the text, the city open on the right
+                    float a = W_ * 0.42f, b = W_ * 0.72f;
+                    bg->AddRectFilledMultiColor(P(0, 0), P(a, H_), IM_COL32(4, 10, 19, 235), IM_COL32(4, 10, 19, 150),
+                                                IM_COL32(4, 10, 19, 150), IM_COL32(4, 10, 19, 235));
+                    bg->AddRectFilledMultiColor(P(a, 0), P(b, H_), IM_COL32(4, 10, 19, 150), IM_COL32(4, 10, 19, 0),
+                                                IM_COL32(4, 10, 19, 0), IM_COL32(4, 10, 19, 150));
+                } else {
+                    bg->AddRectFilled(P(0, 0), P(W_, H_), IM_COL32(4, 10, 19, 150));
+                }
+                ImGui::SetNextWindowPos(ImVec2(0, 0));
+                ImGui::SetNextWindowSize(ds);
+            } else {
+                const bool collapsed = ds.x < ui_design::SIDEBAR_COLLAPSE_BREAKPOINT;
+                const float sidebar_w = collapsed ? ui_design::SIDEBAR_COLLAPSED_WIDTH : ui_design::SIDEBAR_WIDTH;
+                const auto active_sec = controller.state().active_section;
+                const bool native_sec =
+                    active_sec == launcher::NavSection::Home ||
+                    active_sec == launcher::NavSection::GameplayEnhancements ||
+                    (active_sec == launcher::NavSection::Games &&
+                     controller.state().games_tab == launcher::GamesSubTab::Installations);
+                if (native_sec) g_tab = TAB_PLAY;  // (only hosting ##updnotes popup; don't draw a legacy tab behind it)
+                const float top_off = (active_sec == launcher::NavSection::Games ||
+                                       active_sec == launcher::NavSection::Tools) ? 92.0f : 0.0f;
+                const float pane_w = std::max(200.0f, ds.x - sidebar_w);
+                const float pane_h = std::max(100.0f, ds.y - ui_design::STATUS_BAR_HEIGHT - top_off);
+                g_s = std::clamp(std::min(pane_w / 1060.0f, pane_h / 600.0f), 0.72f, 1.35f);
+                g_o = ImVec2(sidebar_w, top_off - 72.0f * g_s);
+                W_ = pane_w / g_s;
+                H_ = pane_h / g_s + 120.0f;
+                ImGui::SetNextWindowPos(ImVec2(sidebar_w, top_off));
+                ImGui::SetNextWindowSize(ImVec2(pane_w, pane_h));
+            }
             ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0));
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-            ImGui::Begin("##launcher", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                                                 ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus |
-                                                 ImGuiWindowFlags_NoScrollWithMouse);
-            ImGui::PopStyleVar();
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+            ImGuiWindowFlags legacy_wf = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollWithMouse;
+            if (use_legacy_shell) legacy_wf |= ImGuiWindowFlags_NoBringToFrontOnFocus;
+            ImGui::Begin("##launcher", NULL, legacy_wf);
+            ImGui::PopStyleVar(2);
+            if (!use_legacy_shell && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
+                ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
+            }
             ImGui::SetScrollX(0), ImGui::SetScrollY(0);
+            if (want_upd_modal) {
+                controller.consume_open_updates_modal_request();
+                ImGui::OpenPopup("##updnotes");
+            }
             ImDrawList *dl = ImGui::GetWindowDrawList();
 
-            // ---- top bar: logo, version, the pages, PT | EN
+            // ---- top bar (legacy shell only)
+            int prev_tab = g_tab;
+            if (use_legacy_shell) {
             dl->AddRectFilled(P(0, 0), P(W_, 64), IM_COL32(4, 10, 19, 150));
             dl->AddLine(P(0, 64), P(W_, 64), IM_COL32(255, 255, 255, 18), 1.2f * g_s);
             logo(dl, 26, 17, 30);
@@ -3262,7 +3749,6 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                                              TR("Pokémon", "Pokémon"), TR("Cheats", "Cheats"), TR("Settings", "Configurações"),
                                              TR("Files", "Arquivos"), TR("About", "Sobre")};
             float tx = lx + 64;
-            int prev_tab = g_tab;
             for (int i = 0; i < N_TABS; i++) {
                 float lbl_w = text_size(F_LABEL, 15, tab_names[i]).x;
                 float tw = lbl_w + 28;
@@ -3326,20 +3812,25 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 if (g_tab == TAB_MODS) g_mods_changed = true;
                 if (g_tab == TAB_PLAY) g_focus_play = true;
             }
-            // B / Esc on a page goes back to Play
-            bool back_key = !typing && !popup && cap_dev < 0 &&
+            }  // end if (use_legacy_shell) top bar
+            // B / Esc on a page goes back to Play (handled by AppShell when !use_legacy_shell)
+            int cap_dev_back = -1;
+            bind_capture_active(&cap_dev_back, NULL, NULL);
+            bool back_key = use_legacy_shell && !typing && !popup && cap_dev_back < 0 &&
                             (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false));
 
             pthread_mutex_lock(&g_lock);
             std::string src = g_src, job = g_job;
             bool failed = g_job_failed;
+            int fail_code = g_fail;
+            std::string fail_detail = g_fail_detail;
             pthread_mutex_unlock(&g_lock);
             bool ready = status.empty();
             Status bar = {C_GREEN, TR("All set · game files checked · game code built",
                                       "Tudo pronto · arquivos verificados · código do jogo compilado")};
 
-            // ================= Play
-            if (g_tab == TAB_PLAY) {
+            // ================= Play (legacy shell only; AppShell renders HomeView + GamesView)
+            if (use_legacy_shell && g_tab == TAB_PLAY) {
                 float x = 72, w = fminf(640, W_ - 144);
                 {   // Game selector: Pokémon Violet | Pokémon Scarlet (disabled while a build/setup is running)
                     const char *cur_slot = active_slot_name();
@@ -3357,7 +3848,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                         ImGui::SetCursorScreenPos(P(bx, sy + 3));
                         char bid[32];
                         snprintf(bid, sizeof bid, "##game_%s", opts[gi].slot);
-                        if (ImGui::InvisibleButton(bid, ImVec2(sw * g_s, sh * g_s)) && !busy && !on) {
+                        if (ui_invisible_button(bid, ImVec2(sw * g_s, sh * g_s), ImGuiButtonFlags_EnableNav) && !busy && !on) {
                             g_settings.active_game = gi == 0 ? ACTIVE_GAME_VIOLET : ACTIVE_GAME_SCARLET;
     settings_save();
                             g_root = resolve_slot_dir(opts[gi].slot);
@@ -3425,7 +3916,11 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                         text(dl, F_BODY, 15, x + 56, ly, c, steps[i]);
                     }
                     button("##play_wait", TR("PLAY", "JOGAR"), x, cy + ch + 26, 200, 60, BTN_PRIMARY, false, IC_PLAY, F_BTN, 24);
-                    text(dl, F_BODY, 14, x + 220, cy + ch + 46, C_MUTED,
+                    if (button("##cancel_build", TR("Cancel", "Cancelar"), x + 214, cy + ch + 34, 0, 44, BTN_SECONDARY,
+                               !g_cancel_build.load() && !test_busy)) {
+                        g_cancel_build = true;
+                    }
+                    text(dl, F_BODY, 14, x, cy + ch + 96, C_MUTED,
                          TR("After an update only what changed is compiled again.",
                             "Depois de atualizações, só o que mudou é compilado de novo."));
                     bar = {C_GOLD, TR("Setting up the game...", "Preparando o jogo...")};
@@ -3487,14 +3982,14 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                             g_changing_folder = false, g_focus_play = true;
                     }
                     ty += 74;
-                    if (failed && g_fail) {  // what went wrong, and what to do
-                        std::string hint = g_fail_detail.empty() ? fail_hint(g_fail, true) : g_fail_detail + "\n" + fail_hint(g_fail, true);
+                    if (failed && fail_code) {  // what went wrong, and what to do
+                        std::string hint = fail_detail.empty() ? fail_hint(fail_code, true) : fail_detail + "\n" + fail_hint(fail_code, true);
                         float hh = text_size(F_BODY, 14, hint.c_str(), w - 48).y;
                         panel(dl, x, ty, w, hh + 64, IM_COL32(40, 12, 10, 220), IM_COL32(255, 138, 112, 90));
-                        text(dl, F_LABEL, 16, x + 24, ty + 14, C_RED, fail_head(g_fail, true));
+                        text(dl, F_LABEL, 16, x + 24, ty + 14, C_RED, fail_head(fail_code, true));
                         text(dl, F_BODY, 14, x + 24, ty + 42, C_SOFT, hint.c_str(), w - 48);
                     }
-                    bar = failed && g_fail ? Status{C_RED, fail_head(g_fail, true)}
+                    bar = failed && fail_code ? Status{C_RED, fail_head(fail_code, true)}
                         : Status{C_GOLD, rebuild ? TR("The game code needs a rebuild", "O código do jogo precisa ser recompilado")
                                                  : TR("Set up the game files to play", "Prepare os arquivos do jogo para jogar")};
                 } else {
@@ -3553,12 +4048,17 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                         std::string lib_id = lib + ".id";
                         remove(lib.c_str());
                         remove(lib_id.c_str());
+                        g_cancel_build = false;
                         pthread_mutex_lock(&g_lock);
-                        g_src = g_root;
+                        g_src.clear();  // empty src triggers compile-only fast path in extract_thread
+                        g_busy = true;
+                        g_job_failed = false;
+                        g_fail = 0;
+                        g_fail_detail.clear();
+                        pthread_mutex_unlock(&g_lock);
                         pthread_t th;
                         pthread_create(&th, NULL, extract_thread, NULL);
                         pthread_detach(th);
-                        pthread_mutex_unlock(&g_lock);
                     }
                     party_icons_kick();
                     raid_tables_kick();
@@ -3671,8 +4171,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     cl->AddRectFilled(P(0, 0), P(rw, rh), m.on ? C_PANEL : IM_COL32(8, 19, 31, 170), 14 * g_s);
                     cl->AddRect(P(0, 0), P(rw, rh), C_LINE, 14 * g_s, 0, 1.2f * g_s);
                     cl->AddRectFilled(P(12, 10), P(56, 54), m.on ? IM_COL32(63, 208, 201, 36) : IM_COL32(255, 255, 255, 16), 10 * g_s);
-                    std::string ini = m.name.substr(0, 2);
-                    for (auto &c : ini) c = (char)toupper((unsigned char)c);
+                    std::string ini = launcher::mod_badge_initials(m.name);
                     ImVec2 is = text_size(F_H2, 16, ini.c_str());
                     text(cl, F_H2, 16, 34 - is.x / 2, 32 - is.y / 2, m.on ? IM_COL32(127, 230, 224, 255) : C_MUTED, ini.c_str());
                     text(cl, F_LABEL, 17, 70, 10, m.on ? C_TEXT : C_SOFT, m.name.c_str());
@@ -3733,7 +4232,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                         ImGui::CloseCurrentPopup();
                     ImGui::EndPopup();
                 }
-                if (changed) mods_store();
+                if (changed) { mods_store(); controller.mark_refresh_needed(); }
                 // install: a big drop zone (also a button: the file picker)
                 float zy = H_ - 48 - 24 - 112;
                 bool mbusy = g_mod_busy;
@@ -3775,7 +4274,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 import_save();  // (a folder picked or dropped: runs here, on the UI thread)
                 save_export();
                 static std::string last_msg;
-                if (g_save_msg != last_msg) last_msg = g_save_msg, g_save_scanned = false;
+                if (g_save_msg != last_msg) { last_msg = g_save_msg; g_save_scanned = false; controller.mark_refresh_needed(); }
                 const char *cur_save_slot = saves_slot_name();
                 if (!g_save_scanned) saves_scan();
                 float x = 56, gap = 20, cw = (W_ - 112 - gap) / 2, y = 88, h = H_ - 48 - 24 - y;
@@ -3796,7 +4295,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                         ImGui::SetCursorScreenPos(P(sbx, ly + 3));
                         char bid[32];
                         snprintf(bid, sizeof bid, "##saves_game_%s", sopts[gi].slot);
-                        if (ImGui::InvisibleButton(bid, ImVec2(sw * g_s, sh * g_s)) && !on) {
+                        if (ui_invisible_button(bid, ImVec2(sw * g_s, sh * g_s), ImGuiButtonFlags_EnableNav) && !on) {
                             g_saves_slot = sopts[gi].slot;
                             g_save_scanned = false;
                             g_save_msg.clear();
@@ -3889,6 +4388,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                         ImGui::Dummy(ImVec2(0, 10 * s));
                         if (ImGui::Button(TR("Restore", "Restaurar"), ImVec2(220 * s, 44 * s))) {
                             save_restore(confirm_dir);
+                            controller.mark_refresh_needed();
                             ImGui::CloseCurrentPopup();
                         }
                         ImGui::SameLine();
@@ -3934,7 +4434,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                         ImGui::SetCursorScreenPos(P(sbx, ly + 3));
                         char bid[32];
                         snprintf(bid, sizeof bid, "##cheats_game_%s", copts[gi].slot);
-                        if (ImGui::InvisibleButton(bid, ImVec2(sw * g_s, sh * g_s)) && !on) {
+                        if (ui_invisible_button(bid, ImVec2(sw * g_s, sh * g_s), ImGuiButtonFlags_EnableNav) && !on) {
                             g_cheats_slot = copts[gi].slot;
                             g_cheat_msg.clear();
                             cur_cheat_slot = cheats_slot_name();
@@ -3976,7 +4476,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     bool on = g_cheat_cat == ci;
                     ImGui::SetCursorScreenPos(P(cx, ly));
                     ImGui::PushID(500 + ci);
-                    if (ImGui::InvisibleButton("##cheat_cat", ImVec2(cw_btn * g_s, 32 * g_s))) g_cheat_cat = ci;
+                    if (ui_invisible_button("##cheat_cat", ImVec2(cw_btn * g_s, 32 * g_s), ImGuiButtonFlags_EnableNav)) g_cheat_cat = ci;
                     bool hov = ImGui::IsItemHovered();
                     ImGui::PopID();
                     dl->AddRectFilled(P(cx, ly), P(cx + cw_btn, ly + 32),
@@ -3993,8 +4493,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 if (search_w < 160) search_w = 160;
                 ImGui::SetCursorScreenPos(P(cx + 8, ly));
                 ImGui::PushItemWidth(search_w * g_s);
-                ImGui::InputTextWithHint("##cheat_search", TR("Search cheats...", "Buscar cheats..."),
-                                         g_cheat_search, sizeof g_cheat_search);
+                ui_input_text("##cheat_search", g_cheat_search, sizeof g_cheat_search, 0,
+                              TR("Search cheats...", "Buscar cheats..."), TR("Search cheats...", "Buscar cheats..."));
                 ImGui::PopItemWidth();
 
                 std::vector<int> visible;
@@ -4147,10 +4647,10 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                                 ImGui::SetKeyboardFocusHere();
                                 edit_focus = false;
                             }
-                            bool enter = ImGui::InputText("##qty_in", edit_buf, sizeof edit_buf,
-                                                          ImGuiInputTextFlags_CharsDecimal |
-                                                          ImGuiInputTextFlags_EnterReturnsTrue |
-                                                          ImGuiInputTextFlags_AutoSelectAll);
+                            bool enter = ui_input_text("##qty_in", edit_buf, sizeof edit_buf,
+                                                       ImGuiInputTextFlags_CharsDecimal |
+                                                       ImGuiInputTextFlags_EnterReturnsTrue |
+                                                       ImGuiInputTextFlags_AutoSelectAll);
                             ImGui::PopItemWidth();
                             if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
                                 edit_idx = -1;
@@ -4244,7 +4744,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                         ImGui::SetCursorScreenPos(P(fbx, ly + 3));
                         char bid[32];
                         snprintf(bid, sizeof bid, "##files_game_%s", fopts[gi].slot);
-                        if (ImGui::InvisibleButton(bid, ImVec2(sw * g_s, sh * g_s)) && !on) {
+                        if (ui_invisible_button(bid, ImVec2(sw * g_s, sh * g_s), ImGuiButtonFlags_EnableNav) && !on) {
                             g_files_slot = fopts[gi].slot;
                             cur_f_slot = files_slot_name();
                             f_dir = resolve_slot_dir(cur_f_slot);
@@ -4262,15 +4762,29 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 }
                 std::string f_status = check_game_files(f_dir);
                 const GameIdentity *fgid = game_identity_for_dir(f_dir.c_str());
-                double f_gb = is_dir(f_dir.c_str()) ? rt_game_files_size(f_dir.c_str()) / 1e9 : 0.0;
+                files_size_cache_sync_busy(busy || controller.state().build.busy || controller.state().maintenance_busy);
+                bool f_dir_ok = is_dir(f_dir.c_str());
+                launcher::FileSizeCache::Value f_sz{};
+                if (f_dir_ok) {
+                    g_files_size_cache.reset(f_dir);
+                    f_sz = g_files_size_cache.get();
+                } else {
+                    g_files_size_cache.reset("");
+                }
+                double f_gb = (f_sz.state == launcher::FileSizeCache::State::Ready) ? (double)f_sz.bytes / 1e9 : 0.0;
                 panel(dl, x + 26, ly, cw - 52, 118, IM_COL32(63, 208, 201, 20), IM_COL32(63, 208, 201, 75), 14);
                 text(dl, F_SMALL, 12, x + 44, ly + 12, C_TEAL, TR("GAME INSTALLATION", "INSTALAÇÃO DO JOGO"));
                 text(dl, F_H2, 19, x + 44, ly + 30, C_TEXT,
                      fgid ? (std::string(fgid->game) + " " + fgid->version).c_str()
                           : TR("Not set up yet", "Ainda não configurado"));
                 char fmeta[256];
-                snprintf(fmeta, sizeof fmeta, "%s · %.2f GB · %s", f_dir.c_str(), f_gb,
-                         f_status.empty() ? TR("Ready", "Pronto") : f_status.c_str());
+                if (f_dir_ok && f_sz.state == launcher::FileSizeCache::State::Pending) {
+                    snprintf(fmeta, sizeof fmeta, "%s · ... · %s", f_dir.c_str(),
+                             f_status.empty() ? TR("Ready", "Pronto") : f_status.c_str());
+                } else {
+                    snprintf(fmeta, sizeof fmeta, "%s · %.2f GB · %s", f_dir.c_str(), f_gb,
+                             f_status.empty() ? TR("Ready", "Pronto") : f_status.c_str());
+                }
                 text(dl, F_BODY, 13, x + 44, ly + 60, C_SOFT, fmeta);
                 int dlc_cnt = 0;
                 if (DIR *ad = opendir((f_dir + "/aoc").c_str())) {
@@ -4294,6 +4808,11 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                            is_dir((f_dir + "/.gamebuild").c_str()) && !busy, 0)) {
                     char cwhy[256] = "";
                     f_msg_err = !build_cache_clear(f_dir.c_str(), cwhy, sizeof cwhy);
+                    if (!f_msg_err) {
+                        g_files_size_cache.invalidate();
+                        controller.invalidate_size_caches();
+                        controller.mark_refresh_needed();
+                    }
                     f_msg = f_msg_err ? cwhy : TR("Build cache cleared.", "Cache de build limpo.");
                 }
                 bx += ImGui::GetItemRectSize().x / g_s + 10;
@@ -4313,6 +4832,11 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     ImGui::Dummy(ImVec2(0, 10 * s));
                     if (ImGui::Button(TR("Delete", "Apagar"), ImVec2(220 * s, 44 * s))) {
                         bool ok = rt_remove_game_files(f_dir.c_str());
+                        if (ok) {
+                            g_files_size_cache.invalidate();
+                            controller.invalidate_size_caches();
+                            controller.mark_refresh_needed();
+                        }
                         f_msg_err = !ok;
                         f_msg = ok ? TR("Game files deleted.", "Arquivos do jogo apagados.")
                                    : TR("Could not delete the game files.", "Não foi possível apagar os arquivos.");
@@ -4574,13 +5098,26 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 if (back_key) g_tab = TAB_PLAY, g_focus_play = true;
             }
 
-            // ---- bottom bar: status, and a newer release when the update check found one
+            // ---- bottom bar (legacy shell only; AppShell renders its own 36 px status bar)
             dl = ImGui::GetWindowDrawList();
+            auto draw_alert_triangle = [](ImDrawList *draw, ImVec2 center, float r, ImU32 fill_col, ImU32 excl_col) {
+                ImVec2 p0(center.x, center.y - r * 0.92f);
+                ImVec2 p1(center.x - r * 0.96f, center.y + r * 0.78f);
+                ImVec2 p2(center.x + r * 0.96f, center.y + r * 0.78f);
+                draw->AddTriangleFilled(p0, p1, p2, fill_col);
+                draw->AddTriangle(p0, p1, p2, fill_col, std::max(1.2f, r * 0.14f));
+                float bar_w = std::max(1.5f, r * 0.18f);
+                draw->AddLine(ImVec2(center.x, center.y - r * 0.34f),
+                              ImVec2(center.x, center.y + r * 0.22f), excl_col, bar_w);
+                draw->AddCircleFilled(ImVec2(center.x, center.y + r * 0.48f),
+                                      std::max(1.1f, r * 0.12f), excl_col);
+            };
+            {
+            if (use_legacy_shell) {
             dl->AddRectFilled(P(0, H_ - 48), P(W_, H_), IM_COL32(4, 10, 19, 185));
             dl->AddLine(P(0, H_ - 48), P(W_, H_ - 48), IM_COL32(255, 255, 255, 18), 1.2f * g_s);
             dl->AddCircleFilled(P(32, H_ - 24), 4.5f * g_s, bar.dot);
             text(dl, F_BODY, 14, 46, H_ - 24 - text_size(F_BODY, 14, "A").y / 2, C_SOFT, bar.text.c_str());
-            {
                 pthread_mutex_lock(&g_update_lock);
                 std::string upd = g_update_tag, upd_url = g_update_url, upd_err = g_upd_error;
                 long long upd_size = g_update_size;
@@ -4643,18 +5180,6 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 pthread_mutex_unlock(&g_update_lock);
                 float right_x = W_ - 28;
                 UpdaterSnapshot us = updater_get_snapshot();
-                auto draw_alert_triangle = [](ImDrawList *draw, ImVec2 center, float r, ImU32 fill_col, ImU32 excl_col) {
-                    ImVec2 p0(center.x, center.y - r * 0.92f);
-                    ImVec2 p1(center.x - r * 0.96f, center.y + r * 0.78f);
-                    ImVec2 p2(center.x + r * 0.96f, center.y + r * 0.78f);
-                    draw->AddTriangleFilled(p0, p1, p2, fill_col);
-                    draw->AddTriangle(p0, p1, p2, fill_col, std::max(1.2f, r * 0.14f));
-                    float bar_w = std::max(1.5f, r * 0.18f);
-                    draw->AddLine(ImVec2(center.x, center.y - r * 0.34f),
-                                  ImVec2(center.x, center.y + r * 0.22f), excl_col, bar_w);
-                    draw->AddCircleFilled(ImVec2(center.x, center.y + r * 0.48f),
-                                          std::max(1.1f, r * 0.12f), excl_col);
-                };
                 if (!(us.suppressed_by_launcher && !us.has_checked) && ust == UPD_IDLE) {
                     std::string link;
                     ImU32 col = C_MUTED;
@@ -4739,11 +5264,12 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     dl->AddCircleFilled(P(mx - 12, H_ - 24), 4.5f * g_s, C_TEAL);
                     text(dl, F_LABEL, 14, mx, my, C_TEAL, nm);
                 }
+            }  // end if (use_legacy_shell) bottom bar
 
-                float modal_w = std::min(880.0f, std::max(360.0f, W_ - 60.0f));
-                float modal_h = std::min(580.0f, std::max(300.0f, H_ - 60.0f));
-                ImGui::SetNextWindowPos(P(W_ / 2, H_ / 2), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-                ImGui::SetNextWindowSize(S(modal_w, modal_h), ImGuiCond_Always);
+                float modal_w = std::min(760.0f, std::max(360.0f, ds.x - 60.0f));
+                float modal_h = std::min(540.0f, std::max(300.0f, ds.y - 60.0f));
+                ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+                ImGui::SetNextWindowSize(ImVec2(modal_w, modal_h), ImGuiCond_Always);
                 if (ImGui::BeginPopupModal("##updnotes", NULL, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize)) {
                     UpdaterSnapshot ms = updater_get_snapshot();
                     ImGui::PushFont(g_font_menu);
@@ -4831,7 +5357,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                                         ImVec2 p = ImGui::GetCursorScreenPos();
                                         float lh = ImGui::GetTextLineHeight();
                                         ImGui::PushID(link_id++);
-                                        bool clicked = ImGui::InvisibleButton("##mdlnk", ImVec2(std::max(4.0f, tok_w), lh));
+                                        bool clicked = ui_invisible_button("##mdlnk", ImVec2(std::max(4.0f, tok_w), lh),
+                                                                           ImGuiButtonFlags_EnableNav);
                                         bool hovered = ImGui::IsItemHovered();
                                         ImGui::PopID();
                                         ImU32 ucol = ImGui::GetColorU32(hovered ? ImVec4(0.68f, 0.92f, 1.0f, 1.0f) : col_sp);
@@ -4982,6 +5509,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                         ImGui::SameLine();
                         ImGui::SetItemDefaultFocus();
                         if (ImGui::Button(TR("Cancel", "Cancelar"), ImVec2(180 * g_s, 0)) ||
+                            ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
                             ImGui::IsKeyPressed(ImGuiKey_Escape, false))
                             ImGui::CloseCurrentPopup();
                         ImGui::EndPopup();
@@ -5012,69 +5540,74 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
             }
             ImGui::End();
             ImGui::PopStyleColor();
+            }  // end if (render_legacy_window)
+
             osk_draw(g_font_menu, s * 0.7f);  // (a text field activated with the controller)
             typed_before = ui_text_busy();
+            if (!use_legacy_shell) {
+                // Process Esc / Gamepad B back-to-Home AFTER hosted legacy views so Settings -> Controls
+                // subpages can consume Back first, and draw toasts last so ##launcher never occludes them.
+                launcher::views::handle_shell_back_shortcut(
+                    controller, shell_input_captured || typed_before || controls_ui_took_back());
+                launcher::views::render_app_shell_toasts(controller);
+            }
             // Final launch gate: no indirect path (popups, g_play_pending, autoplay) can exit launcher_run() in an
             // update recovery.
             if (play && updater_is_recovery_blocked())
                 play = false;
 
-            ImGui::Render();
-#ifdef __APPLE__
-            ImGui_ImplMetal_RenderDrawData(ImGui::GetDrawData(), cb, enc);
-            [enc endEncoding];
-            id<MTLTexture> shot = nil;
-            if (shot_at && ++frame == shot_at) {
-                MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:drawable.texture.pixelFormat
-                                             width:drawable.texture.width height:drawable.texture.height mipmapped:NO];
-                td.storageMode = MTLStorageModeShared;
-                shot = [dev newTextureWithDescriptor:td];
-                id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
-                [bl copyFromTexture:drawable.texture toTexture:shot];
-                [bl endEncoding];
-            }
-            [cb presentDrawable:drawable];
-            [cb commit];
-            if (shot) {
-                [cb waitUntilCompleted];
-                save_png(shot, getenv("LARECOMP_SHOT_PATH") ? getenv("LARECOMP_SHOT_PATH") : "build/launcher.png");
-                exit(0);
-            }
-#else
-            ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), (VkCommandBuffer)vk_frame_cmd());
             bool shot = shot_at && ++frame == shot_at;
             const char *shot_path = getenv("LARECOMP_SHOT_PATH") ? getenv("LARECOMP_SHOT_PATH") : "build/launcher.png";
-            if (shot) remove(shot_path);  // (an old one mustn't pass for this one below)
-            vk_frame_end(shot ? shot_path : NULL);
-            if (shot) {  // (the PNG is written on a thread of its own: wait for it, or exit could cut it off)
-                for (long last = -1, i = 0; i < 100; i++) {
-                    SDL_Delay(50);
-                    struct stat st;
-                    long size = stat(shot_path, &st) == 0 ? (long)st.st_size : -1;
-                    if (size > 0 && size == last) break;
-                    last = size;
-                }
+            render_host.end_frame(shot ? shot_path : nullptr);
+            if (controller.consume_exit_for_updater_request()) {
+                controller.shutdown();
+                g_files_size_cache.stop();
+                party_icons_clear();
+                render_host.shutdown(false);
+                updater_shutdown();
                 exit(0);
             }
+            if (controller.consume_restart_request()) {
+                controller.shutdown();
+                g_files_size_cache.stop();
+                party_icons_clear();
+                hd_stop(false);
+                settings_save();
+                render_host.shutdown(false);
+                updater_shutdown();
+#ifdef _WIN32
+                if (plat_relaunch()) exit(0);
 #endif
+                rt_paths_restart();
+            }
+            if (shot) {
+                controller.shutdown();
+                g_files_size_cache.stop();
+                party_icons_clear();
+                render_host.shutdown(false);
+                updater_shutdown();
+                exit(0);
+            }
         }
+#ifdef __APPLE__
+        }  // @autoreleasepool
+#endif
     }
     // play: hand the window to the game - fullscreen now, if that is the setting (the start screen always opens in a
     // window: ui_window_init and menu_apply_window_requests leave it windowed while g_start_screen is set)
+    controller.shutdown();
+    g_files_size_cache.stop();
+    g_files_size_cache_suspended = false;
+    party_icons_clear();
     updater_shutdown();
     hd_stop(false);  // (the HD textures' scaling would take the GPU from the game: on again when this screen opens)
+    if (!use_legacy_shell) {
+        g_root = resolve_slot_dir(launcher::slot_key(controller.state().active_game));
+    }
     if (root && root_cap) snprintf(root, root_cap, "%s", g_root.c_str());
     settings_save();
     xbox_layout_before_play();
-    if (g_settings.fullscreen && !getenv("LARECOMP_WINDOW") && !getenv("LARECOMP_HIDDEN")) SDL_SetWindowFullscreen(win, true);
-#ifdef __APPLE__
-    ImGui_ImplMetal_Shutdown();
-#else
-    vk_imgui_backend_shutdown();
-#endif
-    ImGui_ImplSDL3_Shutdown();
-    ImGui::DestroyContext(ctx);
-    ImGui::SetCurrentContext(prev_ctx);
+    render_host.shutdown(true);
     g_start_screen = 0;
 }
 
