@@ -297,6 +297,7 @@ jobs:
             tools/test_gamebuild_resume.py
             tools/test_game_files_la.py
             tools/test_game_identity.py
+            tools/test_guest_pool.py
             tools/test_hang_watch.py
             tools/test_hd_pack.py
             tools/test_hd_read.py
