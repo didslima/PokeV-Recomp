@@ -1410,6 +1410,9 @@ static const struct { const char *en, *zh, *es; } T[] = {
      "textures/hd 中的高清纹理在紫与朱之间共享，可在“工具”中管理。",
      "Las texturas HD en textures/hd se comparten entre Púrpura y Escarlata y se gestionan en Herramientas."},
     {"Open HD Textures", "打开高清纹理", "Abrir texturas HD"},
+    {"Shared with the in-game F1 menu · saved automatically",
+     "与游戏内 F1 菜单同步 · 自动保存",
+     "Compartido con el menú F1 del juego · guardado automático"},
 };
 enum { N_T = sizeof T / sizeof T[0], N_SLOTS = 2048 };  // (a power of two, well over N_T)
 _Static_assert(N_T * 2 <= N_SLOTS, "ui_text: grow N_SLOTS");

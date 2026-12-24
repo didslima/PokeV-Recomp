@@ -3778,7 +3778,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 want_upd_modal ||
                 (controller.state().active_section != launcher::NavSection::Home &&
                  controller.state().active_section != launcher::NavSection::Games &&
-                 controller.state().active_section != launcher::NavSection::GameplayEnhancements) ||
+                 controller.state().active_section != launcher::NavSection::GameplayEnhancements &&
+                 controller.state().active_section != launcher::NavSection::Settings) ||
                 ImGui::IsPopupOpen("##updnotes", ImGuiPopupFlags_AnyPopupId);
 
             if (render_legacy_window) {
@@ -3805,7 +3806,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 const bool native_sec =
                     active_sec == launcher::NavSection::Home ||
                     active_sec == launcher::NavSection::Games ||
-                    active_sec == launcher::NavSection::GameplayEnhancements;
+                    active_sec == launcher::NavSection::GameplayEnhancements ||
+                    active_sec == launcher::NavSection::Settings;
                 if (native_sec) g_tab = TAB_PLAY;  // (only hosting ##updnotes popup; don't draw a legacy tab behind it)
                 const float top_off = (active_sec == launcher::NavSection::Tools) ? 92.0f : 0.0f;
                 const float pane_w = std::max(200.0f, ds.x - sidebar_w);

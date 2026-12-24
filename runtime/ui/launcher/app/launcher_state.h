@@ -103,7 +103,7 @@ struct LauncherAppState {
     NavSection active_section = NavSection::Home;
     GamesSubTab games_tab = GamesSubTab::Installations;
     ToolsSubTab tools_tab = ToolsSubTab::Mods;
-    SettingsCategory settings_category = SettingsCategory::General;
+    SettingsCategory settings_category = SettingsCategory::Controls;
     UpdatesSubTab updates_tab = UpdatesSubTab::Updates;
 
     GameSlot active_game = GameSlot::Violet;

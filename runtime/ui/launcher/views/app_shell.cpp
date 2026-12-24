@@ -1,6 +1,7 @@
 #include "app_shell.h"
 
 #include "enhancements_view.h"
+#include "settings_view.h"
 #include "../../design/icons.h"
 #include "../../design/theme.h"
 #include "../../design/tokens.h"
@@ -218,13 +219,12 @@ void handle_shell_shortcuts(LauncherController &ctrl, bool input_captured) {
         }
     }
 
-    // Esc / Gamepad B returns to Home from native sections; legacy hosted views
-    // process Back first and launcher.mm calls handle_shell_back_shortcut() afterward.
-    const bool is_native_section =
-        st.active_section == NavSection::Home ||
+    // Esc / Gamepad B returns to Home from native sections (except Settings, which may consume
+    // Back inside Controls -> Configure inputs; handle_shell_back_shortcut() runs after rendering).
+    const bool immediate_back_section =
         st.active_section == NavSection::Games ||
         st.active_section == NavSection::GameplayEnhancements;
-    if (is_native_section && st.active_section != NavSection::Home &&
+    if (immediate_back_section &&
         (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))) {
         ctrl.navigate_to(NavSection::Home);
     }
@@ -421,29 +421,42 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
         const bool is_native_view =
             st.active_section == NavSection::Home ||
             st.active_section == NavSection::Games ||
-            st.active_section == NavSection::GameplayEnhancements;
+            st.active_section == NavSection::GameplayEnhancements ||
+            st.active_section == NavSection::Settings;
 
         ImGui::SetCursorPos(ImVec2(sidebar_w, 0.0f));
         if (is_native_view) {
+            const bool fill_height_view = (st.active_section == NavSection::Settings);
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::SP_6, ui_design::SP_6));
             if (ImGui::BeginChild("##shell_content", ImVec2(content_w, main_h), false,
-                                  ImGuiWindowFlags_AlwaysUseWindowPadding)) {
+                                  ImGuiWindowFlags_AlwaysUseWindowPadding |
+                                      (fill_height_view ? (ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse) : 0))) {
                 const float inner_w = ImGui::GetContentRegionAvail().x;
+                const float inner_h = ImGui::GetContentRegionAvail().y;
                 const float clamped_w = std::min(inner_w, ui_design::CONTENT_MAX_WIDTH);
                 const float side_pad = std::max(0.0f, std::floor((inner_w - clamped_w) * 0.5f));
                 if (side_pad > 0.0f) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + side_pad);
 
-                ImGui::BeginChild("##shell_center_col", ImVec2(clamped_w, 0.0f),
-                                  ImGuiChildFlags_AutoResizeY,
-                                  ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
-                if (st.active_section == NavSection::Home) {
-                    render_home_view(ctrl, fonts, cb.home);
-                } else if (st.active_section == NavSection::Games) {
-                    render_games_view(ctrl, fonts, cb.games);
-                } else if (st.active_section == NavSection::GameplayEnhancements) {
-                    render_enhancements_view(ctrl, fonts);
+                if (fill_height_view) {
+                    ImGui::BeginChild("##shell_fill_col", ImVec2(clamped_w, std::max(360.0f, inner_h)),
+                                      false,
+                                      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar |
+                                          ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NavFlattened);
+                    render_settings_view(ctrl, fonts, input_captured);
+                    ImGui::EndChild();
+                } else {
+                    ImGui::BeginChild("##shell_center_col", ImVec2(clamped_w, 0.0f),
+                                      ImGuiChildFlags_AutoResizeY,
+                                      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+                    if (st.active_section == NavSection::Home) {
+                        render_home_view(ctrl, fonts, cb.home);
+                    } else if (st.active_section == NavSection::Games) {
+                        render_games_view(ctrl, fonts, cb.games);
+                    } else if (st.active_section == NavSection::GameplayEnhancements) {
+                        render_enhancements_view(ctrl, fonts);
+                    }
+                    ImGui::EndChild();
                 }
-                ImGui::EndChild();
             }
             ImGui::EndChild();
             ImGui::PopStyleVar();
@@ -582,11 +595,11 @@ void handle_shell_back_shortcut(LauncherController &ctrl, bool input_captured) {
     if (input_captured || popup_open) return;
 
     const auto &st = ctrl.state();
-    const bool is_native_section =
+    const bool immediate_back_section =
         st.active_section == NavSection::Home ||
         st.active_section == NavSection::Games ||
         st.active_section == NavSection::GameplayEnhancements;
-    if (is_native_section || st.active_section == NavSection::Home) return;
+    if (immediate_back_section) return;
 
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
         ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
