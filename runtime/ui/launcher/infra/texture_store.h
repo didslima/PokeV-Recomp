@@ -44,5 +44,8 @@ private:
 // Low-level backend primitives (implemented in texture_store.mm using Metal or vk_imgui_texture_*).
 uint64_t backend_ui_texture_create_rgba(const void *rgba, int width, int height);
 void backend_ui_texture_destroy(uint64_t tex_id);
+// Flushes any deferred GPU texture retirements cleanly between frames (after command submission).
+// When `drain_all` is true (shutdown / after GPU idle), releases all queued textures immediately.
+void backend_ui_textures_flush_retired(bool drain_all = false);
 
 }  // namespace launcher

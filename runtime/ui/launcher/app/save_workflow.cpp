@@ -97,6 +97,8 @@ void find_save_folder(const fs::path &dir, int depth, fs::path &best_dir, std::t
     for (auto it = fs::directory_iterator(dir, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
         std::error_code eec;
         if (it->is_symlink(eec) || !it->is_directory(eec)) continue;
+        const std::string name = path_to_utf8(it->path().filename());
+        if (!name.empty() && name[0] == '.') continue;  // Never descend into hidden/staging dirs (.import, .git, ...)
         find_save_folder(it->path(), depth + 1, best_dir, best_mtime);
     }
 }
@@ -263,28 +265,58 @@ bool SaveWorkflow::start_import(GameSlot slot, const std::string &source_path) {
         }
 
         fs::path s0_p = sr_p / "save_0";
+        if (fs::exists(s0_p, ec) && fs::equivalent(from_dir, s0_p, ec) && !ec) {
+            if (!tmp_p.empty()) fs::remove_all(tmp_p, ec);
+            res.message = "That folder is already this game's active save: nothing was changed.";
+            finish_result(res);
+            return {false, false, res.message};
+        }
+
+        // Stage into a sibling temporary directory first so a mid-copy failure never leaves save_0 half-written.
+        fs::path stage_p = sr_p / ".staging_save_0";
+        fs::remove_all(stage_p, ec);
+        bool staged = copy_save_tree_bytes(from_dir, stage_p);
+        if (!tmp_p.empty()) fs::remove_all(tmp_p, ec);
+        if (!staged || !fs::is_regular_file(stage_p / "main", ec)) {
+            fs::remove_all(stage_p, ec);
+            res.message = "The save couldn't be copied. Your current save was not modified.";
+            finish_result(res);
+            return {false, false, res.message};
+        }
+
         std::string backup;
         if (fs::is_directory(s0_p, ec)) {
             backup = saves_next_backup_path(sr, std::time(nullptr), [](const std::string &cand) {
                 std::error_code e;
                 return fs::exists(path_from_utf8(cand), e);
             });
+            if (backup.empty()) {
+                fs::remove_all(stage_p, ec);
+                res.message = "Could not allocate a unique backup folder: nothing changed.";
+                finish_result(res);
+                return {false, false, res.message};
+            }
             fs::rename(s0_p, path_from_utf8(backup), ec);
             if (ec) {
-                if (!tmp_p.empty()) fs::remove_all(tmp_p, ec);
+                fs::remove_all(stage_p, ec);
                 res.message = "The current save couldn't be moved aside: nothing changed.";
                 finish_result(res);
                 return {false, false, res.message};
             }
         }
 
-        bool copied = copy_save_tree_bytes(from_dir, s0_p);
-        if (!tmp_p.empty()) fs::remove_all(tmp_p, ec);
-        if (!copied) {
+        fs::rename(stage_p, s0_p, ec);
+        if (ec) {
+            fs::remove_all(stage_p, ec);
+            if (!backup.empty()) {
+                std::error_code rb_ec;
+                fs::rename(path_from_utf8(backup), s0_p, rb_ec);
+                if (!rb_ec) backup.clear();
+            }
             res.backup_path = backup;
             res.message = backup.empty()
-                              ? "The save couldn't be copied."
-                              : ("The save couldn't be copied. Your previous save is in " + backup + ".");
+                              ? "The save couldn't be installed. Your previous save was restored."
+                              : ("The save couldn't be installed. Your previous save is in " + backup + ".");
             finish_result(res);
             return {false, false, res.message};
         }
@@ -331,8 +363,23 @@ bool SaveWorkflow::start_restore(GameSlot slot, const std::string &backup_dir) {
         std::error_code ec;
         fs::path sr_p = path_from_utf8(sr);
         fs::path bak_p = path_from_utf8(backup_dir);
+        fs::path s0_p = sr_p / "save_0";
         if (!fs::is_directory(bak_p, ec) || fs::is_symlink(bak_p, ec)) {
             res.message = "Selected backup folder no longer exists.";
+            finish_result(res);
+            return {false, false, res.message};
+        }
+        // Validate backup containment inside save_root, not equal to save_0, and contains a regular "main" file.
+        std::error_code can_ec;
+        fs::path sr_can = fs::weakly_canonical(sr_p, can_ec);
+        fs::path bak_can = fs::weakly_canonical(bak_p, can_ec);
+        if (can_ec || bak_can.parent_path() != sr_can || bak_can == fs::weakly_canonical(s0_p, can_ec)) {
+            res.message = "Selected backup path is outside this game's save folder.";
+            finish_result(res);
+            return {false, false, res.message};
+        }
+        if (!fs::is_regular_file(bak_p / "main", ec) || fs::is_symlink(bak_p / "main", ec)) {
+            res.message = "Selected backup does not contain a valid save file (\"main\").";
             finish_result(res);
             return {false, false, res.message};
         }
@@ -346,24 +393,49 @@ bool SaveWorkflow::start_restore(GameSlot slot, const std::string &backup_dir) {
             return {false, false, res.message};
         }
 
-        fs::path s0_p = sr_p / "save_0";
+        // Stage backup copy first so a mid-copy I/O failure never leaves save_0 corrupted.
+        fs::path stage_p = sr_p / ".staging_save_0";
+        fs::remove_all(stage_p, ec);
+        if (!copy_save_tree_bytes(bak_p, stage_p) || !fs::is_regular_file(stage_p / "main", ec)) {
+            fs::remove_all(stage_p, ec);
+            res.message = "The backup couldn't be copied. Your current save was not modified.";
+            finish_result(res);
+            return {false, false, res.message};
+        }
+
         std::string moved_backup;
         if (fs::is_directory(s0_p, ec)) {
             moved_backup = saves_next_backup_path(sr, std::time(nullptr), [](const std::string &cand) {
                 std::error_code e;
                 return fs::exists(path_from_utf8(cand), e);
             });
+            if (moved_backup.empty()) {
+                fs::remove_all(stage_p, ec);
+                res.message = "Could not allocate a unique backup folder: nothing changed.";
+                finish_result(res);
+                return {false, false, res.message};
+            }
             fs::rename(s0_p, path_from_utf8(moved_backup), ec);
             if (ec) {
+                fs::remove_all(stage_p, ec);
                 res.message = "The current save couldn't be moved aside: nothing changed.";
                 finish_result(res);
                 return {false, false, res.message};
             }
         }
 
-        if (!copy_save_tree_bytes(bak_p, s0_p)) {
+        fs::rename(stage_p, s0_p, ec);
+        if (ec) {
+            fs::remove_all(stage_p, ec);
+            if (!moved_backup.empty()) {
+                std::error_code rb_ec;
+                fs::rename(path_from_utf8(moved_backup), s0_p, rb_ec);
+                if (!rb_ec) moved_backup.clear();
+            }
             res.backup_path = moved_backup;
-            res.message = "The backup couldn't be copied.";
+            res.message = moved_backup.empty()
+                              ? "The backup couldn't be installed. Your current save was preserved."
+                              : ("The backup couldn't be installed. Your previous save is in " + moved_backup + ".");
             finish_result(res);
             return {false, false, res.message};
         }
@@ -407,11 +479,40 @@ bool SaveWorkflow::start_export(GameSlot slot, const std::string &out_zip_path) 
             return {false, false, res.message};
         }
 
+        ScopedEditLock lock(hooks_, sr);
+        if (!lock.acquired) {
+            res.lock_busy = lock.busy;
+            res.message = "The game is open on this save: close it first before exporting.";
+            finish_result(res);
+            return {false, false, res.message};
+        }
+
         std::string final_zip = has_zip_suffix(out_zip_path) ? out_zip_path : (out_zip_path + ".zip");
-        fs::remove(path_from_utf8(final_zip), ec);
+        std::string tmp_zip = final_zip + ".tmp";
+        fs::remove(path_from_utf8(tmp_zip), ec);
 
         std::string log_path = path_to_utf8(sr_p / ".export.log");
-        bool ok = hooks_.create_zip(sr, final_zip, log_path);
+        bool ok = hooks_.create_zip(sr, tmp_zip, log_path);
+        if (ok) {
+            // Atomically replace any pre-existing archive only AFTER zip creation succeeded.
+            fs::path tmp_p = path_from_utf8(tmp_zip);
+            fs::path fin_p = path_from_utf8(final_zip);
+            std::error_code ren_ec;
+            fs::rename(tmp_p, fin_p, ren_ec);
+            if (ren_ec) {
+                // On Windows, fs::rename may fail when target exists: remove target only after tmp exists.
+                std::error_code rm_ec;
+                fs::remove(fin_p, rm_ec);
+                ren_ec.clear();
+                fs::rename(tmp_p, fin_p, ren_ec);
+                if (ren_ec) {
+                    ok = false;
+                    fs::remove(tmp_p, rm_ec);
+                }
+            }
+        } else {
+            fs::remove(path_from_utf8(tmp_zip), ec);
+        }
         if (ok) fs::remove(path_from_utf8(log_path), ec);
 
         res.ok = ok;

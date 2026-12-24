@@ -1,4 +1,5 @@
 #include "diagnostics_model.h"
+#include "../infra/utf8_path.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -47,7 +48,7 @@ std::vector<std::string> diagnostics_tail_lines(const std::string &log_text, siz
 std::vector<std::string> diagnostics_read_log_tail(const std::string &log_path,
                                                    size_t max_lines, size_t max_bytes) {
     if (log_path.empty() || max_lines == 0 || max_bytes == 0) return {};
-    FILE *f = std::fopen(log_path.c_str(), "rb");
+    FILE *f = utf8_fopen(log_path, "rb");
     if (!f) return {};
     std::string buf;
     if (std::fseek(f, 0, SEEK_END) == 0) {

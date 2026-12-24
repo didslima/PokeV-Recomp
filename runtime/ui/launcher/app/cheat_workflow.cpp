@@ -14,7 +14,10 @@ bool CheatWorkflow::refresh_shiny_charm(GameSlot slot, bool force) {
 
     {
         std::lock_guard<std::mutex> lk(mu_);
-        if (!force && key == state_.shiny_charm.key && !state_.query_running) return false;
+        // M4-H5: Never fall through to jobs_.start() while a query is already in flight
+        // (avoids single-flight rejection flickering state_.query_running back to false!).
+        if (state_.query_running) return false;
+        if (!force && state_.shiny_slot == slot && key == state_.shiny_charm.key) return false;
     }
 
     const bool has_save = deps_.file_exists ? deps_.file_exists(main_path) : false;
@@ -23,6 +26,7 @@ bool CheatWorkflow::refresh_shiny_charm(GameSlot slot, bool force) {
         CheatToggleState st{};
         st.key = key;
         st.err = "No save file found for this game yet.";
+        state_.shiny_slot = slot;
         state_.shiny_charm = std::move(st);
         return false;
     }
@@ -34,16 +38,24 @@ bool CheatWorkflow::refresh_shiny_charm(GameSlot slot, bool force) {
         CheatToggleState st{};
         st.key.clear();  // Retry automatically once game closes / build finishes
         st.err = "Close the game to read the save.";
+        state_.shiny_slot = slot;
         state_.shiny_charm = std::move(st);
         return false;
     }
 
     {
         std::lock_guard<std::mutex> lk(mu_);
+        if (state_.query_running) return false;
         state_.query_running = true;
+        // Invalidate previous slot's cached state immediately so Scarlet never shows Violet's
+        // interactive Shiny Charm toggle while the async query runs.
+        if (state_.shiny_slot != slot || state_.shiny_charm.key != key) {
+            state_.shiny_slot = slot;
+            state_.shiny_charm = CheatToggleState{};
+        }
     }
 
-    auto task = [this, main_path, slot_name, sr, key](const JobContext &) -> JobResult {
+    auto task = [this, slot, main_path, slot_name, sr, key](const JobContext &) -> JobResult {
         ZaImportCallResult r = client_.query_cheat(main_path, slot_name, "shiny_charm", sr);
         CheatToggleState st{};
         st.key = key;
@@ -56,6 +68,7 @@ bool CheatWorkflow::refresh_shiny_charm(GameSlot slot, bool force) {
         }
         {
             std::lock_guard<std::mutex> lk(mu_);
+            state_.shiny_slot = slot;
             state_.shiny_charm = st;
             state_.query_running = false;
         }
@@ -64,7 +77,7 @@ bool CheatWorkflow::refresh_shiny_charm(GameSlot slot, bool force) {
 
     if (!jobs_.start(kQueryJobKey, std::move(task))) {
         std::lock_guard<std::mutex> lk(mu_);
-        state_.query_running = false;
+        if (!jobs_.is_running(kQueryJobKey)) state_.query_running = false;
         return false;
     }
     return true;
@@ -73,17 +86,28 @@ bool CheatWorkflow::refresh_shiny_charm(GameSlot slot, bool force) {
 bool CheatWorkflow::apply_cheats(GameSlot slot,
                                  const std::vector<std::pair<std::string, int>> &apply_items,
                                  const std::string &remove_id) {
-    // Reject runtime-only cheat IDs defensively: they must never reach zaimport.
+    const int sidx = slot_index(slot);
+    // Reject runtime-only cheat IDs defensively and clamp quantities against catalog bounds.
+    const auto catalog = default_cheat_catalog();
     std::vector<std::pair<std::string, int>> filtered;
     for (const auto &it : apply_items) {
         if (it.first == "higher_shiny_rate" || it.first == "tera_raid_shiny") continue;
-        filtered.push_back(it);
+        int qty = it.second;
+        for (const auto &c : catalog) {
+            if (it.first == c.id) {
+                const int hi = c.max_qty > 0 ? c.max_qty : 1;
+                if (qty < 1) qty = 1;
+                if (qty > hi) qty = hi;
+                break;
+            }
+        }
+        filtered.emplace_back(it.first, qty);
     }
 
     auto fail_sync = [&](const std::string &msg) {
         std::lock_guard<std::mutex> lk(mu_);
-        state_.last_failed = true;
-        state_.last_message = msg;
+        state_.last_failed[sidx] = true;
+        state_.last_message[sidx] = msg;
         toasts_.push(ToastKind::Error, "Cheat could not be applied", msg);
         return false;
     };
@@ -112,11 +136,11 @@ bool CheatWorkflow::apply_cheats(GameSlot slot,
         std::lock_guard<std::mutex> lk(mu_);
         if (state_.apply_running) return false;
         state_.apply_running = true;
-        state_.last_failed = false;
-        state_.last_message.clear();
+        state_.last_failed[sidx] = false;
+        state_.last_message[sidx].clear();
     }
 
-    auto task = [this, slot, slot_name, sr, main_path, filtered, remove_id](const JobContext &) -> JobResult {
+    auto task = [this, slot, sidx, slot_name, sr, main_path, filtered, remove_id](const JobContext &) -> JobResult {
         bool ok = false;
         std::string msg;
         bool lock_busy = false;
@@ -150,11 +174,11 @@ bool CheatWorkflow::apply_cheats(GameSlot slot,
         {
             std::lock_guard<std::mutex> lk(mu_);
             state_.apply_running = false;
-            state_.last_failed = !ok;
-            state_.last_message = msg;
+            state_.last_failed[sidx] = !ok;
+            state_.last_message[sidx] = msg;
             if (ok) {
                 state_.shiny_charm.key.clear();
-                for (const auto &it : filtered) state_.applied_ids.push_back(it.first);
+                for (const auto &it : filtered) state_.applied_ids[sidx].push_back(it.first);
             }
         }
 

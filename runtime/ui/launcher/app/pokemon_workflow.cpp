@@ -1,4 +1,5 @@
 #include "pokemon_workflow.h"
+#include "../infra/utf8_path.h"
 
 #include <chrono>
 #include <cstdio>
@@ -99,7 +100,12 @@ bool PokemonWorkflow::start_job(PokemonJobKind kind) {
     const std::string sr = deps_.resolve_save_root ? deps_.resolve_save_root(target_slot)
                                                    : slot_default_save_root(target_slot);
     const std::string main_path = sr + "/save_0/main";
-    const std::string cur_key = deps_.save_key ? deps_.save_key(target_slot) : std::string{};
+    // For Apply, always verify against the save key we actually loaded in --list (catches external
+    // modifications made between --list and --apply even before acquiring SaveEditGuard).
+    const std::string cur_key =
+        (kind == PokemonJobKind::Apply && !st_.key.empty())
+            ? st_.key
+            : (deps_.save_key ? deps_.save_key(target_slot) : std::string{});
     const std::string ui_lang = deps_.ui_lang_code ? deps_.ui_lang_code() : std::string("en");
     const std::string lang = (kind == PokemonJobKind::List || st_.lang.empty()) ? ui_lang : st_.lang;
     const bool want_catalog = !st_.cat.ok() || (lang != st_.lang);
@@ -137,7 +143,16 @@ bool PokemonWorkflow::start_job(PokemonJobKind kind) {
                 return false;
             }
             ZaImportCallResult r = client_.run_pokemon(args, sr);
-            if (!pk::json_parse(r.full_output, out)) {
+            bool parsed = pk::json_parse(r.full_output, out);
+            if (!parsed) {
+                // If .NET/dyld prepended stderr warnings before the JSON payload, try parsing from
+                // the last line starting with '{'.
+                const size_t pos = r.full_output.rfind("\n{");
+                if (pos != std::string::npos) {
+                    parsed = pk::json_parse(r.full_output.substr(pos + 1), out);
+                }
+            }
+            if (!parsed) {
                 err = (r.exit_code == -1) ? "the save editor helper didn't start"
                                           : "the save editor helper stopped without an answer";
                 return false;
@@ -178,7 +193,7 @@ bool PokemonWorkflow::start_job(PokemonJobKind kind) {
                         return;
                     }
                 }
-                FILE *f = std::fopen(edits_file.c_str(), "wb");
+                FILE *f = utf8_fopen(edits_file, "wb");
                 if (!f) {
                     res.error = "the save folder can't be written";
                     return;
@@ -193,7 +208,7 @@ bool PokemonWorkflow::start_job(PokemonJobKind kind) {
                 } else {
                     res.error = "the save folder can't be written";
                 }
-                std::remove(edits_file.c_str());
+                utf8_remove_file(edits_file);
                 if (res.ok && !pk::read_mons(out["pokemon"], res.mons)) {
                     res.ok = false;
                     res.error = kUnexpected;
@@ -300,7 +315,7 @@ void PokemonWorkflow::poll() {
                     toasts_.push(ToastKind::Error, "Pokémon save failed", done.error);
                 }
             }
-            if (done.ok && deps_.on_save_mutated) {
+            if ((done.ok || !done.backup.empty()) && deps_.on_save_mutated) {
                 deps_.on_save_mutated(done.slot);
             }
         }

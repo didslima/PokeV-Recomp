@@ -114,11 +114,13 @@ void LauncherController::shutdown() {
 }
 
 bool LauncherController::is_maintenance_busy() const {
-    return jobs_.is_running("delete_game_files") || jobs_.is_running("clear_build_cache");
+    return jobs_.is_running("delete_game_files") || jobs_.is_running("clear_build_cache") ||
+           jobs_.is_running("mod_delete") || jobs_.is_running("hd_delete");
 }
 
 bool LauncherController::is_save_busy() const {
-    return (save_workflow_ && save_workflow_->is_busy()) || jobs_.is_running(SaveWorkflow::kJobKey);
+    return (save_workflow_ && save_workflow_->is_busy()) || jobs_.is_running(SaveWorkflow::kJobKey) ||
+           jobs_.is_running("cheat_apply") || jobs_.is_running("pokemon_op");
 }
 
 void LauncherController::invalidate_size_caches() {
@@ -461,6 +463,11 @@ void LauncherController::confirm_pending_modal() {
     }
 
     if (kind == PendingConfirmKind::RestoreBackup) {
+        if (state_.build.busy || state_.maintenance_busy || is_maintenance_busy() || is_save_busy()) {
+            notifications_.push(ToastKind::Warning, "Operation already running",
+                                "Wait for the current save or build operation to finish first.");
+            return;
+        }
         if (!save_workflow_ || target_path.empty()) return;
         if (save_workflow_->start_restore(slot, target_path)) {
             state_.save_op_busy = true;
@@ -471,9 +478,9 @@ void LauncherController::confirm_pending_modal() {
         return;
     }
 
-    if (state_.build.busy || state_.maintenance_busy || is_maintenance_busy()) {
+    if (state_.build.busy || state_.maintenance_busy || is_maintenance_busy() || is_save_busy()) {
         notifications_.push(ToastKind::Warning, "Maintenance already running",
-                            "Wait for the current file operation to finish first.");
+                            "Wait for the current file or save operation to finish first.");
         return;
     }
 

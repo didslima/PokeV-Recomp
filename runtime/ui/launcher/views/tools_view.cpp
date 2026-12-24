@@ -279,12 +279,13 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
     static char search_buf[128] = "";
 
     const bool has_save = cb.has_save_for_slot ? cb.has_save_for_slot(cheat_slot) : false;
+    const int sidx = slot_index(cheat_slot);
     CheatWorkflowSnapshot wf_snap{};
     if (cb.cheat_workflow) {
         cb.cheat_workflow->refresh_shiny_charm(cheat_slot, false);
         wf_snap = cb.cheat_workflow->snapshot();
     }
-    const bool busy = wf_snap.apply_running || st.build.busy;
+    const bool busy = wf_snap.apply_running || wf_snap.query_running || st.build.busy || st.save_op_busy || st.maintenance_busy;
 
     // Header + Save selector card
     if (ui::card_begin("##tools_cheats_hdr", ImVec2(0.0f, 0.0f),
@@ -326,13 +327,13 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
                        UI_TR("Applying cheats...", "Aplicando cheats..."),
                        UI_TR("Backing up save and verifying integrity under exclusive save lock.",
                              "Fazendo backup do save e verificando integridade sob bloqueio exclusivo."));
-        } else if (!wf_snap.last_message.empty()) {
+        } else if (!wf_snap.last_message[sidx].empty()) {
             ImGui::Spacing();
             ui::banner("##cheat_result",
-                       wf_snap.last_failed ? ui::SemanticTone::Danger : ui::SemanticTone::Success,
-                       wf_snap.last_failed ? UI_TR("Cheat operation failed", "Falha ao aplicar cheat")
-                                           : UI_TR("Cheats updated", "Cheats atualizados"),
-                       wf_snap.last_message.c_str());
+                       wf_snap.last_failed[sidx] ? ui::SemanticTone::Danger : ui::SemanticTone::Success,
+                       wf_snap.last_failed[sidx] ? UI_TR("Cheat operation failed", "Falha ao aplicar cheat")
+                                                 : UI_TR("Cheats updated", "Cheats atualizados"),
+                       wf_snap.last_message[sidx].c_str());
         }
 
         ui::divider(ui_design::SP_3);
@@ -382,8 +383,9 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
             shown++;
             ImGui::PushID(static_cast<int>(i));
 
+            const auto &slot_applied = wf_snap.applied_ids[sidx];
             const bool was_applied =
-                std::find(wf_snap.applied_ids.begin(), wf_snap.applied_ids.end(), c.id) != wf_snap.applied_ids.end();
+                std::find(slot_applied.begin(), slot_applied.end(), c.id) != slot_applied.end();
 
             ImVec2 pos = ImGui::GetCursorScreenPos();
             const float rw = ImGui::GetContentRegionAvail().x;

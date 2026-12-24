@@ -1,4 +1,5 @@
 #include "zaimport_client.h"
+#include "utf8_path.h"
 
 #include <atomic>
 #include <cstdio>
@@ -67,6 +68,7 @@ ZaImportCallResult ProcessZaImportClient::exec_args(const std::vector<std::strin
 
     PlatProc p = plat_spawn(argv.data(), log_path.c_str(), false);
     if (!p) {
+        utf8_remove_file(log_path);
         res.exit_code = -1;
         res.last_line = "error: failed to start the save editor helper";
         return res;
@@ -74,7 +76,7 @@ ZaImportCallResult ProcessZaImportClient::exec_args(const std::vector<std::strin
     res.exit_code = plat_proc_wait(p, true);
 
     {
-        std::ifstream f(log_path, std::ios::binary);
+        std::ifstream f(utf8_path(log_path), std::ios::binary);
         if (f) {
             std::ostringstream ss;
             ss << f.rdbuf();
@@ -83,8 +85,7 @@ ZaImportCallResult ProcessZaImportClient::exec_args(const std::vector<std::strin
             if (keep_full_output) res.full_output = std::move(body);
         }
     }
-    std::error_code ec;
-    std::filesystem::remove(log_path, ec);
+    utf8_remove_file(log_path);
     return res;
 }
 

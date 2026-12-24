@@ -1,4 +1,6 @@
 #include "render_host.h"
+#include "texture_store.h"
+#include "utf8_path.h"
 
 #include "../../design/theme.h"
 #include "../../design/tokens.h"
@@ -15,6 +17,7 @@
 #endif
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -83,17 +86,26 @@ RenderHost::~RenderHost() {
     shutdown(false);
 }
 
-float RenderHost::compute_raster_scale() const {
-    if (!win_) return raster_scale_;
-    if (SDL_GetWindowFlags(win_) & SDL_WINDOW_MINIMIZED) return raster_scale_;
+void RenderHost::compute_scales(float &out_raster, float &out_fb, float &out_ui) const {
+    out_raster = raster_scale_;
+    out_fb = fb_scale_;
+    out_ui = ui_scale_;
+    if (!win_) return;
+    if (SDL_GetWindowFlags(win_) & SDL_WINDOW_MINIMIZED) return;
     int lw = 0, lh = 0, pw = 0, ph = 0;
     SDL_GetWindowSize(win_, &lw, &lh);
     SDL_GetWindowSizeInPixels(win_, &pw, &ph);
-    if (lw <= 0 || lh <= 0 || pw <= 0 || ph <= 0) return raster_scale_;
-    float fb = static_cast<float>(pw) / static_cast<float>(lw);
+    if (lw <= 0 || lh <= 0 || pw <= 0 || ph <= 0) return;
+    const float fb = std::clamp(static_cast<float>(pw) / static_cast<float>(lw), 1.0f, 3.0f);
     float disp = SDL_GetWindowDisplayScale(win_);
     if (disp < 1.0f) disp = 1.0f;
-    return std::clamp(std::max(fb, disp), 1.0f, 3.0f);
+    // M4-H3: On macOS Retina / Wayland fractional scaling, fb == disp and ImGui's DisplayFramebufferScale
+    // handles logical->physical scaling (ui_scale = 1.0). On Windows HiDPI where pw == lw (fb == 1.0)
+    // and disp > 1.0, apply disp as ui_scale so fonts & chrome scale UP instead of downsampling!
+    const float ui = (fb <= 1.01f && disp > 1.01f) ? std::clamp(disp, 1.0f, 2.5f) : 1.0f;
+    out_fb = fb;
+    out_ui = ui;
+    out_raster = std::clamp(fb * ui, 1.0f, 3.0f);
 }
 
 void RenderHost::upload_fonts_to_gpu() {
@@ -140,9 +152,9 @@ bool RenderHost::init(int initial_ui_lang, bool enable_screenshot_readback) {
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     io.IniFilename = nullptr;
 
-    raster_scale_ = compute_raster_scale();
-    ui_design::build_font_set(io, raster_scale_, initial_ui_lang, fonts_);
-    ui_design::apply_imgui_style(ImGui::GetStyle(), 1.0f);
+    compute_scales(raster_scale_, fb_scale_, ui_scale_);
+    ui_design::build_font_set(io, raster_scale_, fb_scale_, initial_ui_lang, fonts_);
+    ui_design::apply_imgui_style(ImGui::GetStyle(), ui_scale_);
 
 #ifdef __APPLE__
     @autoreleasepool {
@@ -183,11 +195,18 @@ bool RenderHost::init(int initial_ui_lang, bool enable_screenshot_readback) {
 bool RenderHost::refresh_fonts_if_needed(int ui_lang) {
     if (!initialized_ || !win_) return false;
     if (SDL_GetWindowFlags(win_) & SDL_WINDOW_MINIMIZED) return false;
-    const float rs = compute_raster_scale();
-    if (!ui_design::font_set_needs_rebuild(fonts_, rs, ui_lang)) return false;
+    float rs = raster_scale_, fb = fb_scale_, ui = ui_scale_;
+    compute_scales(rs, fb, ui);
+    if (!ui_design::font_set_needs_rebuild(fonts_, rs, fb, ui_lang)) return false;
 
+    const bool ui_changed = (std::fabs(ui - ui_scale_) > 0.05f);
     raster_scale_ = rs;
-    ui_design::build_font_set(ImGui::GetIO(), raster_scale_, ui_lang, fonts_);
+    fb_scale_ = fb;
+    ui_scale_ = ui;
+    ui_design::build_font_set(ImGui::GetIO(), raster_scale_, fb_scale_, ui_lang, fonts_);
+    if (ui_changed) {
+        ui_design::apply_imgui_style(ImGui::GetStyle(), ui_scale_);
+    }
     upload_fonts_to_gpu();
     return true;
 }
@@ -297,25 +316,37 @@ bool RenderHost::end_frame(const char *screenshot_path) {
         }
         [cb presentDrawable:drawable];
         [cb commit];
+        if (metal_last_cb_) {
+            id<MTLCommandBuffer> prev_cb = (__bridge_transfer id<MTLCommandBuffer>)metal_last_cb_;
+            [prev_cb waitUntilCompleted];
+            metal_last_cb_ = nullptr;
+        }
         if (shot && screenshot_path) {
             [cb waitUntilCompleted];
             save_metal_png(shot, screenshot_path);
             wrote_shot = true;
+            backend_ui_textures_flush_retired(true);
+        } else {
+            // Keep a retained handle to the committed command buffer so shutdown() can drain it
+            // cleanly, and step the double-buffered Metal retirement queue after prev_cb completed.
+            metal_last_cb_ = (__bridge_retained void *)cb;
+            backend_ui_textures_flush_retired(false);
         }
     }
 #else
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), static_cast<VkCommandBuffer>(vk_frame_cmd()));
     const bool want_shot = (screenshot_path && *screenshot_path);
-    if (want_shot) std::remove(screenshot_path);
+    if (want_shot) utf8_remove_file(screenshot_path);
     vk_frame_end(want_shot ? screenshot_path : nullptr);
     // Safe between-frame flush of any UI textures retired during this frame (after upload + draw submission).
-    vk_imgui_textures_flush_retired();
+    backend_ui_textures_flush_retired();
     if (want_shot) {
         long last = -1;
         for (int i = 0; i < 100; i++) {
             SDL_Delay(50);
-            struct stat st;
-            long size = (stat(screenshot_path, &st) == 0) ? static_cast<long>(st.st_size) : -1;
+            std::error_code ec;
+            auto sz = std::filesystem::file_size(utf8_path(screenshot_path), ec);
+            long size = (!ec && sz > 0) ? static_cast<long>(sz) : -1;
             if (size > 0 && size == last) {
                 wrote_shot = true;
                 break;
@@ -347,6 +378,12 @@ void RenderHost::shutdown(bool apply_fullscreen_on_play) {
             (void)cb;
             (void)drawable;
         }
+        if (metal_last_cb_) {
+            id<MTLCommandBuffer> prev_cb = (__bridge_transfer id<MTLCommandBuffer>)metal_last_cb_;
+            [prev_cb waitUntilCompleted];
+            metal_last_cb_ = nullptr;
+        }
+        backend_ui_textures_flush_retired(true);
         ImGui_ImplMetal_Shutdown();
         if (metal_queue_) {
             id<MTLCommandQueue> q = (__bridge_transfer id<MTLCommandQueue>)metal_queue_;
@@ -356,7 +393,12 @@ void RenderHost::shutdown(bool apply_fullscreen_on_play) {
         metal_layer_ = metal_device_ = nullptr;
     }
 #else
-    frame_active_ = false;
+    if (frame_active_) {
+        frame_active_ = false;
+        ImGui::EndFrame();
+        vk_frame_end(nullptr);
+    }
+    backend_ui_textures_flush_retired();
     vk_imgui_backend_shutdown();
 #endif
     ImGui_ImplSDL3_Shutdown();

@@ -1,4 +1,5 @@
 #include "party_reader.h"
+#include "../infra/utf8_path.h"
 
 #include <cstdio>
 #include <cstring>
@@ -199,7 +200,7 @@ std::vector<PartyMon> party_parse_buffer(std::vector<uint8_t> save_bytes) {
 
 bool party_read_save_file(const std::string &main_path, std::vector<PartyMon> &out_party) {
     out_party.clear();
-    FILE *f = std::fopen(main_path.c_str(), "rb");
+    FILE *f = utf8_fopen(main_path, "rb");
     if (!f) return false;
     std::vector<uint8_t> buf;
     if (std::fseek(f, 0, SEEK_END) == 0) {
@@ -217,7 +218,7 @@ bool party_read_save_file(const std::string &main_path, std::vector<PartyMon> &o
 
 bool party_load_species_map(const std::string &map_path, std::vector<PartySpeciesEntry> &entries) {
     entries.clear();
-    FILE *f = std::fopen(map_path.c_str(), "rb");
+    FILE *f = utf8_fopen(map_path, "rb");
     if (!f) return false;
     char line[96];
     while (std::fgets(line, sizeof line, f)) {

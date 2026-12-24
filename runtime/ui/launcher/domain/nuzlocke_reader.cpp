@@ -1,4 +1,5 @@
 #include "nuzlocke_reader.h"
+#include "../infra/utf8_path.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -10,11 +11,12 @@ namespace launcher {
 
 namespace {
 
-uint64_t fnv1a_64(const char *data, size_t len) {
-    uint64_t h = 14695981039346656037ull;
+// Matches runtime/hle/sv_nuzlocke.c fnv(): 32-bit FNV-1a over the raw prefix before "\ncheck ".
+uint32_t fnv1a_32(const char *data, size_t len) {
+    uint32_t h = 0x811c9dc5u;
     for (size_t i = 0; i < len; i++) {
-        h ^= (unsigned char)data[i];
-        h *= 1099511628211ull;
+        h ^= static_cast<uint8_t>(data[i]);
+        h *= 0x01000193u;
     }
     return h;
 }
@@ -30,8 +32,24 @@ NuzlockeSummary nuzlocke_parse_text(const std::string &content) {
     NuzlockeSummary out;
     if (content.empty()) return out;
 
-    // Normalize line endings when computing FNV-1a up to the "check " line (matching sv_nuzlocke.c).
-    std::string prefix_for_hash;
+    // Match runtime/hle/sv_nuzlocke.c state_check(): locate the LAST "\ncheck " line and compare
+    // its 8-hex value against 32-bit FNV-1a of the raw bytes preceding that line.
+    size_t last_check_pos = std::string::npos;
+    for (size_t search = 0;;) {
+        size_t found = content.find("\ncheck ", search);
+        if (found == std::string::npos) break;
+        last_check_pos = found + 1;
+        search = found + 1;
+    }
+    if (last_check_pos != std::string::npos) {
+        out.checksum_present = true;
+        unsigned int expected = 0;
+        if (std::sscanf(content.c_str() + last_check_pos, "check %8x", &expected) == 1) {
+            const uint32_t actual = fnv1a_32(content.data(), last_check_pos);
+            out.checksum_valid = (actual == static_cast<uint32_t>(expected));
+        }
+    }
+
     size_t pos = 0;
     bool first_line = true;
     bool seen_over = false;
@@ -46,15 +64,8 @@ NuzlockeSummary nuzlocke_parse_text(const std::string &content) {
 
         if (line.rfind("check ", 0) == 0) {
             out.checksum_present = true;
-            char *endp = nullptr;
-            unsigned long long expected = std::strtoull(line.c_str() + 6, &endp, 16);
-            if (endp && endp != line.c_str() + 6) {
-                uint64_t actual = fnv1a_64(prefix_for_hash.data(), prefix_for_hash.size());
-                out.checksum_valid = (actual == (uint64_t)expected);
-            }
             continue;
         }
-        prefix_for_hash += raw_line;
 
         if (first_line) {
             first_line = false;
@@ -113,7 +124,7 @@ NuzlockeSummary nuzlocke_parse_text(const std::string &content) {
 }
 
 NuzlockeSummary nuzlocke_read_file(const std::string &path) {
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(utf8_path(path), std::ios::binary);
     if (!f) return {};
     std::ostringstream ss;
     ss << f.rdbuf();

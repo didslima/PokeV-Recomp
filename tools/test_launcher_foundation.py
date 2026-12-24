@@ -120,9 +120,9 @@ static void write_file(const fs::path &p, const std::string &data) {
     f.write(data.data(), (std::streamsize)data.size());
 }
 
-static uint64_t fnv1a_64_test(const std::string &s) {
-    uint64_t h = 14695981039346656037ull;
-    for (unsigned char c : s) { h ^= c; h *= 1099511628211ull; }
+static uint32_t fnv1a_32_test(const std::string &s) {
+    uint32_t h = 0x811c9dc5u;
+    for (unsigned char c : s) { h ^= c; h *= 0x01000193u; }
     return h;
 }
 
@@ -254,7 +254,7 @@ static void test_domain_nuzlocke_and_diagnostics(const fs::path &tmp) {
         "family 909 Fuecoco\n"
         "event 2026-12-23 death Fuecoco fainted\n";
     char chk[64];
-    std::snprintf(chk, sizeof chk, "check %016llx\n", (unsigned long long)fnv1a_64_test(body));
+    std::snprintf(chk, sizeof chk, "check %08x\n", (unsigned)fnv1a_32_test(body));
     auto sum = nuzlocke_parse_text(body + chk);
     assert(sum.state == NuzlockeState::Active);
     assert(sum.format_version == 2);
@@ -264,7 +264,7 @@ static void test_domain_nuzlocke_and_diagnostics(const fs::path &tmp) {
     assert(sum.families.size() == 1);
     assert(sum.recent_events.size() == 1 && sum.recent_events[0].kind == "death");
 
-    auto tampered = nuzlocke_parse_text(body + "check 0000000000000000\n");
+    auto tampered = nuzlocke_parse_text(body + "check 00000000\n");
     assert(tampered.checksum_present && !tampered.checksum_valid);
 
     auto over = nuzlocke_parse_text("nuzlocke 2\nstarted\nover\n");
@@ -621,7 +621,7 @@ static void test_app_cheat_workflow() {
     backup_ok = false;
     assert(wf.apply_cheats(GameSlot::Scarlet, {{"rare_candy", 50}}));
     jobs.wait(CheatWorkflow::kApplyJobKey);
-    assert(wf.snapshot().last_failed && mock.mutate_calls == 0 && mutated_calls == 0);
+    assert(wf.snapshot().last_failed[1] && mock.mutate_calls == 0 && mutated_calls == 0);
 
     // 5. SaveEditGuard busy blocks backup & mutation
     backup_ok = true;
@@ -629,7 +629,7 @@ static void test_app_cheat_workflow() {
     int prev_backups = backup_calls.load();
     assert(wf.apply_cheats(GameSlot::Scarlet, {{"rare_candy", 50}}));
     jobs.wait(CheatWorkflow::kApplyJobKey);
-    assert(wf.snapshot().last_failed && backup_calls == prev_backups && mock.mutate_calls == 0);
+    assert(wf.snapshot().last_failed[1] && backup_calls == prev_backups && mock.mutate_calls == 0);
 
     // 6. zaimport failure (exit 1) emits Error toast, never Success toast
     lock_busy = false;
@@ -638,18 +638,20 @@ static void test_app_cheat_workflow() {
     toasts.clear();
     assert(wf.apply_cheats(GameSlot::Violet, {{"master_ball", 99}}));
     jobs.wait(CheatWorkflow::kApplyJobKey);
-    assert(wf.snapshot().last_failed && mutated_calls == 0);
+    assert(wf.snapshot().last_failed[0] && mutated_calls == 0);
     assert(!toasts.snapshot().empty() && toasts.snapshot().back().kind == ToastKind::Error);
 
-    // 7. Verified success (exit 0) on Scarlet targets isolated save/scarlet/save_0/main
+    // 7. Verified success (exit 0) on Scarlet targets isolated save/scarlet/save_0/main,
+    // clamps quantities against catalog, and keeps Violet applied_ids completely isolated.
     mock.mutate_exit = 0;
     mock.mutate_line = "ok: applied";
     toasts.clear();
-    assert(wf.apply_cheats(GameSlot::Scarlet, {{"master_ball", 99}, {"higher_shiny_rate", 1}}));
+    assert(wf.apply_cheats(GameSlot::Scarlet, {{"master_ball", 9999}, {"higher_shiny_rate", 1}}));
     jobs.wait(CheatWorkflow::kApplyJobKey);
-    assert(!wf.snapshot().last_failed && mutated_calls == 1);
+    assert(!wf.snapshot().last_failed[1] && mutated_calls == 1);
+    assert(wf.snapshot().applied_ids[1].size() == 1 && wf.snapshot().applied_ids[0].empty());
     assert(mock.last_slot == "scarlet" && mock.last_main == "save/scarlet/save_0/main");
-    assert(mock.last_items.size() == 1 && mock.last_items[0].first == "master_ball");
+    assert(mock.last_items.size() == 1 && mock.last_items[0].first == "master_ball" && mock.last_items[0].second == 999);
     assert(!toasts.snapshot().empty() && toasts.snapshot().back().kind == ToastKind::Success);
 
     jobs.shutdown();

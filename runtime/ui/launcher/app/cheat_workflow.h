@@ -41,10 +41,11 @@ struct CheatWorkflowDeps {
 struct CheatWorkflowSnapshot {
     bool query_running = false;
     bool apply_running = false;
+    GameSlot shiny_slot = GameSlot::Violet;
     CheatToggleState shiny_charm;
-    bool last_failed = false;
-    std::string last_message;
-    std::vector<std::string> applied_ids;
+    bool last_failed[kGameSlotCount] = {false, false};
+    std::string last_message[kGameSlotCount];
+    std::vector<std::string> applied_ids[kGameSlotCount];
 };
 
 class CheatWorkflow {

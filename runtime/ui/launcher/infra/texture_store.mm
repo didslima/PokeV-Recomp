@@ -2,6 +2,8 @@
 // Note: compiled as Objective-C++ (-fobjc-arc) on macOS and plain C++17 (-x c++) on Linux/Windows.
 #include "texture_store.h"
 
+#include <vector>
+
 #ifdef __APPLE__
 #import <Metal/Metal.h>
 extern "C" void *ui_metal_device(void);
@@ -9,10 +11,20 @@ extern "C" void *ui_metal_device(void);
 extern "C" {
 uint64_t vk_imgui_texture_rgba(const void *rgba, int w, int h);
 void vk_imgui_texture_destroy(uint64_t tex_id);
+void vk_imgui_textures_flush_retired(void);
 }
 #endif
 
 namespace launcher {
+
+#ifdef __APPLE__
+namespace {
+// Double-buffered retirement: textures destroyed during frame N move to `g_metal_inflight` at
+// end_frame(N) and are released at end_frame(N+1) after frame N's command buffer completes.
+std::vector<uint64_t> g_metal_retired_textures;
+std::vector<uint64_t> g_metal_inflight_textures;
+}
+#endif
 
 uint64_t backend_ui_texture_create_rgba(const void *rgba, int width, int height) {
     if (!rgba || width <= 0 || height <= 0) return 0;
@@ -41,13 +53,36 @@ uint64_t backend_ui_texture_create_rgba(const void *rgba, int width, int height)
 void backend_ui_texture_destroy(uint64_t tex_id) {
     if (tex_id == 0) return;
 #ifdef __APPLE__
-    @autoreleasepool {
-        // Transfer retained ownership back to ARC so the MTLTexture is released cleanly.
-        id<MTLTexture> tex = (__bridge_transfer id<MTLTexture>)(void *)tex_id;
-        (void)tex;
-    }
+    // Defer release until RenderHost::end_frame() commits/completes the command buffer so
+    // mid-frame clear/replace calls can never drop an MTLTexture still referenced by draw data.
+    g_metal_retired_textures.push_back(tex_id);
 #else
     vk_imgui_texture_destroy(tex_id);
+#endif
+}
+
+void backend_ui_textures_flush_retired(bool drain_all) {
+#ifdef __APPLE__
+    if (g_metal_inflight_textures.empty() && g_metal_retired_textures.empty()) return;
+    @autoreleasepool {
+        for (uint64_t tex_id : g_metal_inflight_textures) {
+            id<MTLTexture> tex = (__bridge_transfer id<MTLTexture>)(void *)tex_id;
+            (void)tex;
+        }
+        g_metal_inflight_textures.clear();
+        if (drain_all) {
+            for (uint64_t tex_id : g_metal_retired_textures) {
+                id<MTLTexture> tex = (__bridge_transfer id<MTLTexture>)(void *)tex_id;
+                (void)tex;
+            }
+            g_metal_retired_textures.clear();
+        } else {
+            g_metal_inflight_textures.swap(g_metal_retired_textures);
+        }
+    }
+#else
+    (void)drain_all;
+    vk_imgui_textures_flush_retired();
 #endif
 }
 

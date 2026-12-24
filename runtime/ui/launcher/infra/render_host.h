@@ -39,10 +39,11 @@ public:
     ImGuiContext *context() const { return ctx_; }
     const ui_design::FontSet &fonts() const { return fonts_; }
     float raster_scale() const { return raster_scale_; }
+    float ui_scale() const { return ui_scale_; }
     bool is_initialized() const { return initialized_; }
 
 private:
-    float compute_raster_scale() const;
+    void compute_scales(float &out_raster, float &out_fb, float &out_ui) const;
     void upload_fonts_to_gpu();
 
     SDL_Window *win_ = nullptr;
@@ -50,6 +51,8 @@ private:
     ImGuiContext *ctx_ = nullptr;
     ui_design::FontSet fonts_;
     float raster_scale_ = 1.0f;
+    float fb_scale_ = 1.0f;
+    float ui_scale_ = 1.0f;
     bool initialized_ = false;
     bool frame_active_ = false;
     uint64_t next_frame_ns_ = 0;
@@ -61,6 +64,7 @@ private:
     void *metal_drawable_ = nullptr;
     void *metal_cb_ = nullptr;
     void *metal_enc_ = nullptr;
+    void *metal_last_cb_ = nullptr;
 #endif
 };
 

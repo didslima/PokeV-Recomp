@@ -29,6 +29,9 @@ std::string saves_next_backup_path(const std::string &save_root, std::time_t now
     for (int i = 2; exists_fn && exists_fn(candidate) && i < 1000; i++) {
         candidate = base + "-" + std::to_string(i);
     }
+    if (exists_fn && exists_fn(candidate)) {
+        return {};  // Exhausted collision slots; caller must refuse rather than overwrite existing backup.
+    }
     return candidate;
 }
 

@@ -34,7 +34,8 @@ static bool is_windows_reserved_name(const std::string &seg) {
 }
 
 static bool is_forbidden_user_data_rel(const std::string &rel_low) {
-    if (rel_low == "larecomp.ini" || rel_low == "data_root.txt" || rel_low == "gamecontrollerdb.txt")
+    if (rel_low == "larecomp.ini" || rel_low == "data_root.txt" || rel_low == "gamecontrollerdb.txt" ||
+        rel_low == "gameplay_profiles.ini")
         return true;
     static const char *const k_dirs[] = {
         "recompdata/", "save/", "extracted/", "mods/", "rando/", "cache/", "screenshots/"

@@ -1763,12 +1763,10 @@ static bool cheat_backup_save(const std::string &slot, std::string &backup_dir) 
     std::string sr = save_root_for_slot(slot.c_str()), s0 = sr + "/save_0";
     if (!is_dir(s0.c_str()) || !file_exists(s0 + "/main")) return false;
     ensure_save_root(sr);
-    char name[64];
-    time_t now = time(NULL);
-    strftime(name, sizeof name, "backup-%Y%m%d-%H%M%S", localtime(&now));
-    std::string base = sr + "/" + name;
-    backup_dir = base;
-    for (int i = 2; file_exists(backup_dir); i++) backup_dir = base + "-" + std::to_string(i);
+    backup_dir = launcher::saves_next_backup_path(sr, time(NULL), [](const std::string &cand) {
+        return file_exists(cand);
+    });
+    if (backup_dir.empty()) return false;
     return copy_save_tree(s0, backup_dir);
 }
 
@@ -3177,7 +3175,14 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
             return false;
         }
         g_cancel_build = false;
+        g_done = 0;
+        g_total = 0;
+        g_phase_base = 0;
+        g_build_frac = 0.0;
+        g_import_mode = false;
+        g_copy_skipped = true;
         pthread_mutex_lock(&g_lock);
+        g_job = TR("Compiling the game's code", "Compilando o código do jogo");
         g_job_failed = false;
         g_fail = 0;
         g_fail_detail.clear();
@@ -3274,6 +3279,10 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     };
     ctrl_hooks.reveal_folder = [](const std::string &dir) {
         if (dir == "save" || dir == "save/scarlet") ensure_save_root(dir);
+        else if (dir == "logs" || dir == "mods") {
+            std::error_code ec;
+            std::filesystem::create_directories(dir, ec);
+        }
         reveal_folder(dir);
     };
     ctrl_hooks.open_folder_picker = [win]() { SDL_ShowOpenFolderDialog(picked, NULL, win, NULL, false); };
@@ -3467,6 +3476,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         };
         pokemon_workflow = std::make_unique<launcher::PokemonWorkflow>(
             controller.jobs(), zaimport_client, controller.notifications(), std::move(pdeps));
+        pokemon_workflow->select_slot(initial_slot);
     }
 
     // LARECOMP_LAUNCHER_SHOT=<frame>[:<page>] (test): save build/launcher.png at that frame and exit
@@ -3742,6 +3752,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 controller.shutdown();
                 g_files_size_cache.stop();
                 party_icons_clear();
+                hd_stop(false);
                 render_host.shutdown(false);
                 updater_shutdown();
                 exit(0);
@@ -3846,18 +3857,23 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
 
                 // Stage 3C: Native Pokémon Manager callbacks (PKHeX.Core workflow + 6/frame throttled icons)
                 shell_cb.pokemon.workflow = pokemon_workflow.get();
+                // M4-H1: Never call party_icons_clear() mid-frame; pre-frame drain at line 3626 handles finished procs.
                 shell_cb.pokemon.kick_icons = []() {
-                    if (g_party_icons_proc && plat_proc_wait(g_party_icons_proc, false) >= 0) {
-                        g_party_icons_proc = 0;
-                        party_icons_clear();
-                        g_party_species_map_loaded = false;
-                    }
                     party_icons_kick();
                 };
+                // M4-H8: Always serve cache hits from g_party_icons even when budget == 0 (only gate new disk+GPU uploads).
                 shell_cb.pokemon.lookup_icon = [](int species, int form, bool shiny, bool egg, int &budget) -> uint64_t {
                     PartyMon pm = {species, form, 0, egg, shiny, ""};
+                    int model = 0, mform = 0, region = 0;
+                    if (!pm.egg && !party_resolve_icon_model(pm.species, pm.form, &model, &mform, &region)) return 0;
+                    char kbuf[64];
+                    snprintf(kbuf, sizeof kbuf, "%d/%d/%d/%d/%d", model, mform, region, pm.form, pm.shiny);
+                    for (const auto &entry : g_party_icons) {
+                        if (entry.first == kbuf) return entry.second;
+                    }
+                    if (budget <= 0) return 0;
                     const size_t had = g_party_icons.size();
-                    const uint64_t tex = (budget > 0) ? party_icon(pm) : 0;
+                    const uint64_t tex = party_icon(pm);
                     if (g_party_icons.size() != had) budget--;
                     return tex;
                 };
@@ -3900,11 +3916,40 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     controller.mark_refresh_needed();
                 };
                 shell_cb.tools.delete_mod = [&controller](const std::string &name) {
-                    if (name.empty()) return;
-                    plat_remove_tree(("mods/" + name).c_str());
-                    fprintf(stderr, "[launcher] mod deleted: %s\n", name.c_str());
-                    g_mods_changed = true;
-                    controller.mark_refresh_needed();
+                    if (name.empty() || name == "." || name == ".." ||
+                        name.find('/') != std::string::npos || name.find('\\') != std::string::npos ||
+                        name.find("..") != std::string::npos) {
+                        controller.notifications().push(launcher::ToastKind::Error, "Invalid mod name",
+                                                        "Refused to delete an invalid mod path.");
+                        return;
+                    }
+                    if (g_mod_busy.load()) {
+                        controller.notifications().push(launcher::ToastKind::Warning, "Mod install in progress",
+                                                        "Wait for the current mod installation to finish first.");
+                        return;
+                    }
+                    controller.jobs().start("mod_delete", [&controller, name](const launcher::JobContext &) -> launcher::JobResult {
+                        namespace fs = std::filesystem;
+                        std::error_code ec;
+                        fs::path mods_root = fs::weakly_canonical(fs::u8path("mods"), ec);
+                        fs::path target = fs::u8path("mods/" + name);
+                        fs::path target_can = fs::weakly_canonical(target, ec);
+                        if (ec || fs::is_symlink(target, ec) || target_can.parent_path() != mods_root) {
+                            controller.notifications().push(launcher::ToastKind::Error, "Could not delete mod",
+                                                            "Refused to delete path outside mods/.");
+                            return {false, false, "invalid mod target"};
+                        }
+                        const bool ok = plat_remove_tree(("mods/" + name).c_str());
+                        fprintf(stderr, "[launcher] mod delete %s: %s\n", name.c_str(), ok ? "ok" : "failed");
+                        g_mods_changed = true;
+                        controller.mark_refresh_needed();
+                        if (ok) {
+                            controller.notifications().push(launcher::ToastKind::Success, "Mod deleted", name);
+                        } else {
+                            controller.notifications().push(launcher::ToastKind::Error, "Could not delete mod", name);
+                        }
+                        return {ok, false, ok ? "" : "delete failed"};
+                    });
                 };
                 shell_cb.tools.open_mod_file_picker = [win]() {
                     static const SDL_DialogFileFilter mod_f[] = {{"Mods (.zip, .rar, .7z)", "zip;rar;7z"}};
@@ -3990,13 +4035,25 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 };
                 shell_cb.tools.start_hd_textures = []() { hd_start(); };
                 shell_cb.tools.pause_hd_textures = []() { hd_stop(true); };
-                shell_cb.tools.delete_hd_textures = []() {
+                shell_cb.tools.delete_hd_textures = [&controller]() {
+                    if (controller.jobs().is_running("hd_delete")) return;
                     hd_stop(true);
-                    plat_remove_tree("textures/hd");
-                    plat_remove_tree("textures/hd-work");
-                    remove("textures/hd.progress");
-                    remove("textures/hd.status");
-                    remove("textures/hd.missing");
+                    controller.jobs().start("hd_delete", [&controller](const launcher::JobContext &) -> launcher::JobResult {
+                        bool ok1 = !is_dir("textures/hd") || plat_remove_tree("textures/hd");
+                        bool ok2 = !is_dir("textures/hd-work") || plat_remove_tree("textures/hd-work");
+                        remove("textures/hd.progress");
+                        remove("textures/hd.status");
+                        remove("textures/hd.missing");
+                        g_hd_exit = -2;
+                        if (ok1 && ok2) {
+                            controller.notifications().push(launcher::ToastKind::Success, "HD textures deleted",
+                                                            "Removed upscaled textures from textures/hd.");
+                        } else {
+                            controller.notifications().push(launcher::ToastKind::Error, "Could not delete HD textures",
+                                                            "Some files in textures/hd could not be removed.");
+                        }
+                        return {ok1 && ok2, false, ""};
+                    });
                 };
 
                 shell_cb.tools.probe_nuzlocke = [](launcher::GameSlot s) {
@@ -5902,6 +5959,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 controller.shutdown();
                 g_files_size_cache.stop();
                 party_icons_clear();
+                hd_stop(false);
                 render_host.shutdown(false);
                 updater_shutdown();
                 exit(0);
