@@ -1548,6 +1548,20 @@ static const struct { const char *en, *zh, *es; } T[] = {
     {"Recent Run Log", "近期挑战日志", "Registro reciente"},
     {"Show Nuzlocke watermark in-game", "在游戏内显示 Nuzlocke 水印", "Mostrar marca de agua Nuzlocke en el juego"},
     {"Nuzlocke", "Nuzlocke", "Nuzlocke"},
+    // ---- Stage 3C: Pokémon View
+    {"No Pokémon loaded", "未加载宝可梦", "Ningún Pokémon cargado"},
+    {"Loading party, boxes, and PKHeX legality catalog...",
+     "正在加载队伍、盒子和 PKHeX 合法性目录...",
+     "Cargando equipo, cajas y catálogo de legalidad PKHeX..."},
+    {"Select any Pokémon from your Party or PC Boxes on the left.",
+     "从左侧的队伍或电脑盒子中选择任意一只宝可梦。",
+     "Selecciona cualquier Pokémon de tu equipo o cajas del PC a la izquierda."},
+    {"Pokémon editor unavailable", "宝可梦编辑器不可用", "Editor de Pokémon no disponible"},
+    {"The save editor workflow is not initialized.", "存档编辑工作流尚未初始化。", "El flujo del editor de partidas no está inicializado."},
+    {"No save file loaded", "未加载存档文件", "No hay partida cargada"},
+    {"Scanning party and boxes via PKHeX.Core...",
+     "正在通过 PKHeX.Core 读取队伍和盒子...",
+     "Escaneando equipo y cajas con PKHeX.Core..."},
 };
 enum { N_T = sizeof T / sizeof T[0], N_SLOTS = 4096 };  // (a power of two, well over N_T)
 _Static_assert(N_T * 2 <= N_SLOTS, "ui_text: grow N_SLOTS");

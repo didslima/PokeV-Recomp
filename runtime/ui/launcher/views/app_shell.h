@@ -10,6 +10,7 @@
 #include "../app/launcher_controller.h"
 #include "games_view.h"
 #include "home_view.h"
+#include "pokemon_view.h"
 #include "tools_view.h"
 
 #include "imgui.h"
@@ -20,6 +21,7 @@ namespace launcher::views {
 struct AppShellCallbacks {
     HomeViewCallbacks home;
     GamesViewCallbacks games;
+    PokemonViewCallbacks pokemon;
     ToolsViewCallbacks tools;
 
     // Legacy content host for views migrating in Milestone 3 (receives content pane origin & size).

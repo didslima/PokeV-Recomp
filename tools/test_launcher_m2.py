@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 HARNESS_CPP = r'''
 #include "launcher/app/launcher_controller.h"
+#include "launcher/app/pokemon_workflow.h"
 #include "launcher/domain/gameplay_profile.h"
 
 #include <atomic>
@@ -716,6 +717,188 @@ static void test_stage3e_updates_and_diagnostics(const fs::path &tmp) {
     ctrl.shutdown();
 }
 
+class MockPokemonClient final : public IZaImportClient {
+public:
+    std::string last_apply_json;
+    int list_calls = 0;
+    int catalog_calls = 0;
+    int check_calls = 0;
+    int apply_calls = 0;
+
+    bool available() const override { return true; }
+    ZaImportCallResult query_cheat(const std::string &, const std::string &, const std::string &, const std::string &) override {
+        return {0, "", ""};
+    }
+    ZaImportCallResult mutate_cheats(const std::string &, const std::string &, const std::vector<std::pair<std::string, int>> &,
+                                     const std::string &, const std::string &) override {
+        return {0, "", ""};
+    }
+    ZaImportCallResult run_pokemon(const std::vector<std::string> &args, const std::string &) override {
+        auto has_arg = [&](const char *flag) {
+            for (const auto &a : args) if (a == flag) return true;
+            return false;
+        };
+        if (has_arg("--catalog")) {
+            catalog_calls++;
+            std::string nats;
+            for (int i = 0; i < 25; i++) {
+                if (i) nats += ",";
+                nats += "{\"id\":" + std::to_string(i) + ",\"name\":\"Nat" + std::to_string(i) + "\"}";
+            }
+            std::string body =
+                "{\"ok\":true,\"species\":[{\"id\":906,\"name\":\"Sprigatito\"}],"
+                "\"moves\":[{\"id\":33,\"name\":\"Tackle\",\"type\":0,\"pp\":35,\"category\":1}],"
+                "\"items\":[{\"id\":1,\"name\":\"Master Ball\"}],"
+                "\"abilities\":[{\"id\":65,\"name\":\"Overgrow\"}],"
+                "\"natures\":[" + nats + "],"
+                "\"types\":[{\"id\":11,\"name\":\"Grass\"}],"
+                "\"balls\":[{\"id\":4,\"name\":\"Poke Ball\"}]}";
+            return {0, "", body};
+        }
+        const std::string mon_v1 =
+            "{\"box\":-1,\"slot\":0,\"species\":906,\"form\":0,\"gender\":0,\"maxNickname\":12,"
+            "\"fingerprint\":\"fp-v1\",\"name\":\"Sprigatito\",\"trainer\":\"Ash\","
+            "\"egg\":false,\"locked\":false,\"legal\":true,\"teraEditable\":true,"
+            "\"abilities\":[{\"slot\":0,\"id\":65},{\"slot\":1,\"id\":65},{\"slot\":2,\"id\":65}],"
+            "\"issues\":[],\"legalMoves\":[33],\"types\":[11],"
+            "\"nickname\":\"Sprigatito\",\"level\":12,\"nature\":0,\"statNature\":0,"
+            "\"abilitySlot\":0,\"heldItem\":0,\"teraType\":11,\"ball\":4,\"shiny\":false,"
+            "\"ivs\":[10,10,10,10,10,10],\"evs\":[0,0,0,0,0,0],\"moves\":[33,0,0,0],"
+            "\"stats\":[35,22,20,18,18,24]}";
+        const std::string mon_v2 =
+            "{\"box\":-1,\"slot\":0,\"species\":906,\"form\":0,\"gender\":0,\"maxNickname\":12,"
+            "\"fingerprint\":\"fp-v2\",\"name\":\"Sprigatito\",\"trainer\":\"Ash\","
+            "\"egg\":false,\"locked\":false,\"legal\":true,\"teraEditable\":true,"
+            "\"abilities\":[{\"slot\":0,\"id\":65},{\"slot\":1,\"id\":65},{\"slot\":2,\"id\":65}],"
+            "\"issues\":[],\"legalMoves\":[33],\"types\":[11],"
+            "\"nickname\":\"Sprigatito\",\"level\":50,\"nature\":0,\"statNature\":0,"
+            "\"abilitySlot\":0,\"heldItem\":0,\"teraType\":11,\"ball\":4,\"shiny\":true,"
+            "\"ivs\":[31,31,31,31,31,31],\"evs\":[0,0,0,0,0,0],\"moves\":[33,0,0,0],"
+            "\"stats\":[120,85,78,70,70,92]}";
+        if (has_arg("--list")) {
+            list_calls++;
+            return {0, "", "{\"ok\":true,\"boxes\":1,\"slotsPerBox\":30,\"boxNames\":[\"Box 1\"],\"pokemon\":[" + mon_v1 + "]}"};
+        }
+        if (has_arg("--check")) {
+            check_calls++;
+            return {0, "", "{\"ok\":true,\"pokemon\":[" + mon_v2 + "]}"};
+        }
+        if (has_arg("--apply")) {
+            apply_calls++;
+            return {0, "", "{\"ok\":true,\"pokemon\":[" + mon_v2 + "]}"};
+        }
+        return {1, "", "{\"ok\":false,\"error\":\"unknown\"}"};
+    }
+};
+
+static void test_stage3c_pokemon_workflow_isolation_and_guards(const fs::path &tmp) {
+    fs::path root = tmp / "stage3c";
+    fs::path v_root = root / "save";
+    fs::path s_root = root / "save" / "scarlet";
+    write_bytes(v_root / "save_0" / "main", "VIOLET_SAVE_V1");
+    write_bytes(s_root / "save_0" / "main", "SCARLET_SAVE_V1");
+
+    JobRunner jobs;
+    NotificationCenter toasts;
+    MockPokemonClient client;
+    std::atomic<uint64_t> fake_clock{1000};
+    std::atomic<bool> lock_busy_flag{false};
+    std::atomic<bool> backup_ok_flag{true};
+    std::atomic<int> save_key_ver{1};
+    int mutated_calls = 0;
+
+    PokemonWorkflowDeps deps;
+    deps.resolve_save_root = [&](GameSlot s) {
+        return (s == GameSlot::Scarlet ? s_root : v_root).u8string();
+    };
+    deps.save_key = [&](GameSlot s) {
+        return std::string(slot_key(s)) + "|v" + std::to_string(save_key_ver.load());
+    };
+    deps.ui_lang_code = []() { return std::string("en"); };
+    deps.now_ms = [&]() { return fake_clock.load(); };
+    deps.with_save_edit_lock = [&](const std::string &, bool &out_busy, const std::function<void()> &body) {
+        if (lock_busy_flag.load()) {
+            out_busy = true;
+            return false;
+        }
+        out_busy = false;
+        body();
+        return true;
+    };
+    deps.create_backup = [&](GameSlot, std::string &out_dir) {
+        if (!backup_ok_flag.load()) return false;
+        out_dir = "backup-test-1";
+        return true;
+    };
+    deps.on_save_mutated = [&](GameSlot) { mutated_calls++; };
+
+    PokemonWorkflow wf(jobs, client, toasts, std::move(deps));
+
+    // 1. Initial list + catalog load
+    wf.poll();
+    jobs.wait(PokemonWorkflow::kJobKey);
+    wf.poll();
+    assert(wf.state().loaded);
+    assert(wf.state().cat.ok());
+    assert(wf.state().save.mons.size() == 1);
+    assert(client.list_calls == 1 && client.catalog_calls == 1);
+
+    // 2. Stage an edit -> wait 350ms -> debounced legality check populates preview
+    pk::Values edited = wf.state().save.mons[0].v;
+    edited.level = 50;
+    edited.shiny = true;
+    wf.set_edit({-1, 0}, edited);
+    assert(wf.state().edits.size() == 1);
+    assert(!wf.apply_edits());  // blocked while legality check pending
+    fake_clock.store(1500);
+    wf.poll();
+    jobs.wait(PokemonWorkflow::kJobKey);
+    wf.poll();
+    assert(client.check_calls == 1);
+    assert(wf.state().preview.count({-1, 0}) == 1);
+
+    // 3. SaveEditGuard busy -> refuses to apply, preserves edits & never touches Scarlet
+    lock_busy_flag.store(true);
+    assert(wf.apply_edits());
+    jobs.wait(PokemonWorkflow::kJobKey);
+    wf.poll();
+    assert(wf.state().status_error);
+    assert(client.apply_calls == 0);
+    assert(wf.state().edits.size() == 1);
+    lock_busy_flag.store(false);
+
+    // 4. Backup failure -> refuses to apply
+    backup_ok_flag.store(false);
+    assert(wf.apply_edits());
+    jobs.wait(PokemonWorkflow::kJobKey);
+    wf.poll();
+    assert(wf.state().status_error);
+    assert(client.apply_calls == 0);
+    backup_ok_flag.store(true);
+
+    // 5. Verified apply succeeds, clears edits, updates in-memory mon, notifies mutation, Scarlet untouched
+    assert(wf.apply_edits());
+    jobs.wait(PokemonWorkflow::kJobKey);
+    wf.poll();
+    assert(!wf.state().status_error);
+    assert(client.apply_calls == 1);
+    assert(wf.state().edits.empty());
+    assert(wf.state().save.mons[0].v.level == 50);
+    assert(mutated_calls == 1);
+    assert(read_bytes(s_root / "save_0" / "main") == "SCARLET_SAVE_V1");
+
+    // 6. Switching to Scarlet resets state cleanly and loads Scarlet independently
+    assert(wf.select_slot(GameSlot::Scarlet));
+    assert(!wf.state().loaded);
+    wf.poll();
+    jobs.wait(PokemonWorkflow::kJobKey);
+    wf.poll();
+    assert(wf.state().loaded && wf.state().slot == GameSlot::Scarlet);
+    assert(client.list_calls == 2 && client.catalog_calls == 1);  // catalog reused!
+
+    jobs.shutdown();
+}
+
 int main(int argc, char **argv) {
     assert(argc >= 2);
     fs::path tmp = fs::u8path(argv[1]);
@@ -726,8 +909,9 @@ int main(int argc, char **argv) {
     test_h8_file_size_cache_restart_and_h12_job_runner(tmp);
     test_stage3a_save_workflow_and_isolation(tmp);
     test_stage3e_updates_and_diagnostics(tmp);
+    test_stage3c_pokemon_workflow_isolation_and_guards(tmp);
 
-    std::printf("ok: milestone 2.5 + 3A + 3E domain, isolation, concurrency & controller tests passed\n");
+    std::printf("ok: milestone 2.5 + 3A + 3C + 3E domain, isolation, concurrency & controller tests passed\n");
     return 0;
 }
 '''
@@ -1097,6 +1281,7 @@ def build_and_run_controller_suite(cxx, extra_flags, label, td):
         str(ROOT / "runtime/ui/launcher/app/build_workflow.cpp"),
         str(ROOT / "runtime/ui/launcher/app/launcher_controller.cpp"),
         str(ROOT / "runtime/ui/launcher/app/notifications.cpp"),
+        str(ROOT / "runtime/ui/launcher/app/pokemon_workflow.cpp"),
         str(ROOT / "runtime/ui/launcher/app/save_workflow.cpp"),
         str(ROOT / "runtime/ui/launcher/infra/file_size_cache.cpp"),
         str(ROOT / "runtime/ui/launcher/infra/font_store.cpp"),

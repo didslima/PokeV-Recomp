@@ -43,6 +43,7 @@
 #include "launcher/domain/mods_model.h"
 #include "launcher/domain/party_reader.h"
 #include "launcher/app/cheat_workflow.h"
+#include "launcher/app/pokemon_workflow.h"
 #include "launcher/infra/file_size_cache.h"
 #include "launcher/infra/font_store.h"
 #include "launcher/infra/render_host.h"
@@ -3393,9 +3394,10 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     };
 
     // Declared BEFORE controller so ~LauncherController() joins JobRunner worker threads before
-    // CheatWorkflow or ProcessZaImportClient can ever be destroyed (reverse destruction order).
+    // CheatWorkflow, PokemonWorkflow, or ProcessZaImportClient can ever be destroyed (reverse destruction order).
     launcher::ProcessZaImportClient zaimport_client;
     std::unique_ptr<launcher::CheatWorkflow> cheat_workflow;
+    std::unique_ptr<launcher::PokemonWorkflow> pokemon_workflow;
 
     launcher::LauncherController controller(std::move(ctrl_hooks), &updater_svc);
     const launcher::GameSlot initial_slot = launcher::slot_from_name(active_slot_name());
@@ -3448,6 +3450,46 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         };
         cheat_workflow = std::make_unique<launcher::CheatWorkflow>(
             controller.jobs(), zaimport_client, controller.notifications(), std::move(cdeps));
+    }
+
+    {
+        launcher::PokemonWorkflowDeps pdeps;
+        pdeps.resolve_save_root = [](launcher::GameSlot s) {
+            return save_root_for_slot(launcher::slot_key(s));
+        };
+        pdeps.save_key = [](launcher::GameSlot s) {
+            return pk_save_key(launcher::slot_key(s));
+        };
+        pdeps.ui_lang_code = []() { return std::string(pk_lang()); };
+        pdeps.now_ms = []() { return plat_now_ns() / 1000000ull; };
+        pdeps.localized_stat_name = [](int k) { return std::string(pk_stat(k)); };
+        pdeps.with_save_edit_lock = [](const std::string &save_root, bool &out_busy, const std::function<void()> &body) {
+            SaveEditGuard guard(save_root);
+            if (guard.busy()) {
+                out_busy = true;
+                return false;
+            }
+            out_busy = false;
+            body();
+            return true;
+        };
+        pdeps.create_backup = [](launcher::GameSlot s, std::string &out_dir) {
+            return cheat_backup_save(launcher::slot_key(s), out_dir);
+        };
+        pdeps.on_catalog_loaded = [](const pk::Catalog &cat) {
+            for (const auto *v : {&cat.moves, &cat.items, &cat.abilities, &cat.natures, &cat.types, &cat.balls}) {
+                for (const auto &n : *v) cjk_want_name(n.name.c_str());
+            }
+        };
+        pdeps.on_save_mutated = [&cheat_workflow](launcher::GameSlot) {
+            g_save_scanned = false;
+            g_shiny_state.key.clear();
+            if (cheat_workflow) cheat_workflow->invalidate_shiny_cache();
+            party_invalidate();
+            g_controller_refresh_needed.store(true, std::memory_order_release);
+        };
+        pokemon_workflow = std::make_unique<launcher::PokemonWorkflow>(
+            controller.jobs(), zaimport_client, controller.notifications(), std::move(pdeps));
     }
 
     // LARECOMP_LAUNCHER_SHOT=<frame>[:<page>] (test): save build/launcher.png at that frame and exit
@@ -3825,6 +3867,24 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     if (controller.request_play()) shell_play_clicked = true;
                 };
 
+                // Stage 3C: Native Pokémon Manager callbacks (PKHeX.Core workflow + 6/frame throttled icons)
+                shell_cb.pokemon.workflow = pokemon_workflow.get();
+                shell_cb.pokemon.kick_icons = []() {
+                    if (g_party_icons_proc && plat_proc_wait(g_party_icons_proc, false) >= 0) {
+                        g_party_icons_proc = 0;
+                        party_icons_clear();
+                        g_party_species_map_loaded = false;
+                    }
+                    party_icons_kick();
+                };
+                shell_cb.pokemon.lookup_icon = [](int species, int form, bool shiny, bool egg, int &budget) -> uint64_t {
+                    PartyMon pm = {species, form, 0, egg, shiny, ""};
+                    const size_t had = g_party_icons.size();
+                    const uint64_t tex = (budget > 0) ? party_icon(pm) : 0;
+                    if (g_party_icons.size() != had) budget--;
+                    return tex;
+                };
+
                 // Stage 3D: Native Tools callbacks (Mods, Cheats, HD Textures, Nuzlocke)
                 shell_cb.tools.get_mods = []() {
                     std::vector<launcher::ModEntry> out;
@@ -4041,16 +4101,10 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 if (menu_tip(s) && !launch_blocked) play = true;
             }
 
-            // Legacy launcher window OR legacy tab overlay inside AppShell
+            // Legacy launcher window only when LARECOMP_LEGACY_LAUNCHER=1 is explicitly enabled
             const bool want_upd_modal = controller.state().open_updates_modal_requested;
             const bool render_legacy_window =
                 use_legacy_shell ||
-                (controller.state().active_section != launcher::NavSection::Home &&
-                 controller.state().active_section != launcher::NavSection::Games &&
-                 controller.state().active_section != launcher::NavSection::GameplayEnhancements &&
-                 controller.state().active_section != launcher::NavSection::Tools &&
-                 controller.state().active_section != launcher::NavSection::Settings &&
-                 controller.state().active_section != launcher::NavSection::UpdatesDiagnostics) ||
                 ImGui::IsPopupOpen("##updnotes", ImGuiPopupFlags_AnyPopupId);
 
             if (render_legacy_window) {

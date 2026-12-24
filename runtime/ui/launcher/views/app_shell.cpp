@@ -1,6 +1,7 @@
 #include "app_shell.h"
 
 #include "enhancements_view.h"
+#include "pokemon_view.h"
 #include "settings_view.h"
 #include "tools_view.h"
 #include "updates_view.h"
@@ -225,6 +226,7 @@ void handle_shell_shortcuts(LauncherController &ctrl, bool input_captured) {
     // Back inside Controls -> Configure inputs; handle_shell_back_shortcut() runs after rendering).
     const bool immediate_back_section =
         st.active_section == NavSection::Games ||
+        st.active_section == NavSection::Pokemon ||
         st.active_section == NavSection::GameplayEnhancements ||
         st.active_section == NavSection::Tools ||
         st.active_section == NavSection::UpdatesDiagnostics;
@@ -447,69 +449,54 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
                          ui_design::to_u32(t.border_subtle), 1.0f);
 
         // ---------------------------------------------------------- 2. Main Content Workspace
+        // All 7 navigation sections are now 100% native AppShell views.
         const float content_w = std::max(200.0f, ds.x - sidebar_w);
-        const bool is_native_view =
-            st.active_section == NavSection::Home ||
-            st.active_section == NavSection::Games ||
-            st.active_section == NavSection::GameplayEnhancements ||
-            st.active_section == NavSection::Tools ||
-            st.active_section == NavSection::Settings ||
-            st.active_section == NavSection::UpdatesDiagnostics;
+        const bool fill_height_view =
+            (st.active_section == NavSection::Settings || st.active_section == NavSection::Pokemon);
 
         ImGui::SetCursorPos(ImVec2(sidebar_w, 0.0f));
-        if (is_native_view) {
-            const bool fill_height_view = (st.active_section == NavSection::Settings);
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::SP_6, ui_design::SP_6));
-            if (ImGui::BeginChild("##shell_content", ImVec2(content_w, main_h), false,
-                                  ImGuiWindowFlags_AlwaysUseWindowPadding |
-                                      (fill_height_view ? (ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse) : 0))) {
-                const float inner_w = ImGui::GetContentRegionAvail().x;
-                const float inner_h = ImGui::GetContentRegionAvail().y;
-                const float clamped_w = std::min(inner_w, ui_design::CONTENT_MAX_WIDTH);
-                const float side_pad = std::max(0.0f, std::floor((inner_w - clamped_w) * 0.5f));
-                if (side_pad > 0.0f) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + side_pad);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::SP_6, ui_design::SP_6));
+        if (ImGui::BeginChild("##shell_content", ImVec2(content_w, main_h), false,
+                              ImGuiWindowFlags_AlwaysUseWindowPadding |
+                                  (fill_height_view ? (ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse) : 0))) {
+            const float inner_w = ImGui::GetContentRegionAvail().x;
+            const float inner_h = ImGui::GetContentRegionAvail().y;
+            const float max_w = (st.active_section == NavSection::Pokemon) ? 1320.0f : ui_design::CONTENT_MAX_WIDTH;
+            const float clamped_w = std::min(inner_w, max_w);
+            const float side_pad = std::max(0.0f, std::floor((inner_w - clamped_w) * 0.5f));
+            if (side_pad > 0.0f) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + side_pad);
 
-                if (fill_height_view) {
-                    ImGui::BeginChild("##shell_fill_col", ImVec2(clamped_w, std::max(360.0f, inner_h)),
-                                      false,
-                                      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar |
-                                          ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NavFlattened);
+            if (fill_height_view) {
+                ImGui::BeginChild("##shell_fill_col", ImVec2(clamped_w, std::max(360.0f, inner_h)),
+                                  false,
+                                  ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar |
+                                      ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NavFlattened);
+                if (st.active_section == NavSection::Settings) {
                     render_settings_view(ctrl, fonts, input_captured);
-                    ImGui::EndChild();
-                } else {
-                    ImGui::BeginChild("##shell_center_col", ImVec2(clamped_w, 0.0f),
-                                      ImGuiChildFlags_AutoResizeY,
-                                      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
-                    if (st.active_section == NavSection::Home) {
-                        render_home_view(ctrl, fonts, cb.home);
-                    } else if (st.active_section == NavSection::Games) {
-                        render_games_view(ctrl, fonts, cb.games);
-                    } else if (st.active_section == NavSection::GameplayEnhancements) {
-                        render_enhancements_view(ctrl, fonts);
-                    } else if (st.active_section == NavSection::Tools) {
-                        render_tools_view(ctrl, fonts, cb.tools);
-                    } else if (st.active_section == NavSection::UpdatesDiagnostics) {
-                        render_updates_view(ctrl, fonts);
-                    }
-                    ImGui::EndChild();
+                } else if (st.active_section == NavSection::Pokemon) {
+                    render_pokemon_view(ctrl, fonts, cb.pokemon);
                 }
-            }
-            ImGui::EndChild();
-            ImGui::PopStyleVar();
-        } else {
-            // Host for M3-pending legacy view (Pokémon)
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-            if (ImGui::BeginChild("##shell_legacy_host", ImVec2(content_w, main_h), false,
-                                  ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
-                if (cb.render_legacy_section) {
-                    cb.render_legacy_section(st.active_section,
-                                             ImVec2(sidebar_w, 0.0f),
-                                             ImVec2(content_w, std::max(100.0f, main_h)));
+                ImGui::EndChild();
+            } else {
+                ImGui::BeginChild("##shell_center_col", ImVec2(clamped_w, 0.0f),
+                                  ImGuiChildFlags_AutoResizeY,
+                                  ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+                if (st.active_section == NavSection::Home) {
+                    render_home_view(ctrl, fonts, cb.home);
+                } else if (st.active_section == NavSection::Games) {
+                    render_games_view(ctrl, fonts, cb.games);
+                } else if (st.active_section == NavSection::GameplayEnhancements) {
+                    render_enhancements_view(ctrl, fonts);
+                } else if (st.active_section == NavSection::Tools) {
+                    render_tools_view(ctrl, fonts, cb.tools);
+                } else if (st.active_section == NavSection::UpdatesDiagnostics) {
+                    render_updates_view(ctrl, fonts);
                 }
+                ImGui::EndChild();
             }
-            ImGui::EndChild();
-            ImGui::PopStyleVar();
         }
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
 
         // ---------------------------------------------------------- 3. Bottom Status / Task Bar (36 px)
         const ImVec2 bar_a(0.0f, main_h);
@@ -611,6 +598,7 @@ void handle_shell_back_shortcut(LauncherController &ctrl, bool input_captured) {
     const bool immediate_back_section =
         st.active_section == NavSection::Home ||
         st.active_section == NavSection::Games ||
+        st.active_section == NavSection::Pokemon ||
         st.active_section == NavSection::GameplayEnhancements ||
         st.active_section == NavSection::Tools ||
         st.active_section == NavSection::UpdatesDiagnostics;
