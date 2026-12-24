@@ -33,6 +33,14 @@ catch (MissingKeyException e)  // (which key, and what to do about it: the playe
     return Fail($"your prod.keys has no {e.Name}: it comes from a Switch firmware older than the game or its " +
                 "update needs. Dump the keys again (Lockpick_RCM) on a Switch updated to the latest firmware");
 }
+catch (HorizonResultException e) when (ResultFs.DataCorrupted.Includes(e.ResultValue))
+{
+    // (a hash that doesn't match: IntegrityCheckLevel.ErrorOnInvalid. An update over a base game it wasn't made for
+    // reads here as damaged too: its data is then put together from the wrong places. Issue #176. Not the words "base
+    // game": the start screen takes them for a missing one, runtime/ui/launcher.mm extract_thread)
+    return Fail("the game files are damaged, or the game and the update don't belong together. Dump the game and " +
+                "its update from your Switch again, unmodified, and import those");
+}
 catch (Exception e)
 {
     Console.WriteLine($"error: {e.Message}");
@@ -151,12 +159,14 @@ static int Run(string[] args)
                         "the game files (packages without their ticket need it)");
 
     string outDir = args[1];
+    // (everything is read with its hashes checked, and the exefs files are written last: a refused import leaves the
+    // game code already there as it was, not a new one over the old RomFS)
     var images = new List<(IStorage st, string path)>();
+    var exefsFiles = new List<(string name, byte[] data)>();
     if (!aocOnly)
     {
-        Directory.CreateDirectory(Path.Combine(outDir, "exefs"));
         var code = upd ?? base_!;
-        using (var exefs = code.OpenFileSystem(NcaSectionType.Code, IntegrityCheckLevel.None))
+        using (var exefs = code.OpenFileSystem(NcaSectionType.Code, IntegrityCheckLevel.ErrorOnInvalid))
         {
             foreach (var e in exefs.EnumerateEntries("/", "*"))
             {
@@ -165,21 +175,23 @@ static int Run(string[] args)
                 f.Get.GetSize(out long sz).ThrowIfFailure();
                 var data = new byte[sz];
                 f.Get.Read(out _, 0, data).ThrowIfFailure();
-                File.WriteAllBytes(Path.Combine(outDir, "exefs", e.Name), data);
+                exefsFiles.Add((e.Name, data));
             }
         }
         Console.WriteLine($"exefs from {(upd != null ? "the update" : "the base game")}");
 
-        images.Add((upd != null ? base_!.OpenStorageWithPatch(upd, NcaSectionType.Data, IntegrityCheckLevel.None)
-                                : base_!.OpenStorage(NcaSectionType.Data, IntegrityCheckLevel.None),
+        images.Add((upd != null ? base_!.OpenStorageWithPatch(upd, NcaSectionType.Data, IntegrityCheckLevel.ErrorOnInvalid)
+                                : base_!.OpenStorage(NcaSectionType.Data, IntegrityCheckLevel.ErrorOnInvalid),
                     Path.Combine(outDir, "romfs.bin")));
     }
 
     if (dlcs.Count > 0) Directory.CreateDirectory(Path.Combine(outDir, "aoc"));
     foreach (var d in dlcs)
-        images.Add((d.OpenStorage(NcaSectionType.Data, IntegrityCheckLevel.None),
+        images.Add((d.OpenStorage(NcaSectionType.Data, IntegrityCheckLevel.ErrorOnInvalid),
                     ZaImportLogic.ResolveAocOutputPath(outDir, d.Header.TitleId)));
     WriteImages(images);
+    if (exefsFiles.Count > 0) Directory.CreateDirectory(Path.Combine(outDir, "exefs"));
+    foreach (var (name, data) in exefsFiles) File.WriteAllBytes(Path.Combine(outDir, "exefs", name), data);
     Console.WriteLine(aocOnly
         ? $"done: aoc-only, {dlcs.Count} DLC"
         : $"done: update {(upd != null ? "applied" : "none")}, {dlcs.Count} DLC");
