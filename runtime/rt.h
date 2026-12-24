@@ -106,6 +106,7 @@ Cpu *kernel_diag_cpu(bool *trusted);
 void kernel_note_run_cpu(Cpu *c);  // hle/fiber.c: this thread now runs on c
 uint64_t kernel_current_thread_id(void);
 extern int rt_romfs_files;
+void rt_crash_impossible_size(uint64_t size);  // crash_explain.c: the game asked for this much memory (hle/heaps.c)
 void crash_handler_install(void);  // per thread (alternate signal stack)
 
 // ---- kernel.c

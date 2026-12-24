@@ -3,6 +3,7 @@
 // Known causes are recognised from what the runtime knows when it stops: the fatal line, where the crash was (the
 // game code, LAS Recomp itself, the graphics driver), and the game files.
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
@@ -39,6 +40,13 @@ static char g_script_assert[200];
 void rt_crash_script_assertion(const char *msg) {
     if (g_line[0]) return;
     snprintf(g_script_assert, sizeof g_script_assert, "%s", msg && *msg ? msg : "(no message)");  // (set: it picks the explanation)
+}
+
+// An allocation no working game asks for (over 1 TB; the console has 4 GB): a size read out of damaged game data, just before
+// the game stops at its own check (issue #176: 0x8820802242bb35f6, from a pack's file table)
+static atomic_bool g_impossible_size;
+void rt_crash_impossible_size(uint64_t size) {
+    if (size >> 40) atomic_store(&g_impossible_size, true);
 }
 
 static bool has(const char *s) { return strstr(g_line, s) != NULL; }
@@ -105,6 +113,11 @@ void rt_crash_explain(char *out, size_t n, const char *log_path) {
                                                                          // unwind; runtime/hle/warp.c rt_cxa_throw)
         snprintf(head, sizeof head, "The game ran into an error it couldn't recover from");
         snprintf(what, sizeof what, "This is a bug in %s, not a problem with your game files or PC. %s", app, report);
+    } else if (has("game data is damaged") || (has("svcBreak") && atomic_load(&g_impossible_size))) {
+        snprintf(head, sizeof head, "Your game files look damaged");
+        snprintf(what, sizeof what, "The game data doesn't hold what it should. Dump the game and its update from your "
+                 "Switch again, unmodified, and set them up on the start screen (Game Files). Your saves are kept. If it "
+                 "happens again, please report it as a GitHub issue with the log file below.");
     } else if (has("svcBreak")) {  // (the game's own check failed: rarely, while it starts - a timing race)
         snprintf(head, sizeof head, "The game stopped at one of its own checks");
         snprintf(what, sizeof what, "Start it again: this happens now and then while the game starts, and the next "

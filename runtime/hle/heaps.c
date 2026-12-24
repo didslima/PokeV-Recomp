@@ -182,7 +182,7 @@ HLE_FUNC("_ZN2nn3mem17StandardAllocator8AllocateEm", heap_std_alloc) {
     c->x[1] = to;
     CALL("_ZN2nn3mem17StandardAllocator8AllocateEm");
     if (c->x[0] && to != size) *(volatile uint64_t *)(uintptr_t)(g_modules[0].base + SV_SMALL_SIZE) = to;
-    if (!c->x[0] && size) fail_once("standard allocation", lr, size);
+    if (!c->x[0] && size) rt_crash_impossible_size(size), fail_once("standard allocation", lr, size);
 }
 
 // ...and its 350 MB range pool, bigger with World detail. At boot the game makes three range pools (0x7001587a5c:
@@ -247,5 +247,5 @@ HLE_FUNC("_ZN2nn3mem17StandardAllocator8AllocateEmm", heap_std_alloc_a) {
         }
     }
     if (malloc_lr && size == 0x258 && c->x[0] && atomic_load(&sv_pool_state) == 0) sv_pool_obj = c->x[0];
-    if (!c->x[0] && size) fail_once("standard allocation (aligned)", lr, size);
+    if (!c->x[0] && size) rt_crash_impossible_size(size), fail_once("standard allocation (aligned)", lr, size);
 }
