@@ -153,10 +153,11 @@ pessoa liga a opção em **F1 > Link Play** e inicia o jogo de novo.
 <summary><strong>Se os seus amigos não conseguirem conectar, e outros detalhes</strong></summary>
 
 - **Roteador:** o roteador de quem hospeda precisa de UPnP. Se a linha **Roteador** mostrar *sem UPnP*, ligue essa opção
-  nas configurações do roteador ou redirecione a porta **47600, TCP e UDP**, para o PC de quem hospeda.
+  nas configurações do roteador ou redirecione a porta **47600, TCP e UDP**, para o PC de quem hospeda e
+  preencha **Endereço público** (procure na web por "qual é o meu IP" e use o IPv4).
 - **Internet móvel:** quem está atrás de CGNAT consegue entrar, mas não hospedar.
 - **Privacidade:** o convite contém o endereço de quem hospeda, então envie só para amigos. O tráfego do jogo não é
-  criptografado. **Novo convite** cancela os que você enviou antes.
+  criptografado. **Novo convite** cancela os que você enviou antes, depois que o jogo reinicia.
 - **Compatibilidade:** não conecta com um Switch nem com emuladores. Scarlet com Violet ainda não foi testado.
 - **Relatos:** se algo falhar, [abra uma issue](../../issues) com o `logs/play.log` dos dois jogadores.
 - **Configurações avançadas** ficam no `linkplay.ini`, explicadas em [linkplay.h](runtime/services/linkplay.h) (em inglês).

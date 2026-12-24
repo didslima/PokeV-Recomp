@@ -99,6 +99,28 @@ uint32_t rt_sv_shiny_rate_effective(int enabled, long multiplier) {
     return enabled ? clamp_rate(multiplier) : 1;
 }
 
+// The base odds the launcher offers (issue #183), as multipliers of the game's 1/4096: 1/4096 (off), 1/2048, 1/1024,
+// 1/512 and 1/64 (the only one until 2026-12-24, still the ini's default). No 1/8192: these games never had it, and
+// half a draw can't be asked of the loop. The draws are independent, so 1/512 is really 1/512.4.
+static const uint16_t k_tiers[] = {1, 2, 4, 8, 64};
+enum { N_TIERS = sizeof k_tiers / sizeof *k_tiers };
+
+// The next tier up (dir > 0) or down from a multiplier, which may lie between two; the same one at either end.
+uint32_t rt_sv_shiny_tier_step(uint32_t rate, int dir) {
+    if (dir > 0) {
+        for (int i = 0; i < N_TIERS; i++) if (k_tiers[i] > rate) return k_tiers[i];
+    } else {
+        for (int i = N_TIERS; i-- > 0;) if (k_tiers[i] < rate) return k_tiers[i];
+    }
+    return rate;
+}
+
+// "1/512" for a tier, "16x" for any other multiplier (the ini's: 1..4096, where 1/n would soon be wrong)
+int rt_sv_shiny_tier_label(char *out, size_t n, uint32_t rate) {
+    for (int i = 0; i < N_TIERS; i++) if (k_tiers[i] == rate) return snprintf(out, n, "1/%u", 4096u / rate);
+    return snprintf(out, n, "%ux", rate);
+}
+
 uint32_t rt_sv_shiny_rate_setting(void) {
     static int env_state;  // 0 not read yet, 1 set, 2 not set (read once: the environment doesn't change in a session)
     static long env_val;

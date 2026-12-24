@@ -34,6 +34,7 @@
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static bool g_built;
 static coop_node *g_node;
+static char g_host_room[COOP_ROOM_LEN + 1];  // the room code the node hosts with, normalized (empty: not hosting by code)
 static KEvent *g_state_ev;  // under g_klock
 
 void linkplay_set_state_event(void *kevent) {
@@ -333,6 +334,7 @@ coop_node *linkplay_node(void) {
             else if (c.room_new) LOG("[linkplay] internet play: this session's room code is %s; visitors put it in [net] room\n", shown);
             else LOG("[linkplay] internet play: room code %s\n", shown);
             LOG("[linkplay] internet play: every link proves the room code, but nothing is encrypted\n");
+            if (c.role != COOP_ROLE_JOIN && !c.x_list) snprintf(g_host_room, sizeof g_host_room, "%s", c.room);
         }
         char upnp[16];
         ini_get("upnp", upnp, sizeof upnp, "true");
@@ -343,6 +345,14 @@ coop_node *linkplay_node(void) {
     }
     pthread_mutex_unlock(&g_mu);
     return g_node;
+}
+
+bool linkplay_room_pending(const char *host_room) {
+    char norm[COOP_ROOM_LEN + 1];
+    pthread_mutex_lock(&g_mu);
+    bool pending = g_host_room[0] && coop_room_normalize(host_room, norm) && strcmp(norm, g_host_room);
+    pthread_mutex_unlock(&g_mu);
+    return pending;
 }
 
 // ---- the F1 menu's rows (linkplay_settings.h) ----
@@ -356,6 +366,9 @@ void linkplay_settings_load(LinkplaySettings *s) {
     ini_get("room", s->friend_room, sizeof s->friend_room, "");
     ini_get("host_room", s->host_room, sizeof s->host_room, "");
     ini_get("join_lan", s->join_lan, sizeof s->join_lan, "");
+    char pub[64];
+    ini_get("public_ip", pub, sizeof pub, "");
+    linkplay_public_ip_parse(pub, s->public_ip);
     bool off = !strcmp(mode, "off") || !strcmp(mode, "0") || !mode[0];
     s->kind = off ? LINKPLAY_OFF : truthy(internet) ? LINKPLAY_INTERNET : LINKPLAY_LAN;
     if (!strncmp(mode, "join:", 5)) snprintf(s->join, sizeof s->join, "%s", mode + 5);
@@ -382,6 +395,7 @@ bool linkplay_settings_save(const LinkplaySettings *s) {
     fprintf(f, "internet = %s\nroom = %s\nhost_room = %s\nupnp = %s\n", s->kind == LINKPLAY_INTERNET ? "true" : "false",
             s->friend_room, s->host_room, s->upnp ? "true" : "false");
     if (join[0] && s->join_lan[0]) fprintf(f, "join_lan = %s\n", s->join_lan);
+    if (s->public_ip[0]) fprintf(f, "public_ip = %s\n", s->public_ip);
     if (relay[0]) fprintf(f, "relay = %s\n", relay);
     if (uid[0]) fprintf(f, "uid = %s\n", uid);
     if (lcid[0]) fprintf(f, "lcid = %s\n", lcid);
@@ -443,6 +457,20 @@ static bool parse_ip4(const char *s, uint8_t out[4]) {
     char tail;
     if (!s || sscanf(s, "%u.%u.%u.%u%c", &a, &b, &c, &d, &tail) != 4 || a > 255 || b > 255 || c > 255 || d > 255) return false;
     out[0] = (uint8_t)a, out[1] = (uint8_t)b, out[2] = (uint8_t)c, out[3] = (uint8_t)d;
+    return true;
+}
+
+bool linkplay_public_ip_parse(const char *in, char out[16]) {
+    char s[64];
+    uint8_t a[4];
+    out[0] = 0;
+    snprintf(s, sizeof s, "%s", in ? in : "");
+    trim(s);
+    if (!parse_ip4(s, a)) return false;
+    if (a[0] == 0 || a[0] == 10 || a[0] == 127 || a[0] >= 224 || (a[0] == 100 && (a[1] & 0xC0) == 64) ||
+        (a[0] == 169 && a[1] == 254) || (a[0] == 172 && (a[1] & 0xF0) == 16) || (a[0] == 192 && a[1] == 168))
+        return false;
+    snprintf(out, 16, "%u.%u.%u.%u", a[0], a[1], a[2], a[3]);
     return true;
 }
 

@@ -321,6 +321,7 @@ jobs:
             tools/test_scratchpromote.py
             tools/test_settings.py
             tools/test_fast_forward.py
+            tools/test_controller_change.py
             tools/test_tex_hash.py
             tools/test_sw_water.py
             tools/test_updater.py
@@ -342,6 +343,7 @@ jobs:
               tools/test_bcat.py
               tools/test_data_dir.py
               tools/test_issue22_fix.py
+              tools/test_linkplay_invite.py
               tools/test_net_services.py
               tools/test_sv_indoor_camera.py
               tools/test_sv_move_arrival.py

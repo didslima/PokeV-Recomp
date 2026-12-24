@@ -13,6 +13,8 @@
 //   room =                 ; the friend's room code, when joining (from the invite)
 //   host_room =            ; this player's own room code, when hosting: made once, kept (the menu's New invite replaces it)
 //   join_lan =             ; the invite host's address on its own network: used when both are behind the same router
+//   public_ip =            ; this player's public IPv4, for the invite when the router does not tell it (no UPnP, the port
+//                          ; forwarded by hand); the router's answer wins
 //   upnp = true            ; hosting: ask the router (UPnP) to forward the port while a room is open
 //   relay =                ; <IPv4>[:47610]: a relay instead (tools/coop-relay's protocol; none is run for this project)
 //   uid =                  ; 32 hex digits; default: linkplay-uid.txt in the data folder, made once from the OS random source

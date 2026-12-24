@@ -1666,10 +1666,11 @@ static CheatEntry g_cheats[] = {
      "Desbloqueia todas as TMs legais para a revisão do seu save com pelo menos esta quantidade (1-999).",
      true, 1, 999, true, 1, false},
     // Higher Shiny Rate: g_settings.sv_higher_shiny_rate (runtime/hle/sv_shiny_rate.c). Wild encounters only: Tera Raids,
-    // eggs, fixed encounters, raid partners and shiny-locked Pokémon are never touched; the save isn't edited.
+    // eggs, fixed encounters, raid partners and shiny-locked Pokémon are never touched; the save isn't edited. Its row
+    // picks the base odds (g_settings.sv_shiny_rate, issue #183) instead of a switch: 1/4096, the game's own, is off.
     {"higher_shiny_rate", CHEAT_CAT_SHINY, "Higher Shiny Rate", "Higher Shiny Rate",
-     "Wild Pokémon only: 64x the shiny draws (192 with the Shiny Charm). Not raids, eggs or fixed encounters.",
-     "Só Pokémon selvagens: 64x os sorteios de shiny (192 com o Shiny Charm). Não vale para raids, ovos ou encontros fixos.",
+     "Wild Pokémon only: the base shiny odds; the Shiny Charm still triples them. Not raids, eggs or fixed encounters.",
+     "Só Pokémon selvagens: a chance base de shiny; o Shiny Charm ainda a triplica. Não vale para raids, ovos ou encontros fixos.",
      false, 0, 0, true, 0, false, false, true},
     // Tera Raid Shiny Cheat: g_settings.sv_tera_raid_shiny (runtime/hle/sv_tera_raid_shiny.c). Normal offline Paldea
     // raids only: the generation uses another seed of the same encounter whose Pokémon is shiny (all of it from that
@@ -1686,6 +1687,9 @@ static bool *cheat_runtime_flag(const CheatEntry &c) {
     if (!strcmp(c.id, "tera_raid_shiny")) return &g_settings.sv_tera_raid_shiny;
     return &g_settings.sv_higher_shiny_rate;
 }
+extern "C" uint32_t rt_sv_shiny_rate_effective(int enabled, long multiplier);  // (runtime/hle/sv_shiny_rate.c)
+extern "C" uint32_t rt_sv_shiny_tier_step(uint32_t rate, int dir);
+extern "C" int rt_sv_shiny_tier_label(char *out, size_t n, uint32_t rate);
 static void raid_tables_kick(void);
 static void zukan_units_kick(void);
 static void battle_tower_kick(void);
@@ -4056,7 +4060,27 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
 
                     ImGui::PushID(idx);
                     float rx = rw - 126;
-                    if (c.runtime) {
+                    if (c.runtime && !strcmp(c.id, "higher_shiny_rate")) {
+                        // The base odds, one tier a press (issue #183): 1/4096 is the option off. A multiplier typed in
+                        // larecomp.ini that is no tier shows as "16x" and stays until a button is pressed.
+                        bool *flag = cheat_runtime_flag(c);
+                        uint32_t rate = rt_sv_shiny_rate_effective(*flag, g_settings.sv_shiny_rate);
+                        uint32_t less = rt_sv_shiny_tier_step(rate, -1), more = rt_sv_shiny_tier_step(rate, 1), want = rate;
+                        float bw = 32, lw = 84, sx = rx + 112 - (bw * 2 + lw + 12);
+                        if (button("##odds_less", "-", sx, 16, bw, 36, BTN_SECONDARY, less != rate, IC_NONE, F_LABEL, 15, false)) want = less;
+                        if (button("##odds_more", "+", sx + bw + lw + 12, 16, bw, 36, BTN_SECONDARY, more != rate, IC_NONE, F_LABEL, 15, false)) want = more;
+                        cl->AddRectFilled(P(sx + bw + 6, 16), P(sx + bw + 6 + lw, 52), IM_COL32(0, 0, 0, 60), 8 * g_s);
+                        char odds[24];
+                        rt_sv_shiny_tier_label(odds, sizeof odds, rate);
+                        ImVec2 ots = text_size(F_LABEL, 14, odds);
+                        text(cl, F_LABEL, 14, sx + bw + 6 + (lw - ots.x) / 2, 16 + (36 - ots.y) / 2, rate > 1 ? C_GREEN : C_SOFT, odds);
+                        if (want != rate) {
+                            *flag = want > 1;
+                            g_settings.sv_shiny_rate = (int)want;
+                            settings_save();
+                            fprintf(stderr, "[launcher] %s: %ux\n", c.id, want);
+                        }
+                    } else if (c.runtime) {
                         // A setting (larecomp.ini), not a save edit: no save needed; read by the game at each (wild /
                         // raid) generation, so it applies from the next encounter.
                         bool *flag = cheat_runtime_flag(c);
