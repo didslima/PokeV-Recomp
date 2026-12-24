@@ -15,6 +15,8 @@
 //     the tournament (line 138907) goes on to the next battle at 1 and ends at anything else. Its fourth win ends it.
 // Hook: every C function the scripts call (rt_sv_move_arrival's, tools/sv_patches.py 0x7000027b08).
 //
+// (The switch question and the bag, next, are the Nuzlocke mode's rules too, in every battle: sv_nuzlocke.c.)
+//
 // The tournament doesn't ask whether to switch when an opponent's Pokémon faints (Scarlet / Violet have no "Set" battle
 // style): ask_switch below, over the native step that asks. Reached only through a table of pointers, so hle_override
 // catches every call and the game code stays as it is (nothing for players to compile again).
@@ -30,6 +32,7 @@
 #include "../rt.h"
 #include "../settings.h"
 #include "sv_battle_tower.h"
+#include "sv_nuzlocke.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -415,6 +418,7 @@ static void ask_switch(Cpu *c) {
     pthread_mutex_lock(&lock);
     bool skip = running;
     pthread_mutex_unlock(&lock);
+    skip = skip || rt_sv_nuzlocke_strict();
     if (skip && LD32(c->x[1]) == 0) { ST32(c->x[1], 4); c->x[0] = 0; return; }
     dispatch_lookup(ASK_FN)(c);
 }
@@ -423,9 +427,14 @@ static void ask_hook(void) {
     static const uint32_t want[4] = {0xf9407e97, 0xb94002e8, 0x34000848, 0x52803f08};  // ldr x23, ldr w8, cbz w8, mov #504
     uint32_t w[4];
     if (done || !peek(ASK_WORDS_AT, w, sizeof w)) return;
-    if (memcmp(w, want, sizeof w)) { LOG("[tower] not the known battle code: the switch question stays\n"); return; }
+    if (memcmp(w, want, sizeof w)) { LOG("[tower] not the known battle code: the switch question stays\n"), done = true; return; }
     done = true;
     hle_override(ASK_FN, ask_switch, "sv_tower_ask_switch");
+}
+void sv_battle_rules_hook(void) {  // for the Nuzlocke mode, which needs no tournament
+    pthread_mutex_lock(&lock);
+    ask_hook();
+    pthread_mutex_unlock(&lock);
 }
 
 // runtime/services/fs.c: the game read (part of) the trainer table to addr
@@ -523,10 +532,12 @@ static void no_bag(uint64_t ci) {
 
 // after a C function f of the scripts returned n results (rt_sv_move_arrival's arguments)
 void sv_tower_call(uint64_t L, uint64_t f, uint64_t ci, uint64_t n) {
-    if ((f != RANDOM_FN && f != RESULT_FN && f != NULL_FN) || !table) return;
+    if (f != RANDOM_FN && f != RESULT_FN && f != NULL_FN) return;
+    bool strict = f == NULL_FN && rt_sv_nuzlocke_strict();
+    if (!table && !strict) return;
     if (f == NULL_FN && !called_from(ci, MENU_LD, MENU_SIZECODE)) return;  // (called all the time: no lock)
     pthread_mutex_lock(&lock);
-    if (f == NULL_FN) { if (table && running) no_bag(ci); }
+    if (f == NULL_FN) { if ((table && running) || strict) no_bag(ci); }
     else if (table && f == RANDOM_FN) {
         if (!running && called_from(ci, PICK_LD, PICK_SIZECODE)) begin();  // (its four picks: the first)
     } else if (table && running && (uint32_t)n == 1 && called_from(ci, RESULT_LD, RESULT_SIZECODE)) {

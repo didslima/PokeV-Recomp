@@ -57,9 +57,9 @@ Run the game at 2x or 3x. Hold **Tab**, or press both sticks together on a contr
 - **Your controller:** Xbox, PlayStation, Switch Pro and Steam Deck, or keyboard and mouse with keys you choose.
 - **Four languages** for the start screen and settings: English, Portuguese, Spanish and Simplified Chinese.
 
-### Coming next
+### 💀 Nuzlocke mode
 
-**💀 Nuzlocke mode.** Choose it when you start a new adventure, and the game itself keeps the rules:
+Choose it when you start a new adventure, and the game itself keeps the rules:
 
 - **Permanent death:** a Pokémon that faints can't be revived. If your whole party dies, the run is over.
 - **One catch per area**, and no second catch from the same evolutionary family. Shiny Pokémon are free.
@@ -67,7 +67,7 @@ Run the game at 2x or 3x. Hold **Tab**, or press both sticks together on a contr
 - **Tougher battles:** Set mode, and no items except Poké Balls.
 
 You can skip the opening and follow your run in **F1 > Nuzlocke**. Battle Tower faints don't count, and Link Play is off
-during a run. *(It isn't in the current download: [follow its progress](../../pull/172).)*
+during a run. [Read all the rules](docs/NUZLOCKE.md).
 
 ## Download
 

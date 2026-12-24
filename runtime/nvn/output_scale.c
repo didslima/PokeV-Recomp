@@ -35,6 +35,8 @@ int rt_game_dynres(void) {
 }
 // (objects.c: vsyncs per presented frame the game asks for - 2 when the game runs at 30 fps: its frame budget)
 int g_out_present_interval = 1;
+// (device.c, metal.m: where the picture last went in the window, x y w h in pixels - without the bars; for the overlay)
+float g_picture_rect[4];
 
 // Dynamic resolution: a factor on the Match display scale, from the floor to 1 in coarse 0.1 steps. The floor: 1/3 of
 // the Match display, but never under 540 lines (half the Switch's 1080): a 1080p window 0.50 (960x540), 1440 lines

@@ -894,7 +894,13 @@ VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout layout) {
 // game with "out of device memory").
 #define CHUNK_SIZE (64ull << 20)
 typedef struct { VkBuffer buf; VmaAllocation mem; uint8_t *ptr; uint64_t size, used, seq; } Chunk;
-static Chunk *chunks;
+// A fixed table, never moved: vk_transient reads its thread's own chunk without ring_mu, while another thread (a shadow
+// worker, the render thread) may be making one. As a realloc'ed list, that read could land in the freed old list, whose
+// first words the allocator overwrites with its own pointers: a uniform buffer bound at a CPU address or at 0, and the
+// GPU stopped (NVIDIA Xid 69, SET_CONSTANT_BUFFER_SELECTOR_B 0x7f..; Xid 31) - or an allocation noted in the old list
+// alone, whose bytes the next one then overwrote.
+#define MAX_CHUNKS 4096  // (256 GB of them)
+static Chunk chunks[MAX_CHUNKS];
 static int nchunks, active_t[NCTX] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
 #define active (active_t[sw_ctx()])
 static pthread_mutex_t ring_mu = PTHREAD_MUTEX_INITIALIZER;  // (picking / making chunks: shadow workers too)
@@ -916,7 +922,7 @@ static void mv_unpin(void) {
 }
 
 static int new_chunk(uint64_t size) {
-    chunks = realloc(chunks, (nchunks + 1) * sizeof *chunks);
+    if (nchunks == MAX_CHUNKS) return -1;  // (vk_transient waits for one to come free, as when memory runs out)
     Chunk *c = &chunks[nchunks];
     memset(c, 0, sizeof *c);
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size,
@@ -6917,6 +6923,7 @@ static int g_cs_n;  // (compute program table below)
 // In-place reboot (device.c backend_reset; GPU idle): drop what is keyed by guest addresses - programs by code
 // address (the old Prog / Pipe objects are leaked, so pipeline keys holding their pointers can't collide), compute
 // programs, shared copies - and the heap import: its pages are replaced (re-imported on first use).
+static void lighting_views_reset(void);  // (below, with the water pass)
 void vk_exec_reset(void) {
     kv_clear(&prog_kv);
     kv_clear(&pipe_kv);
@@ -6957,6 +6964,7 @@ void vk_exec_reset(void) {
     vc_bytes = 0;
     if (vc_page_gpu) memset(vc_page_gpu, 0, gwin_max / VC_PAGE * sizeof *vc_page_gpu);
     vc_epoch++;
+    lighting_views_reset();
     snap_reset();  // (overlap: the storage copies' ring follows the heap, decided again once it is set up)
     st_defaults();
 }
@@ -11498,10 +11506,16 @@ static int water_mode(void) {
 // lighting's always.
 static VkImageView water_cube;
 static uint32_t water_cube_w;
+static uint64_t water_cube_frame;  // (renderer_exec_frame() + 1 of the frame it is from, as water.frame: a cube left by a frame
+                                   // whose water pass was over may be gone, and its width kept the new one out: the crash
+                                   // in the driver after a reboot into a new game, 2026-12-23)
 static void water_surface_cube(Prog *pr) {
     static int env = -2;
     if (env == -2) env = water_env("LARECOMP_WATER_CUBE");
     if (env == 0) return;
+    extern uint64_t renderer_exec_frame(void);
+    uint64_t frame = renderer_exec_frame() + 1;
+    if (water_cube_frame != frame) water_cube = VK_NULL_HANDLE, water_cube_w = 0, water_cube_frame = frame;
     for (int i = 0; i < pr->fi->ntex; i++) {
         NvnTexEntry *e = gtao_tex_entry(pr->fi, i);
         if (e && pr->fi->tex[i].type == TEXTYPE_CUBE && e->tex->width > water_cube_w) {
@@ -11547,6 +11561,13 @@ static bool water_copy(TexBackend *d, TexBackend *s, VkImageAspectFlags aspect) 
     VkImageCopy c = {.srcSubresource = {aspect, 0, 0, 1}, .dstSubresource = {aspect, 0, 0, 1}, .extent = {s->width, s->height, 1}};
     rec_CmdCopyImage(vk_cmd(), s->image, VK_IMAGE_LAYOUT_GENERAL, d->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     return true;
+}
+
+// (a reboot: the views of the game's textures kept between passes were destroyed with them)
+static void lighting_views_reset(void) {
+    if (sw_ainflight) sw_async_sync();  // (as water_apply_pending: a run on the workers picks the cube)
+    water_probe = water_cube = ssgi.albedo = gtao.ao = gtao.depth = VK_NULL_HANDLE, water_cube_w = 0;
+    gtao.pending = water.pending = false, gtao.frame = 0;
 }
 
 static void water_before(void) {
@@ -11695,7 +11716,7 @@ static void water_apply_pending(void) {
     static const VkComponentMapping id = {0};
     VkImageView dnow = vk_image_view(db, VK_IMAGE_VIEW_TYPE_2D, db->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
     VkImageView dpre = vk_image_view(&water.dsnap, VK_IMAGE_VIEW_TYPE_2D, water.dsnap.format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
-    VkImageView cpre = post_view(&water.csnap), probe = water_cube ? water_cube : water_probe;
+    VkImageView cpre = post_view(&water.csnap), probe = water_cube && water_cube_frame == water.frame ? water_cube : water_probe;
     water_probe = water_cube = VK_NULL_HANDLE, water_cube_w = 0;  // (this frame's: their textures may be gone by the next)
     if (!dnow || !dpre || !cpre || !probe) return;  // (no reflection cube in this frame's lighting: none)
     extern uint64_t renderer_exec_frame(void);

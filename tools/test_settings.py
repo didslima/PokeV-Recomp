@@ -180,4 +180,9 @@ with tempfile.TemporaryDirectory() as directory:
     for want, new in ((('0', '0'), ('1', '4')), (('1', '4'), ('0', '2')), (('0', '2'), ('0', '0'))):
         subprocess.run([str(exe), 'tower', *want, *new], env=env, check=True, capture_output=True)
         count += 1
+    ini.write_text('show_fps = 0\n')  # the Nuzlocke mark: absent (an older file) -> on, then kept from one run to the next
+    for want, new in ((1, 0), (0, 0), (0, 1), (1, 1)):
+        subprocess.run([str(exe), 'nuzlocke-mark', str(want), str(new)], env=env, check=True, capture_output=True)
+        assert f'nuzlocke_watermark = {new}\n' in ini.read_text()
+        count += 1
     print(f'{count} parser, locale, upscaler / resolution default and roundtrip cases passed (LF/CRLF, empty/nonempty seeds)')

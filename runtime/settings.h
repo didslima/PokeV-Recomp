@@ -157,6 +157,7 @@ typedef struct {
     bool sv_tera_raid_shiny;  // Scarlet/Violet Tera Raid Shiny Cheat (launcher: Cheats > Shiny): normal offline Paldea raids,
                               // a legal shiny seed in place of the den's at generation (runtime/hle/sv_tera_raid_shiny.c); off
     bool battle_tower;      // Scarlet/Violet Battle Tower (runtime/hle/sv_battle_tower.c): the academy's tournament, from the next start
+    bool nuzlocke_watermark;  // Scarlet/Violet Nuzlocke mode: its mark in the corner while playing (runtime/hle/sv_nuzlocke_mark.c); on
     int battle_tower_mode;  // TOWER_*: climb (UU, OU, Ubers, AG) or one tier
     int sv_shiny_rate;  // its multiplier of the wild shiny draws while on (default 64, 1..4096; runtime/hle/sv_shiny_rate.c)
     int ui_lang;      // UI_LANG_*: the start screen's language (runtime/ui/launcher.mm); auto = the system's

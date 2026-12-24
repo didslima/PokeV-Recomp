@@ -14,6 +14,8 @@ C = r'''
 #include <unistd.h>
 #include "TOWER_C"
 Settings g_settings;
+static bool strict;  // the Nuzlocke mode's rules apply (sv_nuzlocke.c)
+bool rt_sv_nuzlocke_strict(void) { return strict; }
 bool plat_self_read(uint64_t a, void *to, size_t n, size_t *got) {  // (a pipe: reading a bad address is an error, not a fault)
     static int p[2];
     if (!p[1]) assert(!pipe(p));
@@ -191,6 +193,16 @@ int main(void) {
     RESULT(1);  // the final
     assert(SAME() && !running && STREAK(0) == 4 && s.mode[0].best == 4 && s.tournaments == 1 && s.tier[0].wins == 4);
     assert(ask(0) == 0 && asked == 1 && menu(MENU_LD, true, 1) == 1);
+    strict = true;  // a Nuzlocke: no question and no bag in any battle; the teams stay the game's
+    assert(ask(0) == 4 && !asked && menu(MENU_LD, true, 1) == 0x11 && menu(MENU_LD, false, 1) == 0x11 && menu(MENU_LD + 1, true, 1) == 1);
+    for (uint32_t i = 1; i <= 5; i++) assert(ask(i) == i && asked == 1);  // (a switch that has to be made is still the player's)
+    PICK(), assert(ask(0) == 4 && !SAME()), RESULT(0);
+    assert(SAME() && !running);
+    strict = false;
+    sv_tower_stats_reset(), restart();
+    PICK();
+    for (int i = 0; i < 4; i++) RESULT(1);
+    assert(!running && ask(0) == 0 && asked == 1 && menu(MENU_LD, true, 1) == 1);
     assert(!strcmp(talk(1, TALK, 0, msg_n), "Go, Ab!") && !memcmp(msg, msg0, msg_n) && !memcmp(txt, msg0, msg_n));  // (everybody else's are the game's)
     RESULT(0);  // a battle on the road, lost
     assert(SAME() && STREAK(0) == 4 && !s.when[0]);
@@ -316,6 +328,10 @@ int main(void) {
     remove(TOWER_DIR "/violet/tower.bin");
     boot();
     assert(!table && SAME());
+    assert(menu(MENU_LD, true, 1) == 1 && ask(0) == 0);
+    strict = true;  // the Nuzlocke mode's rules need no Battle Tower
+    assert(menu(MENU_LD, true, 1) == 0x11 && ask(0) == 4 && SAME() && !running);
+    strict = false;
     f = fopen(TOWER_DIR "/violet/.made", "w"), fprintf(f, "%d", TOWER_VERSION + 1), fclose(f);
     assert(!sv_tower_layer());
     puts("ok");
@@ -348,7 +364,7 @@ with tempfile.TemporaryDirectory() as d:
                 '#define LD32(a) (*(const uint32_t *)(uintptr_t)(a))\n#define ST32(a, v) (*(uint32_t *)(uintptr_t)(a) = (v))\n')
     with open(f'{d}/settings.h', 'w') as f:
         f.write('#pragma once\ntypedef struct { bool battle_tower; int battle_tower_mode; } Settings;\nextern Settings g_settings;\n')
-    shutil.copy(os.path.join(HERE, '..', 'runtime', 'hle', 'sv_battle_tower.h'), d)
+    for h in ('sv_battle_tower.h', 'sv_nuzlocke.h'): shutil.copy(os.path.join(HERE, '..', 'runtime', 'hle', h), d)
     with open(os.path.join(HERE, '..', 'runtime', 'hle', 'sv_battle_tower.c')) as f: src = f.read()
     assert src.count('#include "../rt.h"') == 1
     with open(f'{d}/tower.c', 'w') as f: f.write(src.replace('#include "../rt.h"', '#include "rt.h"').replace('"../settings.h"', '"settings.h"'))

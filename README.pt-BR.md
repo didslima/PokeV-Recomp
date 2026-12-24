@@ -58,9 +58,9 @@ Rode o jogo a 2x ou 3x. Segure **Tab** ou pressione os dois analógicos do contr
 - **Seu controle:** Xbox, PlayStation, Switch Pro e Steam Deck, ou teclado e mouse com as teclas que você escolher.
 - **Quatro idiomas** na tela inicial e nas configurações: inglês, português, espanhol e chinês simplificado.
 
-### Em breve
+### 💀 Modo Nuzlocke
 
-**💀 Modo Nuzlocke.** Escolha ao começar uma nova aventura, e o próprio jogo aplica as regras:
+Escolha ao começar uma nova aventura, e o próprio jogo aplica as regras:
 
 - **Morte permanente:** um Pokémon que desmaia não pode ser revivido. Se o time inteiro morrer, a jornada acaba.
 - **Uma captura por área**, e nenhuma segunda captura da mesma família evolutiva. Pokémon shiny são livres.
@@ -68,7 +68,7 @@ Rode o jogo a 2x ou 3x. Segure **Tab** ou pressione os dois analógicos do contr
 - **Batalhas mais difíceis:** modo Set, e nenhum item além das Poké Balls.
 
 Dá para pular a abertura e acompanhar a jornada em **F1 > Nuzlocke**. Desmaios na Battle Tower não contam, e o Link Play
-fica bloqueado durante a jornada. *(Ainda não está no download atual: [acompanhe o progresso](../../pull/172).)*
+fica bloqueado durante a jornada. [Veja todas as regras (em inglês)](docs/NUZLOCKE.md).
 
 ## Download
 

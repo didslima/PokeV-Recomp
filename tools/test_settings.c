@@ -97,6 +97,13 @@ int main(int argc, char **argv) {
         settings_save();
         return 0;
     }
+    if (argc == 4 && !strcmp(argv[1], "nuzlocke-mark")) {  // the Nuzlocke mode's mark: on unless turned off
+        settings_load();
+        assert(g_settings.nuzlocke_watermark == (atoi(argv[2]) != 0));
+        g_settings.nuzlocke_watermark = atoi(argv[3]) != 0;
+        settings_save();
+        return 0;
+    }
     if (argc == 4 && !strcmp(argv[1], "units")) {  // Pokédex units: auto / imperial / metric, anything else auto
         settings_load();
         assert(g_settings.units == atoi(argv[2]) && g_settings.units_asked == (atoi(argv[2]) != 0));
