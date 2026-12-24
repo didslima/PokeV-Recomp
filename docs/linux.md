@@ -146,7 +146,7 @@ Do not touch a header to force a rebuild: every generated object depends on them
 
 Switches: `LARECOMP_VK_CS_SUBGROUP=0` leaves compute to the driver's 64-lane waves (wrong culling, possible hang),
 `LARECOMP_VK_GMEM_WINDOW=0` imports the whole 3.2 GB heap again (87 % of the render thread then goes into
-`vkQueueSubmit2`). `perf record -t <render thread>` sees user space only (perf_event_paranoid=2); the `[vk] t=` log line's
+`vkQueueSubmit2`). By default only its top 1 GB is imported, on dedicated AMD GPUs too (issue #182). `perf record -t <render thread>` sees user space only (perf_event_paranoid=2); the `[vk] t=` log line's
 `submit` ms shows the kernel time inside the submit ioctl.
 
 ## PokeV-Recomp on Linux (native, x86-64)

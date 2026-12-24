@@ -62,12 +62,13 @@ const GameVersion *game_version_of(const char *game_dir) {
     return game_version_of_main(path);
 }
 
-// exefs/main.npdm's program ID (ACI0 +0x10) is Link's Awakening's; also when there is no readable one
-static bool is_la_program(const char *exefs) {
+#define LA_PROGRAM_ID 0x01006BB00C6F0000ull
+// exefs/main.npdm's program ID (ACI0 +0x10); 0: no readable one
+static uint64_t program_id_of(const char *exefs) {
     char path[1100];
     snprintf(path, sizeof path, "%s/main.npdm", exefs);
     FILE *f = fopen(path, "rb");
-    if (!f) return true;
+    if (!f) return 0;
     uint8_t meta[0x80], aci0[0x18];
     uint32_t at;
     bool ok = fread(meta, 1, sizeof meta, f) == sizeof meta && !memcmp(meta, "META", 4) &&
@@ -76,15 +77,22 @@ static bool is_la_program(const char *exefs) {
     fclose(f);
     uint64_t pid = 0;
     if (ok) memcpy(&pid, aci0 + 0x10, 8);
-    return !ok || pid == 0x01006BB00C6F0000ull;
+    return pid;
+}
+// Link's Awakening's; also when there is no readable one (game_version_select: an unknown main program is then refused)
+static bool is_la_program(const char *exefs) {
+    uint64_t pid = program_id_of(exefs);
+    return !pid || pid == LA_PROGRAM_ID;
 }
 
-// The game files in game_dir are Link's Awakening's (or none: unknown) - asked before the game boots (exec.c's heap
-// chunk decision at device creation, which the start screen makes before the boot sets g_game_is_la)
+// The game files in game_dir are Link's Awakening's - asked before the game boots (exec.c's heap chunk decision at
+// device creation, which the start screen makes before the boot sets g_game_is_la). None there: no. The callers ask of
+// extracted/, and Scarlet / Violet installed in games/<slot> leave that missing: taken for Link's Awakening, RADV gave
+// the GPU a heap the game doesn't use - a black screen until a restart from the menu (issue #182)
 bool game_files_are_la(const char *game_dir) {
     char exefs[1100];
     snprintf(exefs, sizeof exefs, "%s/exefs", game_dir);
-    return is_la_program(exefs);
+    return program_id_of(exefs) == LA_PROGRAM_ID;
 }
 
 bool game_version_select(const char *game_dir, char *why, size_t why_size) {
