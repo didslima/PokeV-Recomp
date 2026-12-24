@@ -26,6 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 HARNESS_CPP = r'''
+#include "launcher/app/cheat_workflow.h"
 #include "launcher/app/launcher_controller.h"
 #include "launcher/app/pokemon_workflow.h"
 #include "launcher/domain/gameplay_profile.h"
@@ -44,6 +45,13 @@ HARNESS_CPP = r'''
 
 namespace fs = std::filesystem;
 using namespace launcher;
+
+namespace launcher {
+std::string sanitize_zaimport_error(const std::string &line) {
+    if (line.rfind("error: ", 0) == 0) return line.substr(7);
+    return line.empty() ? std::string("unknown error") : line;
+}
+}  // namespace launcher
 
 class MockUpdater final : public IUpdaterService {
 public:
@@ -899,6 +907,338 @@ static void test_stage3c_pokemon_workflow_isolation_and_guards(const fs::path &t
     jobs.shutdown();
 }
 
+class MockM4Client final : public IZaImportClient {
+public:
+    bool is_available = true;
+    bool fail_list = false;
+    bool malformed_list = false;
+    bool stderr_prefix_list = false;
+    std::atomic<int> query_calls{0};
+    std::atomic<int> apply_calls{0};
+    std::atomic<int> remove_calls{0};
+    std::atomic<int> slow_query_ms{0};
+    std::vector<std::pair<std::string, int>> last_apply_items;
+    std::mutex mu;
+
+    bool available() const override { return is_available; }
+
+    ZaImportCallResult query_cheat(const std::string &, const std::string &,
+                                   const std::string &, const std::string &) override {
+        query_calls++;
+        int ms = slow_query_ms.load();
+        if (ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+        return {0, "state: owned=0 pokedex_known=1 pokedex_complete=0 can_remove=0", ""};
+    }
+
+    ZaImportCallResult mutate_cheats(const std::string &, const std::string &,
+                                     const std::vector<std::pair<std::string, int>> &apply_items,
+                                     const std::string &remove_id, const std::string &) override {
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            last_apply_items = apply_items;
+        }
+        if (!remove_id.empty()) {
+            remove_calls++;
+            return {0, "removed: " + remove_id, ""};
+        }
+        apply_calls++;
+        return {0, "applied: ok", ""};
+    }
+
+    ZaImportCallResult run_pokemon(const std::vector<std::string> &args, const std::string &) override {
+        auto has = [&](const char *f) {
+            for (const auto &a : args) if (a == f) return true;
+            return false;
+        };
+        if (has("--catalog")) {
+            std::string nats;
+            for (int i = 0; i < 25; i++) {
+                if (i) nats += ",";
+                nats += "{\"id\":" + std::to_string(i) + ",\"name\":\"Nat" + std::to_string(i) + "\"}";
+            }
+            return {0, "",
+                    "{\"ok\":true,\"species\":[{\"id\":906,\"name\":\"Sprigatito\"}],"
+                    "\"moves\":[{\"id\":33,\"name\":\"Tackle\",\"type\":0,\"category\":1,\"pp\":35}],"
+                    "\"items\":[{\"id\":0,\"name\":\"None\"}],\"abilities\":[{\"id\":65,\"name\":\"Overgrow\"}],"
+                    "\"natures\":[" + nats + "],\"types\":[{\"id\":11,\"name\":\"Grass\"}],"
+                    "\"balls\":[{\"id\":4,\"name\":\"Poke Ball\"}]}"};
+        }
+        if (has("--list")) {
+            if (fail_list) return {1, "error: corrupt save", "{\"ok\":false,\"error\":\"corrupt save\"}"};
+            if (malformed_list) return {0, "", "{broken json"};
+            std::string json =
+                "{\"ok\":true,\"boxes\":1,\"slotsPerBox\":30,\"boxNames\":[\"Box 1\"],\"pokemon\":[{"
+                "\"box\":-1,\"slot\":0,\"species\":906,\"form\":0,\"gender\":0,\"maxNickname\":12,"
+                "\"fingerprint\":\"fp-1\",\"name\":\"Sprigatito\",\"trainer\":\"Ash\","
+                "\"egg\":false,\"locked\":false,\"legal\":true,\"teraEditable\":true,"
+                "\"abilities\":[{\"slot\":0,\"id\":65},{\"slot\":1,\"id\":65},{\"slot\":2,\"id\":65}],"
+                "\"issues\":[],\"legalMoves\":[33],\"types\":[11],"
+                "\"nickname\":\"Sprigatito\",\"level\":10,\"nature\":0,\"statNature\":0,"
+                "\"abilitySlot\":0,\"heldItem\":0,\"teraType\":11,\"ball\":4,\"shiny\":false,"
+                "\"ivs\":[10,10,10,10,10,10],\"evs\":[0,0,0,0,0,0],\"moves\":[33,0,0,0],"
+                "\"stats\":[30,20,18,16,16,22]}]}";
+            if (stderr_prefix_list) {
+                return {0, "", "Warning: dotnet diagnostic line\n" + json};
+            }
+            return {0, "", json};
+        }
+        if (has("--check")) {
+            return {0, "",
+                    "{\"ok\":true,\"pokemon\":[{"
+                    "\"box\":-1,\"slot\":0,\"species\":906,\"form\":0,\"gender\":0,\"maxNickname\":12,"
+                    "\"fingerprint\":\"fp-1\",\"name\":\"Sprigatito\",\"trainer\":\"Ash\","
+                    "\"egg\":false,\"locked\":false,\"legal\":true,\"teraEditable\":true,"
+                    "\"abilities\":[{\"slot\":0,\"id\":65},{\"slot\":1,\"id\":65},{\"slot\":2,\"id\":65}],"
+                    "\"issues\":[],\"legalMoves\":[33],\"types\":[11],"
+                    "\"nickname\":\"Sprigatito\",\"level\":42,\"nature\":0,\"statNature\":0,"
+                    "\"abilitySlot\":0,\"heldItem\":0,\"teraType\":11,\"ball\":4,\"shiny\":false,"
+                    "\"ivs\":[10,10,10,10,10,10],\"evs\":[0,0,0,0,0,0],\"moves\":[33,0,0,0],"
+                    "\"stats\":[100,70,60,55,55,75]}]}"};
+        }
+        if (has("--apply")) {
+            apply_calls++;
+            return {0, "", "{\"ok\":true,\"pokemon\":[]}"};
+        }
+        return {1, "", "{\"ok\":false,\"error\":\"unknown\"}"};
+    }
+};
+
+static void test_m4_save_cheat_pokemon_hardening(const fs::path &tmp) {
+    // ---- A. SaveWorkflow M4-H4 hardening (self-import, out-of-root/corrupt restore, locked atomic export)
+    {
+        fs::path root = tmp / "m4_saves";
+        fs::path v_root = root / "save";
+        fs::path s_root = root / "save" / "scarlet";
+        write_bytes(v_root / "save_0" / "main", "VIOLET_ORIGINAL_BYTES");
+        write_bytes(s_root / "save_0" / "main", "SCARLET_ORIGINAL_BYTES");
+        write_bytes(v_root / "backup_corrupt" / "not_main", "JUNK");
+        write_bytes(root / "outside_backup" / "main", "OUTSIDE_PAYLOAD");
+
+        JobRunner jobs;
+        std::atomic<bool> lock_busy{false};
+        std::atomic<bool> fail_zip{false};
+
+        SaveBackendHooks hooks;
+        hooks.resolve_save_root = [&](GameSlot s) {
+            return (s == GameSlot::Scarlet ? s_root : v_root).u8string();
+        };
+        hooks.acquire_edit_lock = [&](const std::string &, void **out_handle, bool &out_busy) {
+            if (lock_busy.load()) {
+                out_busy = true;
+                return false;
+            }
+            out_busy = false;
+            if (out_handle) *out_handle = reinterpret_cast<void *>(0x1);
+            return true;
+        };
+        hooks.release_edit_lock = [](void *) {};
+        hooks.create_zip = [&](const std::string &, const std::string &dst, const std::string &) {
+            if (fail_zip.load()) return false;
+            write_bytes(fs::u8path(dst), "NEW_ZIP_PAYLOAD");
+            return true;
+        };
+
+        SaveWorkflow swf(jobs, std::move(hooks));
+
+        // 1. Self-import rejected cleanly, original save untouched
+        assert(swf.start_import(GameSlot::Violet, (v_root / "save_0").u8string()));
+        jobs.wait(SaveWorkflow::kJobKey);
+        assert(!swf.last_result().ok);
+        assert(read_bytes(v_root / "save_0" / "main") == "VIOLET_ORIGINAL_BYTES");
+
+        // 2. Corrupt backup (no regular main file) rejected, original save untouched
+        assert(swf.start_restore(GameSlot::Violet, (v_root / "backup_corrupt").u8string()));
+        jobs.wait(SaveWorkflow::kJobKey);
+        assert(!swf.last_result().ok);
+        assert(read_bytes(v_root / "save_0" / "main") == "VIOLET_ORIGINAL_BYTES");
+
+        // 3. Out-of-root backup path rejected, original save untouched
+        assert(swf.start_restore(GameSlot::Violet, (root / "outside_backup").u8string()));
+        jobs.wait(SaveWorkflow::kJobKey);
+        assert(!swf.last_result().ok);
+        assert(read_bytes(v_root / "save_0" / "main") == "VIOLET_ORIGINAL_BYTES");
+
+        // 4. Export acquires lock and preserves existing .zip on lock-busy or zip-failure
+        fs::path out_zip = root / "exported.zip";
+        write_bytes(out_zip, "EXISTING_ZIP_DATA");
+        lock_busy.store(true);
+        assert(swf.start_export(GameSlot::Violet, out_zip.u8string()));
+        jobs.wait(SaveWorkflow::kJobKey);
+        assert(!swf.last_result().ok && swf.last_result().lock_busy);
+        assert(read_bytes(out_zip) == "EXISTING_ZIP_DATA");
+        lock_busy.store(false);
+
+        fail_zip.store(true);
+        assert(swf.start_export(GameSlot::Violet, out_zip.u8string()));
+        jobs.wait(SaveWorkflow::kJobKey);
+        assert(!swf.last_result().ok);
+        assert(read_bytes(out_zip) == "EXISTING_ZIP_DATA");
+        fail_zip.store(false);
+
+        // 5. Successful atomic export replaces destination cleanly
+        assert(swf.start_export(GameSlot::Violet, out_zip.u8string()));
+        jobs.wait(SaveWorkflow::kJobKey);
+        assert(swf.last_result().ok);
+        assert(read_bytes(out_zip) == "NEW_ZIP_PAYLOAD");
+        assert(read_bytes(s_root / "save_0" / "main") == "SCARLET_ORIGINAL_BYTES");
+
+        jobs.shutdown();
+    }
+
+    // ---- B. CheatWorkflow M4-H5 hardening (per-slot isolation, single-flight non-flicker, qty clamping, remove_id)
+    {
+        fs::path root = tmp / "m4_cheats";
+        fs::path v_root = root / "save";
+        fs::path s_root = root / "save" / "scarlet";
+        fs::path v_save = v_root / "save_0" / "main";
+        fs::path s_save = s_root / "save_0" / "main";
+        write_bytes(v_save, "VIOLET_CHEAT_SAVE");
+        write_bytes(s_save, "SCARLET_CHEAT_SAVE");
+
+        JobRunner jobs;
+        NotificationCenter toasts;
+        MockM4Client client;
+        CheatWorkflowDeps deps;
+        deps.is_game_in_play = []() { return false; };
+        deps.is_build_busy = []() { return false; };
+        deps.resolve_save_root = [&](GameSlot s) {
+            return (s == GameSlot::Scarlet ? s_root : v_root).u8string();
+        };
+        deps.file_exists = [](const std::string &p) {
+            std::error_code ec;
+            return fs::is_regular_file(fs::u8path(p), ec);
+        };
+        deps.save_fingerprint = [](const std::string &slot_name, const std::string &) {
+            return slot_name + "|k1";
+        };
+        deps.with_save_edit_lock = [&](const std::string &, bool &out_busy, const std::function<void()> &body) {
+            out_busy = false;
+            body();
+            return true;
+        };
+        deps.create_backup = [&](GameSlot, std::string &out_dir) {
+            out_dir = "bak";
+            return true;
+        };
+
+        CheatWorkflow cwf(jobs, client, toasts, std::move(deps));
+
+        // 1. Single-flight query: repeated per-frame calls while slow query runs do NOT re-enter
+        client.slow_query_ms.store(40);
+        assert(cwf.refresh_shiny_charm(GameSlot::Violet, true));
+        assert(!cwf.refresh_shiny_charm(GameSlot::Violet, false));
+        assert(!cwf.refresh_shiny_charm(GameSlot::Violet, false));
+        jobs.wait(CheatWorkflow::kQueryJobKey);
+        assert(client.query_calls.load() == 1);
+        client.slow_query_ms.store(0);
+
+        // 2. Apply to Violet clamps excessive qty (99999 -> 999) and isolates applied_ids/last_message from Scarlet
+        assert(cwf.apply_cheats(GameSlot::Violet, {{"master_ball", 99999}}, ""));
+        jobs.wait(CheatWorkflow::kApplyJobKey);
+        auto snap = cwf.snapshot();
+        assert(!snap.last_failed[0] && !snap.last_message[0].empty());
+        assert(snap.applied_ids[0].size() == 1 && snap.applied_ids[0][0] == "master_ball");
+        assert(snap.applied_ids[1].empty() && snap.last_message[1].empty());  // Scarlet completely untouched!
+        {
+            std::lock_guard<std::mutex> lk(client.mu);
+            assert(client.last_apply_items.size() == 1);
+            assert(client.last_apply_items[0].first == "master_ball" && client.last_apply_items[0].second == 999);
+        }
+
+        // 3. Remove Shiny Charm invokes --remove cleanly
+        assert(cwf.apply_cheats(GameSlot::Violet, {}, "shiny_charm"));
+        jobs.wait(CheatWorkflow::kApplyJobKey);
+        assert(client.remove_calls.load() == 1);
+
+        // 4. Missing zaimport fails cleanly without mutating save
+        client.is_available = false;
+        assert(!cwf.apply_cheats(GameSlot::Scarlet, {{"rare_candy", 5}}, ""));
+        client.is_available = true;
+        assert(read_bytes(v_save) == "VIOLET_CHEAT_SAVE");
+        assert(read_bytes(s_save) == "SCARLET_CHEAT_SAVE");
+
+        jobs.shutdown();
+    }
+
+    // ---- C. PokemonWorkflow M4-H8 hardening (malformed JSON, stderr-prefix recovery, external key change guard, undo)
+    {
+        fs::path root = tmp / "m4_poke";
+        fs::path v_root = root / "save";
+        write_bytes(v_root / "save_0" / "main", "POKE_SAVE_V1");
+
+        JobRunner jobs;
+        NotificationCenter toasts;
+        MockM4Client client;
+        std::atomic<uint64_t> fake_clock{2000};
+        std::atomic<int> key_ver{1};
+        std::string cur_lang = "en";
+
+        PokemonWorkflowDeps deps;
+        deps.resolve_save_root = [&](GameSlot) { return v_root.u8string(); };
+        deps.save_key = [&](GameSlot s) { return std::string(slot_key(s)) + "|k" + std::to_string(key_ver.load()); };
+        deps.ui_lang_code = [&]() { return cur_lang; };
+        deps.now_ms = [&]() { return fake_clock.load(); };
+        deps.with_save_edit_lock = [&](const std::string &, bool &out_busy, const std::function<void()> &body) {
+            out_busy = false;
+            body();
+            return true;
+        };
+        deps.create_backup = [&](GameSlot, std::string &out_dir) {
+            out_dir = "bak";
+            return true;
+        };
+
+        PokemonWorkflow wf(jobs, client, toasts, std::move(deps));
+
+        // 1. Malformed JSON from --list fails cleanly
+        client.malformed_list = true;
+        wf.poll();
+        jobs.wait(PokemonWorkflow::kJobKey);
+        wf.poll();
+        assert(!wf.state().loaded && !wf.state().error.empty());
+        client.malformed_list = false;
+
+        // 2. Stderr-prefixed JSON recovers cleanly on reload
+        client.stderr_prefix_list = true;
+        key_ver.store(2);
+        wf.poll();
+        jobs.wait(PokemonWorkflow::kJobKey);
+        wf.poll();
+        assert(wf.state().loaded && wf.state().save.mons.size() == 1);
+        client.stderr_prefix_list = false;
+
+        // 3. Stage edit -> check -> undo_slot & undo_all
+        pk::Values ed = wf.state().save.mons[0].v;
+        ed.level = 42;
+        wf.set_edit({-1, 0}, ed);
+        assert(wf.state().edits.size() == 1);
+        wf.undo_slot({-1, 0});
+        assert(wf.state().edits.empty());
+
+        wf.set_edit({-1, 0}, ed);
+        fake_clock.store(2500);
+        wf.poll();
+        jobs.wait(PokemonWorkflow::kJobKey);
+        wf.poll();
+        assert(wf.state().checked_rev == wf.state().rev);
+
+        // 4. External save change (key_ver bumped before Apply) blocks Apply safely & triggers clean reload!
+        key_ver.store(3);
+        int before_apply = client.apply_calls.load();
+        assert(wf.apply_edits());
+        jobs.wait(PokemonWorkflow::kJobKey);
+        wf.poll();
+        assert(client.apply_calls.load() == before_apply);
+        assert(wf.state().status_error);
+        assert(wf.state().edits.empty());
+        jobs.wait(PokemonWorkflow::kJobKey);
+        wf.poll();
+        assert(wf.state().loaded);
+
+        jobs.shutdown();
+    }
+}
+
 int main(int argc, char **argv) {
     assert(argc >= 2);
     fs::path tmp = fs::u8path(argv[1]);
@@ -910,8 +1250,9 @@ int main(int argc, char **argv) {
     test_stage3a_save_workflow_and_isolation(tmp);
     test_stage3e_updates_and_diagnostics(tmp);
     test_stage3c_pokemon_workflow_isolation_and_guards(tmp);
+    test_m4_save_cheat_pokemon_hardening(tmp);
 
-    std::printf("ok: milestone 2.5 + 3A + 3C + 3E domain, isolation, concurrency & controller tests passed\n");
+    std::printf("ok: milestone 2.5 + 3A + 3C + 3E + M4 hardening domain, isolation, concurrency & controller tests passed\n");
     return 0;
 }
 '''
@@ -1275,10 +1616,12 @@ def build_and_run_controller_suite(cxx, extra_flags, label, td):
 
     sources = [
         str(src),
+        str(ROOT / "runtime/ui/launcher/domain/cheats_model.cpp"),
         str(ROOT / "runtime/ui/launcher/domain/diagnostics_model.cpp"),
         str(ROOT / "runtime/ui/launcher/domain/gameplay_profile.cpp"),
         str(ROOT / "runtime/ui/launcher/domain/saves_model.cpp"),
         str(ROOT / "runtime/ui/launcher/app/build_workflow.cpp"),
+        str(ROOT / "runtime/ui/launcher/app/cheat_workflow.cpp"),
         str(ROOT / "runtime/ui/launcher/app/launcher_controller.cpp"),
         str(ROOT / "runtime/ui/launcher/app/notifications.cpp"),
         str(ROOT / "runtime/ui/launcher/app/pokemon_workflow.cpp"),

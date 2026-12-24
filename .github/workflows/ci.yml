@@ -333,6 +333,7 @@ jobs:
             tools/test_edit_lock.py
             tools/test_launcher_foundation.py
             tools/test_launcher_m2.py
+            tools/test_launcher_ui.py
           )
           if [ "${{ matrix.platform }}" = "linux" ]; then
             tests+=(
@@ -423,18 +424,19 @@ jobs:
             TSAN_OPTIONS="halt_on_error=1" \
             python3 tools/test_ngword2_romfs.py
 
-      - name: Run Launcher Sanitizers (ASan+UBSan, TSan)
+      - name: Run Launcher Sanitizers (ASan+UBSan+LSan, TSan)
         if: matrix.platform == 'linux'
         shell: bash
         env:
           PYTHONUTF8: "1"
           REQUIRE_SANITIZERS: "1"
-          ASAN_OPTIONS: "detect_leaks=0:abort_on_error=1"
+          ASAN_OPTIONS: "detect_leaks=1:abort_on_error=1:detect_stack_use_after_return=1"
           TSAN_OPTIONS: "halt_on_error=1"
         run: |
           set -euo pipefail
           python3 tools/test_launcher_foundation.py
           python3 tools/test_launcher_m2.py
+          python3 tools/test_launcher_ui.py
 
       - name: Validate recomplauncher.json Against Official Schema
         shell: bash
