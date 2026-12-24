@@ -34,25 +34,25 @@
 >
 > I inherited this project from [fabioschmidt01](https://github.com/fabioschmidt01), since he was going to focus on Legends Arceus. Big thanks @fabioschmidt01, it has been a great project.
 
-## What's New — v0.24.2
+## What's New — v0.25.0
 
-**PokeV-Recomp v0.24.2** ([release notes](docs/releases/v0.24.2.md)) is the stable release on top of [`v0.24.1`](docs/releases/v0.24.1.md):
+**PokeV-Recomp v0.25.0** ([release notes](docs/releases/v0.25.0.md)) is the stable release on top of [`v0.24.2`](docs/releases/v0.24.2.md):
 
-- **Smooth turning at 60 fps** ([#168](../../pull/168), by @Atterax): the player turns on every frame, not every other one. It showed most when riding in circles.
-- **Less controller delay at 60 fps** ([#170](../../pull/170), by @Atterax): with Frame pacing on Smooth, finished images no longer pile up before they are shown (61–82 ms down to about 44 ms on the PC it was measured on).
+- **Nuzlocke mode** ([#172](../../pull/172)): chosen at the start of a new adventure. Fainted Pokémon are dead, one catch per area, Dupes Clause, level cap, no items in battle, and game over when the whole party is dead.
+- **GPU hang fixed:** the game could freeze and close with `GPU did not finish submission`, most often just after a save loaded.
 
-Updating from `v0.24.1` **rebuilds part of the game code** on the first start (`GAMELIB_ID` changed); unchanged parts are reused. Saves, settings, and mods are not touched.
+Updating from `v0.24.2` **rebuilds part of the game code** on the first start, with the mode or without it (`GAMELIB_ID` changed); unchanged parts are reused. Saves, settings, and mods are not touched.
 
-*(Includes everything from [`v0.24.1`](docs/releases/v0.24.1.md) — new icon [#167](../../pull/167) — and earlier releases.)*
+*(Includes everything from [`v0.24.2`](docs/releases/v0.24.2.md) — smoother turning [#168](../../pull/168) and less controller delay [#170](../../pull/170) at 60 fps — and earlier releases.)*
 
 ## Downloads
 
 | Platform | Package | Notes |
 |---|---|---|
-| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.24.2/PokeV-Recomp-linux-x86_64.AppImage) | Portable AppImage (`GLIBC_2.35` baseline), includes `zaimport` & `zaprompts` |
-| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.24.2/PokeV-Recomp-windows-x64.zip) | Portable ZIP built with MSYS2 UCRT64 & .NET 10 |
-| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.24.2/SHA256SUMS) | Verify download integrity |
-| **Release Notes** | [`docs/releases/v0.24.2.md`](docs/releases/v0.24.2.md) | Full changelog, compatibility notes & known limitations |
+| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.25.0/PokeV-Recomp-linux-x86_64.AppImage) | Portable AppImage (`GLIBC_2.35` baseline), includes `zaimport` & `zaprompts` |
+| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.25.0/PokeV-Recomp-windows-x64.zip) | Portable ZIP built with MSYS2 UCRT64 & .NET 10 |
+| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.25.0/SHA256SUMS) | Verify download integrity |
+| **Release Notes** | [`docs/releases/v0.25.0.md`](docs/releases/v0.25.0.md) | Full changelog, compatibility notes & known limitations |
 
 > [!NOTE]
 > Release downloads are published for **Linux x86_64** and **Windows x64**. macOS (Apple Silicon) builds are validated in CI, but no downloadable macOS release package is published yet.
@@ -189,6 +189,7 @@ Every fix and its validation state is logged in
 - **Cheat Management (Introduced in `v0.6.0`)**: Dedicated **Cheats** tab powered by `PKHeX.Core` with independent Violet/Scarlet selection, categories, search, inline quantity editing (`1–999` + `±10`), batch apply, automatic dated backups, and `SwishCrypto` checksum validation for Master Balls, Rare Candies, Golden Bottle Caps, Ability Capsules/Patches, and legal TMs.
 - **Pokémon editor**: a **Pokémon** tab in the launcher shows the party and the 32 boxes of a Violet or Scarlet save and edits nickname, level, nature, ability, IVs, EVs, moves, held item, Tera Type, ball and shiny. `PKHeX.Core` checks legality as you edit (it warns, it doesn't block; the move lists offer what the Pokémon can learn, unless told otherwise), a backup is made before every save, and saves can't be edited while the game is open on them.
 - **Battle Tower**: **F1 > Battle Tower** turns the Academy Ace Tournament into a challenge with drawn level 100 teams (UU, OU, Ubers, AG; 100 sets each), without the bag, with win streaks and statistics. Your own sets go in `battle_tower_teams.txt`, in Pokémon Showdown's format.
+- **Nuzlocke mode**: chosen on the "Enrollment complete!" screen of a new adventure, for that save only: permanent death, one catch per area, Dupes Clause, level cap, Set Mode, no items in battle ([rules](docs/NUZLOCKE.md)). **F1 > Nuzlocke** shows the run.
 - **Exp. Candies & Shiny Charm (Added in `v0.7.0`)**: Exp. Candy XS–XL quantities (`1–999`) and a Shiny Charm ON/OFF toggle read from the save. Turning it off is allowed only while the Paldea Pokédex is incomplete, and it never changes event flags.
 - **Trade Evolution → Level Evolution (Added in `v0.8.0`)**: Session-only **F1 → Cheats** gameplay toggle (starts off, never saved to config or saves, separate from the launcher's offline save editor) enabling all 16 trade-evolution routes by level-up, preserving held items except King's Rock on Kantonian Slowpoke → Slowking.
 - **Save Management (`v0.5.0`)**: Independent **Saves** and **Files** tabs managing `save/` (Violet) and `save/scarlet/` (Scarlet), dated backups, import/export, and per-game directories.

@@ -35,25 +35,25 @@
 > **O desenvolvimento vai andar mais devagar por um tempo**, porque meu foco principal agora é o
 > [PokeL-ARecomp](https://github.com/fabioschmidt01/PokeL-ARecomp).
 
-## Novidades — v0.24.2
+## Novidades — v0.25.0
 
-O **PokeV-Recomp v0.24.2** ([notas da release](docs/releases/v0.24.2.md)) é a release estável sobre a [`v0.24.1`](docs/releases/v0.24.1.md):
+O **PokeV-Recomp v0.25.0** ([notas da release](docs/releases/v0.25.0.md)) é a release estável sobre a [`v0.24.2`](docs/releases/v0.24.2.md):
 
-- **Giro suave a 60 fps** ([#168](../../pull/168), por @Atterax): o personagem vira em todos os quadros, não mais em um sim, outro não. Aparecia mais ao andar em círculos na montaria.
-- **Menos atraso do controle a 60 fps** ([#170](../../pull/170), por @Atterax): com o Frame pacing em Smooth, as imagens prontas não se acumulam mais antes de aparecer (de 61–82 ms para cerca de 44 ms no PC em que foi medido).
+- **Modo Nuzlocke** ([#172](../../pull/172)): escolhido no começo de uma nova aventura. Pokémon que desmaia morre, uma captura por área, Dupes Clause, limite de nível, sem itens em batalha e game over quando a equipe toda morre.
+- **Travamento da placa de vídeo corrigido:** o jogo podia congelar e fechar com `GPU did not finish submission`, na maioria das vezes logo depois de carregar um save.
 
-Atualizar da `v0.24.1` **recompila parte do código do jogo** na primeira abertura (`GAMELIB_ID` mudou); as partes que não mudaram são reaproveitadas. Saves, configurações e mods não são tocados.
+Atualizar da `v0.24.2` **recompila parte do código do jogo** na primeira abertura, com o modo ou sem ele (`GAMELIB_ID` mudou); as partes que não mudaram são reaproveitadas. Saves, configurações e mods não são tocados.
 
-*(Inclui todas as melhorias da [`v0.24.1`](docs/releases/v0.24.1.md) — novo ícone [#167](../../pull/167) — e versões anteriores.)*
+*(Inclui todas as melhorias da [`v0.24.2`](docs/releases/v0.24.2.md) — giro mais suave [#168](../../pull/168) e menos atraso do controle [#170](../../pull/170) a 60 fps — e versões anteriores.)*
 
 ## Downloads
 
 | Plataforma | Pacote | Observações |
 |---|---|---|
-| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.24.2/PokeV-Recomp-linux-x86_64.AppImage) | AppImage portátil (base `GLIBC_2.35`), inclui `zaimport` e `zaprompts` |
-| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.24.2/PokeV-Recomp-windows-x64.zip) | ZIP portátil compilado com MSYS2 UCRT64 e .NET 10 |
-| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.24.2/SHA256SUMS) | Verificação de integridade dos downloads |
-| **Notas da Release** | [`docs/releases/v0.24.2.md`](docs/releases/v0.24.2.md) | Changelog completo, compatibilidade e limitações conhecidas |
+| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.25.0/PokeV-Recomp-linux-x86_64.AppImage) | AppImage portátil (base `GLIBC_2.35`), inclui `zaimport` e `zaprompts` |
+| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.25.0/PokeV-Recomp-windows-x64.zip) | ZIP portátil compilado com MSYS2 UCRT64 e .NET 10 |
+| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.25.0/SHA256SUMS) | Verificação de integridade dos downloads |
+| **Notas da Release** | [`docs/releases/v0.25.0.md`](docs/releases/v0.25.0.md) | Changelog completo, compatibilidade e limitações conhecidas |
 
 > [!NOTE]
 > Os downloads oficiais são publicados para **Linux x86_64** e **Windows x64**. Compilações de macOS (Apple Silicon) são validadas no CI, mas ainda não há pacote de release para macOS.
@@ -201,6 +201,7 @@ Cada correção e o estado da sua validação ficam registrados em
 - **Gerenciamento de Cheats (Introduzido na `v0.6.0`)**: Aba dedicada **Cheats** com `PKHeX.Core`, seletor independente Violet/Scarlet, categorias, busca, edição manual de quantidade (`1–999` + `±10`), aplicação em lote, backups automáticos datados e validação `SwishCrypto` para Master Balls, Rare Candies, Golden Bottle Caps, Ability Capsules/Patches e todas as TMs legais.
 - **Editor de Pokémon**: a aba **Pokémon** do launcher mostra o time e as 32 boxes de um save de Violet ou Scarlet e edita apelido, nível, natureza, habilidade, IVs, EVs, golpes, item, Tera Type, bola e shiny. O `PKHeX.Core` confere a legalidade enquanto você edita (avisa, não bloqueia; as listas de golpes trazem o que o Pokémon pode aprender, a menos que você peça todos), um backup é feito antes de cada gravação, e não dá para editar um save com o jogo aberto nele. Nomes de golpes, itens e habilidades ficam em inglês.
 - **Battle Tower**: **F1 > Battle Tower** transforma o Torneio da Academia num desafio com times sorteados no nível 100 (UU, OU, Ubers, AG; 100 conjuntos cada), sem a mochila, com sequências de vitórias e estatísticas. Seus próprios conjuntos vão em `battle_tower_teams.txt`, no formato do Pokémon Showdown.
+- **Modo Nuzlocke**: escolhido na tela "Enrollment complete!" de uma nova aventura, só para aquele save: morte permanente, uma captura por área, Dupes Clause, limite de nível, Set Mode, sem itens em batalha ([regras, em inglês](docs/NUZLOCKE.md)). **F1 > Nuzlocke** mostra a run.
 - **Exp. Candies e Shiny Charm (Adicionados na `v0.7.0`)**: quantidade de Exp. Candy XS–XL (`1–999`) e um toggle ON/OFF do Shiny Charm lido do save. Desligar só é permitido com a Pokédex de Paldea incompleta, e nunca altera flags de evento.
 - **Trade Evolution → Level Evolution (Adicionado na `v0.8.0`)**: Toggle de sessão em **F1 → Cheats** durante o jogo (começa desativado, nunca salvo em configuração ou save, separado do editor de save offline do launcher) que habilita todas as 16 rotas de evolução por troca via level-up, preservando os itens segurados exceto King's Rock em Slowpoke Kantonian → Slowking.
 - **Gerenciamento de Saves (`v0.5.0`)**: Abas independentes **Saves** e **Arquivos** gerenciando `save/` (Violet) e `save/scarlet/` (Scarlet), backups datados, importação/exportação e diretórios por jogo.
