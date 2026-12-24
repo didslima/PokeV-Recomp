@@ -119,6 +119,7 @@ def main():
                     (out / "exefs" / n).read_bytes() == d for n, d in exefs)
             else:
                 ok = (r.returncode == 1 and last.startswith("error: ") and want in last and not img.exists()
+                      and "base game" not in last  # (the start screen would say the base game is missing)
                       and not (out / "exefs").exists()
                       and not Path(str(img) + ".part").exists())
             fails += not ok

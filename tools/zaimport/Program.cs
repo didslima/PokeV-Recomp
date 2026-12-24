@@ -36,8 +36,9 @@ catch (MissingKeyException e)  // (which key, and what to do about it: the playe
 catch (HorizonResultException e) when (ResultFs.DataCorrupted.Includes(e.ResultValue))
 {
     // (a hash that doesn't match: IntegrityCheckLevel.ErrorOnInvalid. An update over a base game it wasn't made for
-    // reads here as damaged too: its data is then put together from the wrong places. Issue #176)
-    return Fail("the game files are damaged, or the base game and the update don't belong together. Dump the game and " +
+    // reads here as damaged too: its data is then put together from the wrong places. Issue #176. Not the words "base
+    // game": the start screen takes them for a missing one, runtime/ui/launcher.mm extract_thread)
+    return Fail("the game files are damaged, or the game and the update don't belong together. Dump the game and " +
                 "its update from your Switch again, unmodified, and import those");
 }
 catch (Exception e)
