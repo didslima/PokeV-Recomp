@@ -324,6 +324,8 @@ int main(int argc, char **argv) {
         rt_crash_script_assertion(argv[3]);
         rt_fatal_msg("svcBreak(reason=0, info=1, size=4) at 70083cd970 [script assertion: %s]\n", argv[3]);
     } else {
+        if (!strcmp(argv[2], "hugealloc")) rt_crash_impossible_size(0x8820802242bb35f6ull);
+        if (!strcmp(argv[2], "bigalloc")) rt_crash_impossible_size(3ull << 30);
         rt_fatal_msg("%s", argv[3]);
     }
     rt_crash_explain(out, sizeof out, "log.txt");
@@ -401,6 +403,14 @@ def part_explain(tmp):
         out = explain(la, "script", longest)
         if f'"{longest}"' not in out or not out.rstrip().endswith("log.txt") or "is safe." not in out:
             raise RuntimeError(f"longest script message (la={la}) -> {out!r}")
+        # the game's own check after an allocation of an impossible size: damaged game data (issue #176); a big one is not
+        brk = "svcBreak(reason=0, info=1, size=4) at 70083cd970"
+        for kind, line, head in (("hugealloc", brk, "game files look damaged"), ("bigalloc", brk, "one of its own checks"),
+                                 ("hugealloc", "VK_ERROR_DEVICE_LOST", "Graphics driver error"),
+                                 ("plain", "the game data is damaged: arc/data.trpfs, x", "game files look damaged")):
+            out = explain(la, kind, line)
+            if head not in out or not out.rstrip().endswith("log.txt"):
+                raise RuntimeError(f"{kind} {line} (la={la}) -> {out!r}")
         # the existing explanations stay as they were, from the fatal line alone
         want = {"unsupported version of the game": "Wrong version of the game",
                 "doesn't fit its language": "Your game files' text has been changed",
