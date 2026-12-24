@@ -184,6 +184,7 @@ public:
     NotificationCenter &notifications() { return notifications_; }
     BuildWorkflow &build_workflow() { return *build_workflow_; }
     SaveWorkflow &save_workflow() { return *save_workflow_; }
+    JobRunner &jobs() { return jobs_; }
 
 private:
     std::string gameplay_profile_path() const;

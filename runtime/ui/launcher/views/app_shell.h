@@ -10,6 +10,7 @@
 #include "../app/launcher_controller.h"
 #include "games_view.h"
 #include "home_view.h"
+#include "tools_view.h"
 
 #include "imgui.h"
 #include <functional>
@@ -19,6 +20,7 @@ namespace launcher::views {
 struct AppShellCallbacks {
     HomeViewCallbacks home;
     GamesViewCallbacks games;
+    ToolsViewCallbacks tools;
 
     // Legacy content host for views migrating in Milestone 3 (receives content pane origin & size).
     std::function<void(NavSection section, ImVec2 origin, ImVec2 size)> render_legacy_section;

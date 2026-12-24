@@ -42,11 +42,13 @@
 #include "launcher/domain/cheats_model.h"
 #include "launcher/domain/mods_model.h"
 #include "launcher/domain/party_reader.h"
+#include "launcher/app/cheat_workflow.h"
 #include "launcher/infra/file_size_cache.h"
 #include "launcher/infra/font_store.h"
 #include "launcher/infra/render_host.h"
 #include "launcher/infra/texture_store.h"
 #include "launcher/infra/updater_adapter.h"
+#include "launcher/infra/zaimport_client.h"
 #include "launcher/views/app_shell.h"
 extern "C" {
 #include "platform.h"
@@ -3390,6 +3392,11 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         return SDL_OpenURL(url.c_str());
     };
 
+    // Declared BEFORE controller so ~LauncherController() joins JobRunner worker threads before
+    // CheatWorkflow or ProcessZaImportClient can ever be destroyed (reverse destruction order).
+    launcher::ProcessZaImportClient zaimport_client;
+    std::unique_ptr<launcher::CheatWorkflow> cheat_workflow;
+
     launcher::LauncherController controller(std::move(ctrl_hooks), &updater_svc);
     const launcher::GameSlot initial_slot = launcher::slot_from_name(active_slot_name());
 #ifdef __APPLE__
@@ -3399,6 +3406,49 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
 #endif
     controller.initialize(LARECOMP_VERSION, rt_data_root(), backend_label,
                           initial_slot, settings_ui_language(), booted_once);
+
+    {
+        launcher::CheatWorkflowDeps cdeps;
+        cdeps.is_game_in_play = []() { return game_in_play(); };
+        cdeps.is_build_busy = [&controller]() {
+            pthread_mutex_lock(&g_lock);
+            bool leg_busy = g_busy;
+            pthread_mutex_unlock(&g_lock);
+            return leg_busy || controller.state().build.busy;
+        };
+        cdeps.resolve_save_root = [](launcher::GameSlot s) {
+            return save_root_for_slot(launcher::slot_key(s));
+        };
+        cdeps.file_exists = [](const std::string &p) { return file_exists(p); };
+        cdeps.save_fingerprint = [](const std::string &slot_name, const std::string &main_path) {
+            struct stat sb;
+            std::string key = slot_name + "|";
+            if (stat(main_path.c_str(), &sb) == 0) {
+                key += std::to_string((long long)sb.st_size) + "|" + std::to_string((long long)sb.st_mtime);
+            }
+            return key;
+        };
+        cdeps.with_save_edit_lock = [](const std::string &save_root, bool &out_busy, const std::function<void()> &body) {
+            SaveEditGuard guard(save_root);
+            if (guard.busy()) {
+                out_busy = true;
+                return false;
+            }
+            out_busy = false;
+            body();
+            return true;
+        };
+        cdeps.create_backup = [](launcher::GameSlot s, std::string &out_dir) {
+            return cheat_backup_save(launcher::slot_key(s), out_dir);
+        };
+        cdeps.on_save_mutated = [](launcher::GameSlot) {
+            g_save_scanned = false;
+            party_invalidate();
+            g_controller_refresh_needed.store(true, std::memory_order_release);
+        };
+        cheat_workflow = std::make_unique<launcher::CheatWorkflow>(
+            controller.jobs(), zaimport_client, controller.notifications(), std::move(cdeps));
+    }
 
     // LARECOMP_LAUNCHER_SHOT=<frame>[:<page>] (test): save build/launcher.png at that frame and exit
     bool test_busy = false;
@@ -3449,6 +3499,18 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         if (pg && !strncmp(pg + 1, "cheats", 6)) {
             g_tab = TAB_CHEATS, g_cheat_cat = CHEAT_CAT_ITEMS;
             controller.set_tools_subtab(launcher::ToolsSubTab::Cheats);
+            controller.navigate_to(launcher::NavSection::Tools);
+        }
+        if (pg && !strncmp(pg + 1, "tower", 5)) {
+            controller.set_tools_subtab(launcher::ToolsSubTab::BattleTower);
+            controller.navigate_to(launcher::NavSection::Tools);
+        }
+        if (pg && !strncmp(pg + 1, "hd", 2) && strncmp(pg + 1, "hdask", 5) != 0) {
+            controller.set_tools_subtab(launcher::ToolsSubTab::HdTextures);
+            controller.navigate_to(launcher::NavSection::Tools);
+        }
+        if (pg && !strncmp(pg + 1, "nuzlocke", 8)) {
+            controller.set_tools_subtab(launcher::ToolsSubTab::Nuzlocke);
             controller.navigate_to(launcher::NavSection::Tools);
         }
         if (pg && (!strncmp(pg + 1, "files", 5) || !strcmp(pg + 1, "askdelete") || !strncmp(pg + 1, "hdask", 5))) {
@@ -3762,6 +3824,154 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 shell_cb.games.on_play_slot = [&](launcher::GameSlot) {
                     if (controller.request_play()) shell_play_clicked = true;
                 };
+
+                // Stage 3D: Native Tools callbacks (Mods, Cheats, HD Textures, Nuzlocke)
+                shell_cb.tools.get_mods = []() {
+                    std::vector<launcher::ModEntry> out;
+                    out.reserve(g_mods.size());
+                    for (const auto &m : g_mods) {
+                        launcher::ModEntry e;
+                        e.name = m.name;
+                        e.files = m.files;
+                        e.global_on = m.on;
+                        e.violet_on = m.violet;
+                        e.scarlet_on = m.scarlet;
+                        out.push_back(std::move(e));
+                    }
+                    return out;
+                };
+                shell_cb.tools.is_mod_install_busy = []() { return g_mod_busy.load(); };
+                shell_cb.tools.mod_install_status = []() {
+                    pthread_mutex_lock(&g_mod_lock);
+                    std::string msg = g_mod_msg;
+                    pthread_mutex_unlock(&g_mod_lock);
+                    return msg;
+                };
+                shell_cb.tools.update_mod_toggles = [&controller](size_t idx, bool global_on, bool violet_on, bool scarlet_on) {
+                    if (idx >= g_mods.size()) return;
+                    g_mods[idx].on = global_on;
+                    g_mods[idx].violet = violet_on;
+                    g_mods[idx].scarlet = scarlet_on;
+                    mods_store();
+                    controller.mark_refresh_needed();
+                };
+                shell_cb.tools.move_mod = [&controller](size_t idx, int delta) {
+                    const int dst = static_cast<int>(idx) + delta;
+                    if (idx >= g_mods.size() || dst < 0 || dst >= static_cast<int>(g_mods.size())) return;
+                    std::swap(g_mods[idx], g_mods[static_cast<size_t>(dst)]);
+                    mods_store();
+                    controller.mark_refresh_needed();
+                };
+                shell_cb.tools.delete_mod = [&controller](const std::string &name) {
+                    if (name.empty()) return;
+                    plat_remove_tree(("mods/" + name).c_str());
+                    fprintf(stderr, "[launcher] mod deleted: %s\n", name.c_str());
+                    g_mods_changed = true;
+                    controller.mark_refresh_needed();
+                };
+                shell_cb.tools.open_mod_file_picker = [win]() {
+                    static const SDL_DialogFileFilter mod_f[] = {{"Mods (.zip, .rar, .7z)", "zip;rar;7z"}};
+                    SDL_ShowOpenFileDialog(picked_mod, NULL, win, mod_f, 1, NULL, false);
+                };
+                shell_cb.tools.open_mod_folder_picker = [win]() {
+                    SDL_ShowOpenFolderDialog(picked_mod, NULL, win, NULL, false);
+                };
+                shell_cb.tools.open_mods_folder = []() {
+                    std::error_code ec;
+                    std::filesystem::create_directories("mods", ec);
+                    reveal_folder("mods");
+                };
+                shell_cb.tools.ptbr_download_url = []() {
+                    const char *u = getenv("LARECOMP_PTBR_URL");
+                    return std::string(u && *u ? u : PTBR_DOWNLOAD_URL);
+                };
+                shell_cb.tools.ptbr_site_url = []() { return std::string(PTBR_SITE_URL); };
+
+                shell_cb.tools.cheat_workflow = cheat_workflow.get();
+                shell_cb.tools.has_save_for_slot = [](launcher::GameSlot s) {
+                    return file_exists(save_root_for_slot(launcher::slot_key(s)) + "/save_0/main");
+                };
+                shell_cb.tools.get_runtime_cheat = [](const std::string &id) {
+                    if (id == "higher_shiny_rate") return g_settings.sv_higher_shiny_rate;
+                    if (id == "tera_raid_shiny") return g_settings.sv_tera_raid_shiny;
+                    return false;
+                };
+                shell_cb.tools.set_runtime_cheat = [](const std::string &id, bool on) {
+                    if (id == "higher_shiny_rate") {
+                        g_settings.sv_higher_shiny_rate = on;
+                        settings_save();
+                    } else if (id == "tera_raid_shiny") {
+                        const bool prev = g_settings.sv_tera_raid_shiny;
+                        g_settings.sv_tera_raid_shiny = on;
+                        settings_save();
+                        if (!prev && on) raid_tables_kick();
+                    }
+                };
+
+                shell_cb.tools.probe_hd_textures = []() {
+                    launcher::views::HdTexturesSnapshot s;
+                    char tool[1100];
+                    s.have_tool = hd_tool(tool, sizeof tool);
+                    s.have_game = file_exists(g_root + "/romfs.bin") ||
+                                  file_exists(resolve_slot_dir("violet") + "/romfs.bin") ||
+                                  file_exists(resolve_slot_dir("scarlet") + "/romfs.bin");
+                    s.running = hd_running();
+                    s.has_progress = hd_progress(&s.done, &s.total, &s.left_bytes);
+                    char stext[300] = "", why[400] = "";
+                    s.status_code = s.running ? -2 : hd_status(stext, sizeof stext);
+                    s.status_text = stext;
+                    s.dir_exists = is_dir("textures/hd");
+                    s.usable = !s.dir_exists ||
+                               hd_pack_check("textures/hd", "tex_hash_full", TEX_HASH_PACK_VERSION, why, sizeof why);
+                    if (s.status_code == 6) s.usable = false;
+                    s.hd_exit_code = g_hd_exit;
+                    if (s.status_code == 0 && g_hd_exit != -2 && g_hd_exit != 0) {
+                        s.status_code = 1;
+                        char ebuf[128];
+                        std::snprintf(ebuf, sizeof ebuf, "zahd ended with exit code %d (textures/hd.log)", g_hd_exit);
+                        s.status_text = ebuf;
+                    }
+                    s.alpha_old = !s.running && s.has_progress && s.usable && hd_alpha_old();
+                    s.ready = s.has_progress && s.done >= s.total && s.status_code == 0 && s.usable && !s.alpha_old;
+                    static double hd_t0 = 0.0;
+                    static long hd_d0 = 0, hd_dfirst = -1;
+                    if (!s.running) {
+                        hd_t0 = 0.0;
+                        hd_dfirst = -1;
+                    } else if (s.has_progress && hd_dfirst < 0) {
+                        hd_dfirst = s.done;
+                    } else if (s.has_progress && hd_t0 == 0.0 && s.done != hd_dfirst) {
+                        hd_t0 = SDL_GetTicks() / 1000.0;
+                        hd_d0 = s.done;
+                    }
+                    if (s.running && s.has_progress && hd_t0 > 0.0) {
+                        double el = SDL_GetTicks() / 1000.0 - hd_t0;
+                        double rate = (el > 30.0 && s.done > hd_d0) ? (s.done - hd_d0) / el : 0.0;
+                        if (rate > 0.0) s.eta_minutes = static_cast<int>((s.total - s.done) / rate / 60.0);
+                    }
+                    return s;
+                };
+                shell_cb.tools.start_hd_textures = []() { hd_start(); };
+                shell_cb.tools.pause_hd_textures = []() { hd_stop(true); };
+                shell_cb.tools.delete_hd_textures = []() {
+                    hd_stop(true);
+                    plat_remove_tree("textures/hd");
+                    plat_remove_tree("textures/hd-work");
+                    remove("textures/hd.progress");
+                    remove("textures/hd.status");
+                    remove("textures/hd.missing");
+                };
+
+                shell_cb.tools.probe_nuzlocke = [](launcher::GameSlot s) {
+                    const std::string p = save_root_for_slot(launcher::slot_key(s)) + "/save_0/nuzlocke.txt";
+                    return launcher::nuzlocke_read_file(p);
+                };
+                shell_cb.tools.get_nuzlocke_watermark = []() { return g_settings.nuzlocke_watermark; };
+                shell_cb.tools.set_nuzlocke_watermark = [](bool on) {
+                    g_settings.nuzlocke_watermark = on;
+                    settings_save();
+                };
+
                 shell_cb.is_input_captured = [&]() { return shell_input_captured; };
                 shell_cb.render_legacy_section = [&](launcher::NavSection sec, ImVec2 origin, ImVec2 size) {
                     const auto &cst = controller.state();
@@ -3838,6 +4048,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 (controller.state().active_section != launcher::NavSection::Home &&
                  controller.state().active_section != launcher::NavSection::Games &&
                  controller.state().active_section != launcher::NavSection::GameplayEnhancements &&
+                 controller.state().active_section != launcher::NavSection::Tools &&
                  controller.state().active_section != launcher::NavSection::Settings &&
                  controller.state().active_section != launcher::NavSection::UpdatesDiagnostics) ||
                 ImGui::IsPopupOpen("##updnotes", ImGuiPopupFlags_AnyPopupId);
@@ -3867,10 +4078,11 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     active_sec == launcher::NavSection::Home ||
                     active_sec == launcher::NavSection::Games ||
                     active_sec == launcher::NavSection::GameplayEnhancements ||
+                    active_sec == launcher::NavSection::Tools ||
                     active_sec == launcher::NavSection::Settings ||
                     active_sec == launcher::NavSection::UpdatesDiagnostics;
                 if (native_sec) g_tab = TAB_PLAY;  // (only hosting ##updnotes popup; don't draw a legacy tab behind it)
-                const float top_off = (active_sec == launcher::NavSection::Tools) ? 92.0f : 0.0f;
+                const float top_off = 0.0f;
                 const float pane_w = std::max(200.0f, ds.x - sidebar_w);
                 const float pane_h = std::max(100.0f, ds.y - ui_design::STATUS_BAR_HEIGHT - top_off);
                 g_s = std::clamp(std::min(pane_w / 1060.0f, pane_h / 600.0f), 0.72f, 1.35f);

@@ -2,6 +2,7 @@
 
 #include "enhancements_view.h"
 #include "settings_view.h"
+#include "tools_view.h"
 #include "updates_view.h"
 #include "../../design/icons.h"
 #include "../../design/theme.h"
@@ -225,6 +226,7 @@ void handle_shell_shortcuts(LauncherController &ctrl, bool input_captured) {
     const bool immediate_back_section =
         st.active_section == NavSection::Games ||
         st.active_section == NavSection::GameplayEnhancements ||
+        st.active_section == NavSection::Tools ||
         st.active_section == NavSection::UpdatesDiagnostics;
     if (immediate_back_section &&
         (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))) {
@@ -450,6 +452,7 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
             st.active_section == NavSection::Home ||
             st.active_section == NavSection::Games ||
             st.active_section == NavSection::GameplayEnhancements ||
+            st.active_section == NavSection::Tools ||
             st.active_section == NavSection::Settings ||
             st.active_section == NavSection::UpdatesDiagnostics;
 
@@ -483,6 +486,8 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
                         render_games_view(ctrl, fonts, cb.games);
                     } else if (st.active_section == NavSection::GameplayEnhancements) {
                         render_enhancements_view(ctrl, fonts);
+                    } else if (st.active_section == NavSection::Tools) {
+                        render_tools_view(ctrl, fonts, cb.tools);
                     } else if (st.active_section == NavSection::UpdatesDiagnostics) {
                         render_updates_view(ctrl, fonts);
                     }
@@ -492,38 +497,14 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
             ImGui::EndChild();
             ImGui::PopStyleVar();
         } else {
-            // Host for M3-pending legacy views (Pokémon, Tools, Settings, Updates & Diagnostics)
+            // Host for M3-pending legacy view (Pokémon)
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
             if (ImGui::BeginChild("##shell_legacy_host", ImVec2(content_w, main_h), false,
                                   ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
-                float top_used = 0.0f;
-                if (st.active_section == NavSection::Tools) {
-                    ImGui::SetCursorPos(ImVec2(ui_design::SP_6, ui_design::SP_5));
-                    ImGui::BeginChild("##tools_hdr", ImVec2(content_w - ui_design::SP_6 * 2.0f, 76.0f), false,
-                                      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
-                    if (fonts.h1) ImGui::PushFont(fonts.h1);
-                    ImGui::TextColored(t.text_primary, "%s", UI_TR("Tools", "Ferramentas"));
-                    if (fonts.h1) ImGui::PopFont();
-                    const char *subtabs[3] = {
-                        UI_TR("Mods", "Mods"),
-                        UI_TR("Cheats", "Cheats"),
-                        UI_TR("HD Textures & Files", "Texturas HD e Arquivos"),
-                    };
-                    int cur_tab = (st.tools_tab == ToolsSubTab::Cheats) ? 1
-                                : (st.tools_tab == ToolsSubTab::HdTextures) ? 2 : 0;
-                    if (ui::subtab_bar("##tools_subtabs", subtabs, 3, &cur_tab, is_scarlet)) {
-                        ctrl.set_tools_subtab(cur_tab == 1 ? ToolsSubTab::Cheats
-                                            : cur_tab == 2 ? ToolsSubTab::HdTextures
-                                                           : ToolsSubTab::Mods);
-                    }
-                    ImGui::EndChild();
-                    top_used = 92.0f;
-                }
-
                 if (cb.render_legacy_section) {
                     cb.render_legacy_section(st.active_section,
-                                             ImVec2(sidebar_w, top_used),
-                                             ImVec2(content_w, std::max(100.0f, main_h - top_used)));
+                                             ImVec2(sidebar_w, 0.0f),
+                                             ImVec2(content_w, std::max(100.0f, main_h)));
                 }
             }
             ImGui::EndChild();
@@ -631,6 +612,7 @@ void handle_shell_back_shortcut(LauncherController &ctrl, bool input_captured) {
         st.active_section == NavSection::Home ||
         st.active_section == NavSection::Games ||
         st.active_section == NavSection::GameplayEnhancements ||
+        st.active_section == NavSection::Tools ||
         st.active_section == NavSection::UpdatesDiagnostics;
     if (immediate_back_section) return;
 
