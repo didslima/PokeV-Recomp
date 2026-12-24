@@ -29,17 +29,30 @@ std::string join_spans_plain(const std::vector<UpdaterMdSpan> &spans) {
 void render_inline_md(LauncherController &ctrl, const std::vector<UpdaterMdSpan> &spans,
                       const ui_design::FontSet &fonts) {
     const auto &t = ui_design::tokens();
+    if (spans.size() == 1 && spans[0].kind == UPD_SPAN_TEXT) {
+        ImGui::PushStyleColor(ImGuiCol_Text, t.text_secondary);
+        ImGui::TextWrapped("%s", spans[0].text.c_str());
+        ImGui::PopStyleColor();
+        return;
+    }
+    ImGui::PushTextWrapPos(0.0f);
     for (size_t i = 0; i < spans.size(); i++) {
         const auto &r = spans[i];
         if (i > 0) ImGui::SameLine(0.0f, 0.0f);
         if (r.kind == UPD_SPAN_BOLD) {
             if (fonts.body_bold) ImGui::PushFont(fonts.body_bold);
-            ImGui::TextColored(t.text_primary, "%s", r.text.c_str());
+            ImGui::PushStyleColor(ImGuiCol_Text, t.text_primary);
+            ImGui::TextWrapped("%s", r.text.c_str());
+            ImGui::PopStyleColor();
             if (fonts.body_bold) ImGui::PopFont();
         } else if (r.kind == UPD_SPAN_CODE) {
-            ImGui::TextColored(t.status_info, "%s", r.text.c_str());
+            ImGui::PushStyleColor(ImGuiCol_Text, t.status_info);
+            ImGui::TextWrapped("%s", r.text.c_str());
+            ImGui::PopStyleColor();
         } else if (r.kind == UPD_SPAN_LINK) {
-            ImGui::TextColored(t.cta_primary, "%s", r.text.c_str());
+            ImGui::PushStyleColor(ImGuiCol_Text, t.cta_primary);
+            ImGui::TextWrapped("%s", r.text.c_str());
+            ImGui::PopStyleColor();
             if (ImGui::IsItemHovered()) {
                 ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                 if (!r.url.empty()) ImGui::SetTooltip("%s", r.url.c_str());
@@ -48,9 +61,12 @@ void render_inline_md(LauncherController &ctrl, const std::vector<UpdaterMdSpan>
                 ctrl.request_open_url(r.url);
             }
         } else {
-            ImGui::TextColored(t.text_secondary, "%s", r.text.c_str());
+            ImGui::PushStyleColor(ImGuiCol_Text, t.text_secondary);
+            ImGui::TextWrapped("%s", r.text.c_str());
+            ImGui::PopStyleColor();
         }
     }
+    ImGui::PopTextWrapPos();
 }
 
 void render_updates_subtab(LauncherController &ctrl, const ui_design::FontSet &fonts) {
@@ -310,13 +326,14 @@ void render_diagnostics_subtab(LauncherController &ctrl, const ui_design::FontSe
 
     ImGui::Dummy(ImVec2(0.0f, ui_design::SP_4));
 
-    // ---- 2. Recent Log Tail Viewer Card
+    // ---- 2. Recent Log Tail Viewer Card (auto-refreshes whenever entering Diagnostics)
     static std::vector<std::string> log_lines;
-    static bool log_loaded = false;
-    if (!log_loaded) {
+    static int last_diag_frame = -100;
+    const int cur_frame = ImGui::GetFrameCount();
+    if (cur_frame - last_diag_frame > 2 || last_diag_frame < 0) {
         log_lines = ctrl.read_recent_log_lines(120);
-        log_loaded = true;
     }
+    last_diag_frame = cur_frame;
 
     if (ui::card_begin("##diag_log_card", ImVec2(0.0f, 0.0f), std::nullopt, ImGuiWindowFlags_NoScrollbar)) {
         if (fonts.h2) ImGui::PushFont(fonts.h2);
@@ -394,10 +411,10 @@ void render_about_subtab(LauncherController &ctrl, const ui_design::FontSet &fon
         if (fonts.kicker) ImGui::PopFont();
         ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
 
-        ui::kv_row("Upstream Architecture", "LAS Recomp (peiikai) · PokeZ-ARecomp · PokeL-ARecomp");
-        ui::kv_row("Save Legality & Editor", "PKHeX.Core (kwsch)");
-        ui::kv_row("UI & Platform", "Dear ImGui v1.91.9 · SDL3 · Vulkan / Metal · VMA");
-        ui::kv_row("Typography", "DejaVu Sans · Noto Sans SC (OFL)", std::nullopt, false);
+        ui::kv_row(UI_TR("Upstream Architecture", "Arquitetura base"), "LAS Recomp (peiikai) · PokeZ-ARecomp · PokeL-ARecomp");
+        ui::kv_row(UI_TR("Save Legality & Editor", "Editor e legalidade de save"), "PKHeX.Core (kwsch)");
+        ui::kv_row(UI_TR("UI & Platform", "Interface e plataforma"), "Dear ImGui v1.91.9 · SDL3 · Vulkan / Metal · VMA");
+        ui::kv_row(UI_TR("Typography", "Tipografia"), "DejaVu Sans · Noto Sans SC (OFL)", std::nullopt, false);
 
         ui::divider(ui_design::SP_4);
 

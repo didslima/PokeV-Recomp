@@ -108,11 +108,14 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
             ui::progress_bar(st.build.progress, pct_txt, 8.0f);
 
             ImGui::Spacing();
+            const char *step_lbl =
+                st.build.step == BuildStep::PreparingPrompts
+                    ? UI_TR("Preparing controller button icons...", "Preparando os ícones dos botões...")
+                : st.build.step == BuildStep::CompilingCode
+                    ? UI_TR("Compiling native game code...", "Compilando o código nativo do jogo...")
+                    : UI_TR("Reading and verifying game files...", "Lendo e verificando os arquivos do jogo...");
             if (fonts.caption) ImGui::PushFont(fonts.caption);
-            ImGui::TextColored(t.text_secondary, "%s",
-                               !st.build.status_line.empty()
-                                   ? st.build.status_line.c_str()
-                                   : UI_TR("Compiling native game code...", "Compilando o código nativo do jogo..."));
+            ImGui::TextColored(t.text_secondary, "%s", step_lbl);
             if (fonts.caption) ImGui::PopFont();
 
             ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
@@ -244,8 +247,9 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
                 }
                 if (ui::button("##gc_choose", UI_TR("Choose...", "Escolher..."),
                                ui::ButtonVariant::Secondary, !any_busy, ui_design::Icon::Folder)) {
-                    ctrl.switch_active_game(slot);
-                    ctrl.request_choose_folder();
+                    if (ctrl.switch_active_game(slot) && !ctrl.state().restart_requested) {
+                        ctrl.request_choose_folder();
+                    }
                 }
                 ImGui::SameLine(0.0f, ui_design::SP_2);
                 if (ui::button("##gc_setup", UI_TR("Set up the game", "Preparar o jogo"),
@@ -270,12 +274,18 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
                     ctrl.request_open_game_folder(slot);
                 }
 
-                // Right-aligned destructive Delete Files
+                // Right-aligned destructive Delete Files (wraps onto next line on narrow cards)
                 const char *del_lbl = UI_TR("Delete Files", "Apagar arquivos");
                 const float del_w = ImGui::CalcTextSize(del_lbl).x + 28.0f;
-                ImGui::SameLine();
+                const float rem_after = ImGui::GetContentRegionAvail().x - (ImGui::GetCursorPosX() + ImGui::GetItemRectSize().x);
+                (void)rem_after;
+                ImGui::SameLine(0.0f, ui_design::SP_2);
                 const float rem = ImGui::GetContentRegionAvail().x;
-                if (rem > del_w) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (rem - del_w));
+                if (rem >= del_w) {
+                    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (rem - del_w));
+                } else {
+                    ImGui::NewLine();
+                }
                 if (ui::button("##gc_delete", del_lbl, ui::ButtonVariant::Danger,
                                !any_busy && game.readiness != GameReadiness::ForeignFiles)) {
                     ctrl.open_confirm_delete_files(slot);
@@ -336,6 +346,13 @@ void render_games_view(LauncherController &ctrl, const ui_design::FontSet &fonts
 
     // Shared Compilation Cache footer strip (Concept D)
     if (ui::card_begin("##shared_cache_strip", ImVec2(0.0f, 0.0f), std::nullopt, ImGuiWindowFlags_NoScrollbar)) {
+        const float strip_w = ImGui::GetContentRegionAvail().x;
+        const char *open_lbl = UI_TR("Open Data Folder", "Abrir pasta de dados");
+        const float btn_w = ImGui::CalcTextSize(open_lbl).x + 28.0f;
+        const char *cache_title = UI_TR("Shared Compilation Cache", "Cache de compilação compartilhado");
+        const char *cache_sub = UI_TR("· cache/objects · Reused automatically across Violet and Scarlet",
+                                      "· cache/objects · Reutilizado automaticamente entre Violet e Scarlet");
+
         ImVec2 p = ImGui::GetCursorScreenPos();
         const float row_h = 34.0f;
         ui_design::draw_icon(ImGui::GetWindowDrawList(), ui_design::Icon::Layers,
@@ -344,32 +361,49 @@ void render_games_view(LauncherController &ctrl, const ui_design::FontSet &fonts
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 28.0f);
         ImGui::AlignTextToFramePadding();
         if (fonts.body_bold) ImGui::PushFont(fonts.body_bold);
-        ImGui::TextColored(t.text_primary, "%s", UI_TR("Shared Compilation Cache", "Cache de compilação compartilhado"));
+        ImGui::TextColored(t.text_primary, "%s", cache_title);
+        const float title_w = ImGui::GetItemRectSize().x;
         if (fonts.body_bold) ImGui::PopFont();
 
-        ImGui::SameLine(0.0f, ui_design::SP_2);
         if (fonts.caption) ImGui::PushFont(fonts.caption);
-        ImGui::TextColored(t.text_muted, "%s",
-                           UI_TR("· cache/objects · Reused automatically across Violet and Scarlet",
-                                 "· cache/objects · Reutilizado automaticamente entre Violet e Scarlet"));
+        const float sub_w = ImGui::CalcTextSize(cache_sub).x;
         if (fonts.caption) ImGui::PopFont();
 
-        const char *open_lbl = UI_TR("Open Data Folder", "Abrir pasta de dados");
-        const float btn_w = ImGui::CalcTextSize(open_lbl).x + 28.0f;
-        ImGui::SameLine();
-        const float rem = ImGui::GetContentRegionAvail().x;
-        if (rem > btn_w) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (rem - btn_w));
-        if (ui::button("##open_data_root", open_lbl, ui::ButtonVariant::Secondary)) {
-            ctrl.request_open_data_folder();
+        const bool inline_all = (strip_w >= 28.0f + title_w + ui_design::SP_2 + sub_w + ui_design::SP_4 + btn_w);
+        if (inline_all) {
+            ImGui::SameLine(0.0f, ui_design::SP_2);
+            if (fonts.caption) ImGui::PushFont(fonts.caption);
+            ImGui::TextColored(t.text_muted, "%s", cache_sub);
+            if (fonts.caption) ImGui::PopFont();
+            ImGui::SameLine();
+            const float rem = ImGui::GetContentRegionAvail().x;
+            if (rem > btn_w) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (rem - btn_w));
+            if (ui::button("##open_data_root", open_lbl, ui::ButtonVariant::Secondary)) {
+                ctrl.request_open_data_folder();
+            }
+        } else {
+            ImGui::SameLine();
+            const float rem = ImGui::GetContentRegionAvail().x;
+            if (rem >= btn_w) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (rem - btn_w));
+            if (ui::button("##open_data_root", open_lbl, ui::ButtonVariant::Secondary)) {
+                ctrl.request_open_data_folder();
+            }
+            if (fonts.caption) ImGui::PushFont(fonts.caption);
+            ImGui::PushStyleColor(ImGuiCol_Text, t.text_muted);
+            ImGui::TextWrapped("%s", cache_sub);
+            ImGui::PopStyleColor();
+            if (fonts.caption) ImGui::PopFont();
         }
     }
     ui::card_end();
 
     ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
     if (fonts.caption) ImGui::PushFont(fonts.caption);
-    ImGui::TextColored(t.text_muted, "%s",
+    ImGui::PushStyleColor(ImGuiCol_Text, t.text_muted);
+    ImGui::TextWrapped("%s",
                        UI_TR("Game installations are managed independently of Gameplay Profiles (Vanilla / Complete Edition / Custom).",
                              "As instalações dos jogos são gerenciadas de forma independente dos Perfis de Jogo (Vanilla / Edição Completa / Personalizado)."));
+    ImGui::PopStyleColor();
     if (fonts.caption) ImGui::PopFont();
 }
 

@@ -132,7 +132,7 @@ bool build_font_set(ImGuiIO &io, float raster_scale, float fb_scale, int ui_lang
     out.body_bold = load_slot(io.Fonts, bold_path, TYPE_BODY, rs, kRanges,
                               CJK_ALL | CJK_SEEN | CJK_NAMES, keep);
     out.caption = load_slot(io.Fonts, reg_path, TYPE_CAPTION, rs, kRanges,
-                            CJK_ALL | CJK_SEEN, keep);
+                            CJK_ALL | CJK_SEEN | CJK_NAMES, keep);
     out.kicker = load_slot(io.Fonts, bold_path, TYPE_KICKER, rs, kRanges,
                            CJK_ALL | CJK_SEEN, keep);
     out.h2 = load_slot(io.Fonts, bold_path, TYPE_H2, rs, kRanges,

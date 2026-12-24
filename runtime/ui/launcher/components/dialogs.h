@@ -24,6 +24,7 @@ bool modal_cancel_requested();
 // `destructive`: styles confirm button as DangerSolid and focuses Cancel on first open.
 ConfirmResult confirm_modal(const char *popup_id, const char *title, const char *body,
                             const char *confirm_label, const char *cancel_label,
-                            bool destructive = true, const char *safety_note = nullptr);
+                            bool destructive = true, const char *safety_note = nullptr,
+                            bool confirm_enabled = true);
 
 }  // namespace launcher::ui

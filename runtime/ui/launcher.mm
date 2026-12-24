@@ -5944,7 +5944,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 // Process Esc / Gamepad B back-to-Home AFTER hosted legacy views so Settings -> Controls
                 // subpages can consume Back first, and draw toasts last so ##launcher never occludes them.
                 launcher::views::handle_shell_back_shortcut(
-                    controller, shell_input_captured || typed_before || controls_ui_took_back());
+                    controller, shell_input_captured || typed_before || controls_ui_took_back(), popup);
                 launcher::views::render_app_shell_toasts(controller);
             }
             // Final launch gate: no indirect path (popups, g_play_pending, autoplay) can exit launcher_run() in an

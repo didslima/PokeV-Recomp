@@ -2,6 +2,7 @@
 
 #include "../../design/theme.h"
 #include "../../design/tokens.h"
+#include "../../osk.h"
 #include "../components/primitives.h"
 
 #include "imgui.h"
@@ -65,11 +66,14 @@ void render_settings_view(LauncherController &ctrl, const ui_design::FontSet &fo
 
     int cur_idx = category_to_index(st.settings_category);
 
-    // L1/R1 (Q/E) cycle settings categories when not typing or capturing a binding.
-    if (!input_captured && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
+    // L1/R1 (unmodified Q/E) cycle settings categories when not typing or capturing a binding.
+    const ImGuiIO &io = ImGui::GetIO();
+    const bool no_mods = !io.KeyCtrl && !io.KeyAlt && !io.KeySuper;
+    if (!input_captured && !ui_text_busy() && !io.WantTextInput &&
+        !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
         int step = 0;
-        if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_E, false)) step = 1;
-        else if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_Q, false)) step = -1;
+        if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || (no_mods && ImGui::IsKeyPressed(ImGuiKey_E, false))) step = 1;
+        else if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || (no_mods && ImGui::IsKeyPressed(ImGuiKey_Q, false))) step = -1;
         if (step != 0) {
             cur_idx = (cur_idx + step + kSettingsTabCount) % kSettingsTabCount;
             bind_capture_cancel();

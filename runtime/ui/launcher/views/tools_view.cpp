@@ -12,8 +12,12 @@
 
 #include "imgui.h"
 #include <algorithm>
+#include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <string>
 #include <utility>
@@ -29,6 +33,47 @@ void menu_draw_category_content(int tab_id, float scale, ImFont *font, ImFont *f
 namespace launcher::views {
 
 namespace {
+
+std::string to_lower_copy(const char *s) {
+    std::string out;
+    if (!s) return out;
+    for (; *s; ++s) out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(*s))));
+    return out;
+}
+
+bool cheat_matches_localized(const CheatEntry &c, int category, const char *query) {
+    if (category != CHEAT_CAT_ALL && c.category != category) return false;
+    if (!query || !*query) return true;
+    if (cheat_matches_filter(c, category, query)) return true;
+    const std::string q = to_lower_copy(query);
+    return to_lower_copy(UI_TR(c.name_en, c.name_pt)).find(q) != std::string::npos ||
+           to_lower_copy(UI_TR(c.desc_en, c.desc_pt)).find(q) != std::string::npos;
+}
+
+std::string format_nuzlocke_time(const std::string &raw) {
+    if (raw.empty()) return "—";
+    bool all_digits = true;
+    for (unsigned char ch : raw) {
+        if (!std::isdigit(ch)) {
+            all_digits = false;
+            break;
+        }
+    }
+    if (!all_digits) return raw;
+    long long ts = std::strtoll(raw.c_str(), nullptr, 10);
+    if (ts <= 0) return raw;
+    time_t tt = static_cast<time_t>(ts);
+    struct tm lt{};
+#ifdef _WIN32
+    localtime_s(&lt, &tt);
+#else
+    localtime_r(&tt, &lt);
+#endif
+    char buf[48];
+    std::snprintf(buf, sizeof buf, "%04d-%02d-%02d %02d:%02d",
+                  lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday, lt.tm_hour, lt.tm_min);
+    return buf;
+}
 
 // ========================================================================= 1. Mods
 void render_mods_subtab(LauncherController &ctrl, const ui_design::FontSet &fonts,
@@ -241,9 +286,12 @@ void render_mods_subtab(LauncherController &ctrl, const ui_design::FontSet &font
             ImGui::OpenPopup("##tools_confirm_rmmod");
             open_delete_modal = false;
         }
-        std::string rm_title = std::string(UI_TR("Delete mod \"", "Apagar mod \"")) + pending_delete_mod + "\"?";
+        char rm_title[160];
+        std::snprintf(rm_title, sizeof rm_title,
+                      UI_TR("Delete mod \"%s\"?", "Apagar o mod \"%s\"?"),
+                      pending_delete_mod.c_str());
         ui::ConfirmResult rm_res = ui::confirm_modal(
-            "##tools_confirm_rmmod", rm_title.c_str(),
+            "##tools_confirm_rmmod", rm_title,
             UI_TR("Its folder in mods/ is deleted permanently. To keep it without loading it, simply switch it off.",
                   "A pasta dele em mods/ será apagada permanentemente. Para mantê-lo sem carregar, basta desligá-lo."),
             UI_TR("Delete", "Apagar"), UI_TR("Cancel", "Cancelar"), true);
@@ -352,7 +400,12 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
         ui::search_bar("##cheat_search", search_buf, sizeof search_buf,
                        UI_TR("Search cheats...", "Buscar cheats..."), 280.0f);
 
-        std::vector<int> batch_idx = cheat_batch_indices(catalog, active_cat, search_buf);
+        std::vector<int> batch_idx;
+        for (size_t i = 0; i < catalog.size(); i++) {
+            const auto &e = catalog[i];
+            if (!e.supported || e.toggle || e.runtime) continue;
+            if (cheat_matches_localized(e, active_cat, search_buf)) batch_idx.push_back(static_cast<int>(i));
+        }
         if (!batch_idx.empty()) {
             ImGui::SameLine(0.0f, ui_design::SP_3);
             char batch_lbl[96];
@@ -379,7 +432,7 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
         int shown = 0;
         for (size_t i = 0; i < catalog.size(); i++) {
             CheatEntry &c = catalog[i];
-            if (!cheat_matches_filter(c, active_cat, search_buf)) continue;
+            if (!cheat_matches_localized(c, active_cat, search_buf)) continue;
             shown++;
             ImGui::PushID(static_cast<int>(i));
 
@@ -493,7 +546,7 @@ void render_battle_tower_subtab(const ui_design::FontSet &fonts) {
         if (fonts.caption) ImGui::PushFont(fonts.caption);
         ImGui::TextColored(t.text_muted, "%s",
                            UI_TR("Shared with the in-game F1 menu · saved automatically",
-                                 "Compartido com o menu F1 do jogo · salvo automaticamente"));
+                                 "Compartilhado com o menu F1 do jogo · salvo automaticamente"));
         if (fonts.caption) ImGui::PopFont();
         ui::divider(ui_design::SP_3);
 
@@ -514,7 +567,22 @@ void render_hd_textures_subtab(LauncherController &ctrl, const ui_design::FontSe
                                const ToolsViewCallbacks &cb) {
     const auto &st = ctrl.state();
     const auto &t = ui_design::tokens();
-    const HdTexturesSnapshot hd = cb.probe_hd_textures ? cb.probe_hd_textures() : HdTexturesSnapshot{};
+
+    // Throttle filesystem probe to 0.5s (with immediate refresh on re-entry or user action).
+    static HdTexturesSnapshot cached_hd{};
+    static auto last_hd_probe = std::chrono::steady_clock::time_point{};
+    static int last_hd_frame = -100;
+    static bool force_hd_probe = true;
+    const auto now_tp = std::chrono::steady_clock::now();
+    const int cur_frame = ImGui::GetFrameCount();
+    if (force_hd_probe || cur_frame - last_hd_frame > 2 ||
+        (now_tp - last_hd_probe) >= std::chrono::milliseconds(500)) {
+        cached_hd = cb.probe_hd_textures ? cb.probe_hd_textures() : HdTexturesSnapshot{};
+        last_hd_probe = now_tp;
+        force_hd_probe = false;
+    }
+    last_hd_frame = cur_frame;
+    const HdTexturesSnapshot &hd = cached_hd;
 
     if (ui::card_begin("##tools_hd_card", ImVec2(0.0f, 0.0f), std::nullopt, ImGuiWindowFlags_NoScrollbar)) {
         if (fonts.h2) ImGui::PushFont(fonts.h2);
@@ -653,6 +721,7 @@ void render_hd_textures_subtab(LauncherController &ctrl, const ui_design::FontSe
         } else {
             if (ui::button("##tools_hd_pause", UI_TR("Pause", "Pausar"), ui::ButtonVariant::Secondary)) {
                 if (cb.pause_hd_textures) cb.pause_hd_textures();
+                force_hd_probe = true;
             }
         }
         ImGui::SameLine(0.0f, ui_design::SP_2);
@@ -688,9 +757,11 @@ void render_hd_textures_subtab(LauncherController &ctrl, const ui_design::FontSe
             room ? UI_TR("It also turns on HD textures (Settings > Textures, F1 in game).",
                          "Também liga as texturas HD (Configurações > Texturas, F1 no jogo).")
                  : UI_TR("Free up disk space on this drive before starting.",
-                         "Libere espaço em disco neste drive antes de começar."));
+                         "Libere espaço em disco neste drive antes de começar."),
+            room);
         if (mk_res == ui::ConfirmResult::Confirmed && room) {
             if (cb.start_hd_textures) cb.start_hd_textures();
+            force_hd_probe = true;
         }
 
         ui::ConfirmResult del_res = ui::confirm_modal(
@@ -701,6 +772,7 @@ void render_hd_textures_subtab(LauncherController &ctrl, const ui_design::FontSe
             UI_TR("Delete", "Apagar"), UI_TR("Cancel", "Cancelar"), true);
         if (del_res == ui::ConfirmResult::Confirmed) {
             if (cb.delete_hd_textures) cb.delete_hd_textures();
+            force_hd_probe = true;
         }
     }
     ui::card_end();
@@ -715,13 +787,28 @@ void render_nuzlocke_subtab(LauncherController &ctrl, const ui_design::FontSet &
     static GameSlot last_global = GameSlot::Violet;
     static GameSlot nuz_slot = GameSlot::Violet;
     static bool inited = false;
+    static NuzlockeSummary cached_nuz{};
+    static GameSlot cached_nuz_slot = GameSlot::Violet;
+    static auto last_nuz_probe = std::chrono::steady_clock::time_point{};
+    static int last_nuz_frame = -100;
+    bool force_nuz_probe = false;
     if (!inited || last_global != st.active_game) {
         nuz_slot = st.active_game;
         last_global = st.active_game;
         inited = true;
+        force_nuz_probe = true;
     }
 
-    const NuzlockeSummary nuz = cb.probe_nuzlocke ? cb.probe_nuzlocke(nuz_slot) : NuzlockeSummary{};
+    const auto now_tp = std::chrono::steady_clock::now();
+    const int cur_frame = ImGui::GetFrameCount();
+    if (force_nuz_probe || cached_nuz_slot != nuz_slot || cur_frame - last_nuz_frame > 2 ||
+        (now_tp - last_nuz_probe) >= std::chrono::milliseconds(500)) {
+        cached_nuz = cb.probe_nuzlocke ? cb.probe_nuzlocke(nuz_slot) : NuzlockeSummary{};
+        cached_nuz_slot = nuz_slot;
+        last_nuz_probe = now_tp;
+    }
+    last_nuz_frame = cur_frame;
+    const NuzlockeSummary &nuz = cached_nuz;
 
     // Run status card (strictly read-only on nuzlocke.txt)
     if (ui::card_begin("##tools_nuz_card", ImVec2(0.0f, 0.0f),
@@ -789,7 +876,7 @@ void render_nuzlocke_subtab(LauncherController &ctrl, const ui_design::FontSet &
                 ImGui::Spacing();
                 for (const auto &d : nuz.dead) {
                     char line[128];
-                    std::snprintf(line, sizeof line, "• %s (Lv. %d)", d.name.c_str(), d.level);
+                    std::snprintf(line, sizeof line, "• %s (%s %d)", d.name.c_str(), UI_TR("Lv.", "Nv."), d.level);
                     ImGui::TextColored(t.text_secondary, "%s", line);
                 }
             }
@@ -804,7 +891,9 @@ void render_nuzlocke_subtab(LauncherController &ctrl, const ui_design::FontSet &
                 const size_t start = nuz.recent_events.size() > 25 ? nuz.recent_events.size() - 25 : 0;
                 for (size_t i = start; i < nuz.recent_events.size(); i++) {
                     const auto &ev = nuz.recent_events[i];
-                    ImGui::TextColored(t.text_muted, "[%s] %s", ev.time_str.c_str(), ev.text.c_str());
+                    const std::string ts = format_nuzlocke_time(ev.time_str);
+                    const std::string &msg = !ev.text.empty() ? ev.text : ev.kind;
+                    ImGui::TextColored(t.text_muted, "[%s] %s", ts.c_str(), msg.c_str());
                 }
                 ImGui::EndChild();
             }

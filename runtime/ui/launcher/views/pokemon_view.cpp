@@ -296,8 +296,12 @@ bool pk_dropdown(const char *id, const char *label, float width, int *val,
                     const pk::Named &mv = opts[static_cast<size_t>(ridx)];
                     const char *ty = pk::name_of(cat.types, mv.type);
                     std::string pp = std::to_string(mv.pp) + " PP";
+                    float max_ty_w = ImGui::CalcTextSize("Fighting").x;
+                    for (const auto &tp : cat.types) {
+                        max_ty_w = std::max(max_ty_w, ImGui::CalcTextSize(tp.name.c_str()).x);
+                    }
                     ImVec2 ra = ImGui::GetItemRectMin(), rb = ImGui::GetItemRectMax();
-                    const float ty_x = rb.x - ImGui::CalcTextSize("88 PP").x - 10.0f - ImGui::CalcTextSize("Fighting").x;
+                    const float ty_x = rb.x - ImGui::CalcTextSize("88 PP").x - 10.0f - max_ty_w;
                     const float ty_y = (ra.y + rb.y - ImGui::GetTextLineHeight()) * 0.5f;
                     ImDrawList *wl = ImGui::GetWindowDrawList();
                     wl->AddText(ImVec2(rb.x - ImGui::CalcTextSize(pp.c_str()).x - 4.0f, ty_y),
@@ -438,7 +442,8 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
         const bool en = !base->egg && !base->locked && !saving;
         const bool waiting = (st.checked_rev != st.rev);
 
-        ImGui::PushID(st.sel.first * 100 + st.sel.second);
+        // Include active game slot in ID so Violet/Scarlet slots never collide in pk_text_field's cache.
+        ImGui::PushID(slot_index(st.slot) * 10000 + st.sel.first * 100 + st.sel.second);
 
         // ---- Header (icon + name + types + legality badge)
         ImDrawList *dl = ImGui::GetWindowDrawList();
@@ -446,42 +451,54 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
         const float cw = ImGui::GetContentRegionAvail().x;
         draw_mon_icon(dl, cb, *base, v.shiny, ImVec2(hpos.x, hpos.y), 68.0f, icon_budget);
 
+        // Reserve space for the right-aligned legality badge so title/type pills never collide at 960px.
+        float badge_reserved = 0.0f;
+        const char *leg_lbl = nullptr;
+        ui::SemanticTone leg_tone = ui::SemanticTone::Neutral;
+        if (!base->egg) {
+            leg_lbl = waiting   ? UI_TR("Checking...", "Verificando...")
+                    : now.legal ? UI_TR("Legal", "Legal")
+                                : UI_TR("Not legal", "Ilegal");
+            leg_tone = waiting   ? ui::SemanticTone::Neutral
+                     : now.legal ? ui::SemanticTone::Success
+                                 : ui::SemanticTone::Danger;
+            badge_reserved = ImGui::CalcTextSize(leg_lbl).x + 28.0f;
+        }
+        const float hdr_right_limit = hpos.x + cw - badge_reserved;
+
         ImGui::SetCursorScreenPos(ImVec2(hpos.x + 78.0f, hpos.y + 4.0f));
         if (fonts.h2) ImGui::PushFont(fonts.h2);
         const char *shown_nm = pk_shown_name(*base, v.nickname);
         ImGui::TextColored(t.text_primary, "%s", shown_nm);
         if (fonts.h2) ImGui::PopFont();
 
-        // Type pills
+        // Type pills (clipped cleanly before legality badge)
         float tx = ImGui::GetItemRectMax().x + 10.0f;
         const float ty = hpos.y + 7.0f;
+        dl->PushClipRect(ImVec2(hpos.x + 78.0f, hpos.y), ImVec2(std::max(hpos.x + 120.0f, hdr_right_limit), hpos.y + 34.0f), true);
         for (size_t k = 0; k < now.types.size() && !base->egg; k++) {
             const char *tn = pk::name_of(st.cat.types, now.types[k]);
             if (!tn) continue;
             ImFont *cf = fonts.caption ? fonts.caption : ImGui::GetFont();
             const float cfsz = cf->FontSize * ImGui::GetIO().FontGlobalScale;
             ImVec2 tsz = cf->CalcTextSizeA(cfsz, FLT_MAX, 0.0f, tn);
+            if (tx + tsz.x + 14.0f > hdr_right_limit) break;
             dl->AddRectFilled(ImVec2(tx, ty), ImVec2(tx + tsz.x + 14.0f, ty + 20.0f),
                               pk_type_color(now.types[k]), 10.0f);
             dl->AddText(cf, cfsz, ImVec2(tx + 7.0f, ty + (20.0f - tsz.y) * 0.5f),
                         IM_COL32(16, 20, 28, 255), tn);
             tx += tsz.x + 20.0f;
         }
+        dl->PopClipRect();
 
         // Legality badge right-aligned
-        if (!base->egg) {
-            const char *leg_lbl = waiting   ? UI_TR("Checking...", "Verificando...")
-                                : now.legal ? UI_TR("Legal", "Legal")
-                                            : UI_TR("Not legal", "Ilegal");
-            const ui::SemanticTone leg_tone = waiting   ? ui::SemanticTone::Neutral
-                                            : now.legal ? ui::SemanticTone::Success
-                                                        : ui::SemanticTone::Danger;
+        if (!base->egg && leg_lbl) {
             const float bw = ImGui::CalcTextSize(leg_lbl).x + 22.0f;
             ImGui::SetCursorScreenPos(ImVec2(hpos.x + cw - bw, hpos.y + 6.0f));
             ui::badge(leg_lbl, leg_tone);
         }
 
-        // Subtitle line
+        // Subtitle line (clipped to header width)
         char sub[192];
         const std::string where = (base->box < 0) ? UI_TR("Party", "Time") : pk_box_label(st.save, base->box);
         std::snprintf(sub, sizeof sub, "%s · %s %d · %s", base->name.c_str(), UI_TR("Lv.", "Nv."), v.level, where.c_str());
@@ -491,7 +508,11 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
         }
         ImGui::SetCursorScreenPos(ImVec2(hpos.x + 78.0f, hpos.y + 36.0f));
         if (fonts.caption) ImGui::PushFont(fonts.caption);
-        ImGui::TextColored(t.text_secondary, "%s", sub);
+        ImGui::PushTextWrapPos(hpos.x + cw);
+        ImGui::PushStyleColor(ImGuiCol_Text, t.text_secondary);
+        ImGui::TextWrapped("%s", sub);
+        ImGui::PopStyleColor();
+        ImGui::PopTextWrapPos();
         if (fonts.caption) ImGui::PopFont();
 
         ImGui::SetCursorScreenPos(ImVec2(hpos.x, hpos.y + 74.0f));
@@ -505,16 +526,22 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
 
         const float fcw = ImGui::GetContentRegionAvail().x;
         const float col_gap = 12.0f;
-        const float c2 = (fcw - col_gap) * 0.5f;
+        const float c2 = std::max(120.0f, (fcw - col_gap) * 0.5f);
 
-        // Row 1: Nickname | Level + Shiny
+        // Row 1: Nickname | Level + Shiny (adapts cleanly down to 960px viewport)
+        const float lvl_w = (fcw < 420.0f) ? 68.0f : 84.0f;
+        const float shiny_w = 50.0f;
+        const float nick_w = std::max(110.0f, fcw - lvl_w - shiny_w - col_gap * 2.0f);
         ImGui::BeginGroup();
         if (fonts.caption) ImGui::PushFont(fonts.caption);
-        ImGui::TextColored(t.text_muted, "%s", UI_TR("Nickname (empty: the species' name)", "Apelido (vazio: nome da espécie)"));
+        ImGui::TextColored(t.text_muted, "%s", UI_TR("Nickname", "Apelido"));
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("%s", UI_TR("Nickname (empty: the species' name)", "Apelido (vazio: nome da espécie)"));
+        }
         if (fonts.caption) ImGui::PopFont();
         char nick[64];
         std::snprintf(nick, sizeof nick, "%s", v.nickname.c_str());
-        if (pk_text_field("##nick", c2, nick, sizeof nick, false, en, UI_TR("Nickname", "Apelido"))) {
+        if (pk_text_field("##nick", nick_w, nick, sizeof nick, false, en, UI_TR("Nickname", "Apelido"))) {
             v.nickname = nick;
         }
         ImGui::EndGroup();
@@ -524,10 +551,10 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
         if (fonts.caption) ImGui::PushFont(fonts.caption);
         ImGui::TextColored(t.text_muted, "%s", UI_TR("Level", "Nível"));
         if (fonts.caption) ImGui::PopFont();
-        pk_number_field("##level", 88.0f, &v.level, 1, 100, en, UI_TR("Level", "Nível"));
+        pk_number_field("##level", lvl_w, &v.level, 1, 100, en, UI_TR("Level", "Nível"));
         ImGui::EndGroup();
 
-        ImGui::SameLine(0.0f, 18.0f);
+        ImGui::SameLine(0.0f, col_gap);
         ImGui::BeginGroup();
         if (fonts.caption) ImGui::PushFont(fonts.caption);
         ImGui::TextColored(t.text_muted, "%s", UI_TR("Shiny", "Shiny"));
@@ -619,9 +646,10 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
         ImGui::Dummy(ImVec2(0.0f, ui_design::SP_3));
 
         // Row 6: IVs / EVs / Stats 6-column grid with clickable Mint nature headers
-        const float lab_w = 46.0f;
-        const float act_w = 64.0f;
-        const float stat_w = std::max(44.0f, (fcw - lab_w - act_w - 6.0f) / 6.0f);
+        const bool compact_grid = (fcw < 430.0f);
+        const float lab_w = compact_grid ? 38.0f : 46.0f;
+        const float act_w = compact_grid ? 54.0f : 64.0f;
+        const float stat_w = std::max(36.0f, (fcw - lab_w - act_w - 6.0f) / 6.0f);
         const ImVec2 grid_p = ImGui::GetCursorScreenPos();
         ImDrawList *gdl = ImGui::GetWindowDrawList();
 
@@ -761,7 +789,7 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
         else if (edit_n > 1) std::snprintf(save_lbl, sizeof save_lbl, UI_TR("Save %d Pokémon", "Salvar %d Pokémon"), static_cast<int>(edit_n));
         else std::snprintf(save_lbl, sizeof save_lbl, "%s", UI_TR("Save", "Salvar"));
 
-        const float save_w = 190.0f;
+        const float save_w = std::clamp(ImGui::CalcTextSize(save_lbl).x + 48.0f, 110.0f, 190.0f);
         ImGui::SameLine();
         const float srem = ImGui::GetContentRegionAvail().x;
         if (srem > save_w) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (srem - save_w));
@@ -790,13 +818,7 @@ void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fon
     }
 
     PokemonWorkflow &wf = *cb.workflow;
-
-    // Initialize default slot from active game on first open
-    static bool slot_synced = false;
-    if (!slot_synced) {
-        wf.select_slot(lst.active_game);
-        slot_synced = true;
-    }
+    (void)lst;
 
     if (cb.kick_icons) cb.kick_icons();
     wf.poll();
@@ -805,11 +827,16 @@ void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fon
     const bool is_scarlet = (st.slot == GameSlot::Scarlet);
     int icon_budget = 6;  // Throttle GPU icon uploads to 6/frame for silky 60fps scrolling
 
+    static char find_buf[48] = "";
+    static bool find_shiny = false;
+    static bool find_illegal = false;
+    static int find_page = 0;
+
     const float total_w = ImGui::GetContentRegionAvail().x;
     const float total_h = ImGui::GetContentRegionAvail().y;
     const float col_gap = ui_design::SP_4;
-    const float left_w = std::clamp(total_w * 0.44f, 430.0f, 540.0f);
-    const float right_w = std::max(360.0f, total_w - left_w - col_gap);
+    const float left_w = std::clamp(total_w * 0.43f, 340.0f, 520.0f);
+    const float right_w = std::max(320.0f, total_w - left_w - col_gap);
 
     // ===================================================================== LEFT PANE: Party + Search + Boxes
     if (ui::card_begin("##pk_boxes_card", ImVec2(left_w, total_h), ui_design::game_accent(is_scarlet),
@@ -820,14 +847,19 @@ void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fon
         if (fonts.h2) ImGui::PopFont();
 
         ImGui::SameLine();
-        const float sw_w = 210.0f;
+        const float sw_w = (left_w < 400.0f) ? 176.0f : 210.0f;
         const float rem = ImGui::GetContentRegionAvail().x;
         if (rem > sw_w) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (rem - sw_w));
-        ImGui::BeginChild("##pk_slot_sw_box", ImVec2(sw_w, 32.0f), false,
+        ImGui::BeginChild("##pk_slot_sw_box", ImVec2(sw_w, 34.0f), false,
                           ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
         GameSlot cur_slot = st.slot;
         const bool lock_switch = (st.busy && st.active_job == PokemonJobKind::Apply);
         if (ui::game_switcher("##pk_slot_sw", &cur_slot, !lock_switch, true)) {
+            osk_cancel();
+            find_buf[0] = '\0';
+            find_shiny = false;
+            find_illegal = false;
+            find_page = 0;
             wf.select_slot(cur_slot);
             wf.poll();
         }
@@ -843,11 +875,22 @@ void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fon
                                                      "Lendo time e boxes via PKHeX.Core...")
                                              : st.error.c_str());
         } else {
-            static char find_buf[48] = "";
-            static bool find_shiny = false;
-            static bool find_illegal = false;
-            static int find_page = 0;
-
+            // Register non-Latin species/nicknames/trainer/box names into CJK_NAMES once per loaded save/lang
+            // so Chinese Pokémon names (e.g. 新叶喵) render cleanly without '?'.
+            static std::string cjk_synced_key;
+            const std::string cjk_key = st.key + "|" + std::to_string(settings_ui_language()) + "|" +
+                                        std::to_string(st.save.mons.size());
+            if (cjk_synced_key != cjk_key) {
+                for (const auto &m : st.save.mons) {
+                    if (!m.name.empty()) cjk_want_name(m.name.c_str());
+                    if (!m.v.nickname.empty()) cjk_want_name(m.v.nickname.c_str());
+                    if (!m.trainer.empty()) cjk_want_name(m.trainer.c_str());
+                }
+                for (const auto &bn : st.save.box_names) {
+                    if (!bn.empty()) cjk_want_name(bn.c_str());
+                }
+                cjk_synced_key = cjk_key;
+            }
             const bool was_on = (find_buf[0] != '\0' || find_shiny || find_illegal);
             const float cw = ImGui::GetContentRegionAvail().x;
 

@@ -118,18 +118,30 @@ bool quick_action_row(const char *id, ui_design::Icon icon, const char *label, c
     const float cy = pos.y + h * 0.5f;
     ui_design::draw_icon(dl, icon, ImVec2(pos.x + 16.0f, cy), 16.0f,
                          ui_design::to_u32(hovered ? t.text_primary : t.text_secondary));
-    ImVec2 lsz = ImGui::CalcTextSize(label);
-    dl->AddText(ImVec2(pos.x + 34.0f, cy - lsz.y * 0.5f),
-                ui_design::to_u32(hovered ? t.text_primary : t.text_secondary), label);
 
     const char *arrow = "\xe2\x86\x92";  // →
     ImVec2 asz = ImGui::CalcTextSize(arrow);
     float rx = b.x - 10.0f - asz.x;
     dl->AddText(ImVec2(rx, cy - asz.y * 0.5f), ui_design::to_u32(t.text_muted), arrow);
 
+    float label_max_x = rx - 8.0f;
     if (right_hint && *right_hint) {
         ImVec2 hsz = ImGui::CalcTextSize(right_hint);
-        dl->AddText(ImVec2(rx - 10.0f - hsz.x, cy - hsz.y * 0.5f), ui_design::to_u32(t.text_muted), right_hint);
+        const float hx = std::max(pos.x + 120.0f, rx - 10.0f - hsz.x);
+        dl->PushClipRect(ImVec2(hx, pos.y), ImVec2(rx - 6.0f, b.y), true);
+        dl->AddText(ImVec2(hx, cy - hsz.y * 0.5f), ui_design::to_u32(t.text_muted), right_hint);
+        dl->PopClipRect();
+        label_max_x = hx - 8.0f;
+    }
+
+    ImVec2 lsz = ImGui::CalcTextSize(label);
+    const float lx = pos.x + 34.0f;
+    dl->PushClipRect(ImVec2(lx, pos.y), ImVec2(std::max(lx + 40.0f, label_max_x), b.y), true);
+    dl->AddText(ImVec2(lx, cy - lsz.y * 0.5f),
+                ui_design::to_u32(hovered ? t.text_primary : t.text_secondary), label);
+    dl->PopClipRect();
+    if (hovered && lx + lsz.x > label_max_x) {
+        ImGui::SetTooltip("%s", label);
     }
     return clicked;
 }
@@ -149,7 +161,7 @@ void render_build_progress_block(LauncherController &ctrl, const BuildStateSnaps
             : UI_TR("Reading and verifying game files...", "Lendo e verificando os arquivos do jogo...");
 
     if (fonts.body_bold) ImGui::PushFont(fonts.body_bold);
-    ImGui::TextColored(t.text_primary, "%s", !b.status_line.empty() ? b.status_line.c_str() : step_label);
+    ImGui::TextColored(t.text_primary, "%s", step_label);
     if (fonts.body_bold) ImGui::PopFont();
 
     ImGui::Spacing();
@@ -175,12 +187,21 @@ void render_build_progress_block(LauncherController &ctrl, const BuildStateSnaps
                    ui::ButtonVariant::Secondary, !b.cancel_requested)) {
         ctrl.request_cancel_build();
     }
-    ImGui::SameLine(0.0f, ui_design::SP_3);
+    const char *keep_note = UI_TR("Completed objects are kept so you can resume anytime.",
+                                  "Os objetos prontos são mantidos para retomar depois.");
     if (fonts.caption) ImGui::PushFont(fonts.caption);
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(t.text_muted, "%s",
-                       UI_TR("Completed objects are kept so you can resume anytime.",
-                             "Os objetos prontos são mantidos para retomar depois."));
+    const float note_w = ImGui::CalcTextSize(keep_note).x;
+    const float rem_after_btn = ImGui::GetContentRegionAvail().x - (ImGui::GetItemRectSize().x + ui_design::SP_3);
+    if (rem_after_btn >= note_w) {
+        ImGui::SameLine(0.0f, ui_design::SP_3);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(t.text_muted, "%s", keep_note);
+    } else {
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Text, t.text_muted);
+        ImGui::TextWrapped("%s", keep_note);
+        ImGui::PopStyleColor();
+    }
     if (fonts.caption) ImGui::PopFont();
 }
 
@@ -378,19 +399,25 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
             // Clearly visible Active Gameplay Profile row (with one-click link to Enhancements)
             ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
             ImGui::AlignTextToFramePadding();
-            ImGui::TextColored(t.text_muted, "%s", UI_TR("Gameplay Profile", "Perfil de jogo"));
-            ImGui::SameLine();
+            const char *gp_lbl = UI_TR("Gameplay Profile", "Perfil de jogo");
+            ImGui::TextColored(t.text_muted, "%s", gp_lbl);
 
             std::string pbadge = format_profile_badge(profile);
-            const float right_edge = ImGui::GetContentRegionAvail().x;
-            const float change_w = ImGui::CalcTextSize(UI_TR("Change", "Alterar")).x + 22.0f;
+            const char *chg_lbl = UI_TR("Change", "Alterar");
+            const float change_w = ImGui::CalcTextSize(chg_lbl).x + 22.0f;
             const float badge_w = ImGui::CalcTextSize(pbadge.c_str()).x + 20.0f;
-            const float shift = std::max(0.0f, right_edge - (badge_w + ui_design::SP_2 + change_w));
-            if (shift > 0.0f) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + shift);
+            const float controls_w = badge_w + ui_design::SP_2 + change_w;
+            const float label_w = ImGui::CalcTextSize(gp_lbl).x;
+            const float avail_row = ImGui::GetContentRegionAvail().x;
+            if (avail_row >= label_w + ui_design::SP_3 + controls_w) {
+                ImGui::SameLine();
+                const float rem_w = ImGui::GetContentRegionAvail().x;
+                if (rem_w > controls_w) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (rem_w - controls_w));
+            }
 
             ui::badge(pbadge.c_str(), profile_tone(profile));
             ImGui::SameLine(0.0f, ui_design::SP_2);
-            if (ui::button("##home_profile_btn", UI_TR("Change", "Alterar"), ui::ButtonVariant::Ghost,
+            if (ui::button("##home_profile_btn", chg_lbl, ui::ButtonVariant::Ghost,
                            true, std::nullopt, 0.0f, 24.0f)) {
                 ctrl.navigate_to(NavSection::GameplayEnhancements);
             }
@@ -517,7 +544,7 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                         dl->AddText(ImVec2(tx, p.y + 16.0f), ui_design::to_u32(t.text_primary), mon.name.c_str());
                     }
                     char lvl_buf[24];
-                    std::snprintf(lvl_buf, sizeof lvl_buf, "Lv. %d", mon.level);
+                    std::snprintf(lvl_buf, sizeof lvl_buf, "%s %d", UI_TR("Lv.", "Nv."), mon.level);
                     dl->AddText(ImVec2(tx, p.y + 38.0f), ui_design::to_u32(t.text_muted), lvl_buf);
                     dl->PopClipRect();
 
@@ -554,10 +581,10 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
             ctrl.set_games_subtab(GamesSubTab::Saves);
             ctrl.navigate_to(NavSection::Games);
         }
-        std::string profile_hint = format_profile_badge(profile);
+        const char *profile_hint = localized_profile_name(profile.active_profile);
         if (quick_action_row("##qa_profile", ui_design::Icon::Enhancements,
-                             UI_TR("Gameplay Enhancements", "Aprimoramentos de Jogo"),
-                             profile_hint.c_str())) {
+                             UI_TR("Enhancements", "Aprimoramentos"),
+                             profile_hint)) {
             ctrl.navigate_to(NavSection::GameplayEnhancements);
         }
         char mod_hint[32];

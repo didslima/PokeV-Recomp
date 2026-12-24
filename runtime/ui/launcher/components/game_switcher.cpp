@@ -59,8 +59,13 @@ bool game_switcher(const char *id, GameSlot *slot, bool enabled, bool full_width
         const char *label = full_width ? slot_short_name(s) : slot_display_name(s);
         ImVec2 tsz = ImGui::CalcTextSize(label);
         const float dot_r = 3.5f;
-        const float group_w = dot_r * 2.0f + 6.0f + tsz.x;
-        const float cx = a.x + (seg_w - group_w) * 0.5f;
+        float group_w = dot_r * 2.0f + 6.0f + tsz.x;
+        if (!full_width && group_w > seg_w - 8.0f) {
+            label = slot_short_name(s);
+            tsz = ImGui::CalcTextSize(label);
+            group_w = dot_r * 2.0f + 6.0f + tsz.x;
+        }
+        const float cx = (group_w <= seg_w - 6.0f) ? (a.x + (seg_w - group_w) * 0.5f) : (a.x + 5.0f);
         const float cy = (a.y + b.y) * 0.5f;
 
         ImVec4 dot_col = ui_design::game_accent(is_scarlet);
@@ -69,8 +74,10 @@ bool game_switcher(const char *id, GameSlot *slot, bool enabled, bool full_width
             dot_col.w *= 0.45f;
             text_col.w *= 0.45f;
         }
+        dl->PushClipRect(ImVec2(a.x + 2.0f, a.y), ImVec2(b.x - 2.0f, b.y), true);
         dl->AddCircleFilled(ImVec2(cx + dot_r, cy), dot_r, ui_design::to_u32(dot_col), 12);
         dl->AddText(ImVec2(cx + dot_r * 2.0f + 6.0f, cy - tsz.y * 0.5f), ui_design::to_u32(text_col), label);
+        dl->PopClipRect();
 
         if (enabled && pressed && !active) {
             *slot = s;

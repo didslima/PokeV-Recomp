@@ -37,6 +37,6 @@ void render_app_shell_toasts(LauncherController &ctrl);
 
 // Processes Esc / Gamepad B back-to-Home navigation after hosted legacy views have had a
 // chance to consume Back (e.g. Settings -> Controls subpages).
-void handle_shell_back_shortcut(LauncherController &ctrl, bool input_captured);
+void handle_shell_back_shortcut(LauncherController &ctrl, bool input_captured, bool popup_was_open = false);
 
 }  // namespace launcher::views

@@ -9,6 +9,7 @@
 #include "../../design/theme.h"
 #include "../../design/tokens.h"
 #include "../../option_rows.h"
+#include "../../osk.h"
 #include "../components/dialogs.h"
 #include "../components/game_switcher.h"
 #include "../components/primitives.h"
@@ -187,10 +188,10 @@ void render_language_switcher(LauncherController &ctrl, bool collapsed, const ui
 
 void handle_shell_shortcuts(LauncherController &ctrl, bool input_captured) {
     const bool popup_open = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
-    if (input_captured || popup_open) return;
+    const ImGuiIO &io = ImGui::GetIO();
+    if (input_captured || popup_open || ui_text_busy() || io.WantTextInput) return;
 
     const auto &st = ctrl.state();
-    const ImGuiIO &io = ImGui::GetIO();
 
     // Ctrl+1..7 jumps directly to top-level sections
     if (io.KeyCtrl) {
@@ -206,11 +207,12 @@ void handle_shell_shortcuts(LauncherController &ctrl, bool input_captured) {
         }
     }
 
-    // L1 / R1 and Q / E cycle top-level sections (Settings keeps L1/R1 for its own sub-tabs)
+    // L1 / R1 and unmodified Q / E cycle top-level sections (Settings keeps L1/R1 for its own sub-tabs)
+    const bool no_mods = !io.KeyCtrl && !io.KeyAlt && !io.KeySuper;
     if (st.active_section != NavSection::Settings) {
         int step = 0;
-        if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_E, false)) step = 1;
-        else if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_Q, false)) step = -1;
+        if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || (no_mods && ImGui::IsKeyPressed(ImGuiKey_E, false))) step = 1;
+        else if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || (no_mods && ImGui::IsKeyPressed(ImGuiKey_Q, false))) step = -1;
         if (step != 0) {
             const int n = static_cast<int>(NavSection::Count);
             int cur = static_cast<int>(st.active_section);
@@ -244,6 +246,7 @@ void render_confirm_modal_host(LauncherController &ctrl) {
                          : (cm.kind == PendingConfirmKind::RestoreBackup)   ? "##shell_confirm_restore"
                          : (cm.kind == PendingConfirmKind::InstallUpdate)   ? "##shell_confirm_install_update"
                                                                             : "##shell_confirm_clear_cache";
+    const bool just_opened = cm.open_requested;
     if (cm.open_requested) {
         ImGui::OpenPopup(popup_id);
         ctrl.clear_confirm_open_flag();
@@ -251,13 +254,14 @@ void render_confirm_modal_host(LauncherController &ctrl) {
 
     ui::ConfirmResult res = ui::ConfirmResult::Open;
     if (cm.kind == PendingConfirmKind::DeleteGameFiles) {
-        std::string title = std::string(UI_TR("Delete ", "Apagar ")) +
-                            slot_display_name(cm.target_slot) +
-                            UI_TR(" game files?", " arquivos do jogo?");
+        char title[128];
+        std::snprintf(title, sizeof title,
+                      UI_TR("Delete %s game files?", "Apagar arquivos de %s?"),
+                      slot_display_name(cm.target_slot));
         std::string body = std::string(UI_TR("Removes extracted game files and compiled code from ",
                                              "Remove os arquivos extraídos e o código compilado de ")) +
                            ctrl.state().games[slot_index(cm.target_slot)].install_dir + ".";
-        res = ui::confirm_modal(popup_id, title.c_str(), body.c_str(),
+        res = ui::confirm_modal(popup_id, title, body.c_str(),
                                 UI_TR("Delete Files", "Apagar arquivos"),
                                 UI_TR("Cancel", "Cancelar"), true,
                                 UI_TR("Your saves, mods, settings, and Gameplay Profile will not be touched.",
@@ -288,8 +292,10 @@ void render_confirm_modal_host(LauncherController &ctrl) {
         char mb_buf[32];
         if (bytes > 0) std::snprintf(mb_buf, sizeof mb_buf, "%.1f MB", static_cast<double>(bytes) / 1e6);
         else std::snprintf(mb_buf, sizeof mb_buf, "—");
-        std::string title = std::string(UI_TR("Download & install ", "Baixar e instalar ")) +
-                            (!cm.target_label.empty() ? cm.target_label : us.latest_tag) + "?";
+        char title[128];
+        std::snprintf(title, sizeof title,
+                      UI_TR("Download & install %s?", "Baixar e instalar %s?"),
+                      (!cm.target_label.empty() ? cm.target_label : us.latest_tag).c_str());
         std::string body = is_win
                                ? (std::string(UI_TR("Downloads the Windows update archive (",
                                                     "Baixa o pacote de atualização do Windows (")) +
@@ -301,7 +307,7 @@ void render_confirm_modal_host(LauncherController &ctrl) {
                                   mb_buf +
                                   UI_TR("), verifies its SHA-256 checksum, and stages it for restart.",
                                         "), verifica o checksum SHA-256 e prepara para reiniciar."));
-        res = ui::confirm_modal(popup_id, title.c_str(), body.c_str(),
+        res = ui::confirm_modal(popup_id, title, body.c_str(),
                                 UI_TR("Download", "Baixar"),
                                 UI_TR("Cancel", "Cancelar"), false,
                                 UI_TR("Saves, settings, mods and compiled game data are never modified.",
@@ -311,6 +317,9 @@ void render_confirm_modal_host(LauncherController &ctrl) {
     if (res == ui::ConfirmResult::Confirmed) {
         ctrl.confirm_pending_modal();
     } else if (res == ui::ConfirmResult::Cancelled) {
+        ctrl.cancel_pending_modal();
+    } else if (!just_opened && !ImGui::IsPopupOpen(popup_id)) {
+        // Popup closed externally (e.g. window focus/reset); clear pending modal state so it cannot wedge.
         ctrl.cancel_pending_modal();
     }
 }
@@ -387,11 +396,16 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
                 bool tog = ui_invisible_button("##rail_slot_toggle", ImVec2(aw, 32.0f),
                                                ImGuiButtonFlags_EnableNav);
                 bool hov = ImGui::IsItemHovered();
+                bool foc = ImGui::IsItemFocused();
                 ImGui::EndDisabled();
                 sdl->AddRectFilled(sp, ImVec2(sp.x + aw, sp.y + 32.0f),
                                    ui_design::game_tint_u32(is_scarlet), ui_design::RAD_MD);
                 sdl->AddRect(sp, ImVec2(sp.x + aw, sp.y + 32.0f),
                              ui_design::game_accent_u32(is_scarlet), ui_design::RAD_MD, 0, 1.0f);
+                if (foc && !shell_busy) {
+                    sdl->AddRect(ImVec2(sp.x - 1.5f, sp.y - 1.5f), ImVec2(sp.x + aw + 1.5f, sp.y + 33.5f),
+                                 ui_design::to_u32(t.focus_ring), ui_design::RAD_MD + 1.5f, 0, 2.0f);
+                }
                 const char *ch = is_scarlet ? "S" : "V";
                 ImVec2 csz = ImGui::CalcTextSize(ch);
                 sdl->AddText(ImVec2(sp.x + (aw - csz.x) * 0.5f, sp.y + (32.0f - csz.y) * 0.5f),
@@ -536,14 +550,6 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
                        UI_TR("Setup required", "Configuração necessária");
         }
 
-        const float bar_cy = main_h + status_h * 0.5f;
-        root_dl->AddCircleFilled(ImVec2(16.0f, bar_cy), 4.0f, ui_design::to_u32(dot_col), 12);
-        ImFont *cap = fonts.caption ? fonts.caption : ImGui::GetFont();
-        const float cap_sz = cap->FontSize * ImGui::GetIO().FontGlobalScale;
-        ImVec2 lsz = cap->CalcTextSizeA(cap_sz, FLT_MAX, 0.0f, left_msg.c_str());
-        root_dl->AddText(cap, cap_sz, ImVec2(28.0f, bar_cy - lsz.y * 0.5f),
-                         ui_design::to_u32(t.text_secondary), left_msg.c_str());
-
         // Right-aligned update status (clickable to open Updates notes/install modal)
         std::string right_msg;
         ImVec4 right_col = t.text_muted;
@@ -558,9 +564,21 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
             right_msg = st.current_version + " · " + UI_TR("Up to date", "Atualizado");
         }
 
+        const float bar_cy = main_h + status_h * 0.5f;
+        ImFont *cap = fonts.caption ? fonts.caption : ImGui::GetFont();
+        const float cap_sz = cap->FontSize * ImGui::GetIO().FontGlobalScale;
         ImVec2 rsz = cap->CalcTextSizeA(cap_sz, FLT_MAX, 0.0f, right_msg.c_str());
         const float rx = ds.x - 16.0f - rsz.x;
+
+        root_dl->AddCircleFilled(ImVec2(16.0f, bar_cy), 4.0f, ui_design::to_u32(dot_col), 12);
+        ImVec2 lsz = cap->CalcTextSizeA(cap_sz, FLT_MAX, 0.0f, left_msg.c_str());
+        root_dl->PushClipRect(ImVec2(28.0f, main_h), ImVec2(std::max(120.0f, rx - 16.0f), ds.y), true);
+        root_dl->AddText(cap, cap_sz, ImVec2(28.0f, bar_cy - lsz.y * 0.5f),
+                         ui_design::to_u32(t.text_secondary), left_msg.c_str());
+        root_dl->PopClipRect();
+
         ImGui::SetCursorScreenPos(ImVec2(rx - 4.0f, main_h + 4.0f));
+        ImGui::BeginDisabled(st.update_suppressed);
         if (ui_invisible_button("##status_upd_btn", ImVec2(rsz.x + 8.0f, status_h - 8.0f),
                                 ImGuiButtonFlags_EnableNav)) {
             if (!st.update_suppressed) {
@@ -569,6 +587,12 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
             }
         }
         const bool upd_hov = ImGui::IsItemHovered() && !st.update_suppressed;
+        const bool upd_foc = ImGui::IsItemFocused() && !st.update_suppressed;
+        ImGui::EndDisabled();
+        if (upd_foc) {
+            root_dl->AddRect(ImVec2(rx - 5.0f, main_h + 3.0f), ImVec2(rx + rsz.x + 5.0f, ds.y - 3.0f),
+                             ui_design::to_u32(t.focus_ring), ui_design::RAD_SM, 0, 2.0f);
+        }
         root_dl->AddText(cap, cap_sz, ImVec2(rx, bar_cy - rsz.y * 0.5f),
                          ui_design::to_u32(upd_hov ? t.text_primary : right_col), right_msg.c_str());
 
@@ -590,9 +614,9 @@ void render_app_shell_toasts(LauncherController &ctrl) {
     ui::draw_toast_overlay(ctrl.notifications(), ui_design::STATUS_BAR_HEIGHT);
 }
 
-void handle_shell_back_shortcut(LauncherController &ctrl, bool input_captured) {
+void handle_shell_back_shortcut(LauncherController &ctrl, bool input_captured, bool popup_was_open) {
     const bool popup_open = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
-    if (input_captured || popup_open) return;
+    if (input_captured || popup_open || popup_was_open || ui_text_busy() || ImGui::GetIO().WantTextInput) return;
 
     const auto &st = ctrl.state();
     const bool immediate_back_section =

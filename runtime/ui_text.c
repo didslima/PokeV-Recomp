@@ -1217,8 +1217,7 @@ static const struct { const char *en, *zh, *es; } T[] = {
     {"Tools", "工具", "Herramientas"},
     {"Updates & Diagnostics", "更新与诊断", "Actualizaciones y diagnóstico"},
     {"Switch language", "切换语言", "Cambiar idioma"},
-    {"Delete ", "删除 ", "Eliminar "},
-    {" game files?", " 的游戏文件？", " archivos del juego?"},
+    {"Delete %s game files?", "删除 %s 的游戏文件？", "¿Eliminar los archivos de %s?"},
     {"Removes extracted game files and compiled code from ",
      "将移除以下目录中已提取的游戏文件和已编译代码：",
      "Elimina los archivos extraídos del juego y el código compilado de "},
@@ -1413,7 +1412,7 @@ static const struct { const char *en, *zh, *es; } T[] = {
      "与游戏内 F1 菜单同步 · 自动保存",
      "Compartido con el menú F1 del juego · guardado automático"},
     // ---- Stage 3E: Updates & Diagnostics
-    {"Download & install ", "下载并安装 ", "Descargar e instalar "},
+    {"Download & install %s?", "下载并安装 %s？", "¿Descargar e instalar %s?"},
     {"Downloads the Windows update archive (", "将下载 Windows 更新压缩包（", "Descarga el archivo de actualización de Windows ("},
     {"Downloads the Linux AppImage (", "将下载 Linux AppImage（", "Descarga el AppImage de Linux ("},
     {"), verifies its SHA-256 checksum, and stages it for restart.",
@@ -1475,7 +1474,7 @@ static const struct { const char *en, *zh, *es; } T[] = {
     {"%d files · mods/%s · Violet: %s · Scarlet: %s",
      "%d 个文件 · mods/%s · 紫：%s · 朱：%s",
      "%d archivos · mods/%s · Púrpura: %s · Escarlata: %s"},
-    {"Delete mod \"", "删除 Mod \"", "Eliminar mod \""},
+    {"Delete mod \"%s\"?", "删除模组 \"%s\"？", "¿Eliminar el mod \"%s\"?"},
     {"Its folder in mods/ is deleted permanently. To keep it without loading it, simply switch it off.",
      "其在 mods/ 中的文件夹将被永久删除。若想保留但不加载，只需关闭开关即可。",
      "Su carpeta en mods/ se eliminará permanentemente. Para conservarlo sin cargarlo, solo desactívalo."},
@@ -1562,6 +1561,15 @@ static const struct { const char *en, *zh, *es; } T[] = {
     {"Scanning party and boxes via PKHeX.Core...",
      "正在通过 PKHeX.Core 读取队伍和盒子...",
      "Escaneando equipo y cajas con PKHeX.Core..."},
+    // ---- Milestone 4: Localization & Accessibility polish
+    {"Quantity", "数量", "Cantidad"},
+    {"Violet only", "仅限紫版", "Solo Púrpura"},
+    {"Scarlet only", "仅限朱版", "Solo Escarlata"},
+    {"Both games", "双版本通用", "Ambos juegos"},
+    {"Upstream Architecture", "上游架构", "Arquitectura base"},
+    {"Save Legality & Editor", "存档合法性与编辑器", "Editor y legalidad de partidas"},
+    {"UI & Platform", "界面与平台", "Interfaz y plataforma"},
+    {"Typography", "字体排版", "Tipografía"},
 };
 enum { N_T = sizeof T / sizeof T[0], N_SLOTS = 4096 };  // (a power of two, well over N_T)
 _Static_assert(N_T * 2 <= N_SLOTS, "ui_text: grow N_SLOTS");

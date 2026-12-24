@@ -42,7 +42,8 @@ void modal_end() {
 
 ConfirmResult confirm_modal(const char *popup_id, const char *title, const char *body,
                             const char *confirm_label, const char *cancel_label,
-                            bool destructive, const char *safety_note) {
+                            bool destructive, const char *safety_note,
+                            bool confirm_enabled) {
     if (!modal_begin(popup_id, 480.0f)) return ConfirmResult::Open;
 
     const auto &t = ui_design::tokens();
@@ -68,24 +69,27 @@ ConfirmResult confirm_modal(const char *popup_id, const char *title, const char 
 
     divider(ui_design::SP_4);
 
-    // Focus Cancel by default on destructive dialogs for safety.
-    if (destructive && ImGui::IsWindowAppearing()) {
-        ImGui::SetKeyboardFocusHere();
-    }
+    // Focus Cancel by default on destructive dialogs (or when Confirm is disabled) for safety.
+    const bool focus_cancel = destructive || !confirm_enabled;
     if (button("##modal_cancel", cancel_label ? cancel_label : "Cancel", ButtonVariant::Secondary) ||
         modal_cancel_requested()) {
         ImGui::CloseCurrentPopup();
         res = ConfirmResult::Cancelled;
     }
+    if (focus_cancel) {
+        ImGui::SetItemDefaultFocus();
+    }
 
     ImGui::SameLine(0.0f, ui_design::SP_3);
-    if (!destructive && ImGui::IsWindowAppearing()) {
-        ImGui::SetKeyboardFocusHere();
-    }
     if (button("##modal_confirm", confirm_label ? confirm_label : "Confirm",
-               destructive ? ButtonVariant::DangerSolid : ButtonVariant::Primary)) {
-        ImGui::CloseCurrentPopup();
-        res = ConfirmResult::Confirmed;
+               destructive ? ButtonVariant::DangerSolid : ButtonVariant::Primary, confirm_enabled)) {
+        if (confirm_enabled) {
+            ImGui::CloseCurrentPopup();
+            res = ConfirmResult::Confirmed;
+        }
+    }
+    if (!focus_cancel) {
+        ImGui::SetItemDefaultFocus();
     }
 
     modal_end();

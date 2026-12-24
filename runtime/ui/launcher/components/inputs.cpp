@@ -1,20 +1,30 @@
 #include "inputs.h"
 
 #include "primitives.h"
+#include "../domain/cheats_model.h"
 #include "../../design/icons.h"
 #include "../../design/theme.h"
 #include "../../option_rows.h"
 #include "../../osk.h"
 
+#include "imgui_internal.h"
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
+#include <map>
+
+extern "C" {
+#include "settings.h"
+}
 
 namespace launcher::ui {
 
 bool text_field(const char *id, char *buf, size_t cap, const char *placeholder,
                 float width, ImGuiInputTextFlags flags, const char *osk_title) {
     ImGui::PushItemWidth(width);
-    bool changed = ui_input_text(id, buf, cap, flags, osk_title, placeholder ? placeholder : "");
+    const char *hint = placeholder ? placeholder : "";
+    const char *title = (osk_title && *osk_title) ? osk_title : (placeholder && *placeholder ? placeholder : nullptr);
+    bool changed = ui_input_text(id, buf, cap, flags, hint, title);
     ImGui::PopItemWidth();
     return changed;
 }
@@ -99,22 +109,47 @@ bool numeric_stepper(const char *id, int *value, int min_val, int max_val, int s
     }
     ImGui::SameLine(0.0f, 4.0f);
 
-    char buf[16];
-    std::snprintf(buf, sizeof buf, "%d", *value);
+    // Persistent per-ImGuiID buffer so controller OSK async writeback (frames later) never touches stack memory.
+    struct StepperBuf {
+        char now[16]{};
+        char left[16]{};
+        bool inited = false;
+    };
+    static std::map<ImGuiID, StepperBuf> s_bufs;
+    const ImGuiID wid = ImGui::GetID("##val");
+    StepperBuf &sb = s_bufs[wid];
+    if (!sb.inited || changed || (std::strcmp(sb.now, sb.left) == 0 && ImGui::GetActiveID() != wid)) {
+        std::snprintf(sb.now, sizeof sb.now, "%d", *value);
+        sb.inited = true;
+    }
+
     ImGui::PushItemWidth(64.0f);
-    if (ui_input_text("##val", buf, sizeof buf, ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_EnterReturnsTrue)) {
-        int parsed = std::atoi(buf);
+    const bool submitted = ui_input_text("##val", sb.now, sizeof sb.now,
+                                         ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_AutoSelectAll |
+                                             ImGuiInputTextFlags_EnterReturnsTrue,
+                                         "", UI_TR("Quantity", "Quantidade"));
+    const bool deactivated = ImGui::IsItemDeactivatedAfterEdit();
+    const bool active = ImGui::IsItemActive();
+    ImGui::PopItemWidth();
+
+    if (submitted || deactivated) {
+        int parsed = cheat_parse_clamp_qty(sb.now, *value, max_val);
         int clamped = std::clamp(parsed, min_val, max_val);
         if (clamped != *value) {
             *value = clamped;
             changed = true;
         }
+        std::snprintf(sb.now, sizeof sb.now, "%d", *value);
+    } else if (!active && std::strcmp(sb.now, sb.left) == 0) {
+        std::snprintf(sb.now, sizeof sb.now, "%d", *value);
     }
-    ImGui::PopItemWidth();
+    std::snprintf(sb.left, sizeof sb.left, "%s", sb.now);
 
     ImGui::SameLine(0.0f, 4.0f);
     if (button("##plus", "+", ButtonVariant::Secondary, enabled && *value < max_val, std::nullopt, 30.0f, 30.0f)) {
         *value = std::min(max_val, *value + step);
+        std::snprintf(sb.now, sizeof sb.now, "%d", *value);
+        std::snprintf(sb.left, sizeof sb.left, "%s", sb.now);
         changed = true;
     }
 

@@ -300,17 +300,32 @@ void kv_row(const char *label, const char *value,
 
     ImVec2 pos = ImGui::GetCursorScreenPos();
     ImGui::Dummy(ImVec2(avail_w, row_h));
+    const bool hovered = ImGui::IsItemHovered();
     ImDrawList *dl = ImGui::GetWindowDrawList();
 
     const float ty = pos.y + (row_h - line_h) * 0.5f;
+    float label_w = 0.0f;
     if (label && *label) {
+        label_w = ImGui::CalcTextSize(label).x;
+        const float max_label_x = pos.x + std::max(80.0f, avail_w * 0.55f);
+        dl->PushClipRect(ImVec2(pos.x, pos.y), ImVec2(max_label_x, pos.y + row_h), true);
         dl->AddText(ImVec2(pos.x, ty), ui_design::to_u32(t.text_muted), label);
+        dl->PopClipRect();
+        label_w = std::min(label_w, max_label_x - pos.x);
     }
     if (value && *value) {
         ImVec2 vsz = ImGui::CalcTextSize(value);
-        float vx = std::max(pos.x + 80.0f, pos.x + avail_w - vsz.x);
+        const float val_min_x = pos.x + label_w + ui_design::SP_3;
+        const float val_max_x = pos.x + avail_w;
+        const float val_avail = std::max(0.0f, val_max_x - val_min_x);
+        const float vx = (vsz.x <= val_avail) ? (val_max_x - vsz.x) : val_min_x;
+        dl->PushClipRect(ImVec2(val_min_x, pos.y), ImVec2(val_max_x, pos.y + row_h), true);
         dl->AddText(ImVec2(vx, ty),
                     ui_design::to_u32(value_color.value_or(t.text_primary)), value);
+        dl->PopClipRect();
+        if (hovered && vsz.x > val_avail) {
+            ImGui::SetTooltip("%s", value);
+        }
     }
     if (bottom_divider) {
         dl->AddLine(ImVec2(pos.x, pos.y + row_h), ImVec2(pos.x + avail_w, pos.y + row_h),
