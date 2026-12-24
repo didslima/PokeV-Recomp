@@ -4879,10 +4879,17 @@ static uint64_t gmem_lo, gmem_window;
 // The window is anchored at the end of the physical region (gwin_max: constant for the session, so shaders may bake it): [lo, gwin_max).
 // Only with a physical-memory window (no heap), else the whole heap as before. The generated shader code computes ga = addr - base, ok = ga < size,
 // so translate_program / build_compute set base and size to the window too (the window changed them by lo: text and buildings read the wrong place).
-// default: on an integrated GPU (the Steam Deck: the full import cost 87 % of the render thread), 256 MB; LARECOMP_VK_GMEM_WINDOW=0 imports it all
+// default: on an integrated GPU (the Steam Deck: the full import cost 87 % of the render thread), 256 MB (raised to 1 GB
+// below); LARECOMP_VK_GMEM_WINDOW=0 imports it all. Dedicated AMD GPUs on Linux too: the import is a userptr buffer
+// there as well, and an RX 9070 XT ran at 15.6 fps with all of it imported, its GPU busy 1-6 of the 64 ms, 3 submissions
+// a frame whatever was drawn (issue #182, from the player's logs). Other drivers (NVIDIA's pins the pages once) and Windows keep the whole import.
 static void gmem_window_init(void) {
     const char *w = ENV("LARECOMP_VK_GMEM_WINDOW");
-    gmem_window = w ? strtoull(w, NULL, 10) << 20 : g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 256ull << 20 : 0;
+    bool small = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+#ifdef __linux__
+    small |= g_vk.props.vendorID == 0x1002;
+#endif
+    gmem_window = w ? strtoull(w, NULL, 10) << 20 : small ? 256ull << 20 : 0;
 }
 // A game with a heap besides the physical window (seen in another game on this runtime) spreads its storage buffers lower: its glyph
 // instances 450 KB below the top 256 MB, its exposure's compute buffers ~790 MB below the top - read as zero outside
