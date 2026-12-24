@@ -342,6 +342,7 @@ jobs:
               tools/test_bcat.py
               tools/test_data_dir.py
               tools/test_issue22_fix.py
+              tools/test_linkplay_invite.py
               tools/test_net_services.py
               tools/test_sv_indoor_camera.py
               tools/test_sv_move_arrival.py
