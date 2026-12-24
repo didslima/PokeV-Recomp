@@ -1,365 +1,315 @@
 <div align="center">
 
-<img src="docs/icon/icon_1024.png" alt="PokeV-Recomp icon" width="140">
+<img src="docs/icon/icon_1024.png" alt="PokeV-Recomp icon: a V, half scarlet and half violet" width="160">
+
+# PokeV-Recomp
+
+**Pokémon Scarlet and Pokémon Violet, running natively on your PC.**
+
+[![Latest release](https://img.shields.io/github/v/release/didslima/PokeV-Recomp?style=flat-square&color=f5c84c)](../../releases/latest)
+[![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-2563eb?style=flat-square)](#download)
+[![License: MIT](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](#license)
 
 <a href="https://recomplauncher.com/game/pokev-recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-# PokeV-Recomp (SV Recomp)
-
-**A native PC port and static recompiler for *Pokémon Violet* and *Pokémon Scarlet* (v4.0.0), running directly on Vulkan.**
-
-[![Release v0.22.1](https://img.shields.io/badge/release-v0.22.1-f5c84c?style=flat-square)](https://github.com/didslima/PokeV-Recomp/releases/tag/v0.22.1)
-[![Platforms](https://img.shields.io/badge/platforms-Windows%20x64%20%7C%20Linux%20x86__64-2563eb?style=flat-square)](#downloads)
-[![License: MIT](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](LICENSE)
-
 **English** · [Português (Brasil)](README.pt-BR.md)
 
-[Downloads](#downloads) ·
-[What's New](#whats-new--v0220) ·
-[Features](#features) ·
-[Getting Started](#quick-start) ·
-[Report an issue](../../issues) ·
-[Releases](../../releases)
+[Download](#download) · [Getting started](#getting-started) · [Play with friends](#play-with-friends) · [Report a problem](../../issues)
 
 </div>
 
 ---
 
+Return to Paldea at 60 fps, on an ultrawide monitor, with friends in other cities. PokeV-Recomp turns your own copy of
+the game into a PC program. No emulator runs while you play.
+
+> [!IMPORTANT]
+> **You need your own copy of the game.** There are no Nintendo files here or in the downloads: no game code, ROMs,
+> art, music, fonts or keys. Everything is made on your PC, from the game you own.
+
+## Highlights
+
+### 🏆 Battle Tower
+The Academy Ace Tournament becomes a true endgame challenge. Opponents bring six level 100 Pokémon with competitive
+moves, items and EVs, drawn from **400 sets across four tiers**: UU, OU, Ubers and Anything Goes. Climb from the first
+tier to the last, chase your best win streak, or add your own sets in Pokémon Showdown's format.
+
+### 🌍 Union Circle with friends far away
+Explore together, trade and battle over the internet. Copy an invite, send it to a friend, and they paste it. There
+is no account to create and no server in between. *(Beta: [how it works](#play-with-friends).)*
+
+### 🖥️ Ultrawide, 21:9 and 32:9
+See more of Paldea, not a stretched picture. The world fills the screen, while menus and movies keep their shape.
+
+### ⚡ 60 fps
+Twice the original frame rate, with the camera, animations and menus adjusted to match.
+
+### ⏩ Fast forward
+Run the game at 2x or 3x. Hold **Tab**, or press both sticks together on a controller.
+
+### And also
+
+- **Better graphics:** higher resolution, DLAA, FSR, XeSS, water reflections, ambient occlusion, HDR and HD textures.
+- **Pokémon editor:** change moves, IVs, EVs, nature, Tera Type and more, with a legality check and automatic backups.
+- **Optional cheats:** items, a higher shiny rate, and trade evolutions by level-up.
+- **Mods:** drop them in a folder, then turn each one on or off per game.
+- **Both games in one place:** Scarlet and Violet side by side, with separate saves.
+- **Your controller:** Xbox, PlayStation, Switch Pro and Steam Deck, or keyboard and mouse with keys you choose.
+- **Four languages** for the start screen and settings: English, Portuguese, Spanish and Simplified Chinese.
+
+### 💀 Nuzlocke mode
+
+Choose it when you start a new adventure, and the game itself keeps the rules:
+
+- **Permanent death:** a Pokémon that faints can't be revived. If your whole party dies, the run is over.
+- **One catch per area**, and no second catch from the same evolutionary family. Shiny Pokémon are free.
+- **Level cap** that rises as you beat Gyms, Titans and Team Star bosses.
+- **Tougher battles:** Set mode, and no items except Poké Balls.
+
+You can skip the opening and follow your run in **F1 > Nuzlocke**. Battle Tower faints don't count, and Link Play is off
+during a run. [Read all the rules](docs/NUZLOCKE.md).
+
+## Download
+
+| System | File |
+|---|---|
+| **Windows** 10 / 11, 64-bit | [PokeV-Recomp-windows-x64.zip](../../releases/latest/download/PokeV-Recomp-windows-x64.zip) |
+| **Linux**, x86-64 | [PokeV-Recomp-linux-x86_64.AppImage](../../releases/latest/download/PokeV-Recomp-linux-x86_64.AppImage) |
+| **macOS**, Apple Silicon | [PokeV-Recomp-macos-arm64.dmg](../../releases/download/v0.25.0/PokeV-Recomp-macos-arm64.dmg) (experimental, v0.25.0: [read this first](#macos)) |
+
+See [what's new](../../releases/latest), [all releases](../../releases) or the
+[checksums](../../releases/latest/download/SHA256SUMS).
+
+### macOS
+
+The Mac app is **experimental**: it opens on GitHub's Macs, but nobody has confirmed the game running on one yet. It needs
+Apple Silicon and macOS 15 or later, and uses Metal for graphics. If you try it, please
+[tell us how it runs](../../issues).
+
+The app isn't notarized by Apple, so macOS blocks it the first time. Try to open it once, then go to **System Settings >
+Privacy & Security** and choose **Open Anyway**. You can also [build it yourself](tools/za/dist-macos.sh).
+
 > [!WARNING]
-> **Work in progress: expect bugs and crashes.**
-> PokeV-Recomp is still at an early stage. Even in my own testing and my friends', there are graphical glitches,
-> performance drops and crashes, and you will probably run into others. Please be patient, and help us by
-> [reporting bugs and crashes](../../issues) (with your `logs/play.log` file when you can): every report helps
-> improve the project.
->
-> I inherited this project from [fabioschmidt01](https://github.com/fabioschmidt01), since he was going to focus on Legends Arceus. Big thanks @fabioschmidt01, it has been a great project.
+> **This is a work in progress.** The game is playable, but expect some bugs, graphical glitches and crashes. Keep
+> backups of your saves, and please [tell us](../../issues) what goes wrong.
 
-## What's New — v0.25.0
+## Getting started
 
-**PokeV-Recomp v0.25.0** ([release notes](docs/releases/v0.25.0.md)) is the stable release on top of [`v0.24.2`](docs/releases/v0.24.2.md):
+**1. Have your game ready.** Scarlet or Violet, version **4.0.0**, in one of these forms:
 
-- **Nuzlocke mode** ([#172](../../pull/172)): chosen at the start of a new adventure. Fainted Pokémon are dead, one catch per area, Dupes Clause, level cap, no items in battle, and game over when the whole party is dead.
-- **GPU hang fixed:** the game could freeze and close with `GPU did not finish submission`, most often just after a save loaded.
+| What you have | Keys needed? |
+|---|---|
+| A `.nup` file with the game, update and DLC (made with [NUP](https://github.com/a55uka/nup)) | No |
+| The extracted game (`exefs` and `romfs` folders) | No |
+| Your dump: the base game (`.xci` or `.nsp`) and the 4.0.0 update (`.nsp`) | Yes, `prod.keys` from your own console |
 
-Updating from `v0.24.2` **rebuilds part of the game code** on the first start, with the mode or without it (`GAMELIB_ID` changed); unchanged parts are reused. Saves, settings, and mods are not touched.
+**2. Open PokeV-Recomp.**
+- **Windows:** extract the ZIP to a folder you can write to, such as `C:\Games\PokeV-Recomp`, and run `PokeV-Recomp.exe`.
+- **Linux:** make the AppImage executable and run it. See the [Linux guide](docs/linux.md) if it doesn't start.
 
-*(Includes everything from [`v0.24.2`](docs/releases/v0.24.2.md) — smoother turning [#168](../../pull/168) and less controller delay [#170](../../pull/170) at 60 fps — and earlier releases.)*
+**3. Choose the folder with your game and click Set up the game.** The first setup takes 10 to 30 minutes, depending on
+your processor. Some later updates need to rebuild part of it.
 
-## Downloads
+**4. Click Play.** Press **F1** at any time for the settings.
 
-| Platform | Package | Notes |
-|---|---|---|
-| **Linux x86_64** | [`PokeV-Recomp-linux-x86_64.AppImage`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.25.0/PokeV-Recomp-linux-x86_64.AppImage) | Portable AppImage (`GLIBC_2.35` baseline), includes `zaimport` & `zaprompts` |
-| **Windows x64** | [`PokeV-Recomp-windows-x64.zip`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.25.0/PokeV-Recomp-windows-x64.zip) | Portable ZIP built with MSYS2 UCRT64 & .NET 10 |
-| **Checksums** | [`SHA256SUMS`](https://github.com/didslima/PokeV-Recomp/releases/download/v0.25.0/SHA256SUMS) | Verify download integrity |
-| **Release Notes** | [`docs/releases/v0.25.0.md`](docs/releases/v0.25.0.md) | Full changelog, compatibility notes & known limitations |
+### Will it run on my PC?
 
-> [!NOTE]
-> Release downloads are published for **Linux x86_64** and **Windows x64**. macOS (Apple Silicon) builds are validated in CI, but no downloadable macOS release package is published yet.
+| | Expected minimum |
+|---|---|
+| **System** | Windows 10 / 11 64-bit, or Linux with glibc 2.35 or newer |
+| **Processor** | 4 cores, with AVX2 (most since 2013) |
+| **Graphics** | Vulkan 1.3, 4 GB of video memory |
+| **Memory** | 8 GB |
+| **Storage** | About 15 GB free, SSD recommended |
+
+These are estimates. Integrated graphics can run the game at a lower resolution: a Radeon 610M reaches about 27 fps at 50%.
+
+### Shortcuts
+
+| Key | What it does |
+|---|---|
+| **F1** | Settings |
+| **Tab** (hold), or both sticks on a controller | Fast forward |
+| **F10** | Performance overlay |
+| **F11** | Fullscreen |
+| **F12** | Screenshot, saved in `screenshots/` |
+
+You move with **W A S D** and look around with the mouse. Change any of the game's controls in **F1 > Controls**.
+
+## Play with friends
+
+Link Play makes Union Circle, Link Trade and Link Battle work between copies of PokeV-Recomp. Everyone first turns it
+on in **F1 > Link Play** and starts the game again.
+
+| To host | To join |
+|---|---|
+| 1. Click **Copy my invite** and send it to your friends. | 1. Copy your friend's invite. |
+| 2. Open the Union Circle and invite others with a Link Code. | 2. Click **Paste a friend's invite**, then **Play**. |
+| | 3. Search for the group with the same Link Code. |
 
 <details>
-<summary><strong>Previous release history (v0.0.23 – v0.8.0)</strong></summary>
+<summary><strong>If your friends can't connect, and other details</strong></summary>
 
-> - **[v0.6.0](../../releases/tag/v0.6.0):**
->   - **Cheats Section (`PKHeX.Core`, [#76](../../pull/76)):** Dedicated **Cheats** tab in the launcher with
->     independent **Pokémon Violet** / **Pokémon Scarlet** selection, categories, search filter, clickable inline
->     manual quantity editing (`1–999`, plus `±10` buttons), **Apply** / **Apply all in category**, automatic
->     dated backups (`backup-YYYYMMDD-HHMMSS`), and `SwishCrypto` checksum validation for **Master Balls**,
->     **Golden Bottle Caps**, **Rare Candies**, **Ability Capsules**, **Ability Patches**, and **All TMs**.
-> - **[v0.5.0](../../releases/tag/v0.5.0):**
->   - **Independent Saves & Files Tabs ([#75](../../pull/75)):** `Saves` and `Files` each have their own
->     **Pokémon Violet** / **Pokémon Scarlet** selector independent of `Play` (managing `save/` vs `save/scarlet/`,
->     backups, import/export, per-game directories, build cache, DLC count, and shared `Game Font`).
->   - **Shared Mods with Per-Game Preferences:** `mods/<name>/romfs` remains a shared library with deterministic
->     load order (`mods_order`), a global toggle (`mods_off`), and independent per-game toggles (`mods_violet_off`,
->     `mods_scarlet_off` in `larecomp.ini`, backward-compatible with `v0.4.0`).
->   - **Global Settings:** graphics, audio, controls, performance, and interface settings apply globally across both games.
-> - **[v0.4.0](../../releases/tag/v0.4.0):**
->   - **Native Violet / Scarlet Selector & Coexistence ([#74](../../pull/74)):** Choose between **Pokémon Violet 4.0.0**
->     and **Pokémon Scarlet 4.0.0** directly in the launcher (`active_game` in `larecomp.ini`, `--game-slot`) within the
->     same data root, with independent saves (`save/save_0` vs `save/scarlet/save_0`) and DLC (`aoc/<title_id>.bin`),
->     and non-destructive backward compatibility with existing `v0.3.0` installations.
->   - **Shared Content-Addressed Compilation Cache:** Common generated C chunks are compiled once into
->     `cache/objects/<env_hash>/<source_hash>.o` and reused across both games (~99.88% object reuse in real-dump
->     benchmarks, `gamebuild` `473s` → `111s`).
-> - **[v0.3.0](../../releases/tag/v0.3.0):** Added **Pokémon Scarlet 4.0.0** (`421C5411B487EB4D`) support ([#73](../../pull/73))
->   with isolated saves (`save/scarlet/save_0`).
-> - **[v0.2.0](../../releases/tag/v0.2.0):**
->   - **Graphics & Rendering:** DLAA object-motion vector fixes for black lines on Tera Raid bosses ([#66](../../pull/66));
->     Tera Raid catch camera and 60 fps timeline/indoor camera fixes ([#65](../../pull/65), [#59](../../pull/59),
->     [#61](../../pull/61)); Poké Ball ground depth clamp ([#57](../../pull/57)), facial expression storage-snapshot fix
->     ([#60](../../pull/60)), and kernel wait-spin optimization ([#58](../../pull/58)); ultrawide rendering and
->     cinematic presentation improvements preserving native 16:9 aspect ratio with opaque black pillarbox/letterbox bars
->     for pre-rendered and planar Bink cinematics on 32:9, 21:9, and 16:10 displays while gameplay stays full-width
->     ([#67](../../pull/67), [#69](../../pull/69); `LARECOMP_WIDE_MOVIE_BOX=0` disables).
->   - **Linux Support & Cross-Platform:** Updated `PokeV-Recomp-linux-x86_64.AppImage` distribution with `SHA256SUMS`
->     verification, Windows ZIP auto-updater ([#63](../../pull/63)), continued RecompLauncher integration work (*in
->     development*: opt-in support merged in [#50](../../pull/50) and validated on Linux, with full cross-platform
->     validation still in progress), and ongoing cross-platform compatibility work for Linux, Windows, and macOS
->     (Linux and Windows builds are published in [Releases](../../releases); macOS builds are not yet released).
->   - **Upgrading from v0.1.0/v0.1.1 triggers a one-time game-code recompilation (`GAMELIB_ID` updated for 60 fps fixes).**
-> - **[v0.1.1](../../releases/tag/v0.1.1):** Async GitHub update checker & release notes modal ([#54](../../pull/54),
->   [#62](../../pull/62)), pre-release channel option ([#56](../../pull/56)), and one-click Linux AppImage auto-updater
->   with SHA-256 verification ([#55](../../pull/55)).
-> - **v0.1.0:** RecompLauncher integration (*in development*; `recomplauncher.json`, `--prepare` / `--play`, save and data-root
->   support; [#50](../../pull/50)), water reflections (SSPR & planar) with F1 water options and waterfall/distance
->   fixes ([#44](../../pull/44)), Miraidon/Koraidon 60 fps jump fix ([#48](../../pull/48)), long-session frame-rate &
->   DLAA mirror fixes ([#45](../../pull/45)), map place-name missing-letter / storage-overlap fix ([#46](../../pull/46)),
->   and compute UBO staging from secondary guest memory pools ([#43](../../pull/43), [#27](../../issues/27)).
->   **The game code is recompiled once (10-30 min) when upgrading from v0.0.30.**
-> - **v0.0.30:** a workaround for the GPU stop on NVIDIA when a Terastallized Water-type move plays its effect
->   (`GPU did not finish submission ...`, kernel Xid 109; seen with Kyogre's Water Spout): one particle draw of that
->   effect now uses the equivalent vertex shader of the draw before it ([#22](../../issues/22),
->   [details](docs/issue-22-gpu-hang.md); `LARECOMP_ISSUE22_FIX=0` turns it off). The cause is not known, and it was
->   tested only on an NVIDIA RTX 5070 Ti on Linux. The game-code generator now resolves jump tables whose bounds check
->   is far from the jump, the likely cause of the `no function at 7001d1e7a8` / `...8c8` crashes ([#42](../../pull/42),
->   for [#18](../../issues/18) / [#19](../../issues/19); not yet confirmed in play). **The game code is recompiled
->   once (10-30 min) when upgrading from v0.0.29.**
-> - **v0.0.29:** F1 > World detail and high-detail frame-rate optimizations ([#17](../../pull/17), [#25](../../pull/25)),
->   black / see-through frames after pressing "Battle" fixed ([#26](../../pull/26)), title-screen sound via `hwopus` +
->   `libopus` ([#28](../../pull/28)), DLAA per-object character motion vectors, fade-grid fix and post-resolve UI
->   ([#29](../../pull/29)), resilient Windows `lasgame.dll` replacement ([#31](../../pull/31)), AMD GPU write-hazard and
->   automatic GPU slow-frame diagnostics ([#35](../../pull/35), [#36](../../pull/36)), and standalone `PokeV-Recomp`
->   packaging & cross-platform CI ([#30](../../pull/30), [#32](../../pull/32)–[#40](../../pull/40)). **No game-code
->   recompilation is needed when upgrading from v0.0.28.**
-> - **v0.0.28, 12 community pull requests:** a crash entering cities fixed, black / stretched triangles around NPCs and in
->   the sandstorm and fog gone, NPCs keep their eyebrows up close, smooth sky, UI animations at the right speed at
->   60 fps, working ambient occlusion and indirect light, controller stick dead zone (map magnifier / fast travel),
->   NVIDIA DLAA, 32:9 ultrawide, and F1 options for how many people are shown and how far models keep full detail
->   (by [Atterax](https://github.com/Atterax) and [didslima](https://github.com/didslima), #5 to #16).
-> - **Hair no longer glows purple / cyan** (found and fixed by [Atterax](https://github.com/Atterax), [#4](../../pull/4)).
->   Some safeguards in this fix are still to be added.
-> - **Normal game speed below 60 fps**: no more slow motion at 40-50 fps.
-> - **No more white specks** along triangle edges on Intel and AMD GPUs.
-> - **Linux**: PokeV-Recomp's own data folder, and other games' files are refused instead of being compiled over
->   (by [didslima](https://github.com/didslima), [#2](../../pull/2)).
-> - The supported game version is shown correctly as **4.0.0** (reported by Atterax, [#3](../../issues/3)).
+- **Router:** the host's router needs UPnP. If the **Router** row shows *no UPnP*, turn it on in the router's settings,
+  or forward port **47600, TCP and UDP**, to the host's PC.
+- **Mobile internet:** players behind carrier-grade NAT can join, but can't host.
+- **Privacy:** the invite contains the host's address, so send it only to friends. Game traffic is not encrypted.
+  **New invite** cancels the ones you sent before.
+- **Compatibility:** it doesn't connect to a Switch or to emulators. Scarlet with Violet hasn't been tested yet.
+- **Reports:** if something fails, [open an issue](../../issues) with `logs/play.log` from both players.
+- **Advanced settings** are in `linkplay.ini`, explained in [linkplay.h](runtime/services/linkplay.h).
 
 </details>
 
-**PokeV-Recomp** (SV Recomp) turns the Nintendo Switch code of *Pokémon Violet* and *Pokémon Scarlet* into a native 64-bit program for Windows and Linux.
-The game's ARM64 machine code is translated ahead of time into C and compiled for x86-64 on your own PC. The Switch's
-operating system services, file system, audio and NVN graphics are re-implemented on top of Vulkan.
+## Questions
 
-**No emulator runs while you play.** The game's code executes natively on your CPU and GPU.
+<details>
+<summary><strong>Is this an emulator?</strong></summary>
 
-> [!IMPORTANT]
-> **You need your own copy of the game.** PokeV-Recomp does not include any game code, ROM, asset, texture, font or
-> encryption key, and never will. You provide the files from the game you own; the recompilation happens locally on
-> your machine.
+No. An emulator translates the game while you play. PokeV-Recomp translates its code once, during setup, into a
+program for your processor.
 
----
+</details>
 
-## Current status
+<details>
+<summary><strong>Can I use my Switch save?</strong></summary>
 
-This is an early, in-development port. The game boots, loads a save and is playable in the open world, but it is not
-finished and has only been tested on one machine (Intel Arc B580, Xeon E5-2650 v4, Windows 10).
+Yes, if you have exported it from your console. Import it in the **Saves** tab of the start screen, which also makes
+backups.
 
-**Known issues**
+</details>
 
-- The frame rate is unsteady in the open world (around 40 fps on the test machine, with drops), and there are hitches
-  the first time each shader is compiled.
-- Both *Pokémon Violet* 4.0.0 and *Pokémon Scarlet* 4.0.0 are supported through the same executable and can coexist
-  in the same data folder using the launcher's **Pokémon Violet | Pokémon Scarlet** selector:
-  - Existing v0.3.0 installations in `extracted/` are preserved in place without migration; the second game is stored
-    in `games/scarlet/` (or `games/violet/` if `extracted/` already holds Scarlet).
-  - Saves (`save/save_0` for Violet, `save/scarlet/save_0` for Scarlet) and DLC (`aoc/<title_id>.bin`) are isolated.
-  - Common compiled chunk objects are shared in `cache/objects/<env_hash>/<source_hash>.o` (keyed by compiler, flags,
-    headers, and generated C SHA-256), while `gamelib_entry` and `lasgame` stay per-game — preparing the second game
-    reuses ~99.9% of compiled objects.
-  - `mods/` and `larecomp.ini` remain shared across the data folder.
-- **Linux is barely tested.** Releases include an AppImage built automatically from the same code. A contributor
-  started it and checked the setup on Bazzite (RTX 5070 Ti); nobody has reported a full play session yet. Reports are welcome ([docs/linux.md](docs/linux.md) lists what to include).
-- **Character profile photograph aspect ratio distortion** (*Open / Needs investigation*):
-  - **Location**: Uva Academy Enrollment Application screen, early game.
-  - **Description & reproduction**: During character creation at the beginning of the game, the character profile photograph appears squashed/distorted.
-  - **Comparison & classification**: Reproduces identically both with and without `LARECOMP_WIDE_MOVIE_BOX=0` (pre-existing issue, unrelated to the ultrawide pre-rendered cutscene fix).
-  - **Suggested investigation**: Trace the profile image texture dimensions, upload path, and rendering viewport/scaling behavior.
+<details>
+<summary><strong>Do I need a new save for the Battle Tower?</strong></summary>
 
-Every fix and its validation state is logged in
-[HISTORICO_CORRECOES_E_DESENVOLVIMENTO.md](HISTORICO_CORRECOES_E_DESENVOLVIMENTO.md) (in Portuguese).
+No, but you need to have unlocked the Academy Ace Tournament and to bring a level 100 team. Turn it on in
+**F1 > Battle Tower**, then start the game again. Other trainers don't change.
 
----
+</details>
 
-## Features
+<details>
+<summary><strong>Why is fast forward slower than 2x?</strong></summary>
 
-### Launcher & Game Management
-- **Pokémon Scarlet & Violet Support (`v0.3.0`–`v0.4.0`)**: Native **Pokémon Violet | Pokémon Scarlet** selector in RecompLauncher (`4.0.0` + DLC) within one data root, sharing ~99.9% of compiled C object chunks (`cache/objects/`).
-- **Pokémon Party Display (Improved in `v0.6.1`)**: Displays all 6 party slots (`PK9` `0x158` stride) with per-game save isolation, runtime-extracted RomFS sprites (`trpmcatalog` + BC2/BC3/BC7 decoding), form mapping, and Poké Ball fallback.
-- **Cheat Management (Introduced in `v0.6.0`)**: Dedicated **Cheats** tab powered by `PKHeX.Core` with independent Violet/Scarlet selection, categories, search, inline quantity editing (`1–999` + `±10`), batch apply, automatic dated backups, and `SwishCrypto` checksum validation for Master Balls, Rare Candies, Golden Bottle Caps, Ability Capsules/Patches, and legal TMs.
-- **Pokémon editor**: a **Pokémon** tab in the launcher shows the party and the 32 boxes of a Violet or Scarlet save and edits nickname, level, nature, ability, IVs, EVs, moves, held item, Tera Type, ball and shiny. `PKHeX.Core` checks legality as you edit (it warns, it doesn't block; the move lists offer what the Pokémon can learn, unless told otherwise), a backup is made before every save, and saves can't be edited while the game is open on them.
-- **Battle Tower**: **F1 > Battle Tower** turns the Academy Ace Tournament into a challenge with drawn level 100 teams (UU, OU, Ubers, AG; 100 sets each), without the bag, with win streaks and statistics. Your own sets go in `battle_tower_teams.txt`, in Pokémon Showdown's format.
-- **Nuzlocke mode**: chosen on the "Enrollment complete!" screen of a new adventure, for that save only: permanent death, one catch per area, Dupes Clause, level cap, Set Mode, no items in battle ([rules](docs/NUZLOCKE.md)). **F1 > Nuzlocke** shows the run.
-- **Exp. Candies & Shiny Charm (Added in `v0.7.0`)**: Exp. Candy XS–XL quantities (`1–999`) and a Shiny Charm ON/OFF toggle read from the save. Turning it off is allowed only while the Paldea Pokédex is incomplete, and it never changes event flags.
-- **Trade Evolution → Level Evolution (Added in `v0.8.0`)**: Session-only **F1 → Cheats** gameplay toggle (starts off, never saved to config or saves, separate from the launcher's offline save editor) enabling all 16 trade-evolution routes by level-up, preserving held items except King's Rock on Kantonian Slowpoke → Slowking.
-- **Save Management (`v0.5.0`)**: Independent **Saves** and **Files** tabs managing `save/` (Violet) and `save/scarlet/` (Scarlet), dated backups, import/export, and per-game directories.
-- **Mod Management (`v0.5.0`)**: Shared `mods/<name>/romfs` library layered over game files with deterministic load order (`mods_order`), a global toggle (`mods_off`), and independent per-game toggles (`mods_violet_off`, `mods_scarlet_off`). A Brazilian Portuguese translation by [PKG Traduções](https://pkgtraducoes.com.br/) installs this way (not included: get it from them).
-- **Global Settings & Automatic Updates**: Graphics, audio, controls, performance, and interface settings apply globally; async update checker supports SHA-256 verified updates on Linux AppImage and Windows ZIP.
+It needs a PC that reaches 60 fps in the game. At 30 fps, 2x gets to about 1.5x. It also turns off while you play with
+other people.
 
-### Performance & Graphics (F1 Menu)
-- **Performance**: 30 or 60 fps target, internal resolution scale with optional dynamic resolution, and multi-threaded texture unpacking scaled to CPU thread count.
-- **Graphics**: Bilinear, AMD FSR 1, Intel XeSS, AMD FSR 2 (temporal), SMAA, ambient occlusion (XeGTAO), indirect light, water reflections (SSPR & planar), shadow controls, HDR output, and HD texture pack (`textures/hd/`) toggle.
-- **Controls**: Gamepads via SDL3 (Xbox, DualShock 4, DualSense, Switch Pro Controller, Steam Deck) plus keyboard and mouse with rebindable keys.
+</details>
+
+<details>
+<summary><strong>Where are my files on Linux?</strong></summary>
+
+In `~/.local/share/pokev-recomp`: game files, saves and settings.
+
+</details>
 
 ---
 
-## Link Play (beta)
+# Technical details
 
-Union Circle, Link Trade and Link Battle work between PokeV-Recomp copies, on the same network or over the internet.
-There is no server: one player hosts and the others connect straight to them.
+## How it works
 
-**Turning it on.** F1 (or Settings on the start screen) > **Link Play** tab > Link Play: **On**. It is off by
-default. It applies from the next Play.
+1. **Recompilation.** During setup, the generator in [tools/](tools/) translates the game's ARM64 code into C, and a
+   bundled compiler builds it for x86-64 on your PC.
+2. **Runtime.** [runtime/](runtime/) replaces the Switch's operating system: threads, memory, files, audio, input and
+   network.
+3. **Graphics.** The Switch's graphics API, NVN, is implemented on Vulkan (Metal on macOS). The game's Maxwell shaders are translated too.
 
-**Hosting.**
-1. Link Play tab > **Copy my invite**, then paste it to your friends (Discord, WhatsApp...).
-2. In the game, open the Union Circle and invite others, with a Link Code as usual.
-
-While your room is open, the game asks your router to let friends in (UPnP), and closes the port again when the room
-closes. The **Router** row says if that worked.
-
-**Joining.**
-1. Copy the invite your friend sent.
-2. Link Play tab > **Paste a friend's invite**.
-3. Press Play, then search for the group in the Union Circle with the same Link Code.
-
-On the same network the invite finds the host by itself, no extra setting.
-
-**Good to know**
-
-- Only between PokeV-Recomp copies (not with a Switch or other emulators). Tested Violet with Violet; Scarlet with
-  Violet has not been tried yet.
-- If the Router row shows **no UPnP**, turn UPnP on in the router's settings, or forward port **47600 TCP and UDP** to
-  the host's PC. Without that, friends outside your network can't reach you. Players behind carrier-grade NAT (common on
-  mobile internet) can't host; they can still join.
-- The invite has the host's address in it: send it to friends only. Links prove a room code, but the game's traffic is
-  not encrypted. **New invite** retires every invite sent before.
-- It's a beta: please [report](../../issues) how it went, with `logs/play.log` from both players.
-- Advanced settings (a LAN-only mode without invites, a relay) are in `linkplay.ini` in the data folder:
-  `runtime/services/linkplay.h` lists them.
-
----
+The two games share about 99.9% of their compiled pieces, so setting up the second one is much faster.
 
 ## Supported versions
 
-| Game | Title ID | Version | `main` build ID | Status |
-|---|---|---|---|---|
-| **Pokémon Violet** | `01008F6008C5E000` | **4.0.0** (update v786432) | `709BFD6611529864` | Supported |
-| **Pokémon Scarlet** | `0100A3D008C5C000` | **4.0.0** (update v786432) | `421C5411B487EB4D` | Supported |
+| Game | Version | Title ID | `main` build ID |
+|---|---|---|---|
+| **Pokémon Scarlet** | 4.0.0 (v786432) | `0100A3D008C5C000` | `421C5411B487EB4D` |
+| **Pokémon Violet** | 4.0.0 (v786432) | `01008F6008C5E000` | `709BFD6611529864` |
 
----
+Setup checks the build ID and refuses other versions and other games.
 
-## Requirements
+## Known issues
 
-| Component | Expected minimum (not tested) | Tested |
-|---|---|---|
-| **Operating system** | Windows 10/11 64-bit, or Linux x86-64 with glibc 2.35+ | Windows 10 |
-| **Processor** | x86-64 with AVX2, 4 cores | Intel Xeon E5-2650 v4 (12 cores / 24 threads) |
-| **Graphics card** | Vulkan 1.3, 4 GB of video memory | Intel Arc B580 (12 GB) |
-| **Memory** | 8 GB | 16 GB |
-| **Storage** | ~15 GB free | SSD |
+- The frame rate can drop in the open world, and the game can hitch the first time an effect appears.
+- The profile photograph in the academy enrollment screen looks squashed.
+- Most testing so far was done with Pokémon Violet. Reports from Scarlet players are especially useful.
 
----
+The [release notes](docs/releases) say what was and wasn't tested in each version. The full development log is in
+[HISTORICO_CORRECOES_E_DESENVOLVIMENTO.md](HISTORICO_CORRECOES_E_DESENVOLVIMENTO.md), in Portuguese.
 
-## Quick start
+## Building and documentation
 
-1. Download `PokeV-Recomp-windows-x64.zip` from the [Releases](../../releases) page (Linux:
-   `PokeV-Recomp-linux-x86_64.AppImage`, untested - make it executable and run it; the steps below are the same).
-2. Extract it into a folder you can write to (for example `C:\Games\PokeV-Recomp`).
-3. Have your own copy of the game ready, in one of these forms:
-   - a `.nup` with the game at **4.0.0** (one file with the base game, its update and DLC, made with
-     [NUP](https://github.com/a55uka/nup)) - no keys needed;
-   - the game extracted (`exefs` and `romfs` folders) at version **4.0.0** - no keys needed; or
-   - your dump: the base game (`.xci` or `.nsp`), the **4.0.0 update** (`.nsp`) and the `prod.keys` from your own
-     console.
-4. Run `PokeV-Recomp.exe`.
-5. On the start screen, choose the folder with your game files and click **Set up the game**.
-   The game's version is checked first: only Pokémon Violet 4.0.0 and Pokémon Scarlet 4.0.0 are set up (other versions
-   and other games' files are refused, with the reason on screen). On Linux, the game files, saves and settings live in
-   `~/.local/share/pokev-recomp` (see [docs/linux.md](docs/linux.md)); `prod.keys` is also found in `~/.switch`.
-6. The first setup recompiles the game's code on your PC. It takes 10 to 30 minutes depending on the CPU and happens
-   once (again only when an update changes how the code is generated).
-7. Click **Play**.
-
----
-
-## Controls
-
-Keyboard movement is on **W / A / S / D** and the camera follows the mouse. Every key and button can be seen and
-changed in the F1 menu.
-
-| Key | Action |
+| Guide | About |
 |---|---|
-| F1 | Settings menu |
-| F9 | Dump the next frame's render passes into `build/` (diagnostics) |
-| Tab (hold) / both sticks pressed (on / off) | Fast forward, 2x (F1 > Game; other key or button: Controls > Configure inputs > PokeV-Recomp) |
-| F10 | Performance overlay |
-| F11 | Toggle fullscreen |
-| F12 | Save a screenshot to `screenshots/` |
+| [Building on Windows](docs/BUILD-windows.md) | Toolchain, build and packaging |
+| [Building on macOS](tools/za/dist-macos.sh) | The script that builds the app and its `.dmg`; what it needs is at the top |
+| [Linux](docs/linux.md) | Running the AppImage and building from source |
+| [Crash diagnostics](docs/CRASH-DIAGNOSTICS.md) | Reading a crash report |
+| [HD textures](docs/HD-TEXTURES.md) | How the texture pack is made on your PC |
+| [Contributing](CONTRIBUTING.md) | Rules, project layout and testing |
 
----
+## Contributing
+
+Bug reports, tests on different hardware, translations and code are all welcome. In a report, include your system,
+graphics card, what happened and your `logs/play.log`. Never attach game files. Read [CONTRIBUTING.md](CONTRIBUTING.md)
+before opening a pull request.
 
 ## Contributors
 
-Thank you to everyone who reported problems and sent fixes: without them these bugs would not have been found.
+Thank you to everyone who sent fixes, tested or reported a problem.
 
-- **[Atterax](https://github.com/Atterax)**: found and fixed the purple / cyan hair - the shader translator ignored
-  the condition code of branches, so the lighting took the wrong path for hair ([#4](../../pull/4)); reported that the
-  supported update is the game's 4.0.0, not 3.0.1 ([#3](../../issues/3)); added `LARECOMP_CLOCK` for repeatable tests.
-  In v0.0.28: NPC eyebrows / eyelashes ([#5](../../pull/5)), stick dead zone ([#6](../../pull/6)), banded sky
-  ([#7](../../pull/7)), crash entering a city ([#8](../../pull/8)), stretched triangles in sandstorm / fog
-  ([#9](../../pull/9)), black triangles following NPCs ([#10](../../pull/10)), UI animations at 60 fps
-  ([#11](../../pull/11)), NVIDIA DLAA ([#12](../../pull/12)), ambient occlusion and indirect light
-  ([#13](../../pull/13)), F1 > People shown ([#15](../../pull/15)) and People / Pokémon detail ([#16](../../pull/16)).
-  In v0.0.29: F1 > World detail and high-detail frame-rate work ([#17](../../pull/17), [#25](../../pull/25)), battle
-  black / see-through frames fixed ([#26](../../pull/26)), `hwopus` audio ([#28](../../pull/28)) and DLAA motion / UI
-  fixes ([#29](../../pull/29)). In v0.1.0: water reflections & F1 water options ([#44](../../pull/44)), long-session
-  frame-rate & DLAA mirror fixes ([#45](../../pull/45)), map text storage-overlap copies ([#46](../../pull/46)), and
-  Miraidon's 60 fps jump fix ([#48](../../pull/48)). In v0.2.0: Poké Ball ground depth clamp ([#57](../../pull/57)),
-  kernel wait-spin optimization ([#58](../../pull/58)), 60 fps catch & Tera Raid camera fixes ([#59](../../pull/59),
-  [#65](../../pull/65)), neutral-pose face fix ([#60](../../pull/60)), 60 fps indoor camera ([#61](../../pull/61)), and
-  Tera Raid boss DLAA motion-vector lines fix ([#66](../../pull/66)).
-- **[didslima](https://github.com/didslima)**: tested the Linux AppImage on Bazzite, reported that it shared Legends:
-  Arceus's data folder ([#1](../../issues/1)) and fixed it: PokeV-Recomp's own data folder, only Pokémon Violet's
-  files accepted, PokeV-Recomp names in the AppImage, with tests ([#2](../../pull/2)). In v0.0.28: 32:9 ultrawide
-  support - Hor+ camera and the HUD, menus and title art kept at 16:9 ([#14](../../pull/14)). In v0.0.29: standalone
-  `PokeV-Recomp` identity ([#30](../../pull/30), [#32](../../pull/32), [#34](../../pull/34)), resilient `lasgame.dll`
-  cache replacement ([#31](../../pull/31)), AMD GPU write & automatic slow-frame diagnostics ([#35](../../pull/35),
-  [#36](../../pull/36)), Metal/runtime fixes ([#39](../../pull/39)), and cross-platform CI + 57-run test suite
-  ([#33](../../pull/33), [#37](../../pull/37), [#38](../../pull/38), [#40](../../pull/40)). In v0.0.30: the Terastallized
-  Water move GPU-hang workaround ([#22](../../issues/22)) and distant-guard jump tables in the generator
-  ([#42](../../pull/42)). In v0.1.0: compute UBO staging from secondary guest memory pools ([#43](../../pull/43),
-  [#27](../../issues/27)) and RecompLauncher integration ([#50](../../pull/50)). In v0.1.1: async update checker &
-  release notes UX ([#54](../../pull/54), [#62](../../pull/62)), pre-release channel ([#56](../../pull/56)), and Linux
-  AppImage auto-updater ([#55](../../pull/55)). In v0.2.0: Windows ZIP auto-updater ([#63](../../pull/63)) and
-  ultrawide cinematic aspect preservation & pillarboxing ([#67](../../pull/67), [#69](../../pull/69)).
+<details>
+<summary><strong>Who worked on PokeV-Recomp</strong></summary>
 
-Reports and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
+- **[didslima](https://github.com/didslima)**: maintainer. Ultrawide, Linux, start screen, updaters and automated tests
+  ([pull requests](../../pulls?q=is%3Apr+author%3Adidslima)).
+- **[Atterax](https://github.com/Atterax)**: graphics fixes, 60 fps, DLAA, water reflections and performance
+  ([pull requests](../../pulls?q=is%3Apr+author%3AAtterax)).
+- **[fabioschmidt01](https://github.com/fabioschmidt01)**: started this port, with Intel Arc tuning and XeSS.
+- **Zacharias Xenakis**: `.nup` setup and RecompLauncher.
+- **Primož Ocepek**: water reflections.
+- **AzleKayn** and [everyone else who contributed](../../graphs/contributors).
 
----
+</details>
 
 ## Credits & acknowledgements
 
-- **Peiikai**: creator of [LAS Recomp](https://github.com/peiikai/LASRecomp) - the static recompiler, the runtime
-  architecture and the Maxwell shader translator this project is built on.
-- **Hexveil404**: creator of [PokeZ-ARecomp](https://github.com/Hexveil404/PokeZ-ARecomp), which brought the Switch OS
-  services and the Pokémon engine support.
-- **fabioschmidt01 & Antigravity**: architecture, Intel Xeon multi-threading, Intel Arc B580 tuning, Intel XeSS
-  integration, and the Pokémon Violet & Arceus ports.
-- **[pokopia-native](https://github.com/xFractals/pokopia-native)**: the co-op module (MIT) Link Play runs on (`third_party/pokopia-coop`, as vendored by [Recompia](https://github.com/Dittobyte/Recompia)).
-- **Ryujinx project**: behavioural reference for the Switch kernel and the NVN GPU.
-- **[PKG Traduções](https://pkgtraducoes.com.br/)**: the Brazilian Portuguese translation mod (distributed by them).
-- **Open-source libraries**: SDL3, FFmpeg, Dear ImGui, Vulkan Memory Allocator, Shaderc, XeGTAO, LibHac, PKHeX.Core, Intel XeSS SDK, Noto Sans CJK SC (font, SIL OFL 1.1).
+<details>
+<summary><strong>Projects this one is built on</strong></summary>
 
-PokeV-Recomp's own code is under the [MIT license](LICENSE); the components in `third_party/` keep their own licenses.
-The bundled `zaimport` helper uses [PKHeX.Core](https://github.com/kwsch/PKHeX) and is therefore distributed under the
-[GPL v3 or later](https://www.gnu.org/licenses/gpl-3.0.html); it is a separate program the launcher runs, and its complete source is `tools/zaimport/`.
+- **[LAS Recomp](https://github.com/peiikai/LASRecomp)**, by Peiikai: the recompiler, the runtime and the shader translator.
+- **[PokeZ-ARecomp](https://github.com/Hexveil404/PokeZ-ARecomp)**, by Hexveil404: system services and Pokémon engine support.
+- **[pokopia-native](https://github.com/xFractals/pokopia-native)**: the co-op module behind Link Play, as vendored by
+  [Recompia](https://github.com/Dittobyte/Recompia).
+- **Ryujinx**: a reference for how the Switch's kernel and GPU behave.
+- **[PKG Traduções](https://pkgtraducoes.com.br/)**: the Brazilian Portuguese translation mod, distributed by them.
+- **Open-source libraries**: listed under [License](#license).
 
----
+</details>
+
+## License
+
+PokeV-Recomp's own code is under the [MIT license](LICENSE): you may use, change and share it, as long as you keep the
+copyright notice. That license does not cover the games or the components below, which keep their own.
+
+| Component | License |
+|---|---|
+| `zaimport`, the save and game-file helper, with [PKHeX.Core](https://github.com/kwsch/PKHeX) ([source](tools/zaimport)) | GPL v3 or later |
+| `zaprompts` and `zahd`, the button-icon and HD-texture helpers, with [ooz](https://github.com/powzix/ooz) ([source](tools/za), [ooz](third_party/ooz)) | GPL v3 or later |
+| [FFmpeg](https://ffmpeg.org) | LGPL |
+| [Intel XeSS](third_party/xess) | [Intel Simplified Software License](third_party/xess/LICENSE.txt) (binary only) |
+| [AMD FSR 2](third_party/fsr2), [Dear ImGui](third_party/imgui), [SMAA](third_party/smaa), [pokopia-coop](third_party/pokopia-coop), [Ryujinx parts](third_party/ryujinx) | MIT or similar, in each folder |
+| [Fonts](third_party/fonts): Baloo 2, BIZ UDPGothic, Noto Sans SC, DejaVu | SIL OFL 1.1; DejaVu has its own |
+
+The GPL helpers are separate programs that the start screen runs. Their complete source is in this repository. The
+releases also use SDL3, Vulkan Memory Allocator, Shaderc, XeGTAO and LibHac. The HD texture tools are listed in
+[HD-TEXTURES.md](docs/HD-TEXTURES.md).
 
 ## Legal notice
 
-*PokeV-Recomp* is a fan-made research and preservation project. It is **not** endorsed by, affiliated with or sponsored
-by Nintendo, Game Freak, Creatures Inc. or The Pokémon Company. *Pokémon*, *Pokémon Scarlet* and *Pokémon Violet* are
-trademarks of their respective owners. No Nintendo code, game binary, texture, model or font is distributed in this
-repository or in its releases.
+PokeV-Recomp is an unofficial, fan-made project. It is **not** affiliated with, endorsed by or sponsored by Nintendo,
+Game Freak, Creatures Inc. or The Pokémon Company. *Pokémon*, *Pokémon Scarlet* and *Pokémon Violet* are trademarks of
+their respective owners.
+
+This repository and its releases contain **no copyrighted files from the games or the console**: no code, ROMs,
+textures, models, music, fonts or encryption keys. Please don't ask for them or share them here. The files made during
+setup come from your copy of the game and are for your use only: don't distribute them.
+
+The software is provided as is, without warranty of any kind.
