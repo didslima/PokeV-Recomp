@@ -149,7 +149,8 @@ Switches: `LARECOMP_VK_CS_SUBGROUP=0` leaves compute to the driver's 64-lane wav
 `vkQueueSubmit2`). By default only its top 1 GB is imported, on dedicated AMD GPUs too (issue #182). Dedicated AMD GPUs
 with enough RAM don't import it at all: the game's pool is the driver's own memory (exec.c `backend_guest_pool`;
 `LARECOMP_VK_HEAP_DMABUF=0` off, `=1` on integrated GPUs too). `perf record -t <render thread>` sees user space only (perf_event_paranoid=2); the `[vk] t=` log line's
-`submit` ms shows the kernel time inside the submit ioctl.
+`submit` ms shows the kernel time inside the submit ioctl. `LARECOMP_VK_QUAD_OPS=0` reads a pixel's
+neighbours with subgroup shuffles again, undefined at triangle edges (the far too bright spots on an RX 9070 XT, issue #191).
 
 ## PokeV-Recomp on Linux (native, x86-64)
 Experimental. PokeV-Recomp builds and runs natively on Linux x86-64 (no Wine / Proton) and can be packaged as an

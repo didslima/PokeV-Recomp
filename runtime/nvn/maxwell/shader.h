@@ -128,6 +128,9 @@ extern bool maxwell_flat_default;
 // that rounds a coordinate between two texels unlike Maxwell picks the same texels (translate.c gather_bias). 0: as
 // written. The runtime sets it before the first translation (Vulkan: AMD / Intel on Windows, exec.c vk_exec_init).
 extern uint32_t maxwell_gather_bias_bits;
+// (GLSL) A fragment shader's quad xor shuffles (SHFL, lane xor 1 / 2 / 3) are quad swaps, which read helper invocations
+// (translate.c SHFL). The runtime sets it before the first translation (exec.c vk_exec_init: where the driver has them).
+extern bool maxwell_quad_swap;
 // Lazy mode, fragment: a shader without discard / depth output / stores declares early fragment tests (its GMiss
 // atomics would turn them off); one with discard / depth output (no stores) counts no misses - the
 // runtime imports the bound storage buffers' chunks before the draw. true (LARECOMP_VK_GMEM_FS_MISS=1): every shader
