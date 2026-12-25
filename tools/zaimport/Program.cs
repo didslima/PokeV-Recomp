@@ -146,6 +146,9 @@ static int Run(string[] args)
         x.nca.Header.ContentType == NcaContentType.Program && IsPatch(x.nca),
         x.nca.Header.ContentType == NcaContentType.PublicData)).ToList();
 
+    if (aocOnly)  // (what the picked files hold, for the log: an update picked for the DLC shows here)
+        foreach (var (nca, name) in ncas)
+            Console.WriteLine($"found: title {nca.Header.TitleId:x16} {nca.Header.ContentType} in {Path.GetExtension(name.Split('/')[0])}");
     var cls = ZaImportLogic.Classify(ncaEntries, aocOnly, game);
     if (cls.Error != null) return Fail(cls.Error);
 
@@ -222,6 +225,8 @@ static int RunNup(string outDir, string[] files, bool aocOnly, ulong game)
     // (updates oldest first: ZaImportLogic.Classify keeps the last one it sees)
     var pkgs = nups.SelectMany(n => n.Packages).Where(p => p.Kind <= NupPackage.KindAddon)
                    .OrderBy(p => p.Kind == NupPackage.KindUpdate ? p.Version : 0).ToList();
+    if (aocOnly)
+        foreach (var p in pkgs) Console.WriteLine($"found: title {p.TitleId:x16} kind {p.Kind} in .nup");
     var cls = ZaImportLogic.Classify(pkgs.Select(p => new NcaEntry(
         p.TitleId, p.Kind != NupPackage.KindAddon, p.Kind == NupPackage.KindUpdate, p.Kind == NupPackage.KindAddon)).ToList(), aocOnly, game);
     if (cls.Error != null) return Fail(cls.Error);
