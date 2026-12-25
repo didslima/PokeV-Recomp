@@ -234,11 +234,13 @@ const uint8_t *rt_lua_find(uint64_t t, const char *name) {  // (Lua 5.4: t.name,
     return NULL;
 }
 // Once a game frame, on the scripts' thread, as the game enters them (sv_patches.py _sv_lua_call): the Nuzlocke mode's own
-// calls into them (sv_prologue.c)
+// calls into them (sv_prologue.c), and the unified encounters (sv_encounters.c)
 void rt_sv_lua_call(uint64_t L) {
     static uint32_t frame = UINT32_MAX;
     if (frame == g_game_frame) return;
     frame = g_game_frame;
+    extern void rt_sv_encounters_frame(uint32_t frame);
+    rt_sv_encounters_frame(g_game_frame);  // (sv_encounters.c: LARECOMP_SV_VERSION_EXCLUSIVES, _PARADOX_PAST, _PARADOX_FUTURE)
     extern void rt_sv_nuzlocke_frame(void);
     if (g_game_frame % 32 == 0) rt_sv_nuzlocke_frame();
     extern bool rt_sv_prologue_wants_scripts(void), rt_sv_nuzlocke_wants_scripts(void);
