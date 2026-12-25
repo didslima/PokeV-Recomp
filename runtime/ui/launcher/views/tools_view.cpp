@@ -551,7 +551,9 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
             }
 
             // Under the text instead of beside it where they would leave it no room (narrow window or 175-200% scale)
-            const bool stacked = rw - right_w < ui_design::sc(180.0f);
+            // (16: the text's left margin, text_x below)
+            const float text_need = ui_design::sc(178.0f);
+            const bool stacked = rw - right_w - ui_design::sc(16.0f) < text_need;
             const float rh = stacked ? ui_design::sc(108.0f) : ui_design::sc(72.0f);
             const ImVec2 b(pos.x + rw, pos.y + rh);
             const float ctrl_cy = stacked ? b.y - ui_design::sc(26.0f) : pos.y + rh * 0.5f;
@@ -572,7 +574,7 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
             const float text_x = pos.x + ui_design::sc(16.0f);
             dl->PushClipRect(ImVec2(text_x, pos.y), ImVec2(std::max(text_x + ui_design::sc(80.0f), b.x - (stacked ? pad_r : right_w)), b.y), true);
 #ifdef POKEV_UI_TEST_RECORD_BUTTON
-            pokev_ui_test_record_text("##cheat_row_text", ui_design::sc(178.0f), b.x - (stacked ? pad_r : right_w) - text_x);
+            pokev_ui_test_record_text("##cheat_row_text", text_need, b.x - (stacked ? pad_r : right_w) - text_x);
 #endif
 
             ImFont *bf = fonts.body_bold ? fonts.body_bold : ImGui::GetFont();
