@@ -64,7 +64,7 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
     const auto &sz = st.game_sizes[idx];
     const bool is_active = (st.active_game == slot);
     const bool this_busy = st.build.busy && st.build.target_slot == slot;
-    const bool any_busy = st.build.busy || st.maintenance_busy || st.plugin_preparing;
+    const bool any_busy = st.build.busy || st.maintenance_busy || st.plugin_preparing || st.save_op_busy;
     const ImVec4 gacc = ui_design::game_accent(is_scarlet);
 
     char card_id[32];

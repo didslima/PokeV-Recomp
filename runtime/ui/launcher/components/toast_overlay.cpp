@@ -44,6 +44,8 @@ std::string localize_toast_text(const std::string &src) {
          "Atualize manualmente pela página de Releases do GitHub."},
         {"Pokémon save updated", "Save de Pokémon atualizado"},
         {"Pokémon save failed", "Falha ao salvar Pokémon"},
+        {"That .zip is damaged or isn't safe to open. Nothing was changed.",
+         "Esse .zip está danificado ou não é seguro para abrir. Nada foi alterado."},
         {"Mod deleted", "Mod apagado"},
         {"Could not delete mod", "Não foi possível apagar o mod"},
         {"HD textures deleted", "Texturas HD apagadas"},

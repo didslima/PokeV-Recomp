@@ -1,5 +1,10 @@
 #include "save_workflow.h"
 #include "../infra/utf8_path.h"
+#include "../../win_zip.h"
+
+extern "C" {
+#include "log_private.h"
+}
 
 #include <algorithm>
 #include <cctype>
@@ -225,6 +230,18 @@ struct ScopedEditLock {
     ScopedEditLock &operator=(const ScopedEditLock &) = delete;
 };
 
+// A temporary folder of an import, gone however the import ends (an exception included).
+struct ScopedTempTree {
+    fs::path path;
+    ScopedTempTree() = default;
+    ~ScopedTempTree() {
+        std::error_code ec;
+        if (!path.empty()) fs::remove_all(path, ec);
+    }
+    ScopedTempTree(const ScopedTempTree &) = delete;
+    ScopedTempTree &operator=(const ScopedTempTree &) = delete;
+};
+
 }  // namespace
 
 bool save_write_zip_archive(const std::string &save_root, const std::string &out_zip) {
@@ -399,6 +416,22 @@ bool save_write_zip_archive(const std::string &save_root, const std::string &out
     return ok;
 }
 
+SaveZipResult save_extract_zip(const std::string &archive, const std::string &dest_dir) {
+    if (!zip_has_signature(archive)) return SaveZipResult::NotZip;
+    std::string why;
+    try {
+        WinZipExtractResult r = zip_extract_user_archive(archive, dest_dir);
+        if (r.ok) return SaveZipResult::Extracted;
+        why = r.error;
+    } catch (const std::exception &ex) {
+        why = ex.what();
+    }
+    std::error_code ec;
+    fs::remove_all(path_from_utf8(dest_dir), ec);
+    log_err("[launcher] save .zip refused: %s\n", why.c_str());
+    return SaveZipResult::Refused;
+}
+
 SaveSummary scan_save_summary(GameSlot slot, const std::string &save_root) {
     SaveSummary sum;
     sum.slot = slot;
@@ -463,6 +496,26 @@ bool SaveWorkflow::finish_result(SaveOpResult res) {
     return res.ok;
 }
 
+JobRunner::TaskFn SaveWorkflow::guarded(SaveOpKind kind, GameSlot slot, JobRunner::TaskFn task) {
+    return [this, kind, slot, task = std::move(task)](const JobContext &ctx) -> JobResult {
+        std::string why;
+        try {
+            return task(ctx);
+        } catch (const std::exception &ex) {
+            why = ex.what();
+        } catch (...) {
+            why = "unknown error";
+        }
+        log_err("[launcher] save operation failed: %s\n", why.c_str());
+        SaveOpResult res;
+        res.kind = kind;
+        res.slot = slot;
+        res.message = "The save operation couldn't be completed.";
+        if (is_busy()) finish_result(res);  // (not when it was on_finished that threw: the result is already out)
+        return {false, false, res.message};
+    };
+}
+
 bool SaveWorkflow::start_import(GameSlot slot, const std::string &source_path) {
     if (source_path.empty() || !hooks_.resolve_save_root) return false;
     {
@@ -498,17 +551,25 @@ bool SaveWorkflow::start_import(GameSlot slot, const std::string &source_path) {
 
         fs::path src_p = path_from_utf8(source_path);
         fs::path tmp_p;
+        ScopedTempTree tmp_guard, stage_guard;
         if (!fs::is_directory(src_p, ec)) {
-            if (!hooks_.extract_zip) {
+            tmp_p = sr_p / ".import";
+            tmp_guard.path = tmp_p;
+            fs::remove_all(tmp_p, ec);
+            fs::create_directories(tmp_p, ec);
+            const SaveZipResult zip = save_extract_zip(source_path, path_to_utf8(tmp_p));
+            if (zip == SaveZipResult::Refused) {
+                res.message = "That .zip is damaged or isn't safe to open. Nothing was changed.";
+                finish_result(res);
+                return {false, false, res.message};
+            }
+            if (zip == SaveZipResult::NotZip && !hooks_.extract_zip) {
                 res.message = "Archive extractor is not available.";
                 finish_result(res);
                 return {false, false, res.message};
             }
-            tmp_p = sr_p / ".import";
-            fs::remove_all(tmp_p, ec);
-            fs::create_directories(tmp_p, ec);
             std::string log_path = path_to_utf8(sr_p / ".import.log");
-            if (!hooks_.extract_zip(source_path, path_to_utf8(tmp_p), log_path)) {
+            if (zip == SaveZipResult::NotZip && !hooks_.extract_zip(source_path, path_to_utf8(tmp_p), log_path)) {
                 std::error_code rm_ec;
                 fs::remove_all(tmp_p, rm_ec);
                 fs::remove(path_from_utf8(log_path), rm_ec);
@@ -539,6 +600,7 @@ bool SaveWorkflow::start_import(GameSlot slot, const std::string &source_path) {
 
         // Stage into a sibling temporary directory first so a mid-copy failure never leaves save_0 half-written.
         fs::path stage_p = sr_p / ".staging_save_0";
+        stage_guard.path = stage_p;
         fs::remove_all(stage_p, ec);
         bool staged = copy_save_tree_bytes(from_dir, stage_p);
         if (!tmp_p.empty()) fs::remove_all(tmp_p, ec);
@@ -595,7 +657,7 @@ bool SaveWorkflow::start_import(GameSlot slot, const std::string &source_path) {
         return {true, false, res.message};
     };
 
-    if (!jobs_.start(kJobKey, std::move(task))) {
+    if (!jobs_.start(kJobKey, guarded(SaveOpKind::Import, slot, std::move(task)))) {
         std::lock_guard<std::mutex> lk(mu_);
         busy_ = false;
         active_op_ = SaveOpKind::None;
@@ -719,7 +781,7 @@ bool SaveWorkflow::start_restore(GameSlot slot, const std::string &backup_dir) {
         return {true, false, res.message};
     };
 
-    if (!jobs_.start(kJobKey, std::move(task))) {
+    if (!jobs_.start(kJobKey, guarded(SaveOpKind::Restore, slot, std::move(task)))) {
         std::lock_guard<std::mutex> lk(mu_);
         busy_ = false;
         active_op_ = SaveOpKind::None;
@@ -804,7 +866,7 @@ bool SaveWorkflow::start_export(GameSlot slot, const std::string &out_zip_path) 
         return {ok, false, res.message};
     };
 
-    if (!jobs_.start(kJobKey, std::move(task))) {
+    if (!jobs_.start(kJobKey, guarded(SaveOpKind::Export, slot, std::move(task)))) {
         std::lock_guard<std::mutex> lk(mu_);
         busy_ = false;
         active_op_ = SaveOpKind::None;

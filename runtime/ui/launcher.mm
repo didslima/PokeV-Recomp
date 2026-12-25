@@ -1239,7 +1239,14 @@ static void import_save() {
         plat_remove_tree(tmp.c_str());
         mkdir(tmp.c_str(), 0755);
         std::string log = std::string(rt_data_root()) + "/" + sr + "/.import.log";
-        if (!run_tar_extract(pick, tmp, log.c_str())) {
+        // (a .zip is read here: GNU tar, the fallback where there is no bsdtar, can't. tar keeps the old TAR exports, .7z...)
+        const launcher::SaveZipResult zip = launcher::save_extract_zip(pick, tmp);
+        if (zip == launcher::SaveZipResult::Refused) {
+            g_save_msg = TR("That .zip is damaged or isn't safe to open. Nothing was changed.",
+                            "Esse .zip está danificado ou não é seguro para abrir. Nada foi alterado.");
+            return;
+        }
+        if (zip == launcher::SaveZipResult::NotZip && !run_tar_extract(pick, tmp, log.c_str())) {
             plat_remove_tree(tmp.c_str());
             remove(log.c_str());
             g_save_msg = TR("That file couldn't be opened: choose the save's folder, or a .zip of it.",

@@ -15,11 +15,13 @@
 
 Runs under standard -O2 -Wall -Wextra -Werror, ASan+UBSan, and ThreadSanitizer (Linux/macOS; standard on Windows).
 """
+import io
 import os
 import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import zipfile
 from pathlib import Path
@@ -33,14 +35,17 @@ HARNESS_CPP = r'''
 #include "launcher/app/pokemon_workflow.h"
 #include "launcher/domain/gameplay_profile.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1893,8 +1898,269 @@ static void test_worker_sync_and_poll_window(const fs::path &tmp) {
     }
 }
 
+// ---- Save .zip round trip and foreign archives (the regression: exports became real ZIPs, imports still went to tar,
+// and GNU tar can't read a ZIP). `arc` holds the archives build_import_archives() makes with Python's zipfile/tarfile.
+static std::vector<std::string> tree_listing(const fs::path &root) {
+    std::vector<std::string> out;
+    if (!fs::exists(root)) return out;
+    for (const auto &e : fs::recursive_directory_iterator(root)) {
+        std::string rel = e.path().lexically_relative(root).generic_u8string();
+        out.push_back(e.is_directory() ? rel + "/" : rel + "=" + read_bytes(e.path()));
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+static void test_save_zip_import(const fs::path &tmp, const fs::path &arc) {
+    const fs::path root = tmp / "zip_import", v_root = root / "save", s0 = v_root / "save_0";
+    JobRunner jobs;
+    int tool_calls = 0;
+    auto run_import = [&](SaveWorkflow &wf, const fs::path &file) {
+        assert(wf.start_import(GameSlot::Violet, file.u8string()));
+        jobs.wait(SaveWorkflow::kJobKey);
+        assert(!wf.is_busy());
+        for (const char *left : {".import", ".import.log", ".staging_save_0"}) assert(!fs::exists(v_root / left));
+        return wf.last_result();
+    };
+    auto hooks_with = [&](bool with_tool) {
+        SaveBackendHooks h;
+        h.resolve_save_root = [&](GameSlot) { return v_root.u8string(); };
+        // No archive tool at all (bsdtar absent, GNU tar no help): a ZIP must not ask for one.
+        if (with_tool) h.extract_zip = [&](const std::string &, const std::string &, const std::string &) { tool_calls++; return false; };
+        return h;
+    };
+
+    // 1. Export -> change the save -> import that export: every byte is back, with nested folders, an empty file, non-ASCII
+    // names and a file larger than the copy buffers.
+    write_bytes(s0 / "main", "ROUND_TRIP_MAIN");
+    write_bytes(s0 / "empty.bin", "");
+    write_bytes(s0 / "a" / "b" / "deep.bin", std::string(200000, '\x5a') + "tail");
+    write_bytes(s0 / fs::u8path("cópia ção") / fs::u8path("存档.bin"), "UNICODE_BYTES");
+    const std::vector<std::string> original = tree_listing(s0);
+    for (bool with_tool : {false, true}) {
+        SaveWorkflow wf(jobs, hooks_with(with_tool));
+        const fs::path zip = root / fs::u8path(with_tool ? "exportação 1.zip" : "exportação 2.zip");
+        assert(wf.start_export(GameSlot::Violet, zip.u8string()));
+        jobs.wait(SaveWorkflow::kJobKey);
+        assert(wf.last_result().ok);
+        fs::remove_all(s0);
+        write_bytes(s0 / "main", "NEWER_SAVE");
+        const SaveOpResult r = run_import(wf, zip);
+        assert(r.ok);
+        assert(tree_listing(s0) == original);
+        assert(read_bytes(fs::u8path(r.backup_path) / "main") == "NEWER_SAVE");
+    }
+    assert(tool_calls == 0);
+
+    // 2. ZIPs from elsewhere: Deflate, streamed (sizes after the data), a zip of the whole "save" folder, names in
+    // Windows' OEM code page.
+    for (const char *name : {"deflate.zip", "streamed.zip", "save_folder.zip", "oem_name.zip"}) {
+        SaveWorkflow wf(jobs, hooks_with(false));
+        assert(run_import(wf, arc / name).ok);
+        assert(read_bytes(s0 / "main") == std::string("FOREIGN_") + name);
+    }
+
+    // 3. Damaged and hostile ZIPs: refused, no tool asked to try them again, the save and everything around it as it was.
+    write_bytes(s0 / "main", "KEEP_ME");
+    const std::vector<std::string> before = tree_listing(root);
+    for (const char *name : {"truncated.zip", "bad_crc.zip", "bad_deflate.zip", "header_only.zip", "dotdot.zip", "backslash.zip",
+                             "absolute.zip", "drive.zip", "symlink.zip", "late_dotdot.zip", "encrypted.zip"}) {
+        SaveWorkflow wf(jobs, hooks_with(true));
+        const SaveOpResult r = run_import(wf, arc / name);
+        assert(!r.ok);
+        assert(r.message == "That .zip is damaged or isn't safe to open. Nothing was changed.");
+        assert(tree_listing(root) == before);
+    }
+    assert(tool_calls == 0);
+    {   // a sound ZIP without a save in it
+        SaveWorkflow wf(jobs, hooks_with(false));
+        const SaveOpResult r = run_import(wf, arc / "no_save.zip");
+        assert(!r.ok && r.message.find("No save found") == 0);
+        assert(tree_listing(root) == before);
+    }
+
+    // 4. Anything that isn't a ZIP still goes to the tool, whatever its name: Linux exports up to v0.26.0 are TARs
+    // named .zip.
+    {
+        SaveWorkflow wf(jobs, hooks_with(true));
+        const SaveOpResult r = run_import(wf, arc / "legacy_tar.zip");
+        assert(!r.ok && tool_calls == 1);  // (this tool fails)
+        assert(tree_listing(root) == before);
+        SaveWorkflow none(jobs, hooks_with(false));
+        assert(!run_import(none, arc / "legacy_tar.zip").ok);
+        assert(tree_listing(root) == before);
+    }
+#ifndef _WIN32
+    {
+        SaveBackendHooks h = hooks_with(false);
+        h.extract_zip = [](const std::string &file, const std::string &dest, const std::string &) {
+            return std::system(("tar -x -f '" + file + "' -C '" + dest + "'").c_str()) == 0;
+        };
+        SaveWorkflow wf(jobs, std::move(h));
+        assert(run_import(wf, arc / "legacy_tar.zip").ok);
+        assert(read_bytes(s0 / "main") == "FOREIGN_legacy_tar.zip");
+    }
+#endif
+    jobs.shutdown();
+}
+
+// ---- Destructive actions while a save operation runs (the regression: is_globally_busy() replaced checks that covered
+// the save operations, and "Delete game files" ran in the middle of an export).
+static void test_save_ops_block_destructive_actions(const fs::path &tmp) {
+    enum class End { Success, Failure, Exception, Cancel };
+    struct Gate {  // holds the worker inside the operation until open()
+        std::mutex m;
+        std::condition_variable cv;
+        bool inside = false, opened = false;
+        void pass() {
+            std::unique_lock<std::mutex> lk(m);
+            inside = true;
+            cv.notify_all();
+            cv.wait(lk, [&] { return opened; });
+        }
+        void wait_inside() {
+            std::unique_lock<std::mutex> lk(m);
+            cv.wait(lk, [&] { return inside; });
+        }
+        void open() {
+            { std::lock_guard<std::mutex> lk(m); opened = true; }
+            cv.notify_all();
+        }
+    };
+    int n = 0;
+    auto scenario = [&](SaveOpKind op, const char *plain_job, End end) {
+        const fs::path root = tmp / ("save_gate_" + std::to_string(n++));
+        write_bytes(root / "save" / "save_0" / "main", "CURRENT");
+        write_bytes(root / "save" / "backup-20260101-000000" / "main", "BACKUP");
+        write_bytes(root / "in" / "main", "IMPORTED");
+        Gate gate;
+        std::atomic<int> deletes{0}, clears{0}, imports{0};
+        std::atomic<bool> hold{true};
+        int pickers = 0, mod_drops = 0;
+        MockUpdater upd;
+        LauncherBackendHooks h;
+        h.probe_installation = [&](GameSlot s) {
+            GameInstallation g;
+            g.slot = s;
+            g.readiness = GameReadiness::Ready;
+            g.install_dir = (root / "game").u8string();
+            return g;
+        };
+        h.delete_game_files = [&](const std::string &, std::string &) { deletes++; return true; };
+        h.clear_build_cache = [&](const std::string &, std::string &) { clears++; return true; };
+        h.build_hooks.import_files = [&](const std::string &, const std::string &, const JobContext &, SetupFailure &, std::string &) {
+            imports++;
+            return true;
+        };
+        h.build_hooks.compile_code = [&](const std::string &, const JobContext &, SetupFailure &, std::string &) { imports++; return true; };
+        h.open_save_import_picker = [&](GameSlot) { pickers++; };
+        h.open_save_export_picker = [&](GameSlot) { pickers++; };
+        h.handle_mod_drop = [&](const std::string &) { mod_drops++; };
+        h.save_hooks.resolve_save_root = [&](GameSlot) { return (root / "save").u8string(); };
+        h.save_hooks.acquire_edit_lock = [&](const std::string &, void **handle, bool &busy) {  // (runs in the worker, in all three)
+            if (hold.exchange(false)) gate.pass();
+            *handle = nullptr;
+            busy = (end == End::Failure);
+            if (end == End::Exception) throw std::runtime_error("injected failure");
+            return !busy;
+        };
+        LauncherController c(std::move(h), &upd);
+        c.initialize("v0.26.0", root.u8string(), "Vulkan", GameSlot::Violet, 0, false);
+        c.set_setup_source_dir((root / "in").u8string());
+        c.tick();
+
+        const fs::path out = root / "out.zip";
+        const std::string backup = (root / "save" / "backup-20260101-000000").u8string();
+        // The confirmation is already on screen when the operation starts: Confirm must refuse too.
+        c.open_confirm_delete_files(GameSlot::Violet);
+        assert(c.state().confirm_modal.kind == PendingConfirmKind::DeleteGameFiles);
+        const PendingConfirmModal delete_modal = c.state().confirm_modal;
+        const char *key = plain_job ? plain_job : SaveWorkflow::kJobKey;
+        if (plain_job) assert(c.jobs().start(plain_job, [&](const JobContext &) -> JobResult { gate.pass(); return {true, false, ""}; }));
+        else if (op == SaveOpKind::Export) assert(c.request_export_save(GameSlot::Violet, out.u8string()));
+        else if (op == SaveOpKind::Import) assert(c.request_import_save(GameSlot::Violet, (root / "in").u8string()));
+        else {
+            PendingConfirmModal m;
+            m.kind = PendingConfirmKind::RestoreBackup;
+            m.target_slot = GameSlot::Violet;
+            m.target_path = backup;
+            c.mutable_state_for_tests().confirm_modal = m;
+            c.confirm_pending_modal();
+        }
+        gate.wait_inside();
+
+        // round 0: before the next tick(). 1: after it. 2: with the UI's copy of the state wrong - the action asks the
+        // workers themselves.
+        for (int round = 0; round < 3; round++) {
+            if (round == 1) c.tick();
+            if (round == 2) c.mutable_state_for_tests().save_op_busy = false;
+            assert(c.is_exclusive_action_blocked());
+            for (PendingConfirmKind k : {PendingConfirmKind::DeleteGameFiles, PendingConfirmKind::ClearBuildCache,
+                                         PendingConfirmKind::RestoreBackup}) {
+                PendingConfirmModal m = delete_modal;
+                m.kind = k;
+                m.target_path = backup;
+                c.mutable_state_for_tests().confirm_modal = m;
+                c.confirm_pending_modal();
+                assert(!c.jobs().is_running("delete_game_files") && !c.jobs().is_running("clear_build_cache"));
+            }
+            c.open_confirm_delete_files(GameSlot::Violet);
+            c.open_confirm_delete_files(GameSlot::Scarlet);
+            c.open_confirm_clear_cache(GameSlot::Violet);
+            c.open_confirm_restore_backup(GameSlot::Violet, backup, "b");
+            assert(c.state().confirm_modal.kind == PendingConfirmKind::None);
+            assert(!c.request_setup(GameSlot::Violet));
+            assert(!c.request_compile_only(GameSlot::Violet));
+            assert(!c.request_recompile(GameSlot::Violet));
+            assert(!c.switch_active_game(GameSlot::Scarlet));
+            assert(!c.request_play());
+            assert(!c.request_import_save(GameSlot::Violet, (root / "in").u8string()));
+            assert(!c.request_export_save(GameSlot::Violet, (root / "second.zip").u8string()));
+            c.request_choose_save_import(GameSlot::Violet);
+            c.request_choose_save_export(GameSlot::Violet);
+            assert(pickers == 0);
+            // What touches neither the game files nor the save goes on.
+            assert(!c.is_globally_busy());
+            assert(c.navigate_to(NavSection::Settings) && c.navigate_to(NavSection::Pokemon) && c.navigate_to(NavSection::Tools));
+            c.set_tools_subtab(ToolsSubTab::Mods);
+            c.handle_file_drop("/x/mod.zip", false);
+            assert(mod_drops == round + 1);
+            c.set_saves_slot(GameSlot::Scarlet);
+            assert(c.select_gameplay_profile(GameplayProfileKind::Vanilla));
+        }
+        assert(deletes == 0 && clears == 0 && imports == 0);
+        assert(!fs::exists(root / "second.zip"));
+
+        if (end == End::Cancel) c.jobs().cancel(key);
+        gate.open();
+        c.jobs().wait(key);
+        c.tick();
+        if (!plain_job) {
+            const bool want_ok = (end == End::Success || end == End::Cancel);  // (never cut short halfway: it ends, whole)
+            assert(c.save_workflow().last_result().kind == op);
+            assert(c.save_workflow().last_result().ok == want_ok);
+            assert(!c.save_workflow().is_busy());
+            const std::string now = read_bytes(root / "save" / "save_0" / "main");
+            assert(now == (!want_ok || op == SaveOpKind::Export ? "CURRENT" : op == SaveOpKind::Import ? "IMPORTED" : "BACKUP"));
+            assert(fs::exists(out) == (want_ok && op == SaveOpKind::Export));
+        }
+        // Released: the same delete now runs, and saves work again.
+        assert(!c.state().save_op_busy && !c.is_exclusive_action_blocked());
+        c.open_confirm_delete_files(GameSlot::Violet);
+        c.confirm_pending_modal();
+        assert(!c.request_export_save(GameSlot::Violet, out.u8string()) || deletes == 1);  // (and the other way round)
+        c.jobs().wait("delete_game_files");
+        assert(deletes == 1);
+        c.shutdown();
+    };
+    for (SaveOpKind op : {SaveOpKind::Export, SaveOpKind::Import, SaveOpKind::Restore})
+        for (End end : {End::Success, End::Failure, End::Exception, End::Cancel}) scenario(op, nullptr, end);
+    scenario(SaveOpKind::None, "cheat_apply", End::Success);
+    scenario(SaveOpKind::None, "pokemon_op", End::Success);
+}
+
 int main(int argc, char **argv) {
-    assert(argc >= 2);
+    assert(argc >= 3);
     fs::path tmp = fs::u8path(argv[1]);
     fs::create_directories(tmp);
 
@@ -1907,6 +2173,8 @@ int main(int argc, char **argv) {
     test_m4_save_cheat_pokemon_hardening(tmp);
     test_plugin_prep_coordinator_and_busy_gating(tmp);
     test_worker_sync_and_poll_window(tmp);
+    test_save_zip_import(tmp, fs::u8path(argv[2]));
+    test_save_ops_block_destructive_actions(tmp);
 
     std::printf("ok: milestone 2.5 + 3A + 3C + 3E + M4 hardening + plugin_prep & worker-sync tests passed\n");
     return 0;
@@ -2263,6 +2531,78 @@ def exe_name(td, base):
     return Path(td) / f"{base}{suffix}"
 
 
+def build_import_archives(d):
+    """Archives made by something other than the launcher, for test_save_zip_import."""
+    d.mkdir(parents=True, exist_ok=True)
+
+    def z(name, entries, method=zipfile.ZIP_STORED):
+        with zipfile.ZipFile(d / name, "w", method) as f:
+            for entry, data in entries:
+                f.writestr(entry, data)
+        return d / name
+
+    def patched(name, data):
+        (d / name).write_bytes(data)
+
+    z("deflate.zip", [("Violet/", b""), ("Violet/main", b"FOREIGN_deflate.zip"), ("Violet/pad", b"ab" * 40000)], zipfile.ZIP_DEFLATED)
+    z("save_folder.zip", [("save/save_0/main", b"FOREIGN_save_folder.zip")])
+    z("no_save.zip", [("readme.txt", b"hello")])
+
+    class Pipe(io.RawIOBase):  # (can't seek: zipfile then writes sizes and CRC after the data)
+        def __init__(self):
+            self.b = bytearray()
+
+        def writable(self):
+            return True
+
+        def write(self, x):
+            self.b += bytes(x)
+            return len(x)
+
+    pipe = Pipe()
+    with zipfile.ZipFile(pipe, "w", zipfile.ZIP_DEFLATED) as f:
+        f.writestr("save_0/main", b"FOREIGN_streamed.zip")
+    assert pipe.b[6] & 8, "not a streamed ZIP"
+    patched("streamed.zip", bytes(pipe.b))
+
+    # "C\x87pia" (code page 850), without the UTF-8 flag
+    raw = z("oem_name.zip", [("C#pia/main", b"FOREIGN_oem_name.zip")]).read_bytes()
+    assert raw.count(b"C#pia") == 2
+    patched("oem_name.zip", raw.replace(b"C#pia", b"C\x87pia"))
+
+    good = z("bad_crc.zip", [("save_0/main", b"PAYLOAD_PAYLOAD")]).read_bytes()
+    patched("bad_crc.zip", good.replace(b"PAYLOAD_PAYLOAD", b"PAYLOAD_payload"))
+    patched("truncated.zip", good[:-30])
+    patched("header_only.zip", b"PK\x03\x04")
+    raw = bytearray(z("bad_deflate.zip", [("save_0/main", b"0123456789" * 50)], zipfile.ZIP_DEFLATED).read_bytes())
+    raw[30 + len("save_0/main")] = 0x07  # (block type 3 doesn't exist)
+    patched("bad_deflate.zip", bytes(raw))
+    raw = bytearray(good)
+    raw[6] |= 1
+    raw[raw.index(b"PK\x01\x02") + 8] |= 1
+    patched("encrypted.zip", bytes(raw))
+
+    # each with a save the launcher would take, if it only skipped the bad entry
+    main = ("save_0/main", b"HOSTILE")
+    z("dotdot.zip", [("../escaped.txt", b"x"), main])
+    z("late_dotdot.zip", [main, ("save_0/../../../escaped.txt", b"x")])
+    z("absolute.zip", [("/tmp/pokev_escaped.txt", b"x"), main])
+    z("drive.zip", [("C:/pokev_escaped.txt", b"x"), main])
+    raw = z("backslash.zip", [("..#escaped.txt", b"x"), main]).read_bytes()
+    patched("backslash.zip", raw.replace(b"..#escaped", b"..\\escaped"))
+    link = zipfile.ZipInfo("save_0/link")
+    link.create_system = 3
+    link.external_attr = 0o120777 << 16
+    z("symlink.zip", [main, (link, b"/etc/passwd")])
+
+    with tarfile.open(d / "legacy_tar.zip", "w") as t:
+        body = b"FOREIGN_legacy_tar.zip"
+        info = tarfile.TarInfo("save_0/main")
+        info.size = len(body)
+        t.addfile(info, io.BytesIO(body))
+    return d
+
+
 def build_and_run_controller_suite(cxx, extra_flags, label, td):
     src = Path(td) / "harness.cpp"
     src.write_text(HARNESS_CPP, encoding="utf-8")
@@ -2285,6 +2625,7 @@ def build_and_run_controller_suite(cxx, extra_flags, label, td):
         str(ROOT / "runtime/ui/launcher/infra/file_size_cache.cpp"),
         str(ROOT / "runtime/ui/launcher/infra/font_store.cpp"),
         str(ROOT / "runtime/ui/launcher/infra/job_runner.cpp"),
+        str(ROOT / "runtime/ui/win_zip.cpp"),
     ]
     cmd = [
         *cxx, "-std=c++17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
@@ -2299,7 +2640,8 @@ def build_and_run_controller_suite(cxx, extra_flags, label, td):
     if r.returncode != 0:
         print(f"FAIL compile ({label}):\n{r.stdout}\n{r.stderr}", file=sys.stderr)
         sys.exit(1)
-    run = subprocess.run([str(exe), str(scratch)], capture_output=True, text=True)
+    archives = build_import_archives(Path(td) / f"archives_{label}")
+    run = subprocess.run([str(exe), str(scratch), str(archives)], capture_output=True, text=True)
     if run.returncode != 0:
         print(f"FAIL run ({label}):\n{run.stdout}\n{run.stderr}", file=sys.stderr)
         sys.exit(1)
@@ -2382,6 +2724,11 @@ def build_and_run_party_icons_latch_suite(cxx, extra_flags, label, td):
     assert "PluginPrepStatus::Preparing" in play_block, "native AppShell PLAY path must check PluginPrepStatus::Preparing"
     assert "set_plugin_preparing(" in play_block, "native AppShell PLAY path must update controller.set_plugin_preparing()"
     assert "g_play_pending = false;" in play_block, "native AppShell PLAY path must clear g_play_pending when launch_blocked"
+    # The legacy shell's import (UI code, not in the harness) reads a .zip in-process as SaveWorkflow does, before tar.
+    legacy_import = launcher_src[launcher_src.index("static void import_save() {"):]
+    legacy_import = legacy_import[:legacy_import.index("\n}\n")]
+    assert 0 < legacy_import.index("launcher::save_extract_zip(pick, tmp)") < legacy_import.index("run_tar_extract(pick, tmp"), \
+        "import_save() must read a .zip in-process before it asks tar"
     assert "g_plugin_prep.shutdown();" in launcher_src, "launcher_run must join plugin prep worker on shutdown"
     # Verify worker-thread callbacks use atomic flags + party_mark_dirty() (never direct party_invalidate() from workers).
     assert "static std::atomic<int> g_hd_exit{" in launcher_src, "g_hd_exit must be std::atomic<int>"

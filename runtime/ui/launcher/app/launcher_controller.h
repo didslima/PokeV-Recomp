@@ -121,7 +121,13 @@ public:
     void set_ui_language(int ui_lang);
 
     // True while any exclusive background workflow (build/setup, maintenance, or Compass plugin prep) is active.
+    // Not the save operations: cheats and the Pokémon tab ask this about the others while their own save job runs.
     bool is_globally_busy() const;
+
+    // What every action that writes, deletes or replaces game files or saves asks first (setup, build, delete, clear
+    // cache, import / export / restore, game switch, Play): is_globally_busy() or a save operation (import, export,
+    // restore, cheats, Pokémon edits). Asks the workers themselves too, not only the state of the last tick().
+    bool is_exclusive_action_blocked() const;
 
     // Setup / Build / Recompile / Cancel
     void set_setup_source_dir(const std::string &path);

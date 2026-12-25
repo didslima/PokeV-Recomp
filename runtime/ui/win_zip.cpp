@@ -47,11 +47,14 @@ static bool is_forbidden_user_data_rel(const std::string &rel_low) {
     return false;
 }
 
-bool updater_validate_zip_entry_path(const std::string &raw_name,
-                                     const std::string &strip_top_prefix,
-                                     std::string &out_rel_path,
-                                     bool &out_is_dir,
-                                     std::string &out_error) {
+// protect_user_data: the updater's rule, a release never writes over save/, mods/, larecomp.ini... A player's own archive
+// (zip_extract_user_archive) may well be a zip of the "save" folder: only the path rules apply to it.
+static bool validate_entry_path(const std::string &raw_name,
+                                const std::string &strip_top_prefix,
+                                bool protect_user_data,
+                                std::string &out_rel_path,
+                                bool &out_is_dir,
+                                std::string &out_error) {
     out_rel_path.clear();
     out_is_dir = false;
     out_error.clear();
@@ -145,11 +148,49 @@ bool updater_validate_zip_entry_path(const std::string &raw_name,
         out_rel_path += parts[i];
     }
 
-    if (is_forbidden_user_data_rel(to_lower_ascii(out_rel_path))) {
+    if (protect_user_data && is_forbidden_user_data_rel(to_lower_ascii(out_rel_path))) {
         out_error = "ZIP entry attempts to overwrite protected user data: " + out_rel_path;
         return false;
     }
     return true;
+}
+
+bool updater_validate_zip_entry_path(const std::string &raw_name,
+                                     const std::string &strip_top_prefix,
+                                     std::string &out_rel_path,
+                                     bool &out_is_dir,
+                                     std::string &out_error) {
+    return validate_entry_path(raw_name, strip_top_prefix, true, out_rel_path, out_is_dir, out_error);
+}
+
+// Windows Explorer writes names in the OEM code page, with no flag that says which: "Cópia/main" isn't UTF-8 then, and
+// fs::u8path throws on it (Windows). Each byte >= 0x80 of such a name becomes "_XX": a save is found by its file "main",
+// whatever the folder around it is called. (A valid UTF-8 name stays as it is.)
+static std::string utf8_or_escaped(const std::string &name) {
+    bool valid = true;
+    for (size_t i = 0; valid && i < name.size();) {
+        const unsigned char c = (unsigned char)name[i];
+        const int n = c < 0x80 ? 0 : c >= 0xc2 && c <= 0xdf ? 1 : (c & 0xf0) == 0xe0 ? 2 : c >= 0xf0 && c <= 0xf4 ? 3 : -1;
+        if (n < 0 || i + (size_t)n >= name.size()) { valid = false; break; }
+        for (int k = 1; k <= n; ++k) {
+            const unsigned char t = (unsigned char)name[i + (size_t)k];
+            if ((t & 0xc0) != 0x80) valid = false;
+            // (overlong forms, UTF-16 surrogates and code points past U+10FFFF)
+            if (k == 1 && ((c == 0xe0 && t < 0xa0) || (c == 0xed && t > 0x9f) || (c == 0xf0 && t < 0x90) || (c == 0xf4 && t > 0x8f)))
+                valid = false;
+        }
+        i += (size_t)n + 1;
+    }
+    if (valid) return name;
+    std::string out;
+    for (char ch : name) {
+        const unsigned char c = (unsigned char)ch;
+        if (c < 0x80) { out += ch; continue; }
+        char hex[4];
+        snprintf(hex, sizeof hex, "_%02X", c);
+        out += hex;
+    }
+    return out;
 }
 
 // ------------------------------------------------------------------ CRC-32
@@ -504,9 +545,10 @@ static bool seek_zip_u64(FILE *f, uint64_t off) {
 #endif
 }
 
-WinZipExtractResult updater_extract_zip_safe(const std::string &zip_path,
-                                             const std::string &dest_dir,
-                                             const std::string &strip_top_prefix) {
+static WinZipExtractResult extract_zip(const std::string &zip_path,
+                                       const std::string &dest_dir,
+                                       const std::string &strip_top_prefix,
+                                       bool protect_user_data) {
     WinZipExtractResult res;
     std::error_code ec;
 
@@ -665,6 +707,7 @@ WinZipExtractResult updater_extract_zip_safe(const std::string &zip_path,
             return abort_cleanup("Truncated ZIP Central Directory entry.");
         }
         std::string raw_name((const char *)(ch + 46), name_len);
+        if (!protect_user_data) raw_name = utf8_or_escaped(raw_name);
 
         // Parse ZIP64 extra field if needed
         if (comp_size == 0xffffffffu || uncomp_size == 0xffffffffu || lfh_offset == 0xffffffffu) {
@@ -713,7 +756,7 @@ WinZipExtractResult updater_extract_zip_safe(const std::string &zip_path,
 
         std::string rel_path, v_err;
         bool is_dir = false;
-        if (!updater_validate_zip_entry_path(raw_name, strip_top_prefix, rel_path, is_dir, v_err)) {
+        if (!validate_entry_path(raw_name, strip_top_prefix, protect_user_data, rel_path, is_dir, v_err)) {
             return abort_cleanup(v_err);
         }
 
@@ -852,4 +895,24 @@ WinZipExtractResult updater_extract_zip_safe(const std::string &zip_path,
 
     res.ok = true;
     return res;
+}
+
+WinZipExtractResult updater_extract_zip_safe(const std::string &zip_path,
+                                             const std::string &dest_dir,
+                                             const std::string &strip_top_prefix) {
+    return extract_zip(zip_path, dest_dir, strip_top_prefix, true);
+}
+
+bool zip_has_signature(const std::string &path) {
+    FILE *f = open_zip_file_rb(path);
+    if (!f) return false;
+    uint8_t sig[4] = {};
+    const bool got = fread(sig, 1, sizeof sig, f) == sizeof sig;
+    fclose(f);
+    // (a local file header; an archive with no entries is its end record alone)
+    return got && (rd32(sig) == 0x04034b50u || rd32(sig) == 0x06054b50u);
+}
+
+WinZipExtractResult zip_extract_user_archive(const std::string &zip_path, const std::string &dest_dir) {
+    return extract_zip(zip_path, dest_dir, "", false);
 }

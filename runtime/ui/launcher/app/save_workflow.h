@@ -40,7 +40,8 @@ struct SaveBackendHooks {
     std::function<bool(const std::string &save_root, void **out_handle, bool &out_busy)> acquire_edit_lock;
     std::function<void(void *handle)> release_edit_lock;
 
-    // Archive helpers for .zip import and export (invoked on worker thread).
+    // Archive helpers (invoked on worker thread). A .zip import never reaches extract_zip: it is read in-process
+    // (save_extract_zip), as GNU tar can't open one; the hook gets every other archive (old TAR exports, .7z, .rar).
     std::function<bool(const std::string &zip_path, const std::string &dest_dir, const std::string &log_path)> extract_zip;
     std::function<bool(const std::string &save_root, const std::string &out_zip, const std::string &log_path)> create_zip;
 
@@ -56,6 +57,11 @@ SaveSummary scan_save_summary(GameSlot slot, const std::string &save_root);
 // `save_root/save_0` into `out_zip` with forward-slash `save_0/...` entries, skipping symlinks.
 // Independent of external `tar` tools and filename extension inference.
 bool save_write_zip_archive(const std::string &save_root, const std::string &out_zip);
+
+// A save's .zip (this launcher's export, JKSV's, Explorer's...) into `dest_dir`, by the content and not the name:
+// needs no external tool. Unsafe paths, links and damaged archives are refused and leave nothing behind.
+enum class SaveZipResult { NotZip, Extracted, Refused };
+SaveZipResult save_extract_zip(const std::string &archive, const std::string &dest_dir);
 
 class SaveWorkflow {
 public:
@@ -80,6 +86,9 @@ public:
 
 private:
     bool finish_result(SaveOpResult res);
+    // `task`, with an exception turned into a failed result: busy_ is always released (the launcher refuses to delete
+    // game files, build or play while it is set).
+    JobRunner::TaskFn guarded(SaveOpKind kind, GameSlot slot, JobRunner::TaskFn task);
 
     JobRunner &jobs_;
     SaveBackendHooks hooks_;

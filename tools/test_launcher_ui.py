@@ -1441,6 +1441,7 @@ def build_and_run(cxx, extra_flags, label, td, env_extra=None):
         str(ROOT / "runtime/ui/launcher/app/notifications.cpp"),
         str(ROOT / "runtime/ui/launcher/app/pokemon_workflow.cpp"),
         str(ROOT / "runtime/ui/launcher/app/save_workflow.cpp"),
+        str(ROOT / "runtime/ui/win_zip.cpp"),
         str(ROOT / "runtime/ui/launcher/components/dialogs.cpp"),
         str(ROOT / "runtime/ui/launcher/components/game_switcher.cpp"),
         str(ROOT / "runtime/ui/launcher/components/inputs.cpp"),
