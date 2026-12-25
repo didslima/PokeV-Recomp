@@ -37,6 +37,7 @@ double step(int which, uint64_t f, uint32_t ld, uint32_t sizecode, int pc, doubl
 }
 void rt_log(const char *fmt, ...) { (void)fmt; }
 void sv_tower_call(uint64_t L, uint64_t f, uint64_t ci, uint64_t n) { (void)L, (void)f, (void)ci, (void)n; }  // (sv_battle_tower.c)
+void sv_cross_version_call(uint64_t L, uint64_t f, uint64_t ci, uint64_t n) { (void)L, (void)f, (void)ci, (void)n; }  // (sv_cross_version.c)
 '''
 
 RT_H = '#pragma once\n#include <stdint.h>\nvoid rt_log(const char *fmt, ...);\n#define LOG(...) rt_log(__VA_ARGS__)\n'

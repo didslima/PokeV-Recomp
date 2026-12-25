@@ -978,6 +978,10 @@ static void plain_storage(Service *s, IpcReq *req, IpcResp *resp) {
         if (!b) { resp->result = MAKE_RESULT(2, 6001); break; }
         if (size > b->size) size = b->size;
         ssize_t n = pread(st->fd, (uint8_t *)(uintptr_t)b->addr, size, (off_t)off);
+        static atomic_int said;  // (the game is told the read went well either way)
+        if ((n < 0 || (uint64_t)n < size) && atomic_fetch_add(&said, 1) < 8)
+            LOG("[aoc] ERROR: short read at %#llx: %lld of %llu bytes, file of %llu (%s)\n", (unsigned long long)off, (long long)n,
+                (unsigned long long)size, (unsigned long long)st->size, n < 0 ? strerror(errno) : "past the file's end");
         if (n < 0) n = 0;
         if ((uint64_t)n < size) memset((uint8_t *)(uintptr_t)b->addr + n, 0, size - n);
         break;

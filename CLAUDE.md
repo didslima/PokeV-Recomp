@@ -43,6 +43,15 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
   (`LARECOMP_SV_EVENT_WAIT=<s>`, default 20, 0 off; `docs/CRASH-DIAGNOSTICS.md`).
 - `runtime/hle/sv_iv_judge.c`: the Boxes' Judge from the start of the game, with the IVs as numbers (F1 > Cheats, off by
   default; `LARECOMP_SV_IV_JUDGE=1/0`). The save's own flag for it is never changed.
+- `runtime/hle/sv_encounters.c` / `sv_encounters_list.c`: wild Pokémon that are the other version's alone, unlocked in
+  the game's own encounter tables in memory (one byte a row, put back when off; `LARECOMP_SV_VERSION_EXCLUSIVES=1`,
+  `LARECOMP_SV_PARADOX_PAST=1`, `LARECOMP_SV_PARADOX_FUTURE=1`, all off by default and no menu row yet). `[encounters]`
+  log lines. A table or a row that isn't 4.0.0's (a mod's): refused, nothing written. `tools/test_sv_encounters.py`.
+- `runtime/hle/sv_cross_version.c`: the scripts' "is this Scarlet?" answered as the other game's for the functions listed
+  there (ASKERS) and nobody else. `LARECOMP_SV_CROSS_VERSION_ARMOR=1` (off by default): both of Zapapico's armor
+  exchanges in one game, by who is talked to. The other game's person is let in and placed on the free one of two spots
+  (the map's, and one by the fountain); this game's own is never moved. The game saves where they stand, so the same save
+  in the other game shows its own person by the fountain. `[crossver]` log lines. `tools/test_sv_cross_version.py`.
 - `runtime/nvn/vulkan/device.c`: present, `[mem]` and `[scale]` log lines, screenshots.
 - `runtime/nvn/maxwell/translate.c`: Maxwell shader -> GLSL/MSL.
 - `runtime/ui/launcher.mm`: the start screen (game-file setup, save import, update check).

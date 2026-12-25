@@ -26,6 +26,9 @@ HARNESS = r'''
 #include <stdlib.h>
 #include <string.h>
 void rt_sv_event_wait(uint64_t L, uint64_t globals);
+typedef struct { uint64_t v, tag; } LuaValue;
+bool rt_lua_ask(uint64_t L, const uint8_t *f, const LuaValue *args, int n, LuaValue *res, int nres);
+const uint8_t *rt_lua_find(uint64_t t, const char *name);
 typedef uint64_t u64;
 #define P(p) ((u64)(uintptr_t)(p))
 #define B(a) ((uint8_t *)(uintptr_t)(a))
@@ -81,7 +84,7 @@ static u64 list(u64 item) { u64 l = table(), h = table(); set(h, "item", item, T
 int main(int argc, char **argv) {
     (void)argv;
     now = 1000000000000ull;
-    L = mem(0x60); u64 stack = mem(16 * 64); w64(L + 0x30, stack), w64(L + 0x10, stack + 16);
+    L = mem(0x60); u64 stack = mem(16 * 64); w64(L + 0x30, stack), w64(L + 0x10, stack + 16); w64(L + 0x28, stack + 16 * 59);
     G = table();
     u64 cls = table(), mgr = table(), ev = table(), run_co = table(), scene = table(), scene_co = table(), ci_r, ci_s;
     set(G, "C4B092ECAC3E586CC", cls, T), set(cls, "SC8223E31D3163519", mgr, T);
@@ -118,6 +121,13 @@ int main(int argc, char **argv) {
     CHECK(strstr(out, "not in its scene (before it, or after): waiting for the next events' objects") && strstr(out, "scene - | runner 9796:34"));
     CHECK(strstr(out, "not loaded: the scene of common_0150") && strstr(out, "not ready: object oldman at 10 20 30"));
     CHECK(r64(L + 0x10) == top);                                    // the scripts' stack is left as it was
+    // a question that has no room on the stack isn't asked (a function and one argument: 32 bytes up to L->stack_last)
+    const uint8_t *yes = rt_lua_find(mt, "fCEC85AEA");
+    LuaValue me = {obj, 0x47}, r;
+    u64 last = r64(L + 0x28);
+    w64(L + 0x28, top + 16), w64(top, 77); CHECK(!rt_lua_ask(L, yes, &me, 1, &r, 1) && r64(L + 0x10) == top && r64(top) == 77);
+    w64(L + 0x28, top + 32); CHECK(rt_lua_ask(L, yes, &me, 1, &r, 1) && r64(L + 0x10) == top);
+    w64(L + 0x28, last);
     // the event ends: it went on, and an empty queue is never reported
     w64(r64(queue + 0x18), 0), *B(r64(queue + 0x18) + 8) = 0;
     out[0] = 0; run(300); CHECK(count("went on") == 1 && !strstr(out, "stood"));

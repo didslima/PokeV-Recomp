@@ -4,6 +4,7 @@
 // DLC's RomFS). Title keys come from the packages' tickets, else --title-keys or title.keys next to prod.keys (also
 // title.keys.txt: a name Windows' hidden extensions make easy to end up with).
 // zaimport --nup [--aoc-only] <out dir> <package.nup>...: the same files from .nup packages (no keys: see RunNup).
+// --game <title id, hex>: only that game's packages (the launcher's --aoc-only: DLC for the game that is set up).
 // Progress on stdout: "progress <bytes done> <bytes total>"; a failure: exit 1 and "error: <reason>" as the last line.
 // Published self-contained (runtime/ui/launcher.mm runs it from zaimport/ next to the exe).
 using LibHac;
@@ -61,6 +62,7 @@ static int Run(string[] args)
         return PokemonEditEngine.Run(args[1..]);
     string? titleKeys = null;  // (--title-keys: the launcher found it by its contents, whatever its name)
     bool aocOnly = false;      // (--aoc-only: incremental DLC import into <out dir>/aoc/ without base game)
+    ulong game = 0;            // (--game: the base title id the packages must be of; 0: any)
     bool nup = false;          // (--nup: the packages are .nup files - unencrypted, so no keys argument)
     while (args.Length > 0 && args[0].StartsWith("--"))
     {
@@ -75,6 +77,12 @@ static int Run(string[] args)
             if (args.Length < 2) return Fail("usage: zaimport [--aoc-only] [--title-keys <title.keys>] <prod.keys> <out dir> <package.xci|nsp>...");
             (titleKeys, args) = (args[1], args[2..]);
         }
+        else if (args[0] == "--game")
+        {
+            if (args.Length < 2 || !ulong.TryParse(args[1], System.Globalization.NumberStyles.HexNumber, null, out game))
+                return Fail("--game needs a title id (16 hex digits)");
+            args = args[2..];
+        }
         else if (args[0] == "--aoc-only")
         {
             aocOnly = true;
@@ -88,7 +96,7 @@ static int Run(string[] args)
     if (nup)
     {
         if (args.Length < 2) return Fail("usage: zaimport --nup [--aoc-only] <out dir> <package.nup>...");
-        return RunNup(args[0], args[1..], aocOnly);
+        return RunNup(args[0], args[1..], aocOnly, game);
     }
     if (args.Length < 3) return Fail("usage: zaimport [--aoc-only] [--title-keys <title.keys>] <prod.keys> <out dir> <package.xci|nsp>...");
     string keyDir = Path.GetDirectoryName(Path.GetFullPath(args[0]))!;
@@ -138,7 +146,10 @@ static int Run(string[] args)
         x.nca.Header.ContentType == NcaContentType.Program && IsPatch(x.nca),
         x.nca.Header.ContentType == NcaContentType.PublicData)).ToList();
 
-    var cls = ZaImportLogic.Classify(ncaEntries, aocOnly);
+    if (aocOnly)  // (what the picked files hold, for the log: an update picked for the DLC shows here)
+        foreach (var (nca, name) in ncas)
+            Console.WriteLine($"found: title {nca.Header.TitleId:x16} {nca.Header.ContentType} in {Path.GetExtension(name.Split('/')[0])}");
+    var cls = ZaImportLogic.Classify(ncaEntries, aocOnly, game);
     if (cls.Error != null) return Fail(cls.Error);
 
     foreach (var (nca, name) in ncas)
@@ -203,7 +214,7 @@ static int Run(string[] args)
 // files as plain files, not BKTR) and <out>/aoc/<title id>.bin (each DLC's RomFS). A .nup can hold the base game,
 // its update and DLC together, and the packages of several .nup files count as one (a base-game .nup and an
 // update .nup picked apart). No keys: nothing in a .nup is encrypted.
-static int RunNup(string outDir, string[] files, bool aocOnly)
+static int RunNup(string outDir, string[] files, bool aocOnly, ulong game)
 {
     var nups = new List<NupPackage>();
     foreach (var f in files)
@@ -214,8 +225,10 @@ static int RunNup(string outDir, string[] files, bool aocOnly)
     // (updates oldest first: ZaImportLogic.Classify keeps the last one it sees)
     var pkgs = nups.SelectMany(n => n.Packages).Where(p => p.Kind <= NupPackage.KindAddon)
                    .OrderBy(p => p.Kind == NupPackage.KindUpdate ? p.Version : 0).ToList();
+    if (aocOnly)
+        foreach (var p in pkgs) Console.WriteLine($"found: title {p.TitleId:x16} kind {p.Kind} in .nup");
     var cls = ZaImportLogic.Classify(pkgs.Select(p => new NcaEntry(
-        p.TitleId, p.Kind != NupPackage.KindAddon, p.Kind == NupPackage.KindUpdate, p.Kind == NupPackage.KindAddon)).ToList(), aocOnly);
+        p.TitleId, p.Kind != NupPackage.KindAddon, p.Kind == NupPackage.KindUpdate, p.Kind == NupPackage.KindAddon)).ToList(), aocOnly, game);
     if (cls.Error != null) return Fail(cls.Error);
     foreach (var p in pkgs.Where(p => (p.TitleId & ~0x1FFFUL) == cls.BaseTitleId))
         Console.WriteLine($"{cls.GameName}: title {p.TitleId:x16} {(p.Kind == 0 ? "base" : p.Kind == 1 ? "update" : "DLC")} " +
