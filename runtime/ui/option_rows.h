@@ -13,10 +13,17 @@
 // program - a window with no size yet, or a pane with no width left, made the start screen's buttons and the option
 // rows 0 wide in the middle of a game code build (#39, #53, #69). A zero (or NaN) side takes 1 pixel; negative sides
 // keep ImGui's "up to the edge" meaning.
+#ifdef POKEV_UI_TEST_RECORD_BUTTON
+void pokev_ui_test_record_button(const char *id, ImVec2 min, ImVec2 max);
+#endif
 static inline bool ui_invisible_button(const char *id, ImVec2 size, ImGuiButtonFlags flags = 0) {
     if (size.x == 0 || size.x != size.x) size.x = 1;
     if (size.y == 0 || size.y != size.y) size.y = 1;
-    return ImGui::InvisibleButton(id, size, flags);
+    const bool pressed = ImGui::InvisibleButton(id, size, flags);
+#ifdef POKEV_UI_TEST_RECORD_BUTTON
+    pokev_ui_test_record_button(id, ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+#endif
+    return pressed;
 }
 #endif
 

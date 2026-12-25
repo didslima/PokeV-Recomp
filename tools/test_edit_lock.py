@@ -105,7 +105,18 @@ def test_wiring():
     assert 'save_lock_game_release();' in td_body, 'teardown() must release the game save lock on F1 -> Quit to Start Screen'
     assert td_body.index('kernel_stop_threads(') < td_body.index('__start_resets') < td_body.index('save_lock_game_release();')
     assert 'teardown(kind == RT_REBOOT_TITLE);' in main, 'only RT_REBOOT_TITLE should release the game save lock'
-    print('ok   every save rewrite of the start screen asks for the lock')
+
+    # Redesigned native workflows must also acquire the exclusive save edit lock before mutating saves.
+    save_wf = (ROOT / 'runtime/ui/launcher/app/save_workflow.cpp').read_text(encoding='utf-8')
+    assert 'ScopedEditLock lock(' in save_wf, 'SaveWorkflow must hold ScopedEditLock'
+    rest_fn = save_wf[save_wf.index('SaveWorkflow::start_restore('):]
+    assert rest_fn.index('ScopedEditLock lock(') < rest_fn.index('fs::weakly_canonical'), \
+        'SaveWorkflow::start_restore must acquire ScopedEditLock before validating/copying'
+    cheat_wf = (ROOT / 'runtime/ui/launcher/app/cheat_workflow.cpp').read_text(encoding='utf-8')
+    assert 'deps_.with_save_edit_lock' in cheat_wf, 'CheatWorkflow must acquire save edit lock'
+    pk_wf = (ROOT / 'runtime/ui/launcher/app/pokemon_workflow.cpp').read_text(encoding='utf-8')
+    assert 'deps_.with_save_edit_lock' in pk_wf, 'PokemonWorkflow must acquire save edit lock'
+    print('ok   every save rewrite of the start screen (legacy & redesigned workflows) asks for the lock')
 
 
 if __name__ == '__main__':

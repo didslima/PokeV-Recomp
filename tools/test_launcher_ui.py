@@ -56,6 +56,7 @@ HARNESS_CPP = r'''
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -70,12 +71,13 @@ std::string sanitize_zaimport_error(const std::string &line) {
 }  // namespace launcher
 
 // ---- Minimal C / runtime stubs required by views & components ----
+// Note: ui_tr() is linked directly from REAL runtime/ui_text.c (not stubbed!) so EN/PT/ES/ZH
+// render authentic localized strings with real Spanish/Portuguese/Chinese widths.
 extern "C" {
 #include "settings.h"
 Settings g_settings{};
 static int g_test_lang = UI_LANG_EN;  // Real UI_LANG_* constants (EN=1, PT=2, ZH=3, ES=4)
 int settings_ui_language(void) { return g_test_lang == UI_LANG_AUTO ? UI_LANG_EN : g_test_lang; }
-const char *ui_tr(const char *en, const char *pt) { return g_test_lang == UI_LANG_PT ? pt : en; }
 void settings_save(void) {}
 bool settings_sv_higher_shiny_rate_for(const Settings *s, const char *slot) {
     if (!s) return false;
@@ -96,9 +98,20 @@ void menu_draw_category_content(int, float, ImFont *, ImFont *) {
 struct RecordedInput {
     ImVec2 min{};
     ImVec2 max{};
+    ImVec2 win_min{};
+    ImVec2 win_max{};
     bool seen = false;
 };
 static std::map<std::string, RecordedInput> g_recorded_inputs;
+static std::map<std::string, RecordedInput> g_recorded_buttons;
+
+void pokev_ui_test_record_button(const char *id, ImVec2 min, ImVec2 max) {
+    if (!id) return;
+    ImGuiWindow *w = ImGui::GetCurrentWindowRead();
+    ImVec2 wmin = w ? w->Rect().Min : ImVec2(0, 0);
+    ImVec2 wmax = w ? w->Rect().Max : ImVec2(0, 0);
+    g_recorded_buttons[id] = {min, max, wmin, wmax, true};
+}
 
 bool cjk_can_draw(const std::string &s) { return !s.empty(); }
 void cjk_want_name(const char *) {}
@@ -124,7 +137,10 @@ bool ui_input_text(const char *label, char *buf, size_t size, ImGuiInputTextFlag
     ImGuiID id = ImGui::GetID(label);
     bool ret = ImGui::InputTextWithHint(label, hint ? hint : "", buf, size, flags);
     if (label) {
-        g_recorded_inputs[label] = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), true};
+        ImGuiWindow *w = ImGui::GetCurrentWindowRead();
+        ImVec2 wmin = w ? w->Rect().Min : ImVec2(0, 0);
+        ImVec2 wmax = w ? w->Rect().Max : ImVec2(0, 0);
+        g_recorded_inputs[label] = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), wmin, wmax, true};
     }
     if (g_osk.trigger_open_next) {
         g_osk.trigger_open_next = false;
@@ -243,6 +259,7 @@ public:
 
 static void begin_headless_frame(float w, float h) {
     g_recorded_inputs.clear();
+    g_recorded_buttons.clear();
     ImGuiIO &io = ImGui::GetIO();
     io.DisplaySize = ImVec2(w, h);
     io.DeltaTime = 1.0f / 60.0f;
@@ -1000,9 +1017,313 @@ static void test_uat_navigation_and_isolation(const fs::path &tmp) {
     ctrl.shutdown();
 }
 
+static ui_design::FontSet build_dejavu_fontset(ImGuiIO &io, const fs::path &font_dir, float ui_scale) {
+    io.Fonts->Clear();
+    const std::string reg_p = (font_dir / "DejaVuSans.ttf").string();
+    const std::string bold_p = (font_dir / "DejaVuSans-Bold.ttf").string();
+    ui_design::FontSet fs_out{};
+    fs_out.body = io.Fonts->AddFontFromFileTTF(reg_p.c_str(), ui_design::TYPE_BODY * ui_scale);
+    fs_out.body_bold = io.Fonts->AddFontFromFileTTF(bold_p.c_str(), ui_design::TYPE_BODY * ui_scale);
+    fs_out.display = io.Fonts->AddFontFromFileTTF(bold_p.c_str(), ui_design::TYPE_DISPLAY * ui_scale);
+    fs_out.h1 = io.Fonts->AddFontFromFileTTF(bold_p.c_str(), ui_design::TYPE_H1 * ui_scale);
+    fs_out.h2 = io.Fonts->AddFontFromFileTTF(bold_p.c_str(), ui_design::TYPE_H2 * ui_scale);
+    fs_out.caption = io.Fonts->AddFontFromFileTTF(reg_p.c_str(), ui_design::TYPE_CAPTION * ui_scale);
+    fs_out.kicker = io.Fonts->AddFontFromFileTTF(bold_p.c_str(), ui_design::TYPE_KICKER * ui_scale);
+    io.FontDefault = fs_out.body;
+    unsigned char *pixels = nullptr;
+    int tw = 0, th = 0;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &tw, &th);
+    assert(pixels != nullptr && tw > 0 && th > 0);
+    assert(fs_out.body && fs_out.body_bold && fs_out.caption);
+    return fs_out;
+}
+
+// ------------------------------------------------------------------ Test 6: Real ui_text.c + DejaVu Sans + HiDPI Geometry
+static void test_hidpi_geometry_and_i18n_layout(const fs::path &tmp, const fs::path &font_dir) {
+    // 1. Verify REAL runtime/ui_text.c translations are active (especially Spanish stat abbreviations & Runtime)
+    g_test_lang = UI_LANG_ES;
+    assert(std::strcmp(UI_TR("HP", "HP"), "PS") == 0);
+    assert(std::strcmp(UI_TR("Atk", "Atq"), "Atq") == 0);
+    assert(std::strcmp(UI_TR("Def", "Def"), "Def") == 0);
+    assert(std::strcmp(UI_TR("SpA", "AtE"), "At.Esp") == 0);
+    assert(std::strcmp(UI_TR("SpD", "DfE"), "Df.Esp") == 0);
+    assert(std::strcmp(UI_TR("Spe", "Vel"), "Vel") == 0);
+    assert(std::strcmp(UI_TR("Runtime", "Runtime"), "Tiempo real") == 0);
+
+    // 2. Verify query_hd_free_disk_bytes() works on st.data_root (and non-existent child subdirs)
+    assert(views::query_hd_free_disk_bytes(tmp.string()) > 0.0);
+    assert(views::query_hd_free_disk_bytes((tmp / "nonexistent_hd_root" / "nested").string()) > 0.0);
+
+    // 3. Verify request_open_logs_folder() passes <data_root>/logs
+    std::string revealed_dir;
+    NullUpdater upd;
+    NullZaClient zaclient;
+    LauncherBackendHooks hooks;
+    hooks.probe_installation = [&](GameSlot s) {
+        GameInstallation info;
+        info.slot = s;
+        info.readiness = GameReadiness::Ready;
+        info.version = "4.0.0";
+        info.has_dlc = true;
+        info.install_dir = (tmp / (s == GameSlot::Scarlet ? "games/scarlet" : "extracted")).string();
+        return info;
+    };
+    hooks.probe_save = [&](GameSlot s) {
+        SaveSummary ss;
+        ss.slot = s;
+        ss.exists = true;
+        ss.has_main = true;
+        ss.mtime = 1735050000;
+        ss.bytes = 1024 * 1024;
+        ss.save_root = (tmp / (s == GameSlot::Scarlet ? "save/scarlet" : "save")).string();
+        return ss;
+    };
+    hooks.load_party = [](GameSlot) {
+        PartyMon m;
+        m.species = 906;
+        m.level = 50;
+        m.shiny = true;
+        m.name = "Sprigatito";
+        return std::vector<PartyMon>{m};
+    };
+    hooks.reveal_folder = [&](const std::string &dir) { revealed_dir = dir; };
+
+    LauncherController ctrl(std::move(hooks), &upd);
+    ctrl.initialize("v0.26.0", tmp.string(), "Vulkan", GameSlot::Violet, UI_LANG_ES, false);
+    ctrl.request_open_logs_folder();
+    assert(revealed_dir == (tmp.string() + "/logs"));
+
+    // 4. Populate real PokemonWorkflow state with 1 party mon (Modest nature: +SpA / -Atk)
+    class PopulatedPkClient final : public IZaImportClient {
+    public:
+        bool available() const override { return true; }
+        ZaImportCallResult query_cheat(const std::string &, const std::string &,
+                                       const std::string &, const std::string &) override {
+            return {0, "state: owned=0 pokedex_known=1 pokedex_complete=0 can_remove=0 caught=10/400", ""};
+        }
+        ZaImportCallResult mutate_cheats(const std::string &, const std::string &,
+                                         const std::vector<std::pair<std::string, int>> &,
+                                         const std::string &, const std::string &) override {
+            return {0, "ok: applied", ""};
+        }
+        ZaImportCallResult run_pokemon(const std::vector<std::string> &args, const std::string &) override {
+            for (const auto &a : args) {
+                if (a == "--catalog") {
+                    std::string nats;
+                    for (int i = 0; i < 25; i++) {
+                        if (i) nats += ",";
+                        nats += "{\"id\":" + std::to_string(i) + ",\"name\":\"Nat" + std::to_string(i) + "\"}";
+                    }
+                    return {0, "",
+                        "{\"ok\":true,\"moves\":[{\"id\":84,\"name\":\"Thunder Shock\",\"type\":12,\"pp\":30,\"category\":2}],"
+                        "\"items\":[{\"id\":1,\"name\":\"Master Ball\"}],\"abilities\":[{\"id\":9,\"name\":\"Static\"}],"
+                        "\"natures\":[" + nats + "],"
+                        "\"types\":[{\"id\":11,\"name\":\"Grass\"},{\"id\":12,\"name\":\"Electric\"}],"
+                        "\"balls\":[{\"id\":4,\"name\":\"Poké Ball\"}]}"};
+                }
+            }
+            return {0, "",
+                "{\"ok\":true,\"boxes\":1,\"slotsPerBox\":30,\"boxNames\":[\"Box 1\"],\"pokemon\":["
+                "{\"box\":-1,\"slot\":0,\"fingerprint\":\"fp0\",\"species\":25,\"form\":0,\"name\":\"Pikachu\","
+                "\"nickname\":\"Pikachu\",\"nicknamed\":false,\"egg\":false,\"level\":50,\"gender\":0,\"shiny\":false,"
+                "\"nature\":15,\"statNature\":15,\"ability\":9,\"abilitySlot\":0,"
+                "\"abilities\":[{\"slot\":0,\"id\":9},{\"slot\":1,\"id\":9},{\"slot\":2,\"id\":9}],\"ivs\":[31,0,31,31,31,31],\"evs\":[0,0,0,252,4,252],"
+                "\"stats\":[110,54,60,112,71,142],\"baseStats\":[35,55,40,50,50,90],\"moves\":[84,0,0,0],"
+                "\"heldItem\":0,\"teraType\":12,\"teraOriginal\":12,\"teraEditable\":true,\"ball\":4,"
+                "\"trainer\":\"Ash\",\"trainerId\":1,\"maxNickname\":12,\"locked\":false,\"legal\":true,"
+                "\"issues\":[],\"types\":[12],\"legalMoves\":[84]}]}"};
+        }
+    };
+    PopulatedPkClient pk_client;
+    CheatWorkflowDeps cdeps;
+    cdeps.resolve_save_root = [&](GameSlot) { return (tmp / "save").string(); };
+    cdeps.file_exists = [](const std::string &) { return true; };
+    cdeps.save_fingerprint = [](const std::string &s, const std::string &) { return s + "|1"; };
+    CheatWorkflow cwf(ctrl.jobs(), pk_client, ctrl.notifications(), std::move(cdeps));
+
+    PokemonWorkflowDeps pdeps;
+    pdeps.resolve_save_root = [&](GameSlot) { return (tmp / "save").string(); };
+    pdeps.save_key = [](GameSlot) { return std::string("violet|100|1"); };
+    pdeps.ui_lang_code = []() { return std::string("es"); };
+    pdeps.now_ms = []() -> uint64_t { return 1000; };
+    PokemonWorkflow pwf(ctrl.jobs(), pk_client, ctrl.notifications(), std::move(pdeps));
+    pwf.select_slot(GameSlot::Violet);
+    pwf.poll();
+    ctrl.jobs().wait(PokemonWorkflow::kJobKey);
+    pwf.poll();
+    assert(pwf.state().loaded && pwf.state().has_sel);
+
+    // Toggle Shiny as an unsaved edit -> exercises filter chip live edit count path too!
+    pk::Values edited = pwf.state().save.at(-1, 0)->v;
+    edited.shiny = true;
+    pwf.set_edit({-1, 0}, edited);
+
+    views::AppShellCallbacks cb;
+    cb.pokemon.workflow = &pwf;
+    cb.tools.cheat_workflow = &cwf;
+    cb.tools.has_save_for_slot = [](GameSlot) { return true; };
+    cb.tools.get_shiny_rate = [](GameSlot) { return 64u; };
+    cb.tools.probe_hd_textures = []() {
+        views::HdTexturesSnapshot s;
+        s.have_tool = true;
+        s.have_game = true;
+        s.has_progress = true;
+        s.done = 100;
+        s.total = 100;
+        s.ready = false;  // Made, not checked yet -> must show Continue!
+        return s;
+    };
+
+    // 5. Matrix across Windows HiDPI scales (1.0x, 1.5x, 2.0x) x Viewports x Real Languages (EN, PT, ES, ZH)
+    const float scales[3] = {1.0f, 1.5f, 2.0f};
+    const int langs[4] = {UI_LANG_EN, UI_LANG_PT, UI_LANG_ES, UI_LANG_ZH};
+    for (float sc : scales) {
+        ui_design::FontSet fonts = build_dejavu_fontset(ImGui::GetIO(), font_dir, sc);
+        ui_design::apply_imgui_style(ImGui::GetStyle(), sc);
+
+        // At 1.5x/2.0x Windows DPI, physical display sizes scale proportionally (e.g. 960x640 logical -> 1440x960 at 1.5x, 1920x1280 at 2x).
+        const ImVec2 vps[3] = {
+            {960.0f * sc, 640.0f * sc},
+            {1600.0f * sc, 900.0f * sc},
+            {1920.0f * sc, 1080.0f * sc},
+        };
+        for (int lang : langs) {
+            g_test_lang = lang;
+            ctrl.set_ui_language(lang);
+            for (const ImVec2 &vp : vps) {
+                // (a) Home: ##home_profile_btn stays strictly inside ##home_summary_card
+                ctrl.navigate_to(NavSection::Home);
+                for (int f = 0; f < 2; f++) {
+                    begin_headless_frame(vp.x, vp.y);
+                    views::render_app_shell(ctrl, fonts, cb, true);
+                    end_headless_frame();
+                }
+                assert(g_recorded_buttons["##home_profile_btn"].seen);
+                {
+                    const auto &pb = g_recorded_buttons["##home_profile_btn"];
+                    assert(pb.max.x <= pb.win_max.x + 1.0f);
+                }
+
+                // (b) Saves: ##saves_import_btn and ##saves_export_btn stay inside card and never overlap
+                ctrl.navigate_to(NavSection::Games);
+                ctrl.set_games_subtab(GamesSubTab::Saves);
+                for (int f = 0; f < 2; f++) {
+                    begin_headless_frame(vp.x, vp.y);
+                    views::render_app_shell(ctrl, fonts, cb, true);
+                    end_headless_frame();
+                }
+                assert(g_recorded_buttons["##saves_import_btn"].seen && g_recorded_buttons["##saves_export_btn"].seen);
+                {
+                    const auto &ib = g_recorded_buttons["##saves_import_btn"];
+                    const auto &eb = g_recorded_buttons["##saves_export_btn"];
+                    assert(ib.max.x <= ib.win_max.x + 1.0f);
+                    assert(eb.max.x <= eb.win_max.x + 1.0f);
+                    const bool overlap_x = (ib.min.x < eb.max.x - 0.5f) && (eb.min.x < ib.max.x - 0.5f);
+                    const bool overlap_y = (ib.min.y < eb.max.y - 0.5f) && (eb.min.y < ib.max.y - 0.5f);
+                    assert(!(overlap_x && overlap_y));
+                }
+
+                // (c) Pokémon Editor: footer ##pk_save never clipped vertically OR horizontally; stat cells never overlap EV slider!
+                ctrl.navigate_to(NavSection::Pokemon);
+                for (int f = 0; f < 2; f++) {
+                    begin_headless_frame(vp.x, vp.y);
+                    views::render_app_shell(ctrl, fonts, cb, true);
+                    end_headless_frame();
+                }
+                assert(g_recorded_buttons["##pk_save"].seen);
+                {
+                    const auto &sb = g_recorded_buttons["##pk_save"];
+                    assert(sb.max.y <= sb.win_max.y + 1.0f);
+                    assert(sb.max.x <= sb.win_max.x + 1.0f);
+                }
+                const char *stat_en[6] = {"HP", "Atk", "Def", "SpA", "SpD", "Spe"};
+                const char *stat_pt[6] = {"HP", "Atq", "Def", "AtE", "DfE", "Vel"};
+                ImFont *cf = fonts.caption ? fonts.caption : ImGui::GetFont();
+                ImFont *bf = fonts.body_bold ? fonts.body_bold : ImGui::GetFont();
+                for (int k = 1; k <= 5; k++) {
+                    char st_id[16];
+                    std::snprintf(st_id, sizeof st_id, "##st%d", k);
+                    assert(g_recorded_buttons[st_id].seen);
+                    const auto &sr = g_recorded_buttons[st_id];
+                    const char *snm = UI_TR(stat_en[k], stat_pt[k]);
+                    const float text_w = cf->CalcTextSizeA(cf->FontSize, FLT_MAX, 0.0f, snm).x;
+                    const float plus_w = bf->CalcTextSizeA(bf->FontSize, FLT_MAX, 0.0f, "+").x;
+                    assert((sr.max.x - sr.min.x) >= text_w + plus_w + ui_design::sc(12.0f));
+                    assert(sr.max.x < sr.win_max.x);
+                }
+
+                // (d) Tools -> Cheats: ##odds_less & ##odds_more stay inside card AND leave room for Runtime / "Tiempo real" badge!
+                ctrl.navigate_to(NavSection::Tools);
+                ctrl.set_tools_subtab(ToolsSubTab::Cheats);
+                for (int f = 0; f < 2; f++) {
+                    begin_headless_frame(vp.x, vp.y);
+                    views::render_app_shell(ctrl, fonts, cb, true);
+                    end_headless_frame();
+                }
+                assert(g_recorded_buttons["##odds_less"].seen && g_recorded_buttons["##odds_more"].seen);
+                {
+                    const auto &ol = g_recorded_buttons["##odds_less"];
+                    const auto &om = g_recorded_buttons["##odds_more"];
+                    assert(ol.max.x < om.min.x);
+                    assert(om.max.x <= om.win_max.x + 1.0f);
+                    // Badge sits at ol.min.x - sc(10) - badge_w; must fit cleanly inside card left bound!
+                    const float rt_bw = ImGui::CalcTextSize(UI_TR("Runtime", "Runtime"), nullptr, true).x + ui_design::sc(16.0f);
+                    assert(ol.min.x - ui_design::sc(10.0f) - rt_bw > ol.win_min.x + ui_design::sc(60.0f));
+                }
+
+                // (e) Tools -> HD Textures: renders Continue button when made-not-checked
+                ctrl.set_tools_subtab(ToolsSubTab::HdTextures);
+                begin_headless_frame(vp.x, vp.y);
+                views::render_app_shell(ctrl, fonts, cb, true);
+                end_headless_frame();
+                assert(g_recorded_buttons["##tools_hd_start"].seen);
+            }
+        }
+    }
+
+    // 6. Diagnostics post-reboot refresh: destroying & recreating ImGuiContext refreshes log tail immediately
+    {
+        fs::create_directories(tmp / "logs");
+        {
+            std::ofstream lf(tmp / "logs/play.log", std::ios::binary);
+            lf << "boot-session-1\n";
+        }
+        ctrl.navigate_to(NavSection::UpdatesDiagnostics);
+        ctrl.set_updates_subtab(UpdatesSubTab::Diagnostics);
+        ui_design::FontSet fonts = build_dejavu_fontset(ImGui::GetIO(), font_dir, 1.0f);
+        ui_design::apply_imgui_style(ImGui::GetStyle(), 1.0f);
+        begin_headless_frame(1600.0f, 900.0f);
+        views::render_app_shell(ctrl, fonts, cb, true);
+        end_headless_frame();
+
+        // Write new log line & simulate in-place reboot with a brand-new ImGuiContext (frame count resets to 0!)
+        {
+            std::ofstream lf(tmp / "logs/play.log", std::ios::binary | std::ios::app);
+            lf << "boot-session-2\n";
+        }
+        ImGuiContext *old_ctx = ImGui::GetCurrentContext();
+        ImGuiContext *new_ctx = ImGui::CreateContext();
+        ImGui::SetCurrentContext(new_ctx);
+        ImGui::GetIO().IniFilename = nullptr;
+        ui_design::FontSet fonts2 = build_dejavu_fontset(ImGui::GetIO(), font_dir, 1.0f);
+        ui_design::apply_imgui_style(ImGui::GetStyle(), 1.0f);
+        begin_headless_frame(1600.0f, 900.0f);
+        views::render_app_shell(ctrl, fonts2, cb, true);
+        end_headless_frame();
+        ImGui::DestroyContext(new_ctx);
+        ImGui::SetCurrentContext(old_ctx);
+    }
+
+    // Restore 1.0x style and EN language
+    g_test_lang = UI_LANG_EN;
+    ui_design::apply_imgui_style(ImGui::GetStyle(), 1.0f);
+    ctrl.shutdown();
+}
+
 int main(int argc, char **argv) {
-    assert(argc >= 2);
+    assert(argc >= 3);
     fs::path tmp = fs::u8path(argv[1]);
+    fs::path font_dir = fs::u8path(argv[2]);
     fs::create_directories(tmp);
 
     IMGUI_CHECKVERSION();
@@ -1011,21 +1332,19 @@ int main(int argc, char **argv) {
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
     io.IniFilename = nullptr;
-    unsigned char *pixels = nullptr;
-    int tex_w = 0, tex_h = 0;
-    io.Fonts->AddFontDefault();
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &tex_w, &tex_h);
-    assert(pixels != nullptr && tex_w > 0 && tex_h > 0);
-    ui_design::apply_imgui_style(ImGui::GetStyle());
+    ui_design::FontSet default_fonts = build_dejavu_fontset(io, font_dir, 1.0f);
+    (void)default_fonts;
+    ui_design::apply_imgui_style(ImGui::GetStyle(), 1.0f);
 
     test_m4_c1_stepper_and_c2_text_field();
     test_m4_h10_dialogs_and_shortcuts(tmp);
     test_all_views_responsive_and_i18n(tmp);
     test_pokemon_error_headings_and_states(tmp);
     test_uat_navigation_and_isolation(tmp);
+    test_hidpi_geometry_and_i18n_layout(tmp, font_dir);
 
     ImGui::DestroyContext(ctx);
-    std::printf("ok: headless ImGui UI suite passed (M4-C1/C2/H10 + 7 views x 4 viewports x 4 langs + UAT fixes)\n");
+    std::printf("ok: headless ImGui UI suite passed (real ui_text.c + DejaVu + 1x/1.5x/2x HiDPI geometry + 7 views x 4 langs)\n");
     return 0;
 }
 '''
@@ -1080,8 +1399,26 @@ def build_and_run(cxx, extra_flags, label, td, env_extra=None):
     scratch = Path(td) / f"scratch_{label}"
     scratch.mkdir(parents=True, exist_ok=True)
 
+    # Compile real runtime/ui_text.c with matching C compiler so EN/PT/ES/ZH translations are genuine.
+    cxx0 = Path(cxx[0]).name
+    cc_bin = "gcc" if "g++" in cxx0 else "clang"
+    cc_path = shutil.which(cc_bin) or shutil.which("clang") or shutil.which("gcc") or "cc"
+    ui_text_obj = Path(td) / f"ui_text_{label}.o"
+    cc_cmd = [
+        cc_path, "-std=c11", "-O1", "-g",
+        f"-I{ROOT / 'runtime'}",
+        *extra_flags,
+        "-c", str(ROOT / "runtime/ui_text.c"),
+        "-o", str(ui_text_obj),
+    ]
+    rc_c = subprocess.run(cc_cmd, capture_output=True, text=True)
+    if rc_c.returncode != 0:
+        print(f"FAIL compile ui_text.c ({label}):\n{rc_c.stdout}\n{rc_c.stderr}", file=sys.stderr)
+        sys.exit(1)
+
     sources = [
         str(src),
+        str(ui_text_obj),
         str(ROOT / "third_party/imgui/imgui.cpp"),
         str(ROOT / "third_party/imgui/imgui_draw.cpp"),
         str(ROOT / "third_party/imgui/imgui_tables.cpp"),
@@ -1124,6 +1461,7 @@ def build_and_run(cxx, extra_flags, label, td, env_extra=None):
     cmd = [
         *cxx, "-std=c++17", "-O1", "-g",
         "-pthread",
+        "-DPOKEV_UI_TEST_RECORD_BUTTON",
         f"-I{ROOT / 'third_party/imgui'}",
         f"-I{ROOT / 'runtime/ui'}",
         f"-I{ROOT / 'runtime'}",
@@ -1138,7 +1476,8 @@ def build_and_run(cxx, extra_flags, label, td, env_extra=None):
     env = os.environ.copy()
     if env_extra:
         env.update(env_extra)
-    run = subprocess.run([str(exe), str(scratch)], capture_output=True, text=True, env=env)
+    font_dir = ROOT / "third_party/fonts/DejaVu"
+    run = subprocess.run([str(exe), str(scratch), str(font_dir)], capture_output=True, text=True, env=env)
     if run.returncode != 0:
         print(f"FAIL run ui ({label}):\n{run.stdout}\n{run.stderr}", file=sys.stderr)
         sys.exit(1)

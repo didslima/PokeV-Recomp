@@ -24,7 +24,8 @@ with tempfile.TemporaryDirectory() as d:
         assert out == text.replace('8.8.8.8', '<public address>'), out[-200:]
 for f in ('ui/launcher.mm', 'ui/updater.cpp', 'paths.c', 'crash_explain.c', 'build_cache.cpp', 'platform/posix_log.h'):
     assert 'fprintf(stderr' not in (ROOT / 'runtime' / f).read_text(encoding='utf-8'), f'{f}: log with log_err (log_private.h)'
-for p in sorted((ROOT / 'runtime/ui/launcher').rglob('*')):
-    if p.suffix in ('.c', '.cc', '.cpp', '.mm', '.h'):
-        assert 'fprintf(stderr' not in p.read_text(encoding='utf-8'), f'{p.relative_to(ROOT)}: log with log_err (log_private.h)'
+for d in ('runtime/ui/launcher', 'runtime/ui/design'):
+    for p in sorted((ROOT / d).rglob('*')):
+        if p.suffix in ('.c', '.cc', '.cpp', '.mm', '.h'):
+            assert 'fprintf(stderr' not in p.read_text(encoding='utf-8'), f'{p.relative_to(ROOT)}: log with log_err (log_private.h)'
 print('test_log_private.py: ok')

@@ -34,7 +34,7 @@ def literal(s, i):
 
 
 def specs(s):
-    return re.findall(r'%(?:%|[-0-9.]*l*[a-z])', s)
+    return re.findall(r'%(?:%|[-+0-9.*]*(?:hh|h|ll|l|j|z|t)?[a-zA-Z])', s)
 
 
 sources = {p: p.read_text(encoding='utf-8') for d in ('runtime/ui', 'runtime/hle') for p in sorted((ROOT / d).rglob('*'))
@@ -87,6 +87,19 @@ for m in re.finditer(r'\{"\w+", CHEAT_CAT_\w+,', launcher):
     _, k = literal(launcher, k + 1)
     desc, k = literal(launcher, k + 1)
     wrong += [f'no Chinese for the cheat {t!r}' for t in (name, desc) if t not in table]
+# Redesigned static tables that pass English strings into UI_TR() indirectly:
+cheats_model = sources[ROOT / 'runtime/ui/launcher/domain/cheats_model.cpp']
+for m in re.finditer(r'\{"\w+",\s*CHEAT_CAT_\w+,', cheats_model):
+    name, k = literal(cheats_model, m.end())
+    _, k = literal(cheats_model, k + 1)
+    desc, k = literal(cheats_model, k + 1)
+    wrong += [f'cheats_model.cpp: no Chinese for {t!r}' for t in (name, desc) if t not in table]
+toast_src = sources[ROOT / 'runtime/ui/launcher/components/toast_overlay.cpp']
+toast_tbl = toast_src[toast_src.index('kExact[] = {'):toast_src.index('};', toast_src.index('kExact[] = {'))]
+for m in re.finditer(r'\{\s*"', toast_tbl):
+    en, _ = literal(toast_tbl, m.start() + 1)
+    if en and en not in table:
+        wrong.append(f'toast_overlay.cpp: no Chinese for {en!r}')
 
 font = (ROOT / 'third_party/fonts/NotoSansSC/NotoSansSC-Medium.otf').read_bytes()
 u16 = lambda o: struct.unpack_from('>H', font, o)[0]

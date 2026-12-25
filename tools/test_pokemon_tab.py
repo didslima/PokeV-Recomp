@@ -171,7 +171,13 @@ def test_wiring():
     assert sorted(steps, key=run.index) == steps, 'lock, backup, write, unlock: in that order'
     ui = (ROOT / 'runtime/ui/launcher.mm').read_text(encoding='utf-8')
     assert 'pokemon_page(dl, bar);' in ui and ui.index('#include "pokemon_tab.h"') > ui.index('static uint64_t party_icon(')
-    print('ok   the page: locked and backed up before it writes')
+    # Redesigned native PokemonWorkflow: lock -> backup -> --apply (and never kills Apply mid-write)
+    pwf = (ROOT / 'runtime/ui/launcher/app/pokemon_workflow.cpp').read_text(encoding='utf-8')
+    apply_sec = pwf[pwf.index('if (kind == PokemonJobKind::Apply)'):pwf.index('void PokemonWorkflow::poll()')]
+    assert 'deps_.create_backup' in apply_sec and '"--apply"' in apply_sec and 'deps_.with_save_edit_lock' in apply_sec
+    pview = (ROOT / 'runtime/ui/launcher/views/pokemon_view.cpp').read_text(encoding='utf-8')
+    assert '##pk_save' in pview and '##pk_undo' in pview and '##pk_f_shiny' in pview and '##pk_f_illegal' in pview
+    print('ok   the page (legacy & redesigned): locked and backed up before it writes')
 
 
 def test_ids():

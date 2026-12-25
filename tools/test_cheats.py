@@ -109,6 +109,11 @@ def test_launcher_cheats_wiring():
     assert 'five-pointed' not in card and 'pts[10]' not in launcher[launcher.index('struct PartyMon'):]
 
     assert 'bool job_busy = g_busy;' in launcher, 'Cheats must gate on g_busy, never !g_job.empty() (post-setup lockout bug)'
+    # Redesigned native Tools -> Cheats view must also wire 5-tier Higher Shiny Rate + async CheatWorkflow.
+    tview = (ROOT / 'runtime/ui/launcher/views/tools_view.cpp').read_text(encoding='utf-8')
+    for needle in ('"##odds_less"', '"##odds_more"', 'cb.set_shiny_rate', 'cb.cheat_workflow->apply_cheats',
+                   'rt_sv_shiny_tier_step', 'rt_sv_shiny_tier_label'):
+        assert needle in tview, f'missing {needle!r} in runtime/ui/launcher/views/tools_view.cpp'
     zaimport_prog = (ROOT / 'tools/zaimport/Program.cs').read_text()
     assert '--cheat' in zaimport_prog
     assert 'SaveCheatEngine.Run' in zaimport_prog
