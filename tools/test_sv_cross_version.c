@@ -93,7 +93,7 @@ typedef struct { u64 v, tag; } Value;
 bool rt_lua_ask(u64 L, const uint8_t *f, const Value *args, int n, Value *res, int nres);
 enum { FIND = 1, WHERE, PLACE };
 typedef struct { bool there; double x, y, z; u64 object; } Person;
-static struct { Person man, woman; int finds, places, move_stack; bool fails, place_fails; } world;
+static struct { Person man, woman; int finds, places, move_stack; bool fails, place_fails; int pos_tag, owner_tag; } world;
 static u64 stack;
 static double num(Value v) { double d; assert(v.tag == 0x13); memcpy(&d, &v.v, 8); return d; }
 static Value val(double d) { Value v = {0, 0x13}; memcpy(&v.v, &d, 8); return v; }
@@ -109,7 +109,7 @@ bool rt_lua_ask(u64 th, const uint8_t *f, const Value *args, int n, Value *res, 
         world.finds++, res[0] = (Value){0, 0};
         if (!p->there) return true;
         u64 npc = table(0);
-        set(npc, "owner", p->object, 0x47), res[0] = (Value){npc, T};
+        set(npc, "owner", p->object, world.owner_tag ? world.owner_tag : 0x47), res[0] = (Value){npc, T};
         return true;
     }
     u64 kept = r64(th + 0x10) - 16;  // (the npc, where a collection sees it)
@@ -120,6 +120,7 @@ bool rt_lua_ask(u64 th, const uint8_t *f, const Value *args, int n, Value *res, 
         Person *p = args[0].v == world.man.object ? &world.man : &world.woman;
         assert(n == 1 && nres == 3 && args[0].tag == 0x47 && args[0].v == p->object);
         res[0] = val(p->x), res[1] = val(p->y), res[2] = val(p->z);
+        if (world.pos_tag) res[2].tag = (u64)world.pos_tag;
         return true;
     }
     assert(what == PLACE && n == 5 && args[0].tag == T && args[0].v == r64(kept));
@@ -196,6 +197,8 @@ static void test_person(void) {
 
         world.fails = true, frame(g, th), world.fails = false;
         world.place_fails = true, logs = 0, frame(g, th), world.place_fails = false;
+        world.pos_tag = 3, frame(g, th), world.pos_tag = 0;         // (a place that isn't three floats)
+        world.owner_tag = 0x45, frame(g, th), world.owner_tag = 0;  // (an owner that is no object of the game's)
         assert(world.places == 3 && !logs);
         w64(th + 0x28, r64(th + 0x10)), frame(g, th);
         w64(th + 0x28, r64(th + 0x30) + 16 * 59);
