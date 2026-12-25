@@ -20,7 +20,7 @@ with tempfile.TemporaryDirectory() as d:
     log = Path(d) / 'long.log'  # past log_errv's buffers: the raw line, and one that only grows past them once hidden
     for text in ('[linkplay] ' + 'x' * 5000 + ' 8.8.8.8\n', '[linkplay]' + ' 8.8.8.8' * 250 + '\n'):
         log.write_bytes(text.encode())
-        out = subprocess.run([str(exe), str(log)], stderr=subprocess.PIPE, check=True).stderr.decode()
+        out = subprocess.run([str(exe), str(log)], stderr=subprocess.PIPE, check=True).stderr.decode().replace('\r\n', '\n')  # (Windows' text mode)
         assert out == text.replace('8.8.8.8', '<public address>'), out[-200:]
 for f in ('ui/launcher.mm', 'ui/updater.cpp', 'paths.c', 'crash_explain.c', 'build_cache.cpp', 'platform/posix_log.h'):
     assert 'fprintf(stderr' not in (ROOT / 'runtime' / f).read_text(encoding='utf-8'), f'{f}: log with log_err (log_private.h)'
