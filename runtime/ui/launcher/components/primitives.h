@@ -43,6 +43,19 @@ bool button(const char *id, const char *label, ButtonVariant variant = ButtonVar
             float width = 0.0f, float height = 0.0f);
 
 // Compact semantic status badge/chip (non-interactive).
+// Width button() gives itself with this label (a row can be laid out before it is drawn).
+float button_width(const char *label, bool has_icon, ButtonVariant variant = ButtonVariant::Secondary);
+
+// Next item on the same row if `next_w` more pixels fit after the last item, on a new row otherwise: long translations and
+// 125-200% Windows scales wrap instead of running off the card. `gap` in physical pixels.
+void same_row(float next_w, float gap);
+
+// Next item, `w` wide, at the right end of the last item's row; on a row of its own if it doesn't fit beside it.
+void align_right(float w);
+
+// Width badge() gives itself with this label.
+float badge_width(const char *label, bool has_icon = false);
+
 void badge(const char *label, SemanticTone tone = SemanticTone::Neutral,
            std::optional<ui_design::Icon> icon = std::nullopt);
 

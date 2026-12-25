@@ -6,6 +6,7 @@
 #include "../../design/tokens.h"
 #include "../../option_rows.h"
 #include "../../osk.h"
+#include "../components/toast_overlay.h"
 #include "../components/game_switcher.h"
 #include "../components/inputs.h"
 #include "../components/primitives.h"
@@ -114,8 +115,8 @@ void draw_mon_icon(ImDrawList *dl, const PokemonViewCallbacks &cb, const pk::Mon
 bool pk_text_field(const char *id, float width, char *buf, size_t cap, bool digits, bool enabled,
                    const char *title, const char *hint = nullptr) {
     const auto &t = ui_design::tokens();
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(9.0f, 5.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, ui_design::RAD_SM);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ui_design::sc(9.0f), ui_design::sc(5.0f)));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, ui_design::sc(ui_design::RAD_SM));
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
     ImGui::PushStyleColor(ImGuiCol_FrameBg, enabled ? t.bg_sidebar : t.surface_1);
     ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, enabled ? t.surface_2 : t.surface_1);
@@ -139,7 +140,7 @@ bool pk_text_field(const char *id, float width, char *buf, size_t cap, bool digi
     const bool focused = ImGui::IsItemFocused();
     if (enabled && (active || focused)) {
         ui::draw_focus_ring(ImGui::GetWindowDrawList(), ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
-                            ui_design::RAD_SM);
+                            ui_design::sc(ui_design::RAD_SM));
     }
     std::snprintf(k.left, sizeof k.left, "%s", k.now);
     std::snprintf(buf, cap, "%s", k.now);
@@ -172,7 +173,7 @@ bool pk_number_field(const char *id, float width, int *val, int lo, int hi, bool
 bool pk_dropdown(const char *id, const char *label, float width, int *val,
                  const std::vector<pk::Named> &opts, const pk::Catalog &cat, const char *none_label,
                  bool enabled, const ui_design::FontSet &fonts, const pk::Named *shown = nullptr,
-                 bool highlight_bad = false, float height = 28.0f) {
+                 bool highlight_bad = false, float height = ui_design::sc(28.0f)) {
     const auto &t = ui_design::tokens();
     ImGui::PushID(id);
     if (label && label[0]) {
@@ -197,46 +198,46 @@ bool pk_dropdown(const char *id, const char *label, float width, int *val,
     ImDrawList *dl = ImGui::GetWindowDrawList();
     ImVec2 b(pos.x + width, pos.y + h);
     const ImVec4 fill = !enabled ? t.surface_1 : hov ? t.surface_hover : t.bg_sidebar;
-    dl->AddRectFilled(pos, b, ui_design::to_u32(fill), ui_design::RAD_SM);
+    dl->AddRectFilled(pos, b, ui_design::to_u32(fill), ui_design::sc(ui_design::RAD_SM));
     const ImVec4 bcol = !enabled ? t.border_subtle
                       : highlight_bad ? t.status_danger
                       : hov ? t.border_strong
                       : t.border_subtle;
-    dl->AddRect(pos, b, ui_design::to_u32(bcol), ui_design::RAD_SM, 0, 1.0f);
-    if (foc) ui::draw_focus_ring(dl, pos, b, ui_design::RAD_SM);
+    dl->AddRect(pos, b, ui_design::to_u32(bcol), ui_design::sc(ui_design::RAD_SM), 0, 1.0f);
+    if (foc) ui::draw_focus_ring(dl, pos, b, ui_design::sc(ui_design::RAD_SM));
 
     const char *cur = shown ? shown->name.c_str() : pk::name_of(opts, *val);
     std::string fallback = "#" + std::to_string(*val);
     if (!cur) cur = (none_label && *val == 0) ? none_label : fallback.c_str();
 
-    float right_pad = 24.0f;
+    float right_pad = ui_design::sc(24.0f);
     const char *move_type_nm = (shown && shown->type >= 0) ? pk::name_of(cat.types, shown->type) : nullptr;
-    if (move_type_nm && width >= 210.0f) {
+    if (move_type_nm && width >= ui_design::sc(210.0f)) {
         ImFont *cf = fonts.caption ? fonts.caption : ImGui::GetFont();
         const float cfsz = cf->FontSize * ImGui::GetIO().FontGlobalScale;
         const ImVec2 msz = cf->CalcTextSizeA(cfsz, FLT_MAX, 0.0f, move_type_nm);
-        const float pw = msz.x + 12.0f;
-        const float ph = 18.0f;
-        const float px0 = b.x - 24.0f - pw;
+        const float pw = msz.x + ui_design::sc(12.0f);
+        const float ph = ui_design::sc(18.0f);
+        const float px0 = b.x - ui_design::sc(24.0f) - pw;
         const float py0 = pos.y + (h - ph) * 0.5f;
         dl->AddRectFilled(ImVec2(px0, py0), ImVec2(px0 + pw, py0 + ph), pk_type_color(shown->type), ph * 0.5f);
-        dl->AddText(cf, cfsz, ImVec2(px0 + 6.0f, py0 + (ph - msz.y) * 0.5f), IM_COL32(14, 17, 24, 255), move_type_nm);
-        right_pad = 24.0f + pw + 6.0f;
+        dl->AddText(cf, cfsz, ImVec2(px0 + ui_design::sc(6.0f), py0 + (ph - msz.y) * 0.5f), IM_COL32(14, 17, 24, 255), move_type_nm);
+        right_pad = ui_design::sc(24.0f) + pw + ui_design::sc(6.0f);
     }
     const bool has_cat = (shown && shown->category >= 0);
     if (has_cat) {
-        draw_category_icon(dl, ImVec2(b.x - right_pad - 24.0f, pos.y + (h - 14.0f) * 0.5f), 14.0f, shown->category);
-        right_pad += 30.0f;
+        draw_category_icon(dl, ImVec2(b.x - right_pad - ui_design::sc(24.0f), pos.y + (h - ui_design::sc(14.0f)) * 0.5f), ui_design::sc(14.0f), shown->category);
+        right_pad += ui_design::sc(30.0f);
     }
     ImFont *f = fonts.body ? fonts.body : ImGui::GetFont();
     const float fsz = f->FontSize * ImGui::GetIO().FontGlobalScale;
     ImVec2 tsz = f->CalcTextSizeA(fsz, FLT_MAX, 0.0f, cur);
-    dl->PushClipRect(ImVec2(pos.x + 9.0f, pos.y), ImVec2(std::max(pos.x + 28.0f, b.x - right_pad), b.y), true);
+    dl->PushClipRect(ImVec2(pos.x + ui_design::sc(9.0f), pos.y), ImVec2(std::max(pos.x + ui_design::sc(28.0f), b.x - right_pad), b.y), true);
     const ImVec4 txt_col = !enabled ? t.text_muted : highlight_bad ? t.status_danger : t.text_primary;
-    dl->AddText(f, fsz, ImVec2(pos.x + 9.0f, pos.y + (h - tsz.y) * 0.5f), ui_design::to_u32(txt_col), cur);
+    dl->AddText(f, fsz, ImVec2(pos.x + ui_design::sc(9.0f), pos.y + (h - tsz.y) * 0.5f), ui_design::to_u32(txt_col), cur);
     dl->PopClipRect();
     if (enabled) {
-        ui_design::draw_icon(dl, ui_design::Icon::ChevDown, ImVec2(b.x - 12.0f, pos.y + h * 0.5f), 11.0f,
+        ui_design::draw_icon(dl, ui_design::Icon::ChevDown, ImVec2(b.x - ui_design::sc(12.0f), pos.y + h * 0.5f), ui_design::sc(11.0f),
                              ui_design::to_u32(hov ? t.text_secondary : t.text_muted));
     }
 
@@ -255,20 +256,20 @@ bool pk_dropdown(const char *id, const char *label, float width, int *val,
     bool changed = false;
     const bool show_search = opts.size() > 30;
     const bool is_move_list = !opts.empty() && opts[0].type >= 0;
-    const float lw = std::max(width, is_move_list ? 310.0f : 210.0f);
-    const float lh = std::min(300.0f, 18.0f + (show_search ? 38.0f : 0.0f) +
-                                          25.0f * static_cast<float>(opts.size() + (none_label ? 1 : 0)));
+    const float lw = std::max(width, is_move_list ? ui_design::sc(310.0f) : ui_design::sc(210.0f));
+    const float lh = std::min(ui_design::sc(300.0f), ui_design::sc(18.0f) + (show_search ? ui_design::sc(38.0f) : 0.0f) +
+                                          ui_design::sc(25.0f) * static_cast<float>(opts.size() + (none_label ? 1 : 0)));
     const ImVec2 ds = ImGui::GetIO().DisplaySize;
-    const float px = std::min(pos.x, std::max(8.0f, ds.x - lw - 8.0f));
-    const float py = (b.y + 4.0f + lh > ds.y - 40.0f) ? std::max(8.0f, pos.y - 4.0f - lh) : (b.y + 4.0f);
+    const float px = std::min(pos.x, std::max(ui_design::sc(8.0f), ds.x - lw - ui_design::sc(8.0f)));
+    const float py = (b.y + ui_design::sc(4.0f) + lh > ds.y - ui_design::sc(40.0f)) ? std::max(ui_design::sc(8.0f), pos.y - ui_design::sc(4.0f) - lh) : (b.y + ui_design::sc(4.0f));
 
     ImGui::SetNextWindowPos(ImVec2(px, py));
     ImGui::SetNextWindowSize(ImVec2(lw, lh));
     ImGui::PushStyleColor(ImGuiCol_PopupBg, t.surface_modal);
     ImGui::PushStyleColor(ImGuiCol_Border, t.border_strong);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 8.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f, 4.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, 3.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::sc(8.0f), ui_design::sc(8.0f)));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ui_design::sc(8.0f), ui_design::sc(4.0f)));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ui_design::sc(6.0f), ui_design::sc(3.0f)));
     if (ImGui::BeginPopup("##list")) {
         listed = me;
         listed_at = ImGui::GetFrameCount();
@@ -327,13 +328,13 @@ bool pk_dropdown(const char *id, const char *label, float width, int *val,
                         max_ty_w = std::max(max_ty_w, ImGui::CalcTextSize(tp.name.c_str()).x);
                     }
                     ImVec2 ra = ImGui::GetItemRectMin(), rb = ImGui::GetItemRectMax();
-                    const float ty_x = rb.x - ImGui::CalcTextSize("88 PP").x - 10.0f - max_ty_w;
+                    const float ty_x = rb.x - ImGui::CalcTextSize("88 PP").x - ui_design::sc(10.0f) - max_ty_w;
                     const float ty_y = (ra.y + rb.y - ImGui::GetTextLineHeight()) * 0.5f;
                     ImDrawList *wl = ImGui::GetWindowDrawList();
-                    wl->AddText(ImVec2(rb.x - ImGui::CalcTextSize(pp.c_str()).x - 4.0f, ty_y),
+                    wl->AddText(ImVec2(rb.x - ImGui::CalcTextSize(pp.c_str()).x - ui_design::sc(4.0f), ty_y),
                                 ui_design::to_u32(t.text_muted), pp.c_str());
                     if (ty) wl->AddText(ImVec2(ty_x, ty_y), pk_type_color(mv.type), ty);
-                    draw_category_icon(wl, ImVec2(ty_x - 30.0f, (ra.y + rb.y) * 0.5f - 7.0f), 14.0f, mv.category);
+                    draw_category_icon(wl, ImVec2(ty_x - ui_design::sc(30.0f), (ra.y + rb.y) * 0.5f - ui_design::sc(7.0f)), ui_design::sc(14.0f), mv.category);
                 }
                 if (k == sel_row && ImGui::IsWindowAppearing()) {
                     ImGui::SetScrollHereY();
@@ -359,8 +360,8 @@ bool filter_chip(const char *id, const char *label, int count, bool active, ImVe
     const auto &t = ui_design::tokens();
     std::string text = (count >= 0) ? (std::string(label) + " " + std::to_string(count)) : std::string(label);
     const ImVec2 tsz = ImGui::CalcTextSize(text.c_str());
-    const float w = tsz.x + 20.0f;
-    const float h = 25.0f;
+    const float w = tsz.x + ui_design::sc(20.0f);
+    const float h = ui_design::sc(25.0f);
     ImVec2 pos = ImGui::GetCursorScreenPos();
     const bool clicked = ui_invisible_button(id, ImVec2(w, h), ImGuiButtonFlags_EnableNav);
     const bool hov = ImGui::IsItemHovered();
@@ -375,7 +376,7 @@ bool filter_chip(const char *id, const char *label, int count, bool active, ImVe
                                : ui_design::with_alpha(accent_col, 0.34f);
     dl->AddRect(pos, b, ui_design::to_u32(bcol), h * 0.5f, 0, active ? 1.4f : 1.0f);
     if (foc) ui::draw_focus_ring(dl, pos, b, h * 0.5f);
-    dl->AddText(ImVec2(pos.x + 10.0f, pos.y + (h - tsz.y) * 0.5f),
+    dl->AddText(ImVec2(pos.x + ui_design::sc(10.0f), pos.y + (h - tsz.y) * 0.5f),
                 ui_design::to_u32(active || count >= 0 ? accent_col : hov ? t.text_primary : t.text_secondary),
                 text.c_str());
     return clicked;
@@ -441,11 +442,11 @@ bool pk_ev_slider(const char *id, float width, float height, int *step, int max_
     if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
 
     ImDrawList *dl = window->DrawList;
-    const float track_h = 6.0f;
+    const float track_h = ui_design::sc(6.0f);
     const float track_y = pos.y + (height - track_h) * 0.5f;
-    const float pad_x = 6.0f;
+    const float pad_x = ui_design::sc(6.0f);
     const float inner_x0 = pos.x + pad_x;
-    const float inner_w = std::max(8.0f, width - pad_x * 2.0f);
+    const float inner_w = std::max(ui_design::sc(8.0f), width - pad_x * 2.0f);
     const float inner_x1 = inner_x0 + inner_w;
 
     // Dark recessed track background (full 0..252 visual scale)
@@ -474,10 +475,10 @@ bool pk_ev_slider(const char *id, float width, float height, int *step, int max_
     }
 
     // Draggable thumb
-    const float r = active ? 6.5f : hovered ? 6.0f : 5.2f;
+    const float r = active ? ui_design::scf(6.5f) : hovered ? ui_design::sc(6.0f) : ui_design::scf(5.2f);
     const ImVec2 tc(thumb_x, pos.y + height * 0.5f);
     if (enabled && (active || hovered)) {
-        dl->AddCircleFilled(tc, r + 3.0f, ui_design::to_u32(ui_design::with_alpha(accent_col, 0.22f)), 16);
+        dl->AddCircleFilled(tc, r + ui_design::sc(3.0f), ui_design::to_u32(ui_design::with_alpha(accent_col, 0.22f)), 16);
     }
     const ImVec4 thumb_fill = !enabled ? t.surface_2 : (exact_ev > 0 || active || hovered) ? t.text_primary : t.text_secondary;
     dl->AddCircleFilled(tc, r, ui_design::to_u32(thumb_fill), 16);
@@ -485,7 +486,7 @@ bool pk_ev_slider(const char *id, float width, float height, int *step, int max_
 
     if (focused) {
         ui::draw_focus_ring(dl, ImVec2(pos.x + 1.0f, pos.y + 1.0f), ImVec2(pos.x + width - 1.0f, pos.y + height - 1.0f),
-                            ui_design::RAD_SM);
+                            ui_design::sc(ui_design::RAD_SM));
     }
     return changed;
 }
@@ -501,8 +502,8 @@ void draw_mon_cell(PokemonWorkflow &wf, const PokemonViewCallbacks &cb, int box,
     ImVec2 b(pos.x + w, pos.y + h);
 
     if (!m) {
-        dl->AddRectFilled(pos, b, ui_design::to_u32(t.bg_sidebar), ui_design::RAD_SM);
-        dl->AddRect(pos, b, ui_design::to_u32(ui_design::with_alpha(t.border_subtle, 0.55f)), ui_design::RAD_SM, 0, 1.0f);
+        dl->AddRectFilled(pos, b, ui_design::to_u32(t.bg_sidebar), ui_design::sc(ui_design::RAD_SM));
+        dl->AddRect(pos, b, ui_design::to_u32(ui_design::with_alpha(t.border_subtle, 0.55f)), ui_design::sc(ui_design::RAD_SM), 0, 1.0f);
         return;
     }
 
@@ -523,23 +524,23 @@ void draw_mon_cell(PokemonWorkflow &wf, const PokemonViewCallbacks &cb, int box,
     ImGui::PopID();
 
     if (selected) {
-        ui::draw_subtle_glow(dl, pos, b, slot_accent, ui_design::RAD_SM, 0.85f);
+        ui::draw_subtle_glow(dl, pos, b, slot_accent, ui_design::sc(ui_design::RAD_SM), 0.85f);
     }
     const ImVec4 bg = selected ? ui_design::with_alpha(slot_accent, 0.18f)
                                : (hov ? t.surface_hover : t.surface_2);
-    dl->AddRectFilled(pos, b, ui_design::to_u32(bg), ui_design::RAD_SM);
+    dl->AddRectFilled(pos, b, ui_design::to_u32(bg), ui_design::sc(ui_design::RAD_SM));
     const ImVec4 border = selected ? slot_accent : (hov ? t.border_strong : t.border_subtle);
-    dl->AddRect(pos, b, ui_design::to_u32(border), ui_design::RAD_SM, 0, selected ? 1.6f : 1.0f);
-    if (foc) ui::draw_focus_ring(dl, pos, b, ui_design::RAD_SM);
+    dl->AddRect(pos, b, ui_design::to_u32(border), ui_design::sc(ui_design::RAD_SM), 0, selected ? 1.6f : 1.0f);
+    if (foc) ui::draw_focus_ring(dl, pos, b, ui_design::sc(ui_design::RAD_SM));
 
-    const float isz = std::min(w - 4.0f, h + 10.0f);
+    const float isz = std::min(w - ui_design::sc(4.0f), h + ui_design::sc(10.0f));
     dl->PushClipRect(pos, b, true);
     draw_mon_icon(dl, cb, *m, shiny, ImVec2(pos.x + (w - isz) * 0.5f, pos.y + h - isz - 1.0f), isz, icon_budget);
     dl->PopClipRect();
 
-    if (shiny && !m->egg) draw_sparkle(dl, ImVec2(b.x - 10.0f, pos.y + 10.0f), 5.5f, ui_design::to_u32(t.status_warning));
-    if (!legal && !m->egg) dl->AddCircleFilled(ImVec2(pos.x + 9.0f, pos.y + 9.0f), 3.8f, ui_design::to_u32(t.status_danger));
-    if (e != st.edits.end()) dl->AddCircleFilled(ImVec2(b.x - 9.0f, b.y - 9.0f), 3.8f, ui_design::to_u32(slot_accent));
+    if (shiny && !m->egg) draw_sparkle(dl, ImVec2(b.x - ui_design::sc(10.0f), pos.y + ui_design::sc(10.0f)), ui_design::scf(5.5f), ui_design::to_u32(t.status_warning));
+    if (!legal && !m->egg) dl->AddCircleFilled(ImVec2(pos.x + ui_design::sc(9.0f), pos.y + ui_design::sc(9.0f)), ui_design::scf(3.8f), ui_design::to_u32(t.status_danger));
+    if (e != st.edits.end()) dl->AddCircleFilled(ImVec2(b.x - ui_design::sc(9.0f), b.y - ui_design::sc(9.0f)), ui_design::scf(3.8f), ui_design::to_u32(slot_accent));
 
     if (hov) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
@@ -549,6 +550,15 @@ void draw_mon_cell(PokemonWorkflow &wf, const PokemonViewCallbacks &cb, int box,
                           (e != st.edits.end()) ? e->second.level : m->v.level,
                           box < 0 ? UI_TR("Party", "Time") : pk_box_label(st.save, box).c_str());
     }
+}
+
+// The line under the boxes: what the last save did, or that a backup comes first.
+std::string pk_status_note(const PokemonEditorState &st) {
+    if (st.status_msg.empty()) {
+        return UI_TR("A backup is made before every save · legality by PKHeX.Core",
+                     "Um backup é feito antes de cada gravação · legalidade pelo PKHeX.Core");
+    }
+    return ui::localize_toast_text(st.status_msg);
 }
 
 void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
@@ -603,17 +613,17 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
         const float cw = ImGui::GetContentRegionAvail().x;
         const bool is_scarlet = (st.slot == GameSlot::Scarlet);
         const ImVec4 slot_accent = ui_design::game_accent(is_scarlet);
-        const bool compact_v = (pane_h < 840.0f);
-        const float port_sz = compact_v ? 56.0f : 66.0f;
+        const bool compact_v = (pane_h < ui_design::sc(840.0f));
+        const float port_sz = compact_v ? ui_design::sc(56.0f) : ui_design::sc(66.0f);
         const ImVec2 port_a(hpos.x, hpos.y);
         const ImVec2 port_b(hpos.x + port_sz, hpos.y + port_sz);
-        dl->AddRectFilled(port_a, port_b, ui_design::to_u32(t.bg_sidebar), ui_design::RAD_MD);
+        dl->AddRectFilled(port_a, port_b, ui_design::to_u32(t.bg_sidebar), ui_design::sc(ui_design::RAD_MD));
         dl->AddRect(port_a, port_b,
                     ui_design::to_u32(v.shiny ? ui_design::with_alpha(t.status_warning, 0.55f) : t.border_subtle),
-                    ui_design::RAD_MD, 0, 1.0f);
-        draw_mon_icon(dl, cb, *base, v.shiny, ImVec2(hpos.x + 2.0f, hpos.y + 2.0f), port_sz - 4.0f, icon_budget);
+                    ui_design::sc(ui_design::RAD_MD), 0, 1.0f);
+        draw_mon_icon(dl, cb, *base, v.shiny, ImVec2(hpos.x + ui_design::sc(2.0f), hpos.y + ui_design::sc(2.0f)), port_sz - ui_design::sc(4.0f), icon_budget);
         if (v.shiny && !base->egg) {
-            draw_sparkle(dl, ImVec2(port_b.x - 9.0f, port_a.y + 9.0f), 5.0f, ui_design::to_u32(t.status_warning));
+            draw_sparkle(dl, ImVec2(port_b.x - ui_design::sc(9.0f), port_a.y + ui_design::sc(9.0f)), ui_design::sc(5.0f), ui_design::to_u32(t.status_warning));
         }
 
         // Reserve space for the right-aligned legality badge so title/type pills never collide at 960px.
@@ -627,40 +637,40 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
             leg_tone = waiting   ? ui::SemanticTone::Neutral
                      : now.legal ? ui::SemanticTone::Success
                                  : ui::SemanticTone::Danger;
-            badge_reserved = ImGui::CalcTextSize(leg_lbl).x + 28.0f;
+            badge_reserved = ImGui::CalcTextSize(leg_lbl).x + ui_design::sc(28.0f);
         }
         const float hdr_right_limit = hpos.x + cw - badge_reserved;
-        const float hdr_x = hpos.x + port_sz + 12.0f;
+        const float hdr_x = hpos.x + port_sz + ui_design::sc(12.0f);
 
-        ImGui::SetCursorScreenPos(ImVec2(hdr_x, hpos.y + 2.0f));
+        ImGui::SetCursorScreenPos(ImVec2(hdr_x, hpos.y + ui_design::sc(2.0f)));
         if (fonts.h2) ImGui::PushFont(fonts.h2);
         const char *shown_nm = pk_shown_name(*base, v.nickname);
         ImGui::TextColored(t.text_primary, "%s", shown_nm);
         if (fonts.h2) ImGui::PopFont();
 
         // Type pills (clipped cleanly before legality badge)
-        float tx = ImGui::GetItemRectMax().x + 10.0f;
-        const float ty = hpos.y + 5.0f;
-        dl->PushClipRect(ImVec2(hdr_x, hpos.y), ImVec2(std::max(hdr_x + 42.0f, hdr_right_limit), hpos.y + 32.0f), true);
+        float tx = ImGui::GetItemRectMax().x + ui_design::sc(10.0f);
+        const float ty = hpos.y + ui_design::sc(5.0f);
+        dl->PushClipRect(ImVec2(hdr_x, hpos.y), ImVec2(std::max(hdr_x + ui_design::sc(42.0f), hdr_right_limit), hpos.y + ui_design::sc(32.0f)), true);
         for (size_t k = 0; k < now.types.size() && !base->egg; k++) {
             const char *tn = pk::name_of(st.cat.types, now.types[k]);
             if (!tn) continue;
             ImFont *cf = fonts.caption ? fonts.caption : ImGui::GetFont();
             const float cfsz = cf->FontSize * ImGui::GetIO().FontGlobalScale;
             ImVec2 tsz = cf->CalcTextSizeA(cfsz, FLT_MAX, 0.0f, tn);
-            if (tx + tsz.x + 14.0f > hdr_right_limit) break;
-            dl->AddRectFilled(ImVec2(tx, ty), ImVec2(tx + tsz.x + 14.0f, ty + 20.0f),
-                              pk_type_color(now.types[k]), 10.0f);
-            dl->AddText(cf, cfsz, ImVec2(tx + 7.0f, ty + (20.0f - tsz.y) * 0.5f),
+            if (tx + tsz.x + ui_design::sc(14.0f) > hdr_right_limit) break;
+            dl->AddRectFilled(ImVec2(tx, ty), ImVec2(tx + tsz.x + ui_design::sc(14.0f), ty + ui_design::sc(20.0f)),
+                              pk_type_color(now.types[k]), ui_design::sc(10.0f));
+            dl->AddText(cf, cfsz, ImVec2(tx + ui_design::sc(7.0f), ty + (ui_design::sc(20.0f) - tsz.y) * 0.5f),
                         IM_COL32(14, 17, 24, 255), tn);
-            tx += tsz.x + 20.0f;
+            tx += tsz.x + ui_design::sc(20.0f);
         }
         dl->PopClipRect();
 
         // Legality badge right-aligned
         if (!base->egg && leg_lbl) {
-            const float bw = ImGui::CalcTextSize(leg_lbl).x + 22.0f;
-            ImGui::SetCursorScreenPos(ImVec2(hpos.x + cw - bw, hpos.y + 4.0f));
+            const float bw = ImGui::CalcTextSize(leg_lbl).x + ui_design::sc(22.0f);
+            ImGui::SetCursorScreenPos(ImVec2(hpos.x + cw - bw, hpos.y + ui_design::sc(4.0f)));
             ui::badge(leg_lbl, leg_tone);
         }
 
@@ -672,7 +682,7 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
             const size_t n = std::strlen(sub);
             std::snprintf(sub + n, sizeof sub - n, " · %s %s", UI_TR("OT", "TO"), base->trainer.c_str());
         }
-        ImGui::SetCursorScreenPos(ImVec2(hdr_x, hpos.y + (compact_v ? 30.0f : 34.0f)));
+        ImGui::SetCursorScreenPos(ImVec2(hdr_x, hpos.y + (compact_v ? ui_design::sc(30.0f) : ui_design::sc(34.0f))));
         if (fonts.caption) ImGui::PushFont(fonts.caption);
         ImGui::PushTextWrapPos(hpos.x + cw);
         ImGui::PushStyleColor(ImGuiCol_Text, t.text_secondary);
@@ -681,7 +691,7 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
         ImGui::PopTextWrapPos();
         if (fonts.caption) ImGui::PopFont();
 
-        ImGui::SetCursorScreenPos(ImVec2(hpos.x, hpos.y + port_sz + 4.0f));
+        ImGui::SetCursorScreenPos(ImVec2(hpos.x, hpos.y + port_sz + ui_design::sc(4.0f)));
         ui::divider(compact_v ? ui_design::SP_1 : ui_design::SP_2);
 
         // ---- Scrollable Form Body (computes exact footer height from active style + DPI scale so
@@ -689,8 +699,28 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
         const float save_btn_h = ui_design::sc(36.0f);
         const float div_sp = ui_design::sc(ui_design::SP_2);
         const float item_sp_y = ImGui::GetStyle().ItemSpacing.y;
-        const float footer_h = std::ceil(item_sp_y * 3.0f + div_sp + save_btn_h + ui_design::sc(6.0f));
-        const float body_h = std::max(ui_design::sc(120.0f), ImGui::GetContentRegionAvail().y - footer_h);
+        // The footer's buttons, measured before the form gets its height: Undo and Undo all on the left and Save on the
+        // right of one row, or Save on a row of its own (long translations, narrow panes). Save never leaves the card.
+        const size_t edit_n = st.edits.size() + ((it == st.edits.end()) ? 1 : 0);  // (this Pokémon may get its first edit)
+        const char *undo_lbl = UI_TR("Undo this one", "Desfazer este");
+        const char *undo_all_lbl = UI_TR("Undo all", "Desfazer tudo");
+        char save_lbl[64];
+        const auto save_label = [&](size_t n) {
+            if (saving) std::snprintf(save_lbl, sizeof save_lbl, "%s", UI_TR("Saving...", "Salvando..."));
+            else if (n > 1) std::snprintf(save_lbl, sizeof save_lbl, UI_TR("Save %d Pokémon", "Salvar %d Pokémon"), static_cast<int>(n));
+            else std::snprintf(save_lbl, sizeof save_lbl, "%s", UI_TR("Save", "Salvar"));
+        };
+        save_label(edit_n);
+        const float foot_gap = ui_design::sc(ui_design::SP_2);
+        const float save_w = std::min(cw, std::max(ImGui::CalcTextSize(save_lbl).x + ui_design::sc(48.0f), ui_design::sc(110.0f)));
+        const float undo_w = ui::button_width(undo_lbl, true);
+        const float undo_all_w = (edit_n > 1) ? foot_gap + ui::button_width(undo_all_lbl, false) : 0.0f;
+        const bool undo_wraps = undo_w + undo_all_w > cw;
+        const bool save_wraps = undo_wraps || undo_w + undo_all_w + foot_gap + save_w > cw;
+        const float footer_h = std::ceil(item_sp_y * 3.0f + div_sp + save_btn_h + ui_design::sc(6.0f) +
+                                         (save_wraps ? save_btn_h + item_sp_y : 0.0f) +
+                                         (undo_wraps ? save_btn_h + item_sp_y : 0.0f));
+        const float body_h = std::max(ui_design::sc(80.0f), ImGui::GetContentRegionAvail().y - footer_h);
         const float dd_h = std::max(ui_design::sc(compact_v ? 26.0f : 28.0f), ImGui::GetTextLineHeight() + ui_design::sc(10.0f));
         ImGui::BeginChild("##pk_form_scroll", ImVec2(0.0f, body_h), false,
                           ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NavFlattened);
@@ -710,7 +740,7 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
         const float ctrl_h = ImGui::GetTextLineHeight() + ui_design::sc(10.0f);  // Matches pk_text_field
         const float toggle_off_y = std::max(0.0f, std::floor((ctrl_h - ui_design::sc(20.0f)) * 0.5f));
 
-        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(col_gap * 0.5f, 2.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(col_gap * 0.5f, ui_design::sc(2.0f)));
         if (ImGui::BeginTable("##pk_row1", 3, ImGuiTableFlags_NoPadOuterX | ImGuiTableFlags_SizingFixedFit)) {
             ImGui::TableSetupColumn("##pk_c_nick", ImGuiTableColumnFlags_WidthStretch);
             ImGui::TableSetupColumn("##pk_c_lvl", ImGuiTableColumnFlags_WidthFixed, lvl_w);
@@ -748,7 +778,7 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
         }
         ImGui::PopStyleVar();
 
-        const float row_sp = compact_v ? 2.0f : ui_design::SP_2;
+        const float row_sp = compact_v ? ui_design::sc(2.0f) : ui_design::sc(ui_design::SP_2);
         ImGui::Dummy(ImVec2(0.0f, row_sp));
 
         // Row 2: Nature | Mint Nature
@@ -794,19 +824,17 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
         pk_dropdown("ball", UI_TR("Ball", "Bola"), c2, &v.ball, st.cat.balls, st.cat, nullptr, en, fonts, nullptr, false, dd_h);
         ImGui::EndGroup();
 
-        ImGui::Dummy(ImVec2(0.0f, compact_v ? ui_design::SP_1 : ui_design::SP_3));
+        ImGui::Dummy(ImVec2(0.0f, compact_v ? ui_design::sc(ui_design::SP_1) : ui_design::sc(ui_design::SP_3)));
 
         // Row 5: Moves + "Show illegal moves" toggle
         if (fonts.caption) ImGui::PushFont(fonts.caption);
         ImGui::TextColored(t.text_muted, "%s", UI_TR("Moves", "Golpes"));
         const char *im_lbl = UI_TR("Show illegal moves", "Mostrar golpes ilegais");
-        const float im_w = ImGui::CalcTextSize(im_lbl).x + 50.0f;
-        ImGui::SameLine();
-        const float rem_m = ImGui::GetContentRegionAvail().x;
-        if (rem_m > im_w) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (rem_m - im_w));
+        const float im_w = ImGui::CalcTextSize(im_lbl).x + ui_design::sc(50.0f);
+        ui::align_right(im_w);
         ImGui::TextColored(st.show_illegal_moves ? t.status_danger : t.text_muted, "%s", im_lbl);
         if (fonts.caption) ImGui::PopFont();
-        ImGui::SameLine(0.0f, 6.0f);
+        ImGui::SameLine(0.0f, ui_design::sc(6.0f));
         bool show_ill = st.show_illegal_moves;
         if (ui::toggle_switch("##illegal_moves", &show_ill, true)) {
             wf.set_show_illegal_moves(show_ill);
@@ -829,10 +857,10 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
             ImGui::EndGroup();
         }
 
-        ImGui::Dummy(ImVec2(0.0f, compact_v ? ui_design::SP_1 : ui_design::SP_3));
+        ImGui::Dummy(ImVec2(0.0f, compact_v ? ui_design::sc(ui_design::SP_1) : ui_design::sc(ui_design::SP_3)));
 
         // ---- Row 6: Separate IVs section (0..31 per stat + Max action)
-        const bool compact_grid = (fcw < 430.0f);
+        const bool compact_grid = (fcw < ui_design::sc(430.0f));
         const int nat_up = pk::nature_up(v.stat_nature);
         const int nat_down = pk::nature_down(v.stat_nature);
         ImDrawList *gdl = ImGui::GetWindowDrawList();
@@ -842,20 +870,20 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
         const float bfsz = bf->FontSize * ImGui::GetIO().FontGlobalScale;
 
         {
-            const float iv_pad_x = 12.0f;
-            const float iv_pad_y = compact_v ? 7.0f : 10.0f;
-            const float iv_lab_w = compact_grid ? 34.0f : 42.0f;
-            const float iv_act_w = compact_grid ? 52.0f : 62.0f;
-            const float iv_inner_w = std::max(180.0f, fcw - iv_pad_x * 2.0f);
-            const float iv_col_w = std::max(34.0f, (iv_inner_w - iv_lab_w - iv_act_w - 6.0f) / 6.0f);
-            const float iv_card_h = iv_pad_y * 2.0f + 44.0f;
+            const float iv_pad_x = ui_design::sc(12.0f);
+            const float iv_pad_y = compact_v ? ui_design::sc(7.0f) : ui_design::sc(10.0f);
+            const float iv_lab_w = compact_grid ? ui_design::sc(34.0f) : ui_design::sc(42.0f);
+            const float iv_act_w = compact_grid ? ui_design::sc(52.0f) : ui_design::sc(62.0f);
+            const float iv_inner_w = std::max(ui_design::sc(180.0f), fcw - iv_pad_x * 2.0f);
+            const float iv_col_w = std::max(ui_design::sc(34.0f), (iv_inner_w - iv_lab_w - iv_act_w - ui_design::sc(6.0f)) / 6.0f);
+            const float iv_card_h = iv_pad_y * 2.0f + ui_design::sc(44.0f);
             const ImVec2 iv_p = ImGui::GetCursorScreenPos();
             const ImVec2 iv_b(iv_p.x + fcw, iv_p.y + iv_card_h);
 
-            gdl->AddRectFilled(iv_p, iv_b, ui_design::to_u32(t.surface_1), ui_design::RAD_MD);
-            gdl->AddRect(iv_p, iv_b, ui_design::to_u32(t.border_subtle), ui_design::RAD_MD, 0, 1.0f);
+            gdl->AddRectFilled(iv_p, iv_b, ui_design::to_u32(t.surface_1), ui_design::sc(ui_design::RAD_MD));
+            gdl->AddRect(iv_p, iv_b, ui_design::to_u32(t.border_subtle), ui_design::sc(ui_design::RAD_MD), 0, 1.0f);
 
-            gdl->AddText(cf, cfsz, ImVec2(iv_p.x + iv_pad_x, iv_p.y + iv_pad_y + 23.0f),
+            gdl->AddText(cf, cfsz, ImVec2(iv_p.x + iv_pad_x, iv_p.y + iv_pad_y + ui_design::sc(23.0f)),
                          ui_design::to_u32(t.text_secondary), UI_TR("IVs", "IVs"));
 
             for (int k = 0; k < 6; k++) {
@@ -863,22 +891,22 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
                 const ImVec4 ncol = (k && k == nat_up) ? t.status_success
                                   : (k && k == nat_down) ? t.status_danger
                                   : t.text_muted;
-                gdl->AddText(cf, cfsz, ImVec2(sx + 2.0f, iv_p.y + iv_pad_y),
+                gdl->AddText(cf, cfsz, ImVec2(sx + ui_design::sc(2.0f), iv_p.y + iv_pad_y),
                              ui_design::to_u32(ncol), pk_stat_tr(k));
 
                 char iv_id[12];
                 std::snprintf(iv_id, sizeof iv_id, "##iv%d", k);
-                ImGui::SetCursorScreenPos(ImVec2(sx, iv_p.y + iv_pad_y + 17.0f));
-                pk_number_field(iv_id, iv_col_w - 6.0f, &v.ivs[k], 0, 31, en, "IV");
+                ImGui::SetCursorScreenPos(ImVec2(sx, iv_p.y + iv_pad_y + ui_design::sc(17.0f)));
+                pk_number_field(iv_id, iv_col_w - ui_design::sc(6.0f), &v.ivs[k], 0, 31, en, "IV");
             }
 
-            ImGui::SetCursorScreenPos(ImVec2(iv_b.x - iv_pad_x - iv_act_w, iv_p.y + iv_pad_y + 17.0f));
-            if (ui::button("##max_ivs", UI_TR("Max", "Máx"), ui::ButtonVariant::Secondary, en, std::nullopt, iv_act_w, 26.0f)) {
+            ImGui::SetCursorScreenPos(ImVec2(iv_b.x - iv_pad_x - iv_act_w, iv_p.y + iv_pad_y + ui_design::sc(17.0f)));
+            if (ui::button("##max_ivs", UI_TR("Max", "Máx"), ui::ButtonVariant::Secondary, en, std::nullopt, iv_act_w, ui_design::sc(26.0f))) {
                 for (int &iv : v.ivs) iv = 31;
             }
 
             ImGui::SetCursorScreenPos(ImVec2(iv_p.x, iv_b.y));
-            ImGui::Dummy(ImVec2(1.0f, compact_v ? ui_design::SP_2 : ui_design::SP_3));
+            ImGui::Dummy(ImVec2(1.0f, compact_v ? ui_design::sc(ui_design::SP_2) : ui_design::sc(ui_design::SP_3)));
         }
 
         // ---- Row 7: Smogon-inspired Stats & EVs distribution panel
@@ -912,7 +940,7 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
                                            ImGui::CalcTextSize(clear_lbl).x + ui_design::sc(24.0f));
 
             // Header: title left | compact EV budget indicator | Clear right
-            gdl->AddText(bf, bfsz, ImVec2(inner_x, sp.y + pad_y + 4.0f),
+            gdl->AddText(bf, bfsz, ImVec2(inner_x, sp.y + pad_y + ui_design::sc(4.0f)),
                          ui_design::to_u32(t.text_primary), UI_TR("Stats & EVs", "Status e EVs"));
 
             char budget_txt[96];
@@ -933,12 +961,12 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
                                     : (total_evs > 0) ? slot_accent
                                     : t.text_muted;
             const ImVec2 btsz = cf->CalcTextSizeA(cfsz, FLT_MAX, 0.0f, budget_txt);
-            const float pill_pad = 8.0f;
+            const float pill_pad = ui_design::sc(8.0f);
             const float pill_w = btsz.x + pill_pad * 2.0f;
-            const float pill_h = 20.0f;
-            const float pill_x = sp.x + fcw - pad_x - clear_w - 8.0f - pill_w;
-            const float pill_y = sp.y + pad_y + 2.0f;
-            const float title_end = inner_x + bf->CalcTextSizeA(bfsz, FLT_MAX, 0.0f, UI_TR("Stats & EVs", "Status e EVs")).x + 8.0f;
+            const float pill_h = ui_design::sc(20.0f);
+            const float pill_x = sp.x + fcw - pad_x - clear_w - ui_design::sc(8.0f) - pill_w;
+            const float pill_y = sp.y + pad_y + ui_design::sc(2.0f);
+            const float title_end = inner_x + bf->CalcTextSizeA(bfsz, FLT_MAX, 0.0f, UI_TR("Stats & EVs", "Status e EVs")).x + ui_design::sc(8.0f);
             if (pill_x > title_end) {
                 gdl->AddRectFilled(ImVec2(pill_x, pill_y), ImVec2(pill_x + pill_w, pill_y + pill_h),
                                    ui_design::to_u32(ui_design::with_alpha(budget_col, 0.14f)), pill_h * 0.5f);
@@ -951,7 +979,7 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
                 char short_b[32];
                 std::snprintf(short_b, sizeof short_b, "%d/%d", total_evs, has_exact ? 510 : 508);
                 const ImVec2 sbsz = cf->CalcTextSizeA(cfsz, FLT_MAX, 0.0f, short_b);
-                gdl->AddText(cf, cfsz, ImVec2(sp.x + fcw - pad_x - clear_w - 8.0f - sbsz.x, pill_y + 3.0f),
+                gdl->AddText(cf, cfsz, ImVec2(sp.x + fcw - pad_x - clear_w - ui_design::sc(8.0f) - sbsz.x, pill_y + ui_design::sc(3.0f)),
                              ui_design::to_u32(budget_col), short_b);
             }
 
@@ -962,7 +990,7 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
             }
 
             // Budget progress bar (0..508 effective slider budget, turns red if > 510)
-            const float bar_y = sp.y + pad_y + hdr_h + 5.0f;
+            const float bar_y = sp.y + pad_y + hdr_h + ui_design::sc(5.0f);
             gdl->AddRectFilled(ImVec2(inner_x, bar_y), ImVec2(inner_x + inner_w, bar_y + bar_h),
                                ui_design::to_u32(t.bg_sidebar), bar_h * 0.5f);
             const float bfrac = std::clamp(static_cast<float>(total_evs) / 508.0f, 0.0f, 1.0f);
@@ -995,21 +1023,21 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
             const float x_ev = x_slider + slider_col_w + cg;
             const float x_final = x_ev + ev_col_w + cg;
 
-            const float ch_y = bar_y + bar_h + 6.0f;
+            const float ch_y = bar_y + bar_h + ui_design::sc(6.0f);
             auto draw_col_hdr_right = [&](float x0, float col_w, const char *txt) {
                 const ImVec2 sz = cf->CalcTextSizeA(cfsz, FLT_MAX, 0.0f, txt);
                 gdl->AddText(cf, cfsz, ImVec2(x0 + std::max(0.0f, col_w - sz.x), ch_y),
                              ui_design::to_u32(t.text_muted), txt);
             };
-            gdl->AddText(cf, cfsz, ImVec2(x_stat + 2.0f, ch_y), ui_design::to_u32(t.text_muted), UI_TR("Stat", "Status"));
+            gdl->AddText(cf, cfsz, ImVec2(x_stat + ui_design::sc(2.0f), ch_y), ui_design::to_u32(t.text_muted), UI_TR("Stat", "Status"));
             draw_col_hdr_right(x_base, base_col_w, UI_TR("Base", "Base"));
-            gdl->AddText(cf, cfsz, ImVec2(x_slider + 6.0f, ch_y), ui_design::to_u32(t.text_muted),
+            gdl->AddText(cf, cfsz, ImVec2(x_slider + ui_design::sc(6.0f), ch_y), ui_design::to_u32(t.text_muted),
                          compact_grid ? UI_TR("EVs", "EVs") : UI_TR("EV Allocation (step 4)", "Alocação de EV (passo 4)"));
             draw_col_hdr_right(x_ev, ev_col_w, UI_TR("EV", "EV"));
             draw_col_hdr_right(x_final, final_col_w, UI_TR("Final", "Final"));
 
-            const float rows_y0 = ch_y + col_hdr_h + 3.0f;
-            gdl->AddLine(ImVec2(inner_x, rows_y0 - 2.0f), ImVec2(inner_x + inner_w, rows_y0 - 2.0f),
+            const float rows_y0 = ch_y + col_hdr_h + ui_design::sc(3.0f);
+            gdl->AddLine(ImVec2(inner_x, rows_y0 - ui_design::sc(2.0f)), ImVec2(inner_x + inner_w, rows_y0 - ui_design::sc(2.0f)),
                          ui_design::to_u32(t.border_subtle), 1.0f);
 
             for (int k = 0; k < 6; k++) {
@@ -1025,14 +1053,14 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
                 // 1) Stat name + clickable Mint Nature indicator (stats 1..5; HP unaffected)
                 bool hdr_hot = false;
                 bool hdr_foc = false;
-                const ImVec2 n_a(x_stat, ry + 3.0f);
-                const ImVec2 n_b(x_stat + stat_col_w, ry + row_h - 3.0f);
+                const ImVec2 n_a(x_stat, ry + ui_design::sc(3.0f));
+                const ImVec2 n_b(x_stat + stat_col_w, ry + row_h - ui_design::sc(3.0f));
                 if (k > 0 && en) {
                     char hid[12];
                     std::snprintf(hid, sizeof hid, "##st%d", k);
                     ImGui::SetCursorScreenPos(n_a);
                     const bool hit = ui_invisible_button(
-                        hid, ImVec2(stat_col_w, row_h - 6.0f),
+                        hid, ImVec2(stat_col_w, row_h - ui_design::sc(6.0f)),
                         ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_EnableNav);
                     hdr_hot = ImGui::IsItemHovered();
                     hdr_foc = ImGui::IsItemFocused();
@@ -1048,12 +1076,12 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
                 }
                 if (is_up || is_dn) {
                     const ImVec4 nat_c = is_up ? t.status_success : t.status_danger;
-                    gdl->AddRectFilled(n_a, n_b, ui_design::to_u32(ui_design::with_alpha(nat_c, 0.16f)), ui_design::RAD_SM);
-                    gdl->AddRect(n_a, n_b, ui_design::to_u32(ui_design::with_alpha(nat_c, 0.55f)), ui_design::RAD_SM, 0, 1.0f);
+                    gdl->AddRectFilled(n_a, n_b, ui_design::to_u32(ui_design::with_alpha(nat_c, 0.16f)), ui_design::sc(ui_design::RAD_SM));
+                    gdl->AddRect(n_a, n_b, ui_design::to_u32(ui_design::with_alpha(nat_c, 0.55f)), ui_design::sc(ui_design::RAD_SM), 0, 1.0f);
                 } else if (hdr_hot) {
-                    gdl->AddRectFilled(n_a, n_b, ui_design::to_u32(t.surface_hover), ui_design::RAD_SM);
+                    gdl->AddRectFilled(n_a, n_b, ui_design::to_u32(t.surface_hover), ui_design::sc(ui_design::RAD_SM));
                 }
-                if (hdr_foc) ui::draw_focus_ring(gdl, n_a, n_b, ui_design::RAD_SM);
+                if (hdr_foc) ui::draw_focus_ring(gdl, n_a, n_b, ui_design::sc(ui_design::RAD_SM));
 
                 const ImVec4 ncol = is_up ? t.status_success
                                   : is_dn ? t.status_danger
@@ -1084,15 +1112,15 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
                     std::snprintf(bbuf, sizeof bbuf, "—");
                 }
                 const ImVec2 bsz = cf->CalcTextSizeA(cfsz, FLT_MAX, 0.0f, bbuf);
-                gdl->AddText(cf, cfsz, ImVec2(x_base + base_col_w - bsz.x, ry + 5.0f),
+                gdl->AddText(cf, cfsz, ImVec2(x_base + base_col_w - bsz.x, ry + ui_design::sc(5.0f)),
                              ui_design::to_u32(t.text_secondary), bbuf);
                 if (now.has_base_stats && now.base_stats[k] > 0) {
-                    const float mb_y = ry + row_h - 5.5f;
+                    const float mb_y = ry + row_h - ui_design::scf(5.5f);
                     const float mb_frac = std::clamp(static_cast<float>(now.base_stats[k]) / 180.0f, 0.06f, 1.0f);
-                    gdl->AddRectFilled(ImVec2(x_base + 4.0f, mb_y), ImVec2(x_base + base_col_w, mb_y + 2.5f),
+                    gdl->AddRectFilled(ImVec2(x_base + ui_design::sc(4.0f), mb_y), ImVec2(x_base + base_col_w, mb_y + ui_design::scf(2.5f)),
                                        ui_design::to_u32(t.bg_sidebar), 1.25f);
-                    gdl->AddRectFilled(ImVec2(x_base + 4.0f, mb_y),
-                                       ImVec2(x_base + 4.0f + (base_col_w - 4.0f) * mb_frac, mb_y + 2.5f),
+                    gdl->AddRectFilled(ImVec2(x_base + ui_design::sc(4.0f), mb_y),
+                                       ImVec2(x_base + ui_design::sc(4.0f) + (base_col_w - ui_design::sc(4.0f)) * mb_frac, mb_y + ui_design::scf(2.5f)),
                                        ui_design::to_u32(ui_design::with_alpha(pk_base_stat_color(now.base_stats[k]), 0.78f)),
                                        1.25f);
                 }
@@ -1103,8 +1131,8 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
                 int step = pk::ev_to_slider(v.evs[k]);
                 const int max_step = pk::ev_slider_max_step(v.evs, k);
                 const ImVec4 bar_accent = is_up ? t.status_success : is_dn ? t.status_danger : slot_accent;
-                ImGui::SetCursorScreenPos(ImVec2(x_slider, ry + 3.0f));
-                if (pk_ev_slider(ev_id, slider_col_w, row_h - 6.0f, &step, max_step, v.evs[k], en, bar_accent)) {
+                ImGui::SetCursorScreenPos(ImVec2(x_slider, ry + ui_design::sc(3.0f)));
+                if (pk_ev_slider(ev_id, slider_col_w, row_h - ui_design::sc(6.0f), &step, max_step, v.evs[k], en, bar_accent)) {
                     pk::ev_apply_slider_step(v.evs, k, step);
                 }
                 if (en && ImGui::IsItemHovered()) {
@@ -1146,12 +1174,12 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
                 gdl->AddText(bf, bfsz, ImVec2(x_final + final_col_w - fsz.x, ry + (row_h - fsz.y) * 0.5f),
                              ui_design::to_u32(fcol), sbuf);
                 if (stat_changed) {
-                    gdl->AddCircleFilled(ImVec2(x_final + 4.0f, ry + row_h * 0.5f), 2.5f, ui_design::to_u32(slot_accent));
+                    gdl->AddCircleFilled(ImVec2(x_final + ui_design::sc(4.0f), ry + row_h * 0.5f), ui_design::scf(2.5f), ui_design::to_u32(slot_accent));
                 }
             }
 
             ImGui::SetCursorScreenPos(ImVec2(sp.x, sb.y));
-            ImGui::Dummy(ImVec2(1.0f, 6.0f));
+            ImGui::Dummy(ImVec2(1.0f, ui_design::sc(6.0f)));
         }
 
         // Legality issues / Egg / Locked / Refusal diagnostics
@@ -1184,31 +1212,25 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
 
         // ---- Action Footer (Undo this one | Undo all | Save)
         ui::divider(ui_design::SP_2);
-        const size_t edit_n = st.edits.size();
+        const size_t edits_now = st.edits.size();
         const bool has_cur_edit = (st.edits.count(st.sel) > 0);
-        if (ui::button("##pk_undo", UI_TR("Undo this one", "Desfazer este"),
+        if (ui::button("##pk_undo", undo_lbl,
                        ui::ButtonVariant::Secondary, has_cur_edit && !saving, ui_design::Icon::Refresh)) {
             wf.undo_slot(st.sel);
         }
-        if (edit_n > 1) {
-            ImGui::SameLine(0.0f, ui_design::SP_2);
-            if (ui::button("##pk_undo_all", UI_TR("Undo all", "Desfazer tudo"),
+        if (edits_now > 1) {
+            if (!undo_wraps) ImGui::SameLine(0.0f, foot_gap);
+            if (ui::button("##pk_undo_all", undo_all_lbl,
                            ui::ButtonVariant::Ghost, !saving)) {
                 wf.undo_all();
             }
         }
 
-        char save_lbl[64];
-        if (saving) std::snprintf(save_lbl, sizeof save_lbl, "%s", UI_TR("Saving...", "Salvando..."));
-        else if (edit_n > 1) std::snprintf(save_lbl, sizeof save_lbl, UI_TR("Save %d Pokémon", "Salvar %d Pokémon"), static_cast<int>(edit_n));
-        else std::snprintf(save_lbl, sizeof save_lbl, "%s", UI_TR("Save", "Salvar"));
-
-        const float save_w = std::clamp(ImGui::CalcTextSize(save_lbl).x + ui_design::sc(48.0f),
-                                        ui_design::sc(110.0f), ui_design::sc(190.0f));
-        ImGui::SameLine();
+        save_label(edits_now);
+        if (!save_wraps) ImGui::SameLine(0.0f, foot_gap);
         const float srem = ImGui::GetContentRegionAvail().x;
         if (srem > save_w) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (srem - save_w));
-        const bool can_save = (edit_n > 0 && !st.busy && !waiting && st.refused.empty());
+        const bool can_save = (edits_now > 0 && !st.busy && !waiting && st.refused.empty());
         if (ui::button("##pk_save", save_lbl, ui::ButtonVariant::Primary, can_save, ui_design::Icon::Check, save_w, save_btn_h)) {
             wf.apply_edits();
         }
@@ -1257,6 +1279,10 @@ const char *pokemon_error_body(PokemonLoadErrorKind kind, const std::string &raw
     }
 }
 
+bool pokemon_panes_fit(float avail_w) {
+    return avail_w >= ui_design::sc(300.0f + ui_design::SP_4 + 320.0f);
+}
+
 void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                          const PokemonViewCallbacks &cb) {
     const auto &lst = ctrl.state();
@@ -1286,27 +1312,29 @@ void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fon
 
     const float total_w = ImGui::GetContentRegionAvail().x;
     const float total_h = ImGui::GetContentRegionAvail().y;
-    const float col_gap = ui_design::SP_4;
-    const float left_w = std::clamp(total_w * 0.43f, 340.0f, 520.0f);
-    const float right_w = std::max(320.0f, total_w - left_w - col_gap);
+    const float col_gap = ui_design::sc(ui_design::SP_4);
+    // One above the other where they don't fit side by side (the page scrolls then, app_shell.cpp). On a short page the
+    // boxes scroll inside their card and the editor keeps its Save button in view.
+    const bool stacked = !pokemon_panes_fit(total_w);
+    const float left_w = stacked ? total_w : std::clamp(total_w * 0.43f, ui_design::sc(300.0f), ui_design::sc(520.0f));
+    const float right_w = stacked ? total_w : total_w - left_w - col_gap;
+    const bool boxes_scroll = !stacked && total_h < ui_design::sc(540.0f);
+    const float boxes_h = stacked ? std::max(total_h, ui_design::sc(540.0f)) : total_h;
 
     // ===================================================================== LEFT PANE: Party + Search + Boxes
-    if (ui::card_begin("##pk_boxes_card", ImVec2(left_w, total_h), ui_design::game_accent(is_scarlet),
-                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+    if (ui::card_begin("##pk_boxes_card", ImVec2(left_w, boxes_h), ui_design::game_accent(is_scarlet),
+                       boxes_scroll ? ImGuiWindowFlags_AlwaysVerticalScrollbar  // (its room kept: no jump at the last pixel)
+                                    : (ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))) {
         // Header row: Pokémon title + independent Violet/Scarlet switcher
         if (fonts.h2) ImGui::PushFont(fonts.h2);
         ImGui::TextColored(t.text_primary, "%s", UI_TR("Pokémon", "Pokémon"));
         if (fonts.h2) ImGui::PopFont();
 
-        ImGui::SameLine();
-        const float sw_w = (left_w < 400.0f) ? 176.0f : 210.0f;
-        const float rem = ImGui::GetContentRegionAvail().x;
-        if (rem > sw_w) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (rem - sw_w));
-        ImGui::BeginChild("##pk_slot_sw_box", ImVec2(sw_w, 34.0f), false,
-                          ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+        const float sw_w = (left_w < ui_design::sc(400.0f)) ? ui_design::sc(176.0f) : ui_design::sc(210.0f);
+        ui::align_right(sw_w);
         GameSlot cur_slot = st.slot;
         const bool lock_switch = (st.busy && st.active_job == PokemonJobKind::Apply);
-        if (ui::game_switcher("##pk_slot_sw", &cur_slot, !lock_switch, true)) {
+        if (ui::game_switcher("##pk_slot_sw", &cur_slot, !lock_switch, true, sw_w)) {
             osk_cancel();
             find_buf[0] = '\0';
             find_shiny = false;
@@ -1315,7 +1343,6 @@ void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fon
             wf.select_slot(cur_slot);
             wf.poll();
         }
-        ImGui::EndChild();
 
         ui::divider(ui_design::SP_2);
 
@@ -1374,13 +1401,13 @@ void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fon
                 find_shiny = !find_shiny;
                 find_page = 0;
             }
-            ImGui::SameLine(0.0f, ui_design::SP_2);
+            ImGui::SameLine(0.0f, ui_design::sc(ui_design::SP_2));
             if (filter_chip("##pk_f_illegal", UI_TR("Not legal", "Ilegais"), illegals, find_illegal, t.status_danger)) {
                 find_illegal = !find_illegal;
                 find_page = 0;
             }
             if (was_on) {
-                ImGui::SameLine(0.0f, ui_design::SP_2);
+                ImGui::SameLine(0.0f, ui_design::sc(ui_design::SP_2));
                 if (filter_chip("##pk_f_clear", UI_TR("Clear the search", "Limpar busca"), -1, false, t.text_primary)) {
                     find_buf[0] = '\0';
                     find_shiny = false;
@@ -1397,7 +1424,7 @@ void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fon
                 wf.set_box(st.sel.first);
             }
 
-            ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
+            ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_2)));
 
             // PARTY 6-slot strip
             if (fonts.kicker) ImGui::PushFont(fonts.kicker);
@@ -1405,21 +1432,25 @@ void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fon
             ImGui::TextColored(ui_design::game_accent(is_scarlet), "%s", UI_TR("PARTY", "TIME"));
             if (fonts.kicker || fonts.caption) ImGui::PopFont();
 
-            const float cell_gap = 6.0f;
+            const float cell_gap = ui_design::sc(6.0f);
             const float cell_w = (cw - cell_gap * 5.0f) / 6.0f;
-            const float party_h = (total_h < 680.0f) ? 46.0f : 60.0f;
+            const float party_h = (total_h < ui_design::sc(680.0f)) ? ui_design::sc(46.0f) : ui_design::sc(60.0f);
             const ImVec2 party_p = ImGui::GetCursorScreenPos();
             for (int i = 0; i < 6; i++) {
                 draw_mon_cell(wf, cb, -1, i, ImVec2(party_p.x + i * (cell_w + cell_gap), party_p.y),
                               cell_w, party_h, icon_budget);
             }
-            ImGui::SetCursorScreenPos(ImVec2(party_p.x, party_p.y + party_h + (total_h < 680.0f ? ui_design::SP_2 : ui_design::SP_3)));
+            ImGui::SetCursorScreenPos(ImVec2(party_p.x, party_p.y + party_h + (total_h < ui_design::sc(680.0f) ? ui_design::sc(ui_design::SP_2) : ui_design::sc(ui_design::SP_3))));
 
             // Compute remaining height for 6x5 Box / Search Grid (leaving 28px bottom status line)
-            const float status_bar_h = 28.0f;
-            const float nav_h = 34.0f;
-            const float grid_avail_h = std::max(160.0f, ImGui::GetContentRegionAvail().y - nav_h - status_bar_h - 8.0f);
-            const float cell_h = std::clamp((grid_avail_h - cell_gap * 4.0f) / 5.0f, 30.0f, 76.0f);
+            const std::string note = pk_status_note(st);
+            if (fonts.caption) ImGui::PushFont(fonts.caption);
+            const float note_h = ImGui::CalcTextSize(note.c_str(), nullptr, false, cw).y;  // (wrapped: PT and ES need two lines)
+            if (fonts.caption) ImGui::PopFont();
+            const float status_bar_h = std::max(ui_design::sc(28.0f), note_h + ui_design::sc(12.0f));
+            const float nav_h = ui_design::sc(34.0f);
+            const float grid_avail_h = std::max(ui_design::sc(160.0f), ImGui::GetContentRegionAvail().y - nav_h - status_bar_h - ui_design::sc(8.0f));
+            const float cell_h = std::clamp((grid_avail_h - cell_gap * 4.0f) / 5.0f, ui_design::sc(30.0f), ui_design::sc(76.0f));
 
             if (find.on()) {
                 std::vector<PkSlot> hits;
@@ -1435,26 +1466,26 @@ void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fon
                 const int pages = n > 0 ? (n + 29) / 30 : 1;
                 if (find_page >= pages) find_page = pages - 1;
 
-                if (ui::button("##find_prev", "<", ui::ButtonVariant::Secondary, pages > 1, std::nullopt, 36.0f, 28.0f)) {
+                if (ui::button("##find_prev", "<", ui::ButtonVariant::Secondary, pages > 1, std::nullopt, ui_design::sc(36.0f), ui_design::sc(28.0f))) {
                     find_page = (find_page + pages - 1) % pages;
                 }
                 ImGui::SameLine();
                 std::string summary = n > 0 ? (std::to_string(n) + UI_TR(" found", n == 1 ? " encontrado" : " encontrados"))
                                             : std::string(UI_TR("Nothing found", "Nada encontrado"));
                 if (pages > 1) summary += " · " + std::to_string(find_page + 1) + "/" + std::to_string(pages);
-                const float mid_w = std::max(60.0f, cw - 88.0f);
+                const float mid_w = std::max(ui_design::sc(60.0f), cw - ui_design::sc(88.0f));
                 const float sw = ImGui::CalcTextSize(summary.c_str()).x;
                 ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (mid_w - sw) * 0.5f));
                 ImGui::AlignTextToFramePadding();
                 ImGui::TextColored(n > 0 ? t.text_primary : t.text_muted, "%s", summary.c_str());
                 ImGui::SameLine();
                 const float nr = ImGui::GetContentRegionAvail().x;
-                if (nr > 36.0f) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (nr - 36.0f));
-                if (ui::button("##find_next", ">", ui::ButtonVariant::Secondary, pages > 1, std::nullopt, 36.0f, 28.0f)) {
+                if (nr > ui_design::sc(36.0f)) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (nr - ui_design::sc(36.0f)));
+                if (ui::button("##find_next", ">", ui::ButtonVariant::Secondary, pages > 1, std::nullopt, ui_design::sc(36.0f), ui_design::sc(28.0f))) {
                     find_page = (find_page + 1) % pages;
                 }
 
-                ImGui::Dummy(ImVec2(0.0f, 6.0f));
+                ImGui::Dummy(ImVec2(0.0f, ui_design::sc(6.0f)));
                 const ImVec2 gp = ImGui::GetCursorScreenPos();
                 ImGui::PushID("found");
                 for (int s = 0; s < 30 && find_page * 30 + s < n; s++) {
@@ -1464,13 +1495,13 @@ void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fon
                                   cell_w, cell_h, icon_budget);
                 }
                 ImGui::PopID();
-                ImGui::SetCursorScreenPos(ImVec2(gp.x, gp.y + 5.0f * cell_h + 4.0f * cell_gap + 6.0f));
+                ImGui::SetCursorScreenPos(ImVec2(gp.x, gp.y + 5.0f * cell_h + 4.0f * cell_gap + ui_design::sc(6.0f)));
             } else {
                 const int boxes = std::max(1, st.save.boxes);
-                if (ui::button("##box_prev", "<", ui::ButtonVariant::Secondary, boxes > 1, std::nullopt, 36.0f, 28.0f)) {
+                if (ui::button("##box_prev", "<", ui::ButtonVariant::Secondary, boxes > 1, std::nullopt, ui_design::sc(36.0f), ui_design::sc(28.0f))) {
                     wf.set_box(st.box - 1);
                 }
-                ImGui::SameLine(0.0f, 8.0f);
+                ImGui::SameLine(0.0f, ui_design::sc(8.0f));
                 std::vector<pk::Named> bnames;
                 bnames.reserve(static_cast<size_t>(boxes));
                 for (int b = 0; b < boxes; b++) {
@@ -1479,58 +1510,42 @@ void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fon
                     bnames.push_back({b, pk_box_label(st.save, b) + " (" + std::to_string(cnt) + ")"});
                 }
                 int box_val = st.box;
-                const float dd_w = std::max(120.0f, cw - 88.0f);
+                const float dd_w = std::max(ui_design::sc(120.0f), cw - ui_design::sc(88.0f));
                 ImGui::BeginGroup();
                 if (pk_dropdown("box", nullptr, dd_w, &box_val, bnames, st.cat, nullptr, true, fonts)) {
                     wf.set_box(box_val);
                 }
                 ImGui::EndGroup();
-                ImGui::SameLine(0.0f, 8.0f);
-                if (ui::button("##box_next", ">", ui::ButtonVariant::Secondary, boxes > 1, std::nullopt, 36.0f, 28.0f)) {
+                ImGui::SameLine(0.0f, ui_design::sc(8.0f));
+                if (ui::button("##box_next", ">", ui::ButtonVariant::Secondary, boxes > 1, std::nullopt, ui_design::sc(36.0f), ui_design::sc(28.0f))) {
                     wf.set_box(st.box + 1);
                 }
 
-                ImGui::Dummy(ImVec2(0.0f, 6.0f));
+                ImGui::Dummy(ImVec2(0.0f, ui_design::sc(6.0f)));
                 const ImVec2 gp = ImGui::GetCursorScreenPos();
                 for (int s = 0; s < st.save.slots; s++) {
                     draw_mon_cell(wf, cb, st.box, s,
                                   ImVec2(gp.x + (s % 6) * (cell_w + cell_gap), gp.y + (s / 6) * (cell_h + cell_gap)),
                                   cell_w, cell_h, icon_budget);
                 }
-                ImGui::SetCursorScreenPos(ImVec2(gp.x, gp.y + 5.0f * cell_h + 4.0f * cell_gap + 6.0f));
+                ImGui::SetCursorScreenPos(ImVec2(gp.x, gp.y + 5.0f * cell_h + 4.0f * cell_gap + ui_design::sc(6.0f)));
             }
 
             // Bottom backup/status note inside card
             if (fonts.caption) ImGui::PushFont(fonts.caption);
-            if (!st.status_msg.empty()) {
-                std::string disp_msg = st.status_msg;
-                const char *kSavedPfx = "Saved and verified. Backup: ";
-                const char *kNotSavedPfx = "Not saved: ";
-                const char *kChanged = "The save changed: it was read again and the unsaved edits were dropped.";
-                if (disp_msg.rfind(kSavedPfx, 0) == 0) {
-                    disp_msg = std::string(UI_TR("Saved and verified. Backup: ", "Salvo e verificado. Backup: ")) +
-                               disp_msg.substr(std::strlen(kSavedPfx));
-                } else if (disp_msg.rfind(kNotSavedPfx, 0) == 0) {
-                    disp_msg = std::string(UI_TR("Not saved: ", "Não salvo: ")) +
-                               disp_msg.substr(std::strlen(kNotSavedPfx));
-                } else if (disp_msg == kChanged) {
-                    disp_msg = UI_TR("The save changed: it was read again and the unsaved edits were dropped.",
-                                     "O save mudou: foi lido novamente e as edições não salvas foram descartadas.");
-                }
-                ImGui::TextColored(st.status_error ? t.status_danger : t.status_success, "%s", disp_msg.c_str());
-            } else {
-                ImGui::TextColored(t.text_muted, "%s",
-                                   UI_TR("A backup is made before every save · legality by PKHeX.Core",
-                                         "Um backup é feito antes de cada gravação · legalidade pelo PKHeX.Core"));
-            }
+            ImGui::PushStyleColor(ImGuiCol_Text, st.status_msg.empty() ? t.text_muted
+                                                 : st.status_error    ? t.status_danger
+                                                                      : t.status_success);
+            ImGui::TextWrapped("%s", note.c_str());
+            ImGui::PopStyleColor();
             if (fonts.caption) ImGui::PopFont();
         }
     }
     ui::card_end();
 
     // ===================================================================== RIGHT PANE: Full PKHeX.Core Editor
-    ImGui::SameLine(0.0f, col_gap);
-    render_editor_pane(wf, fonts, cb, right_w, total_h, icon_budget);
+    if (!stacked) ImGui::SameLine(0.0f, col_gap);
+    render_editor_pane(wf, fonts, cb, right_w, std::max(total_h, ui_design::sc(260.0f)), icon_budget);
 }
 
 }  // namespace launcher::views

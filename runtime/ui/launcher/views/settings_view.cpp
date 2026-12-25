@@ -91,8 +91,8 @@ void render_settings_view(LauncherController &ctrl, const ui_design::FontSet &fo
     ImGui::TextColored(t.text_primary, "%s", UI_TR("Settings", "Configurações"));
     if (fonts.h1) ImGui::PopFont();
 
-    ImGui::SameLine(0.0f, ui_design::SP_3);
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 3.0f);
+    ImGui::SameLine(0.0f, ui_design::sc(ui_design::SP_3));
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + ui_design::sc(3.0f));
     ui::badge(UI_TR("F1 menu sync", "Sinc. menu F1"), ui::SemanticTone::Info);
 
     ImGui::SameLine();
@@ -101,14 +101,14 @@ void render_settings_view(LauncherController &ctrl, const ui_design::FontSet &fo
     if (fonts.caption) ImGui::PushFont(fonts.caption);
     const float hw = ImGui::CalcTextSize(hint).x;
     const float rem = ImGui::GetContentRegionAvail().x;
-    if (rem > hw + 12.0f) {
+    if (rem > hw + ui_design::sc(12.0f)) {
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (rem - hw));
-        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 5.0f);
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + ui_design::sc(5.0f));
         ImGui::TextColored(t.text_muted, "%s", hint);
     }
     if (fonts.caption) ImGui::PopFont();
 
-    ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
+    ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_2)));
 
     const char *labels[kSettingsTabCount];
     ui_design::Icon icons[kSettingsTabCount];
@@ -123,16 +123,16 @@ void render_settings_view(LauncherController &ctrl, const ui_design::FontSet &fo
         ctrl.mark_refresh_needed();
     }
 
-    ImGui::Dummy(ImVec2(0.0f, ui_design::SP_4));
+    ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_4)));
 
     // Full-height dark-graphite card hosting the single-source-of-truth category pane
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const float pane_h = std::max(ui_design::sc(320.0f), avail.y - ui_design::sc(4.0f));
     ImGui::PushStyleColor(ImGuiCol_ChildBg, t.surface_1);
     ImGui::PushStyleColor(ImGuiCol_Border, t.border_subtle);
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::RAD_LG);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::sc(ui_design::RAD_LG));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::SP_5, ui_design::SP_4));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::sc(ui_design::SP_5), ui_design::sc(ui_design::SP_4)));
 
     if (ImGui::BeginChild("##settings_cat_card", ImVec2(avail.x, pane_h), true,
                           ImGuiWindowFlags_AlwaysUseWindowPadding | ImGuiWindowFlags_NavFlattened)) {
@@ -140,11 +140,12 @@ void render_settings_view(LauncherController &ctrl, const ui_design::FontSet &fo
         ImDrawList *dl = ImGui::GetWindowDrawList();
         const ImVec2 wp = ImGui::GetWindowPos();
         const ImVec2 ws = ImGui::GetWindowSize();
-        dl->AddLine(ImVec2(wp.x + ui_design::RAD_LG, wp.y + 1.0f),
-                    ImVec2(wp.x + ws.x - ui_design::RAD_LG, wp.y + 1.0f),
+        dl->AddLine(ImVec2(wp.x + ui_design::sc(ui_design::RAD_LG), wp.y + 1.0f),
+                    ImVec2(wp.x + ws.x - ui_design::sc(ui_design::RAD_LG), wp.y + 1.0f),
                     ui_design::to_u32(ui_design::with_alpha(gacc, 0.35f)), 1.0f);
 
-        const float scale = std::clamp(ImGui::GetIO().DisplaySize.y / 900.0f, 0.78f, 1.25f);
+        const float ui = ui_design::ui_scale();
+        const float scale = ui * std::clamp(ImGui::GetIO().DisplaySize.y / (900.0f * ui), 0.78f, 1.25f);
         menu_draw_category_content(kSettingsTabs[cur_idx].menu_tab_id, scale, fonts.body, fonts.h2);
     }
     ImGui::EndChild();

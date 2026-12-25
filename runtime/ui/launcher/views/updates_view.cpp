@@ -118,13 +118,13 @@ void render_updates_subtab(LauncherController &ctrl, const ui_design::FontSet &f
                        msg, UI_TR("Restore previous version", "Restaurar versão anterior"))) {
             ctrl.request_update_recovery();
         }
-        ImGui::Dummy(ImVec2(0.0f, ui_design::SP_3));
+        ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_3)));
     }
 
     if (!st.update_notice.empty()) {
         ui::banner("##upd_notice_banner", ui::SemanticTone::Info,
                    UI_TR("Update notice", "Aviso de atualização"), st.update_notice.c_str());
-        ImGui::Dummy(ImVec2(0.0f, ui_design::SP_3));
+        ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_3)));
     }
 
     // ---- 1. Status & Action Card
@@ -136,9 +136,9 @@ void render_updates_subtab(LauncherController &ctrl, const ui_design::FontSet &f
         const ImVec2 wp = ImGui::GetWindowPos();
         const ImVec2 ws = ImGui::GetWindowSize();
         const ImVec4 wash_col = has_upd ? t.status_warning : t.cta_primary;
-        if (ws.y > 16.0f) {
+        if (ws.y > ui_design::sc(16.0f)) {
             dl->AddRectFilledMultiColor(ImVec2(wp.x + 1.5f, wp.y + 1.5f),
-                                        ImVec2(wp.x + ws.x - 1.5f, wp.y + std::min(ws.y - 1.5f, 64.0f)),
+                                        ImVec2(wp.x + ws.x - 1.5f, wp.y + std::min(ws.y - 1.5f, ui_design::sc(64.0f))),
                                         ui_design::to_u32(ui_design::with_alpha(wash_col, has_upd ? 0.12f : 0.07f)),
                                         ui_design::to_u32(ui_design::with_alpha(wash_col, has_upd ? 0.12f : 0.07f)),
                                         ui_design::to_u32(ui_design::with_alpha(wash_col, 0.0f)),
@@ -146,8 +146,8 @@ void render_updates_subtab(LauncherController &ctrl, const ui_design::FontSet &f
         }
 
         draw_section_medallion(dl, ImGui::GetCursorScreenPos(), ui_design::Icon::Updates, wash_col);
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 30.0f + ui_design::SP_3);
-        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 4.0f);
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ui_design::sc(30.0f) + ui_design::sc(ui_design::SP_3));
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + ui_design::sc(4.0f));
         if (fonts.h2) ImGui::PushFont(fonts.h2);
         ImGui::TextColored(t.text_primary, "%s", UI_TR("Application Updates", "Atualizações do aplicativo"));
         if (fonts.h2) ImGui::PopFont();
@@ -173,10 +173,8 @@ void render_updates_subtab(LauncherController &ctrl, const ui_design::FontSet &f
             status_ic = ui_design::Icon::Error;
         }
 
-        ImGui::SameLine();
-        const float badge_est = ImGui::CalcTextSize(status_lbl).x + (status_ic ? 36.0f : 22.0f);
-        const float rem = ImGui::GetContentRegionAvail().x;
-        if (rem > badge_est) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (rem - badge_est));
+        const float badge_est = ImGui::CalcTextSize(status_lbl).x + (status_ic ? ui_design::sc(36.0f) : ui_design::sc(22.0f));
+        ui::align_right(badge_est);
         ui::badge(status_lbl, tone, status_ic);
 
         ui::divider(ui_design::SP_3);
@@ -184,9 +182,9 @@ void render_updates_subtab(LauncherController &ctrl, const ui_design::FontSet &f
         // Recessed version & channel metadata well
         ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bg_sidebar);
         ImGui::PushStyleColor(ImGuiCol_Border, t.border_subtle);
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::RAD_MD);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::sc(ui_design::RAD_MD));
         ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::SP_3, ui_design::SP_2));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::sc(ui_design::SP_3), ui_design::sc(ui_design::SP_2)));
         if (ImGui::BeginChild("##upd_meta_well", ImVec2(0.0f, 0.0f),
                               ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY,
                               ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
@@ -204,13 +202,13 @@ void render_updates_subtab(LauncherController &ctrl, const ui_design::FontSet &f
         ImGui::PopStyleColor(2);
 
         if (!us.error.empty()) {
-            ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
+            ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_2)));
             ui::banner("##upd_chk_err", ui::SemanticTone::Danger,
                        UI_TR("Could not check for updates", "Não foi possível verificar atualizações"),
                        us.error.c_str());
         }
         if (!us.install_error.empty()) {
-            ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
+            ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_2)));
             ui::banner("##upd_inst_err", ui::SemanticTone::Danger,
                        UI_TR("Update error", "Erro na atualização"),
                        us.install_error.c_str());
@@ -263,13 +261,13 @@ void render_updates_subtab(LauncherController &ctrl, const ui_design::FontSet &f
                                    ui::ButtonVariant::HeroPlay, true, ui_design::Icon::Refresh, 0.0f, btn_h)) {
                         ctrl.request_apply_staged_update();
                     }
-                    ImGui::SameLine(0.0f, ui_design::SP_2);
+                    ui::same_row(ui::button_width(UI_TR("Download & Update", "Baixar e atualizar"), true), ui_design::sc(ui_design::SP_2));
                 } else if (!asset_url.empty() && !us.sha256sums_url.empty()) {
                     if (ui::button("##upd_download", UI_TR("Download & Update", "Baixar e atualizar"),
                                    ui::ButtonVariant::HeroPlay, true, ui_design::Icon::Updates, 0.0f, btn_h)) {
                         ctrl.open_confirm_install_update();
                     }
-                    ImGui::SameLine(0.0f, ui_design::SP_2);
+                    ImGui::SameLine(0.0f, ui_design::sc(ui_design::SP_2));
                 }
             } else if (!us.install_reason.empty()) {
                 if (fonts.caption) ImGui::PushFont(fonts.caption);
@@ -290,7 +288,7 @@ void render_updates_subtab(LauncherController &ctrl, const ui_design::FontSet &f
                 ctrl.request_check_updates();
             }
             if (!us.html_url.empty()) {
-                ImGui::SameLine(0.0f, ui_design::SP_2);
+                ui::same_row(ui::button_width(UI_TR("Open GitHub Release", "Abrir no GitHub"), true), ui_design::sc(ui_design::SP_2));
                 if (ui::button("##upd_open_gh", UI_TR("Open GitHub Release", "Abrir no GitHub"),
                                ui::ButtonVariant::Secondary, true, ui_design::Icon::ExternalLink, 0.0f, btn_h)) {
                     ctrl.request_open_url(us.html_url);
@@ -302,7 +300,7 @@ void render_updates_subtab(LauncherController &ctrl, const ui_design::FontSet &f
 
     // ---- 2. Release Notes Card
     if (!us.notes.empty()) {
-        ImGui::Dummy(ImVec2(0.0f, ui_design::SP_4));
+        ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_4)));
         if (ui::card_begin("##upd_notes_card", ImVec2(0.0f, 0.0f), std::nullopt, ImGuiWindowFlags_NoScrollbar)) {
             if (fonts.h2) ImGui::PushFont(fonts.h2);
             ImGui::TextColored(t.text_primary, "%s", UI_TR("Release Notes", "Notas da versão"));
@@ -318,10 +316,10 @@ void render_updates_subtab(LauncherController &ctrl, const ui_design::FontSet &f
 
             ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bg_sidebar);
             ImGui::PushStyleColor(ImGuiCol_Border, t.border_subtle);
-            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::RAD_MD);
+            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::sc(ui_design::RAD_MD));
             ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::SP_4, ui_design::SP_3));
-            if (ImGui::BeginChild("##upd_notes_scroll", ImVec2(0.0f, 260.0f), true,
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::sc(ui_design::SP_4), ui_design::sc(ui_design::SP_3)));
+            if (ImGui::BeginChild("##upd_notes_scroll", ImVec2(0.0f, ui_design::sc(260.0f)), true,
                                   ImGuiWindowFlags_AlwaysUseWindowPadding)) {
                 for (const auto &blk : cached_blocks) {
                     if (blk.kind == UPD_MD_HEADING1 || blk.kind == UPD_MD_HEADING2) {
@@ -343,11 +341,11 @@ void render_updates_subtab(LauncherController &ctrl, const ui_design::FontSet &f
                         ImGui::TextWrapped("%s", join_spans_plain(blk.spans).c_str());
                         ImGui::PopStyleColor();
                     } else if (blk.kind == UPD_MD_QUOTE) {
-                        ImGui::Indent(12.0f);
+                        ImGui::Indent(ui_design::sc(12.0f));
                         ImGui::PushStyleColor(ImGuiCol_Text, t.text_muted);
                         ImGui::TextWrapped("%s", join_spans_plain(blk.spans).c_str());
                         ImGui::PopStyleColor();
-                        ImGui::Unindent(12.0f);
+                        ImGui::Unindent(ui_design::sc(12.0f));
                     } else {
                         if (!blk.spans.empty()) render_inline_md(ctrl, blk.spans, fonts);
                     }
@@ -370,8 +368,8 @@ void render_diagnostics_subtab(LauncherController &ctrl, const ui_design::FontSe
     if (ui::card_begin("##diag_sys_card", ImVec2(0.0f, 0.0f), std::nullopt, ImGuiWindowFlags_NoScrollbar)) {
         draw_section_medallion(ImGui::GetWindowDrawList(), ImGui::GetCursorScreenPos(),
                                ui_design::Icon::Tools, t.cta_primary);
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 30.0f + ui_design::SP_3);
-        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 4.0f);
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ui_design::sc(30.0f) + ui_design::sc(ui_design::SP_3));
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + ui_design::sc(4.0f));
         if (fonts.h2) ImGui::PushFont(fonts.h2);
         ImGui::TextColored(t.text_primary, "%s", UI_TR("System & Runtime Summary", "Resumo do sistema e runtime"));
         if (fonts.h2) ImGui::PopFont();
@@ -380,9 +378,9 @@ void render_diagnostics_subtab(LauncherController &ctrl, const ui_design::FontSe
         // Recessed metadata well (user home names redacted via log_private for safe screenshot/issue sharing)
         ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bg_sidebar);
         ImGui::PushStyleColor(ImGuiCol_Border, t.border_subtle);
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::RAD_MD);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::sc(ui_design::RAD_MD));
         ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::SP_3, ui_design::SP_2));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::sc(ui_design::SP_3), ui_design::sc(ui_design::SP_2)));
         if (ImGui::BeginChild("##diag_sys_well", ImVec2(0.0f, 0.0f),
                               ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY,
                               ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
@@ -406,17 +404,17 @@ void render_diagnostics_subtab(LauncherController &ctrl, const ui_design::FontSe
 
         ui::divider(ui_design::SP_3);
 
-        const float btn_h = 36.0f;
+        const float btn_h = ui_design::sc(36.0f);
         if (ui::button("##diag_copy_btn", UI_TR("Copy Diagnostic Report", "Copiar relatório de diagnóstico"),
                        ui::ButtonVariant::Primary, true, ui_design::Icon::Copy, 0.0f, btn_h)) {
             ctrl.request_copy_diagnostics_report(true);
         }
-        ImGui::SameLine(0.0f, ui_design::SP_2);
+        ui::same_row(ui::button_width(UI_TR("Open Logs Folder", "Abrir pasta de logs"), true), ui_design::sc(ui_design::SP_2));
         if (ui::button("##diag_logs_btn", UI_TR("Open Logs Folder", "Abrir pasta de logs"),
                        ui::ButtonVariant::Secondary, true, ui_design::Icon::Folder, 0.0f, btn_h)) {
             ctrl.request_open_logs_folder();
         }
-        ImGui::SameLine(0.0f, ui_design::SP_2);
+        ui::same_row(ui::button_width(UI_TR("Open Data Folder", "Abrir pasta de dados"), true), ui_design::sc(ui_design::SP_2));
         if (ui::button("##diag_data_btn", UI_TR("Open Data Folder", "Abrir pasta de dados"),
                        ui::ButtonVariant::Secondary, !st.data_root.empty(), ui_design::Icon::Folder, 0.0f, btn_h)) {
             ctrl.request_open_data_folder();
@@ -424,7 +422,7 @@ void render_diagnostics_subtab(LauncherController &ctrl, const ui_design::FontSe
     }
     ui::card_end();
 
-    ImGui::Dummy(ImVec2(0.0f, ui_design::SP_4));
+    ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_4)));
 
     // ---- 2. Recent Log Tail Viewer Card (auto-refreshes on tab entry AND after in-place reboot / fresh ImGuiContext)
     static std::vector<std::string> log_lines;
@@ -444,19 +442,17 @@ void render_diagnostics_subtab(LauncherController &ctrl, const ui_design::FontSe
         if (fonts.h2) ImGui::PopFont();
 
         if (!log_lines.empty()) {
-            ImGui::SameLine(0.0f, ui_design::SP_2);
+            ImGui::SameLine(0.0f, ui_design::sc(ui_design::SP_2));
             char lbuf[24];
             std::snprintf(lbuf, sizeof lbuf, "%zu", log_lines.size());
             ui::badge(lbuf, ui::SemanticTone::Neutral);
         }
 
-        ImGui::SameLine();
         const char *ref_lbl = UI_TR("Refresh", "Atualizar");
-        const float btn_w = ImGui::CalcTextSize(ref_lbl).x + 44.0f;
-        const float rem = ImGui::GetContentRegionAvail().x;
-        if (rem > btn_w) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (rem - btn_w));
+        const float btn_w = ImGui::CalcTextSize(ref_lbl).x + ui_design::sc(44.0f);
+        ui::align_right(btn_w);
         if (ui::button("##diag_log_refresh", ref_lbl, ui::ButtonVariant::Secondary, true,
-                       ui_design::Icon::Refresh, 0.0f, 30.0f)) {
+                       ui_design::Icon::Refresh, 0.0f, ui_design::sc(30.0f))) {
             log_lines = ctrl.read_recent_log_lines(120);
         }
 
@@ -470,10 +466,10 @@ void render_diagnostics_subtab(LauncherController &ctrl, const ui_design::FontSe
         } else {
             ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bg_canvas);
             ImGui::PushStyleColor(ImGuiCol_Border, t.border_subtle);
-            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::RAD_MD);
+            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::sc(ui_design::RAD_MD));
             ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 10.0f));
-            if (ImGui::BeginChild("##diag_log_scroll", ImVec2(0.0f, 250.0f), true,
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::sc(12.0f), ui_design::sc(10.0f)));
+            if (ImGui::BeginChild("##diag_log_scroll", ImVec2(0.0f, ui_design::sc(250.0f)), true,
                                   ImGuiWindowFlags_AlwaysUseWindowPadding | ImGuiWindowFlags_HorizontalScrollbar)) {
                 if (fonts.caption) ImGui::PushFont(fonts.caption);
                 for (const auto &line : log_lines) {
@@ -503,9 +499,9 @@ void render_about_subtab(LauncherController &ctrl, const ui_design::FontSet &fon
         ImDrawList *dl = ImGui::GetWindowDrawList();
         const ImVec2 wp = ImGui::GetWindowPos();
         const ImVec2 ws = ImGui::GetWindowSize();
-        if (ws.y > 16.0f) {
+        if (ws.y > ui_design::sc(16.0f)) {
             dl->AddRectFilledMultiColor(ImVec2(wp.x + 1.5f, wp.y + 1.5f),
-                                        ImVec2(wp.x + ws.x - 1.5f, wp.y + std::min(ws.y - 1.5f, 84.0f)),
+                                        ImVec2(wp.x + ws.x - 1.5f, wp.y + std::min(ws.y - 1.5f, ui_design::sc(84.0f))),
                                         ui_design::to_u32(ui_design::with_alpha(t.cta_primary, 0.10f)),
                                         ui_design::to_u32(ui_design::with_alpha(t.cta_primary, 0.10f)),
                                         ui_design::to_u32(ui_design::with_alpha(t.cta_primary, 0.0f)),
@@ -514,20 +510,20 @@ void render_about_subtab(LauncherController &ctrl, const ui_design::FontSet &fon
 
         // Authentic split Scarlet/Violet brand V mark + Display title + Version badge
         const ImVec2 bp = ImGui::GetCursorScreenPos();
-        const float bsz = 38.0f;
+        const float bsz = ui_design::sc(38.0f);
         ui_design::draw_brand_v_icon(dl, ImVec2(bp.x + bsz * 0.5f, bp.y + bsz * 0.5f), bsz);
-        ImGui::Dummy(ImVec2(bsz + 12.0f, bsz));
+        ImGui::Dummy(ImVec2(bsz + ui_design::sc(12.0f), bsz));
         ImGui::SameLine(0.0f, 0.0f);
-        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 2.0f);
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + ui_design::sc(2.0f));
         if (fonts.display) ImGui::PushFont(fonts.display);
         ImGui::TextColored(t.text_primary, "PokeV-Recomp");
         if (fonts.display) ImGui::PopFont();
 
-        ImGui::SameLine(0.0f, ui_design::SP_3);
-        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 8.0f);
+        ImGui::SameLine(0.0f, ui_design::sc(ui_design::SP_3));
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + ui_design::sc(8.0f));
         ui::badge(st.current_version.c_str(), ui::SemanticTone::Info);
 
-        ImGui::Dummy(ImVec2(0.0f, ui_design::SP_3));
+        ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_3)));
         if (fonts.body) ImGui::PushFont(fonts.body);
         ImGui::PushStyleColor(ImGuiCol_Text, t.text_secondary);
         ImGui::TextWrapped("%s",
@@ -541,14 +537,14 @@ void render_about_subtab(LauncherController &ctrl, const ui_design::FontSet &fon
         if (fonts.kicker) ImGui::PushFont(fonts.kicker);
         ImGui::TextColored(t.text_muted, "%s", UI_TR("ATTRIBUTIONS & LIBRARIES", "ATRIBUIÇÕES E BIBLIOTECAS"));
         if (fonts.kicker) ImGui::PopFont();
-        ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
+        ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_2)));
 
         // Recessed attributions well
         ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bg_sidebar);
         ImGui::PushStyleColor(ImGuiCol_Border, t.border_subtle);
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::RAD_MD);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::sc(ui_design::RAD_MD));
         ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::SP_3, ui_design::SP_2));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::sc(ui_design::SP_3), ui_design::sc(ui_design::SP_2)));
         if (ImGui::BeginChild("##about_attr_well", ImVec2(0.0f, 0.0f),
                               ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY,
                               ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
@@ -563,17 +559,17 @@ void render_about_subtab(LauncherController &ctrl, const ui_design::FontSet &fon
 
         ui::divider(ui_design::SP_4);
 
-        const float btn_h = 36.0f;
+        const float btn_h = ui_design::sc(36.0f);
         if (ui::button("##about_github", UI_TR("Project page (GitHub)", "Página do projeto (GitHub)"),
                        ui::ButtonVariant::Primary, true, ui_design::Icon::ExternalLink, 0.0f, btn_h)) {
             ctrl.request_open_url("https://github.com/didslima/PokeV-Recomp");
         }
-        ImGui::SameLine(0.0f, ui_design::SP_2);
+        ui::same_row(ui::button_width(UI_TR("Report a problem", "Relatar um problema"), true), ui_design::sc(ui_design::SP_2));
         if (ui::button("##about_issues", UI_TR("Report a problem", "Relatar um problema"),
                        ui::ButtonVariant::Secondary, true, ui_design::Icon::ExternalLink, 0.0f, btn_h)) {
             ctrl.request_open_url("https://github.com/didslima/PokeV-Recomp/issues");
         }
-        ImGui::SameLine(0.0f, ui_design::SP_2);
+        ui::same_row(ui::button_width(UI_TR("Open Logs Folder", "Abrir pasta de logs"), true), ui_design::sc(ui_design::SP_2));
         if (ui::button("##about_logs", UI_TR("Open Logs Folder", "Abrir pasta de logs"),
                        ui::ButtonVariant::Secondary, true, ui_design::Icon::Folder, 0.0f, btn_h)) {
             ctrl.request_open_logs_folder();
@@ -592,7 +588,7 @@ void render_updates_view(LauncherController &ctrl, const ui_design::FontSet &fon
     if (fonts.h1) ImGui::PushFont(fonts.h1);
     ImGui::TextColored(t.text_primary, "%s", UI_TR("Updates & Diagnostics", "Atualizações e Diagnóstico"));
     if (fonts.h1) ImGui::PopFont();
-    ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
+    ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_2)));
 
     const char *subtabs[3] = {
         UI_TR("Updates", "Atualizações"),
@@ -608,7 +604,7 @@ void render_updates_view(LauncherController &ctrl, const ui_design::FontSet &fon
     if (ui::subtab_bar("##upd_subtabs", subtabs, 3, &cur, is_scarlet, subtab_icons)) {
         ctrl.set_updates_subtab(static_cast<UpdatesSubTab>(cur));
     }
-    ImGui::Dummy(ImVec2(0.0f, ui_design::SP_4));
+    ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_4)));
 
     if (st.updates_tab == UpdatesSubTab::Diagnostics) {
         render_diagnostics_subtab(ctrl, fonts);

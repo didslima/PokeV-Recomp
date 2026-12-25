@@ -10,6 +10,7 @@
 #include "../components/inputs.h"
 #include "../components/primitives.h"
 #include "../components/progress.h"
+#include "../components/toast_overlay.h"
 #include "../infra/utf8_path.h"
 
 #include "imgui.h"
@@ -83,7 +84,7 @@ std::string format_nuzlocke_time(const std::string &raw) {
 // Reusable design-system per-game toggle pill for Mods rows (replaces raw ImGui::Button).
 bool mod_game_pill(const char *id, const char *label, bool active, bool enabled, bool is_scarlet, float width) {
     const auto &t = ui_design::tokens();
-    const float h = 28.0f;
+    const float h = ui_design::sc(28.0f);
     const ImVec2 pos = ImGui::GetCursorScreenPos();
     ImGui::BeginDisabled(!enabled);
     const bool clicked = ui_invisible_button(id, ImVec2(width, h), ImGuiButtonFlags_EnableNav);
@@ -95,7 +96,7 @@ bool mod_game_pill(const char *id, const char *label, bool active, bool enabled,
     const ImVec2 b(pos.x + width, pos.y + h);
     const ImVec4 acc = ui_design::game_accent(is_scarlet);
     if (active && enabled) {
-        ui::draw_subtle_glow(dl, pos, b, acc, ui_design::RAD_SM, 0.55f);
+        ui::draw_subtle_glow(dl, pos, b, acc, ui_design::sc(ui_design::RAD_SM), 0.55f);
     }
     const ImVec4 fill = !enabled ? t.bg_sidebar
                       : active   ? ui_design::with_alpha(acc, 0.20f)
@@ -105,18 +106,18 @@ bool mod_game_pill(const char *id, const char *label, bool active, bool enabled,
                         : active   ? ui_design::with_alpha(acc, 0.72f)
                         : hov      ? t.border_strong
                                    : t.border_subtle;
-    dl->AddRectFilled(pos, b, ui_design::to_u32(fill), ui_design::RAD_SM);
-    dl->AddRect(pos, b, ui_design::to_u32(border), ui_design::RAD_SM, 0, active ? 1.2f : 1.0f);
-    if (foc) ui::draw_focus_ring(dl, pos, b, ui_design::RAD_SM);
+    dl->AddRectFilled(pos, b, ui_design::to_u32(fill), ui_design::sc(ui_design::RAD_SM));
+    dl->AddRect(pos, b, ui_design::to_u32(border), ui_design::sc(ui_design::RAD_SM), 0, active ? 1.2f : 1.0f);
+    if (foc) ui::draw_focus_ring(dl, pos, b, ui_design::sc(ui_design::RAD_SM));
 
     const ImVec2 tsz = ImGui::CalcTextSize(label);
-    const float dot_r = 3.0f;
-    const float content_w = dot_r * 2.0f + 6.0f + tsz.x;
+    const float dot_r = ui_design::sc(3.0f);
+    const float content_w = dot_r * 2.0f + ui_design::sc(6.0f) + tsz.x;
     const float x0 = pos.x + (width - content_w) * 0.5f;
     const ImVec4 dot_col = (active && enabled) ? acc : t.text_muted;
     dl->AddCircleFilled(ImVec2(x0 + dot_r, pos.y + h * 0.5f), dot_r, ui_design::to_u32(dot_col), 12);
     const ImVec4 txt_col = !enabled ? t.text_muted : active ? t.text_primary : hov ? t.text_primary : t.text_secondary;
-    dl->AddText(ImVec2(x0 + dot_r * 2.0f + 6.0f, pos.y + (h - tsz.y) * 0.5f), ui_design::to_u32(txt_col), label);
+    dl->AddText(ImVec2(x0 + dot_r * 2.0f + ui_design::sc(6.0f), pos.y + (h - tsz.y) * 0.5f), ui_design::to_u32(txt_col), label);
     if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     return clicked;
 }
@@ -135,8 +136,8 @@ void render_mods_subtab(LauncherController &ctrl, const ui_design::FontSet &font
     if (ui::card_begin("##tools_ptbr_card", ImVec2(0.0f, 0.0f), t.status_warning, ImGuiWindowFlags_NoScrollbar)) {
         const ImVec2 tp = ImGui::GetCursorScreenPos();
         ui_design::draw_icon(ImGui::GetWindowDrawList(), ui_design::Icon::Globe,
-                             ImVec2(tp.x + 9.0f, tp.y + 11.0f), 17.0f, ui_design::to_u32(t.status_warning));
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 26.0f);
+                             ImVec2(tp.x + ui_design::sc(9.0f), tp.y + ui_design::sc(11.0f)), ui_design::sc(17.0f), ui_design::to_u32(t.status_warning));
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ui_design::sc(26.0f));
         if (fonts.h2) ImGui::PushFont(fonts.h2);
         ImGui::TextColored(t.status_warning, "%s",
                            UI_TR("Brazilian Portuguese translation - by PKG Traduções",
@@ -151,14 +152,14 @@ void render_mods_subtab(LauncherController &ctrl, const ui_design::FontSet &font
                                : UI_TR("Download it, then drop the archive on this window (or use Install archive below). Translation credits: PKG Traduções.",
                                        "Baixe e depois arraste o arquivo para esta janela (ou use Instalar arquivo abaixo). Créditos da tradução: PKG Traduções."));
         ImGui::PopStyleColor();
-        ImGui::Dummy(ImVec2(1.0f, ui_design::SP_2));
+        ImGui::Dummy(ImVec2(1.0f, ui_design::sc(ui_design::SP_2)));
 
         if (!have_ptbr) {
             if (ui::button("##tools_ptbr_dl", UI_TR("Download", "Baixar"),
                            ui::ButtonVariant::Primary, true, ui_design::Icon::Import)) {
                 if (cb.ptbr_download_url) ctrl.request_open_url(cb.ptbr_download_url());
             }
-            ImGui::SameLine(0.0f, ui_design::SP_2);
+            ui::same_row(ui::button_width(UI_TR("PKG's site", "Site da PKG"), true), ui_design::sc(ui_design::SP_2));
         }
         if (ui::button("##tools_ptbr_site", UI_TR("PKG's site", "Site da PKG"),
                        ui::ButtonVariant::Secondary, true, ui_design::Icon::ExternalLink)) {
@@ -167,14 +168,14 @@ void render_mods_subtab(LauncherController &ctrl, const ui_design::FontSet &font
     }
     ui::card_end();
 
-    ImGui::Dummy(ImVec2(0.0f, ui_design::SP_4));
+    ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_4)));
 
     // Action bar + install status
     if (ui::card_begin("##tools_mods_card", ImVec2(0.0f, 0.0f), std::nullopt, ImGuiWindowFlags_NoScrollbar)) {
         if (fonts.h2) ImGui::PushFont(fonts.h2);
         ImGui::TextColored(t.text_primary, "%s", UI_TR("Installed Mods", "Mods instalados"));
         if (fonts.h2) ImGui::PopFont();
-        ImGui::SameLine(0.0f, ui_design::SP_2);
+        ImGui::SameLine(0.0f, ui_design::sc(ui_design::SP_2));
         char cbuf[32];
         std::snprintf(cbuf, sizeof cbuf, "%zu", mods.size());
         ui::badge(cbuf, mods.empty() ? ui::SemanticTone::Neutral : ui::SemanticTone::Violet);
@@ -188,18 +189,18 @@ void render_mods_subtab(LauncherController &ctrl, const ui_design::FontSet &font
         ImGui::PopStyleColor();
         if (fonts.caption) ImGui::PopFont();
 
-        ImGui::Dummy(ImVec2(1.0f, ui_design::SP_2));
+        ImGui::Dummy(ImVec2(1.0f, ui_design::sc(ui_design::SP_2)));
         const bool mods_locked = mod_busy || st.plugin_preparing;
         if (ui::button("##tools_mod_arch", UI_TR("Install archive", "Instalar arquivo"),
                        ui::ButtonVariant::Primary, !mods_locked, ui_design::Icon::Import)) {
             if (cb.open_mod_file_picker) cb.open_mod_file_picker();
         }
-        ImGui::SameLine(0.0f, ui_design::SP_2);
+        ui::same_row(ui::button_width(UI_TR("Install folder", "Instalar pasta"), true), ui_design::sc(ui_design::SP_2));
         if (ui::button("##tools_mod_dir", UI_TR("Install folder", "Instalar pasta"),
                        ui::ButtonVariant::Secondary, !mods_locked, ui_design::Icon::Folder)) {
             if (cb.open_mod_folder_picker) cb.open_mod_folder_picker();
         }
-        ImGui::SameLine(0.0f, ui_design::SP_2);
+        ui::same_row(ui::button_width(UI_TR("Open mods folder", "Abrir pasta de mods"), true), ui_design::sc(ui_design::SP_2));
         if (ui::button("##tools_mod_open", UI_TR("Open mods folder", "Abrir pasta de mods"),
                        ui::ButtonVariant::Secondary, true, ui_design::Icon::ExternalLink)) {
             if (cb.open_mods_folder) cb.open_mods_folder();
@@ -242,41 +243,46 @@ void render_mods_subtab(LauncherController &ctrl, const ui_design::FontSet &font
 
                 ImVec2 pos = ImGui::GetCursorScreenPos();
                 const float rw = ImGui::GetContentRegionAvail().x;
-                const float rh = 66.0f;
+                // Controls beside the text, or under it where the text would have no room left (200% on a 1280 window)
+                const float controls_w = ui_design::sc(372.0f);
+                const bool stacked = rw < controls_w + ui_design::sc(66.0f + 160.0f);
+                const float rh = stacked ? ui_design::sc(104.0f) : ui_design::sc(66.0f);
                 ImDrawList *dl = ImGui::GetWindowDrawList();
                 ImVec2 b(pos.x + rw, pos.y + rh);
 
-                dl->AddRectFilled(pos, b, ui_design::to_u32(m.global_on ? t.bg_sidebar : t.surface_1), ui_design::RAD_MD);
+                dl->AddRectFilled(pos, b, ui_design::to_u32(m.global_on ? t.bg_sidebar : t.surface_1), ui_design::sc(ui_design::RAD_MD));
                 dl->AddRect(pos, b,
                             ui_design::to_u32(m.global_on ? t.border_strong : t.border_subtle),
-                            ui_design::RAD_MD, 0, 1.0f);
+                            ui_design::sc(ui_design::RAD_MD), 0, 1.0f);
                 if (m.global_on) {
-                    dl->AddRectFilled(pos, ImVec2(pos.x + 3.0f, b.y),
-                                      ui_design::to_u32(t.cta_primary), ui_design::RAD_MD, ImDrawFlags_RoundCornersLeft);
+                    dl->AddRectFilled(pos, ImVec2(pos.x + ui_design::sc(3.0f), b.y),
+                                      ui_design::to_u32(t.cta_primary), ui_design::sc(ui_design::RAD_MD), ImDrawFlags_RoundCornersLeft);
                 }
 
                 // UTF-8 safe 2-codepoint avatar badge
-                ImVec2 av_a(pos.x + 14.0f, pos.y + 13.0f);
-                ImVec2 av_b(pos.x + 54.0f, pos.y + 53.0f);
+                ImVec2 av_a(pos.x + ui_design::sc(14.0f), pos.y + ui_design::sc(13.0f));
+                ImVec2 av_b(pos.x + ui_design::sc(54.0f), pos.y + ui_design::sc(53.0f));
                 const ImVec4 av_bg = m.global_on ? ui_design::with_alpha(t.cta_primary, 0.16f) : t.surface_2;
-                dl->AddRectFilled(av_a, av_b, ui_design::to_u32(av_bg), ui_design::RAD_SM);
+                dl->AddRectFilled(av_a, av_b, ui_design::to_u32(av_bg), ui_design::sc(ui_design::RAD_SM));
                 dl->AddRect(av_a, av_b,
                             ui_design::to_u32(m.global_on ? ui_design::with_alpha(t.cta_primary, 0.35f) : t.border_subtle),
-                            ui_design::RAD_SM, 0, 1.0f);
+                            ui_design::sc(ui_design::RAD_SM), 0, 1.0f);
                 const std::string ini = mod_badge_initials(m.name);
                 ImFont *bf = fonts.body_bold ? fonts.body_bold : ImGui::GetFont();
                 const float bfsz = bf->FontSize * ImGui::GetIO().FontGlobalScale;
                 ImVec2 isz = bf->CalcTextSizeA(bfsz, FLT_MAX, 0.0f, ini.c_str());
                 dl->AddText(bf, bfsz,
-                            ImVec2(av_a.x + (40.0f - isz.x) * 0.5f, av_a.y + (40.0f - isz.y) * 0.5f),
+                            ImVec2(av_a.x + (ui_design::sc(40.0f) - isz.x) * 0.5f, av_a.y + (ui_design::sc(40.0f) - isz.y) * 0.5f),
                             ui_design::to_u32(m.global_on ? t.violet_accent : t.text_muted), ini.c_str());
 
                 // Mod title + metadata line (clipped cleanly before right-hand controls)
-                const float controls_w = 372.0f;
-                const float text_x = pos.x + 66.0f;
-                const float text_max_x = std::max(text_x + 80.0f, b.x - controls_w);
+                const float text_x = pos.x + ui_design::sc(66.0f);
+                const float text_max_x = std::max(text_x + ui_design::sc(80.0f), b.x - (stacked ? ui_design::sc(12.0f) : controls_w));
+#ifdef POKEV_UI_TEST_RECORD_BUTTON
+                pokev_ui_test_record_text("##mod_row_text", ui_design::sc(150.0f), text_max_x - text_x);
+#endif
                 dl->PushClipRect(ImVec2(text_x, pos.y), ImVec2(text_max_x, b.y), true);
-                dl->AddText(bf, bfsz, ImVec2(text_x, pos.y + 13.0f),
+                dl->AddText(bf, bfsz, ImVec2(text_x, pos.y + ui_design::sc(13.0f)),
                             ui_design::to_u32(m.global_on ? t.text_primary : t.text_muted), m.name.c_str());
 
                 char sub[320];
@@ -293,43 +299,44 @@ void render_mods_subtab(LauncherController &ctrl, const ui_design::FontSet &font
                 ImFont *cf = fonts.caption ? fonts.caption : ImGui::GetFont();
                 const float cfsz = cf->FontSize * ImGui::GetIO().FontGlobalScale;
                 const ImVec4 sub_col = (m.has_unrun_code && m.global_on) ? t.status_warning : t.text_muted;
-                dl->AddText(cf, cfsz, ImVec2(text_x, pos.y + 37.0f), ui_design::to_u32(sub_col), sub_line.c_str());
+                dl->AddText(cf, cfsz, ImVec2(text_x, pos.y + ui_design::sc(37.0f)), ui_design::to_u32(sub_col), sub_line.c_str());
                 dl->PopClipRect();
 
                 // Right-side controls: Violet pill | Scarlet pill | Global toggle | Up | Down | Delete
-                const float cx = b.x - 356.0f;
-                ImGui::SetCursorScreenPos(ImVec2(cx, pos.y + 19.0f));
-                if (mod_game_pill("##mv", "Violet", m.global_on && m.violet_on, m.global_on && !mods_locked, false, 72.0f)) {
+                const float cx = b.x - ui_design::sc(356.0f);
+                const float cy = stacked ? b.y - ui_design::sc(26.0f) : pos.y + ui_design::sc(33.0f);  // (their middle)
+                ImGui::SetCursorScreenPos(ImVec2(cx, cy - ui_design::sc(14.0f)));
+                if (mod_game_pill("##mv", "Violet", m.global_on && m.violet_on, m.global_on && !mods_locked, false, ui_design::sc(72.0f))) {
                     if (cb.update_mod_toggles) cb.update_mod_toggles(i, m.global_on, !m.violet_on, m.scarlet_on);
                 }
-                ImGui::SetCursorScreenPos(ImVec2(cx + 78.0f, pos.y + 19.0f));
-                if (mod_game_pill("##ms", "Scarlet", m.global_on && m.scarlet_on, m.global_on && !mods_locked, true, 76.0f)) {
+                ImGui::SetCursorScreenPos(ImVec2(cx + ui_design::sc(78.0f), cy - ui_design::sc(14.0f)));
+                if (mod_game_pill("##ms", "Scarlet", m.global_on && m.scarlet_on, m.global_on && !mods_locked, true, ui_design::sc(76.0f))) {
                     if (cb.update_mod_toggles) cb.update_mod_toggles(i, m.global_on, m.violet_on, !m.scarlet_on);
                 }
 
                 // Global ON/OFF toggle
-                ImGui::SetCursorScreenPos(ImVec2(cx + 166.0f, pos.y + 23.0f));
+                ImGui::SetCursorScreenPos(ImVec2(cx + ui_design::sc(166.0f), cy - ui_design::sc(10.0f)));
                 bool g_on = m.global_on;
                 if (ui::toggle_switch("##mgon", &g_on, !mods_locked)) {
                     if (cb.update_mod_toggles) cb.update_mod_toggles(i, g_on, m.violet_on, m.scarlet_on);
                 }
 
                 // Up / Down / Delete
-                ImGui::SetCursorScreenPos(ImVec2(cx + 216.0f, pos.y + 17.0f));
-                if (ui::button("##mup", "", ui::ButtonVariant::Ghost, !mods_locked && i > 0, ui_design::Icon::ChevUp, 36.0f, 32.0f)) {
+                ImGui::SetCursorScreenPos(ImVec2(cx + ui_design::sc(216.0f), cy - ui_design::sc(16.0f)));
+                if (ui::button("##mup", "", ui::ButtonVariant::Ghost, !mods_locked && i > 0, ui_design::Icon::ChevUp, ui_design::sc(36.0f), ui_design::sc(32.0f))) {
                     if (cb.move_mod) cb.move_mod(i, -1);
                 }
-                ImGui::SetCursorScreenPos(ImVec2(cx + 256.0f, pos.y + 17.0f));
-                if (ui::button("##mdn", "", ui::ButtonVariant::Ghost, !mods_locked && i + 1 < mods.size(), ui_design::Icon::ChevDown, 36.0f, 32.0f)) {
+                ImGui::SetCursorScreenPos(ImVec2(cx + ui_design::sc(256.0f), cy - ui_design::sc(16.0f)));
+                if (ui::button("##mdn", "", ui::ButtonVariant::Ghost, !mods_locked && i + 1 < mods.size(), ui_design::Icon::ChevDown, ui_design::sc(36.0f), ui_design::sc(32.0f))) {
                     if (cb.move_mod) cb.move_mod(i, +1);
                 }
-                ImGui::SetCursorScreenPos(ImVec2(cx + 298.0f, pos.y + 17.0f));
-                if (ui::button("##mrm", "", ui::ButtonVariant::Ghost, !mods_locked, ui_design::Icon::Trash, 42.0f, 32.0f)) {
+                ImGui::SetCursorScreenPos(ImVec2(cx + ui_design::sc(298.0f), cy - ui_design::sc(16.0f)));
+                if (ui::button("##mrm", "", ui::ButtonVariant::Ghost, !mods_locked, ui_design::Icon::Trash, ui_design::sc(42.0f), ui_design::sc(32.0f))) {
                     pending_delete_mod = m.name;
                     open_delete_modal = true;
                 }
 
-                ImGui::SetCursorScreenPos(ImVec2(pos.x, b.y + ui_design::SP_2));
+                ImGui::SetCursorScreenPos(ImVec2(pos.x, b.y + ui_design::sc(ui_design::SP_2)));
                 ImGui::Dummy(ImVec2(1.0f, 0.0f));
                 ImGui::PopID();
             }
@@ -395,16 +402,11 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
         ImGui::TextColored(t.text_primary, "%s", UI_TR("Save & Runtime Cheats", "Cheats de save e runtime"));
         if (fonts.h2) ImGui::PopFont();
 
-        ImGui::SameLine();
-        const float sw_w = 240.0f;
-        const float rem = ImGui::GetContentRegionAvail().x;
-        if (rem > sw_w) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (rem - sw_w));
-        ImGui::BeginChild("##cheat_slot_box", ImVec2(sw_w, 34.0f), false,
-                          ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
-        if (ui::game_switcher("##cheat_slot_sw", &cheat_slot, !busy, true)) {
+        const float sw_w = ui_design::sc(240.0f);
+        ui::align_right(sw_w);
+        if (ui::game_switcher("##cheat_slot_sw", &cheat_slot, !busy, true, sw_w)) {
             if (cb.cheat_workflow) cb.cheat_workflow->refresh_shiny_charm(cheat_slot, true);
         }
-        ImGui::EndChild();
 
         ImGui::Spacing();
         if (fonts.caption) ImGui::PushFont(fonts.caption);
@@ -434,7 +436,7 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
                        wf_snap.last_failed[sidx] ? ui::SemanticTone::Danger : ui::SemanticTone::Success,
                        wf_snap.last_failed[sidx] ? UI_TR("Cheat operation failed", "Falha ao aplicar cheat")
                                                  : UI_TR("Cheats updated", "Cheats atualizados"),
-                       wf_snap.last_message[sidx].c_str());
+                       ui::localize_toast_text(wf_snap.last_message[sidx]).c_str());
         }
 
         ui::divider(ui_design::SP_3);
@@ -451,7 +453,7 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
 
         ImGui::Spacing();
         ui::search_bar("##cheat_search", search_buf, sizeof search_buf,
-                       UI_TR("Search cheats...", "Buscar cheats..."), 280.0f);
+                       UI_TR("Search cheats...", "Buscar cheats..."), ui_design::sc(280.0f));
 
         std::vector<int> batch_idx;
         for (size_t i = 0; i < catalog.size(); i++) {
@@ -460,11 +462,11 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
             if (cheat_matches_localized(e, active_cat, search_buf)) batch_idx.push_back(static_cast<int>(i));
         }
         if (!batch_idx.empty()) {
-            ImGui::SameLine(0.0f, ui_design::SP_3);
             char batch_lbl[96];
             std::snprintf(batch_lbl, sizeof batch_lbl,
                           UI_TR("Apply all in category (%zu)", "Aplicar todos da categoria (%zu)"),
                           batch_idx.size());
+            ui::same_row(ui::button_width(batch_lbl, false), ui_design::sc(ui_design::SP_3));
             if (ui::button("##cheat_apply_all", batch_lbl, ui::ButtonVariant::Primary,
                            has_save && !busy && cb.cheat_workflow != nullptr)) {
                 std::vector<std::pair<std::string, int>> items;
@@ -478,7 +480,7 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
     }
     ui::card_end();
 
-    ImGui::Dummy(ImVec2(0.0f, ui_design::SP_4));
+    ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_4)));
 
     // Cheat entries list
     if (ui::card_begin("##tools_cheats_list", ImVec2(0.0f, 0.0f), std::nullopt, ImGuiWindowFlags_NoScrollbar)) {
@@ -495,10 +497,8 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
 
             ImVec2 pos = ImGui::GetCursorScreenPos();
             const float rw = ImGui::GetContentRegionAvail().x;
-            const float rh = ui_design::sc(72.0f);
             const float rad_md = ui_design::sc(ui_design::RAD_MD);
             ImDrawList *dl = ImGui::GetWindowDrawList();
-            ImVec2 b(pos.x + rw, pos.y + rh);
             const bool is_shiny_odds = c.runtime && (std::strcmp(c.id, "higher_shiny_rate") == 0);
             const uint32_t shiny_rate =
                 is_shiny_odds ? (cb.get_shiny_rate
@@ -512,16 +512,6 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
                                wf_snap.shiny_charm_for(cheat_slot).owned;
             const bool row_active = was_applied || rt_on || sc_on;
             const ImVec4 slot_acc = ui_design::game_accent(cheat_slot == GameSlot::Scarlet);
-            dl->AddRectFilled(pos, b, ui_design::to_u32(t.bg_sidebar), rad_md);
-            dl->AddRect(pos, b,
-                        ui_design::to_u32(row_active ? ui_design::with_alpha(slot_acc, 0.42f) : t.border_subtle),
-                        rad_md, 0, 1.0f);
-            if (row_active) {
-                const ImVec4 strip_c = (was_applied || sc_on) ? t.status_success : slot_acc;
-                dl->AddRectFilled(pos, ImVec2(pos.x + ui_design::sc(3.0f), b.y),
-                                  ui_design::to_u32(strip_c), rad_md, ImDrawFlags_RoundCornersLeft);
-            }
-
             // Measure right-hand controls dynamically so localized badges (e.g. Spanish "Tiempo real" / "De partida")
             // never overlap buttons or text at any viewport width or HiDPI scale.
             auto calc_badge_w = [](const char *lbl) -> float {
@@ -530,12 +520,9 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
             const float pad_r = ui_design::sc(16.0f);
             const float ctrl_gap = ui_design::sc(10.0f);
             const float badge_h = std::max(ui_design::sc(24.0f), ImGui::GetTextLineHeight() + ui_design::sc(8.0f));
-            const float badge_y = pos.y + (rh - badge_h) * 0.5f;
             const float tog_w = ui_design::sc(38.0f);
             const float tog_h = ui_design::sc(20.0f);
-            const float tog_y = pos.y + (rh - tog_h) * 0.5f;
             const float btn_h = ui_design::sc(32.0f);
-            const float btn_y = pos.y + (rh - btn_h) * 0.5f;
 
             const char *rt_lbl = UI_TR("Runtime", "Runtime");
             const float rt_badge_w = calc_badge_w(rt_lbl);
@@ -563,8 +550,30 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
                 right_w += app_btn_w + ctrl_gap + stepper_w + applied_badge_w;
             }
 
+            // Under the text instead of beside it where they would leave it no room (narrow window or 175-200% scale)
+            const bool stacked = rw - right_w < ui_design::sc(180.0f);
+            const float rh = stacked ? ui_design::sc(108.0f) : ui_design::sc(72.0f);
+            const ImVec2 b(pos.x + rw, pos.y + rh);
+            const float ctrl_cy = stacked ? b.y - ui_design::sc(26.0f) : pos.y + rh * 0.5f;
+            const float badge_y = ctrl_cy - badge_h * 0.5f;
+            const float tog_y = ctrl_cy - tog_h * 0.5f;
+            const float btn_y = ctrl_cy - btn_h * 0.5f;
+
+            dl->AddRectFilled(pos, b, ui_design::to_u32(t.bg_sidebar), rad_md);
+            dl->AddRect(pos, b,
+                        ui_design::to_u32(row_active ? ui_design::with_alpha(slot_acc, 0.42f) : t.border_subtle),
+                        rad_md, 0, 1.0f);
+            if (row_active) {
+                const ImVec4 strip_c = (was_applied || sc_on) ? t.status_success : slot_acc;
+                dl->AddRectFilled(pos, ImVec2(pos.x + ui_design::sc(3.0f), b.y),
+                                  ui_design::to_u32(strip_c), rad_md, ImDrawFlags_RoundCornersLeft);
+            }
+
             const float text_x = pos.x + ui_design::sc(16.0f);
-            dl->PushClipRect(ImVec2(text_x, pos.y), ImVec2(std::max(text_x + ui_design::sc(80.0f), b.x - right_w), b.y), true);
+            dl->PushClipRect(ImVec2(text_x, pos.y), ImVec2(std::max(text_x + ui_design::sc(80.0f), b.x - (stacked ? pad_r : right_w)), b.y), true);
+#ifdef POKEV_UI_TEST_RECORD_BUTTON
+            pokev_ui_test_record_text("##cheat_row_text", ui_design::sc(178.0f), b.x - (stacked ? pad_r : right_w) - text_x);
+#endif
 
             ImFont *bf = fonts.body_bold ? fonts.body_bold : ImGui::GetFont();
             const float bfsz = bf->FontSize * ImGui::GetIO().FontGlobalScale;
@@ -681,7 +690,7 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
                 }
             }
 
-            ImGui::SetCursorScreenPos(ImVec2(pos.x, b.y + ui_design::SP_2));
+            ImGui::SetCursorScreenPos(ImVec2(pos.x, b.y + ui_design::sc(ui_design::SP_2)));
             ImGui::Dummy(ImVec2(1.0f, 0.0f));
             ImGui::PopID();
         }
@@ -702,7 +711,7 @@ void render_battle_tower_subtab(const ui_design::FontSet &fonts, bool is_scarlet
         if (fonts.h2) ImGui::PushFont(fonts.h2);
         ImGui::TextColored(t.text_primary, "%s", UI_TR("Battle Tower", "Torre de Batalha"));
         if (fonts.h2) ImGui::PopFont();
-        ImGui::SameLine(0.0f, ui_design::SP_2);
+        ImGui::SameLine(0.0f, ui_design::sc(ui_design::SP_2));
         ui::badge(UI_TR("F1 menu sync", "Sinc. menu F1"), ui::SemanticTone::Info);
 
         ImGui::Spacing();
@@ -716,9 +725,9 @@ void render_battle_tower_subtab(const ui_design::FontSet &fonts, bool is_scarlet
         // Single-source-of-truth Battle Tower panel (tab_tower(false) in menu.mm, category 13)
         ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bg_sidebar);
         ImGui::PushStyleColor(ImGuiCol_Border, t.border_subtle);
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::RAD_MD);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::SP_4, ui_design::SP_4));
-        ImGui::BeginChild("##tools_tower_body", ImVec2(0.0f, 520.0f), ImGuiChildFlags_Borders,
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::sc(ui_design::RAD_MD));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::sc(ui_design::SP_4), ui_design::sc(ui_design::SP_4)));
+        ImGui::BeginChild("##tools_tower_body", ImVec2(0.0f, ui_design::sc(520.0f)), ImGuiChildFlags_Borders,
                           ImGuiWindowFlags_NavFlattened);
         const float scale = 1.0f;
         ImFont *f_body = fonts.body ? fonts.body : ImGui::GetFont();
@@ -783,10 +792,8 @@ void render_hd_textures_subtab(LauncherController &ctrl, const ui_design::FontSe
             tone = ui::SemanticTone::Warning;
         }
 
-        ImGui::SameLine();
-        const float bw = ImGui::CalcTextSize(badge_lbl).x + 22.0f;
-        const float rem = ImGui::GetContentRegionAvail().x;
-        if (rem > bw) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (rem - bw));
+        const float bw = ImGui::CalcTextSize(badge_lbl).x + ui_design::sc(22.0f);
+        ui::align_right(bw);
         ui::badge(badge_lbl, tone);
 
         ui::divider(ui_design::SP_3);
@@ -856,8 +863,8 @@ void render_hd_textures_subtab(LauncherController &ctrl, const ui_design::FontSe
         // Status summary well (recessed dark graphite container)
         ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bg_sidebar);
         ImGui::PushStyleColor(ImGuiCol_Border, t.border_subtle);
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::RAD_MD);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::SP_4, ui_design::SP_3));
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::sc(ui_design::RAD_MD));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::sc(ui_design::SP_4), ui_design::sc(ui_design::SP_3)));
         if (ImGui::BeginChild("##tools_hd_status_well", ImVec2(0.0f, 0.0f),
                               ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY, ImGuiWindowFlags_NoScrollbar)) {
             if (fonts.body_bold) ImGui::PushFont(fonts.body_bold);
@@ -913,7 +920,7 @@ void render_hd_textures_subtab(LauncherController &ctrl, const ui_design::FontSe
                 force_hd_probe = true;
             }
         }
-        ImGui::SameLine(0.0f, ui_design::sc(ui_design::SP_2));
+        ui::same_row(ui::button_width(UI_TR("Delete HD textures", "Apagar texturas HD"), true), ui_design::sc(ui_design::SP_2));
         if (ui::button("##tools_hd_del", UI_TR("Delete HD textures", "Apagar texturas HD"),
                        ui::ButtonVariant::Danger, (hd.has_progress || hd.dir_exists) && !busy, ui_design::Icon::Trash)) {
             ImGui::OpenPopup("##tools_confirm_hddel");
@@ -1005,14 +1012,9 @@ void render_nuzlocke_subtab(LauncherController &ctrl, const ui_design::FontSet &
         ImGui::TextColored(t.text_primary, "%s", UI_TR("Nuzlocke Run Inspector", "Inspetor de Nuzlocke"));
         if (fonts.h2) ImGui::PopFont();
 
-        ImGui::SameLine();
-        const float sw_w = 240.0f;
-        const float rem = ImGui::GetContentRegionAvail().x;
-        if (rem > sw_w) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (rem - sw_w));
-        ImGui::BeginChild("##nuz_slot_box", ImVec2(sw_w, 34.0f), false,
-                          ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
-        ui::game_switcher("##nuz_slot_sw", &nuz_slot, true, true);
-        ImGui::EndChild();
+        const float sw_w = ui_design::sc(240.0f);
+        ui::align_right(sw_w);
+        ui::game_switcher("##nuz_slot_sw", &nuz_slot, true, true, sw_w);
 
         ui::divider(ui_design::SP_3);
 
@@ -1032,7 +1034,7 @@ void render_nuzlocke_subtab(LauncherController &ctrl, const ui_design::FontSet &
 
         ui::badge(st_lbl, st_tone);
         if (nuz.checksum_present) {
-            ImGui::SameLine(0.0f, ui_design::SP_2);
+            ImGui::SameLine(0.0f, ui_design::sc(ui_design::SP_2));
             ui::badge(nuz.checksum_valid ? UI_TR("Integrity OK", "Integridade OK")
                                          : UI_TR("Modified outside game", "Modificado fora do jogo"),
                       nuz.checksum_valid ? ui::SemanticTone::Info : ui::SemanticTone::Warning);
@@ -1075,7 +1077,7 @@ void render_nuzlocke_subtab(LauncherController &ctrl, const ui_design::FontSet &
                 ImGui::TextColored(t.text_primary, "%s", UI_TR("Recent Run Log", "Registro recente da run"));
                 if (fonts.body_bold) ImGui::PopFont();
                 ImGui::Spacing();
-                ImGui::BeginChild("##nuz_ev_scroll", ImVec2(0.0f, 160.0f), false, ImGuiWindowFlags_NoBackground);
+                ImGui::BeginChild("##nuz_ev_scroll", ImVec2(0.0f, ui_design::sc(160.0f)), false, ImGuiWindowFlags_NoBackground);
                 const size_t start = nuz.recent_events.size() > 25 ? nuz.recent_events.size() - 25 : 0;
                 for (size_t i = start; i < nuz.recent_events.size(); i++) {
                     const auto &ev = nuz.recent_events[i];
@@ -1092,16 +1094,14 @@ void render_nuzlocke_subtab(LauncherController &ctrl, const ui_design::FontSet &
         // Nuzlocke watermark preference (saved in larecomp.ini)
         ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bg_sidebar);
         ImGui::PushStyleColor(ImGuiCol_Border, t.border_subtle);
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::RAD_MD);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::SP_4, ui_design::SP_3));
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::sc(ui_design::RAD_MD));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::sc(ui_design::SP_4), ui_design::sc(ui_design::SP_3)));
         if (ImGui::BeginChild("##tools_nuz_wm_row", ImVec2(0.0f, 0.0f),
                               ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY, ImGuiWindowFlags_NoScrollbar)) {
             bool wm = cb.get_nuzlocke_watermark ? cb.get_nuzlocke_watermark() : false;
             ImGui::AlignTextToFramePadding();
             ImGui::TextColored(t.text_primary, "%s", UI_TR("Show Nuzlocke watermark in-game", "Mostrar marca d'água Nuzlocke no jogo"));
-            ImGui::SameLine();
-            const float rem2 = ImGui::GetContentRegionAvail().x;
-            if (rem2 > 44.0f) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (rem2 - 44.0f));
+            ui::align_right(ui_design::sc(44.0f));
             if (ui::toggle_switch("##nuz_wm_tog", &wm, true)) {
                 if (cb.set_nuzlocke_watermark) cb.set_nuzlocke_watermark(wm);
             }
@@ -1124,7 +1124,7 @@ void render_tools_view(LauncherController &ctrl, const ui_design::FontSet &fonts
     if (fonts.h1) ImGui::PushFont(fonts.h1);
     ImGui::TextColored(t.text_primary, "%s", UI_TR("Tools", "Ferramentas"));
     if (fonts.h1) ImGui::PopFont();
-    ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
+    ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_2)));
 
     const char *subtabs[5] = {
         UI_TR("Mods", "Mods"),
@@ -1145,7 +1145,7 @@ void render_tools_view(LauncherController &ctrl, const ui_design::FontSet &fonts
     if (ui::subtab_bar("##tools_native_subtabs", subtabs, 5, &cur_tab, is_scarlet, subtab_icons)) {
         ctrl.set_tools_subtab(static_cast<ToolsSubTab>(cur_tab));
     }
-    ImGui::Dummy(ImVec2(0.0f, ui_design::SP_4));
+    ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_4)));
 
     switch (st.tools_tab) {
         case ToolsSubTab::Mods:

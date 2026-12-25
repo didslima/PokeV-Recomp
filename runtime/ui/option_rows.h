@@ -15,6 +15,8 @@
 // keep ImGui's "up to the edge" meaning.
 #ifdef POKEV_UI_TEST_RECORD_BUTTON
 void pokev_ui_test_record_button(const char *id, ImVec2 min, ImVec2 max);
+void pokev_ui_test_record_badge(const char *label, ImVec2 min, ImVec2 max);
+void pokev_ui_test_record_text(const char *id, float need, float have);  // (ui::button: its content's width, its own)
 #endif
 static inline bool ui_invisible_button(const char *id, ImVec2 size, ImGuiButtonFlags flags = 0) {
     if (size.x == 0 || size.x != size.x) size.x = 1;

@@ -43,6 +43,7 @@ public:
     bool is_initialized() const { return initialized_; }
 
 private:
+    void fit_window(bool opening);
     void compute_scales(float &out_raster, float &out_fb, float &out_ui) const;
     void upload_fonts_to_gpu();
 

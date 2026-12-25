@@ -33,22 +33,19 @@ void render_saves_view(LauncherController &ctrl, const ui_design::FontSet &fonts
     // Independent Violet / Scarlet slot bar (explicitly decoupled from Play's active game)
     if (ui::card_begin("##saves_slot_bar", ImVec2(0.0f, 0.0f), std::nullopt, ImGuiWindowFlags_NoScrollbar)) {
         const float bar_avail = ImGui::GetContentRegionAvail().x;
-        const float sw_w = std::min(280.0f, bar_avail);
+        const float sw_w = std::min(ui_design::sc(280.0f), bar_avail);
         GameSlot cur_slot = slot;
-        ImGui::BeginChild("##saves_sw_wrap", ImVec2(sw_w, 36.0f), false,
-                          ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
-        if (ui::game_switcher("##saves_slot_switcher", &cur_slot, !st.save_op_busy, false)) {
+        if (ui::game_switcher("##saves_slot_switcher", &cur_slot, !st.save_op_busy, false, sw_w)) {
             ctrl.set_saves_slot(cur_slot);
         }
-        ImGui::EndChild();
 
         const char *iso_msg = UI_TR("Violet and Scarlet saves are stored in separate folders and never mix.",
                                     "Os saves de Violet e Scarlet ficam em pastas separadas e nunca se misturam.");
         if (fonts.caption) ImGui::PushFont(fonts.caption);
         const float msg_w = ImGui::CalcTextSize(iso_msg).x;
-        if (bar_avail >= sw_w + ui_design::SP_4 + std::min(msg_w, 260.0f)) {
-            ImGui::SameLine(0.0f, ui_design::SP_4);
-            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 9.0f);
+        if (bar_avail >= sw_w + ui_design::sc(ui_design::SP_4) + std::min(msg_w, ui_design::sc(260.0f))) {
+            ImGui::SameLine(0.0f, ui_design::sc(ui_design::SP_4));
+            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + ui_design::sc(9.0f));
             ImGui::PushStyleColor(ImGuiCol_Text, t.text_muted);
             ImGui::TextWrapped("%s", iso_msg);
             ImGui::PopStyleColor();
@@ -63,14 +60,14 @@ void render_saves_view(LauncherController &ctrl, const ui_design::FontSet &fonts
     ui::card_end();
 
     if (st.save_op_busy) {
-        ImGui::Dummy(ImVec2(0.0f, ui_design::SP_3));
+        ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_3)));
         ui::banner("##saves_busy_banner", ui::SemanticTone::Info,
                    UI_TR("Save operation in progress...", "Operação de save em andamento..."),
                    UI_TR("Copying or archiving save files safely under exclusive lock.",
                          "Copiando ou arquivando arquivos de save com segurança sob bloqueio exclusivo."));
     }
 
-    ImGui::Dummy(ImVec2(0.0f, ui_design::SP_4));
+    ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_4)));
 
     const float avail_w = ImGui::GetContentRegionAvail().x;
     const bool side_by_side = avail_w >= ui_design::sc(820.0f);
@@ -85,8 +82,8 @@ void render_saves_view(LauncherController &ctrl, const ui_design::FontSet &fonts
             ImDrawList *dl = ImGui::GetWindowDrawList();
             const ImVec2 wp = ImGui::GetWindowPos();
             const ImVec2 ws = ImGui::GetWindowSize();
-            const float wash_h = std::min(ws.y - 3.0f, 68.0f);
-            if (wash_h > 4.0f) {
+            const float wash_h = std::min(ws.y - ui_design::sc(3.0f), ui_design::sc(68.0f));
+            if (wash_h > ui_design::sc(4.0f)) {
                 dl->AddRectFilledMultiColor(ImVec2(wp.x + 1.5f, wp.y + 1.5f),
                                             ImVec2(wp.x + ws.x - 1.5f, wp.y + 1.5f + wash_h),
                                             ui_design::to_u32(ui_design::with_alpha(gacc, 0.11f)),
@@ -100,15 +97,13 @@ void render_saves_view(LauncherController &ctrl, const ui_design::FontSet &fonts
         ImGui::TextColored(t.text_primary, "%s", slot_display_name(slot));
         if (fonts.h2) ImGui::PopFont();
 
-        ImGui::SameLine();
         const char *st_lbl = save.exists && save.has_main
                                  ? UI_TR("Save present", "Save encontrado")
                                  : UI_TR("No save yet", "Sem save ainda");
         const std::optional<ui_design::Icon> st_ic =
             (save.exists && save.has_main) ? std::optional<ui_design::Icon>(ui_design::Icon::Check) : std::nullopt;
-        const float badge_est = ImGui::CalcTextSize(st_lbl).x + (st_ic ? 34.0f : 22.0f);
-        const float rem = ImGui::GetContentRegionAvail().x;
-        if (rem > badge_est) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (rem - badge_est));
+        const float badge_est = ImGui::CalcTextSize(st_lbl).x + (st_ic ? ui_design::sc(34.0f) : ui_design::sc(22.0f));
+        ui::align_right(badge_est);
         ui::badge(st_lbl, save.exists && save.has_main ? ui::SemanticTone::Success : ui::SemanticTone::Neutral, st_ic);
 
         ui::divider(ui_design::SP_3);
@@ -116,9 +111,9 @@ void render_saves_view(LauncherController &ctrl, const ui_design::FontSet &fonts
         // Recessed metadata well
         ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bg_sidebar);
         ImGui::PushStyleColor(ImGuiCol_Border, t.border_subtle);
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::RAD_MD);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::sc(ui_design::RAD_MD));
         ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::SP_3, ui_design::SP_2));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::sc(ui_design::SP_3), ui_design::sc(ui_design::SP_2)));
         if (ImGui::BeginChild("##saves_meta_well", ImVec2(0.0f, 0.0f),
                               ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY,
                               ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
@@ -173,14 +168,14 @@ void render_saves_view(LauncherController &ctrl, const ui_design::FontSet &fonts
             ctrl.request_choose_save_export(slot);
         }
 
-        ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
+        ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_2)));
         if (ui::button("##saves_open_dir", UI_TR("Open folder", "Abrir pasta"),
                        ui::ButtonVariant::Secondary, !save.save_root.empty(),
                        ui_design::Icon::Folder, 0.0f, btn_h)) {
             ctrl.request_open_save_folder(slot);
         }
 
-        ImGui::Dummy(ImVec2(0.0f, ui_design::SP_3));
+        ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_3)));
         if (fonts.caption) ImGui::PushFont(fonts.caption);
         ImGui::PushStyleColor(ImGuiCol_Text, t.text_muted);
         ImGui::TextWrapped("%s",
@@ -192,9 +187,9 @@ void render_saves_view(LauncherController &ctrl, const ui_design::FontSet &fonts
     ui::card_end();
 
     if (side_by_side) {
-        ImGui::SameLine(0.0f, ui_design::SP_4);
+        ImGui::SameLine(0.0f, ui_design::sc(ui_design::SP_4));
     } else {
-        ImGui::Dummy(ImVec2(0.0f, ui_design::SP_4));
+        ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_4)));
     }
 
     // ---- Right Card: Automatic Backup History
@@ -203,7 +198,7 @@ void render_saves_view(LauncherController &ctrl, const ui_design::FontSet &fonts
         ImGui::TextColored(t.text_primary, "%s", UI_TR("Automatic Backups", "Backups automáticos"));
         if (fonts.h2) ImGui::PopFont();
 
-        ImGui::SameLine(0.0f, ui_design::SP_2);
+        ImGui::SameLine(0.0f, ui_design::sc(ui_design::SP_2));
         char cnt_buf[24];
         std::snprintf(cnt_buf, sizeof cnt_buf, "%zu", save.backups.size());
         ui::badge(cnt_buf, save.backups.empty() ? ui::SemanticTone::Neutral : ui::SemanticTone::Info);
@@ -224,7 +219,7 @@ void render_saves_view(LauncherController &ctrl, const ui_design::FontSet &fonts
                             UI_TR("Backups for this game will appear here automatically whenever your save is replaced or edited.",
                                   "Os backups deste jogo aparecerão aqui automaticamente sempre que o save for substituído ou editado."));
         } else {
-            const float list_h = std::min(368.0f, static_cast<float>(save.backups.size()) * 66.0f + 4.0f);
+            const float list_h = std::min(ui_design::sc(368.0f), static_cast<float>(save.backups.size()) * ui_design::sc(66.0f) + ui_design::sc(4.0f));
             ImGui::BeginChild("##saves_backup_list", ImVec2(0.0f, list_h), false,
                               ImGuiWindowFlags_NoBackground);
             for (size_t i = 0; i < save.backups.size(); i++) {
@@ -233,22 +228,22 @@ void render_saves_view(LauncherController &ctrl, const ui_design::FontSet &fonts
 
                 ImVec2 row_a = ImGui::GetCursorScreenPos();
                 const float rw = ImGui::GetContentRegionAvail().x;
-                const float rh = 58.0f;
+                const float rh = ui_design::sc(58.0f);
                 const ImVec2 row_b(row_a.x + rw, row_a.y + rh);
                 const bool row_hov = ImGui::IsMouseHoveringRect(row_a, row_b);
                 ImDrawList *dl = ImGui::GetWindowDrawList();
                 dl->AddRectFilled(row_a, row_b,
-                                  ui_design::to_u32(row_hov ? t.surface_2 : t.bg_sidebar), ui_design::RAD_MD);
+                                  ui_design::to_u32(row_hov ? t.surface_2 : t.bg_sidebar), ui_design::sc(ui_design::RAD_MD));
                 dl->AddRect(row_a, row_b,
                             ui_design::to_u32(row_hov ? t.border_strong : t.border_subtle),
-                            ui_design::RAD_MD, 0, 1.0f);
+                            ui_design::sc(ui_design::RAD_MD), 0, 1.0f);
 
                 // Icon medallion
-                const ImVec2 med_a(row_a.x + 12.0f, row_a.y + (rh - 30.0f) * 0.5f);
-                const ImVec2 med_b(med_a.x + 30.0f, med_a.y + 30.0f);
-                dl->AddRectFilled(med_a, med_b, ui_design::to_u32(t.surface_2), ui_design::RAD_SM);
+                const ImVec2 med_a(row_a.x + ui_design::sc(12.0f), row_a.y + (rh - ui_design::sc(30.0f)) * 0.5f);
+                const ImVec2 med_b(med_a.x + ui_design::sc(30.0f), med_a.y + ui_design::sc(30.0f));
+                dl->AddRectFilled(med_a, med_b, ui_design::to_u32(t.surface_2), ui_design::sc(ui_design::RAD_SM));
                 ui_design::draw_icon(dl, ui_design::Icon::Restore,
-                                     ImVec2(med_a.x + 15.0f, med_a.y + 15.0f), 15.0f,
+                                     ImVec2(med_a.x + ui_design::sc(15.0f), med_a.y + ui_design::sc(15.0f)), ui_design::sc(15.0f),
                                      ui_design::to_u32(gacc));
 
                 const std::string when_str = bak.mtime > 0 ? format_timestamp(bak.mtime, day_first) : bak.name;
@@ -258,25 +253,25 @@ void render_saves_view(LauncherController &ctrl, const ui_design::FontSet &fonts
                     meta += format_bytes(bak.bytes, comma_dec);
                 }
 
-                const float btn_w = 112.0f;
-                const float text_x = med_b.x + 12.0f;
-                const float text_max = std::max(text_x + 40.0f, row_b.x - btn_w - 20.0f);
+                const float btn_w = ui_design::sc(112.0f);
+                const float text_x = med_b.x + ui_design::sc(12.0f);
+                const float text_max = std::max(text_x + ui_design::sc(40.0f), row_b.x - btn_w - ui_design::sc(20.0f));
                 dl->PushClipRect(ImVec2(text_x, row_a.y), ImVec2(text_max, row_b.y), true);
                 ImFont *bf = fonts.body_bold ? fonts.body_bold : ImGui::GetFont();
                 dl->AddText(bf, bf->FontSize * ImGui::GetIO().FontGlobalScale,
-                            ImVec2(text_x, row_a.y + 10.0f), ui_design::to_u32(t.text_primary), when_str.c_str());
+                            ImVec2(text_x, row_a.y + ui_design::sc(10.0f)), ui_design::to_u32(t.text_primary), when_str.c_str());
                 ImFont *cap = fonts.caption ? fonts.caption : ImGui::GetFont();
                 dl->AddText(cap, cap->FontSize * ImGui::GetIO().FontGlobalScale,
-                            ImVec2(text_x, row_a.y + 32.0f), ui_design::to_u32(t.text_muted), meta.c_str());
+                            ImVec2(text_x, row_a.y + ui_design::sc(32.0f)), ui_design::to_u32(t.text_muted), meta.c_str());
                 dl->PopClipRect();
 
-                ImGui::SetCursorScreenPos(ImVec2(row_b.x - btn_w - 10.0f, row_a.y + 13.0f));
+                ImGui::SetCursorScreenPos(ImVec2(row_b.x - btn_w - ui_design::sc(10.0f), row_a.y + ui_design::sc(13.0f)));
                 if (ui::button("##bak_restore", UI_TR("Restore", "Restaurar"),
-                               ui::ButtonVariant::Secondary, !busy, ui_design::Icon::Restore, btn_w, 32.0f)) {
+                               ui::ButtonVariant::Secondary, !busy, ui_design::Icon::Restore, btn_w, ui_design::sc(32.0f))) {
                     ctrl.open_confirm_restore_backup(slot, bak.path, when_str);
                 }
 
-                ImGui::SetCursorScreenPos(ImVec2(row_a.x, row_b.y + ui_design::SP_2));
+                ImGui::SetCursorScreenPos(ImVec2(row_a.x, row_b.y + ui_design::sc(ui_design::SP_2)));
                 ImGui::Dummy(ImVec2(1.0f, 0.0f));
                 ImGui::PopID();
             }

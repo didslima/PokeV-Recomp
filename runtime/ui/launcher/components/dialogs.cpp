@@ -80,7 +80,7 @@ ConfirmResult confirm_modal(const char *popup_id, const char *title, const char 
         ImGui::SetItemDefaultFocus();
     }
 
-    ImGui::SameLine(0.0f, ui_design::SP_3);
+    same_row(button_width(confirm_label ? confirm_label : "Confirm", false), ui_design::sc(ui_design::SP_3));
     if (button("##modal_confirm", confirm_label ? confirm_label : "Confirm",
                destructive ? ButtonVariant::DangerSolid : ButtonVariant::Primary, confirm_enabled)) {
         if (confirm_enabled) {

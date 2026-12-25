@@ -10,13 +10,15 @@
 
 namespace launcher::ui {
 
-bool game_switcher(const char *id, GameSlot *slot, bool enabled, bool full_width) {
+bool game_switcher(const char *id, GameSlot *slot, bool enabled, bool full_width, float width) {
     if (!slot) return false;
     const auto &t = ui_design::tokens();
     const float h = std::max(ui_design::sc(34.0f), ImGui::GetTextLineHeight() + ui_design::sc(14.0f));
     const float pad = ui_design::sc(3.0f);
-    const float total_w = full_width ? std::max(ui_design::sc(160.0f), ImGui::GetContentRegionAvail().x)
-                                     : std::min(ui_design::sc(260.0f), std::max(ui_design::sc(160.0f), ImGui::GetContentRegionAvail().x));
+    const float avail_w = ImGui::GetContentRegionAvail().x;
+    const float total_w = width > 0.0f ? std::min(width, avail_w)
+                        : full_width ? std::max(ui_design::sc(160.0f), avail_w)
+                                     : std::min(ui_design::sc(260.0f), std::max(ui_design::sc(160.0f), avail_w));
     const float seg_w = (total_w - pad * 2.0f) * 0.5f;
     const float rad_md = ui_design::sc(ui_design::RAD_MD);
     const float rad_sm = ui_design::sc(ui_design::RAD_SM);

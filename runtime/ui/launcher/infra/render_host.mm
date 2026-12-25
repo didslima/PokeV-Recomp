@@ -1,6 +1,7 @@
 #include "render_host.h"
 #include "texture_store.h"
 #include "utf8_path.h"
+#include "window_fit.h"
 
 #include "../../design/theme.h"
 #include "../../design/tokens.h"
@@ -108,6 +109,28 @@ void RenderHost::compute_scales(float &out_raster, float &out_fb, float &out_ui)
     out_raster = std::clamp(fb * ui, 1.0f, 3.0f);
 }
 
+// The window as large as the design at this scale, and no smaller than the layout is made for (window_fit.h). Its size is
+// only set when the start screen first opens and nobody chose one: not a maximized or resized window, not
+// LARECOMP_WINDOW's, not on a return from the game.
+void RenderHost::fit_window(bool opening) {
+    if (!win_) return;
+    SDL_Rect r{};
+    if (!SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(win_), &r)) r = SDL_Rect{};
+    const WindowFit f = launcher_window_fit(ui_scale_, r.w, r.h);
+    if (std::getenv("LARECOMP_WINDOW")) return;
+    static bool opened = false;
+    int w = 0, h = 0;
+    SDL_GetWindowSize(win_, &w, &h);
+    const bool free_size = !(SDL_GetWindowFlags(win_) & (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_FULLSCREEN));
+    if (opening && !opened && free_size && w == 1280 && h == 720 && (f.w != w || f.h != h)) {
+        SDL_SetWindowSize(win_, f.w, f.h);
+        SDL_SetWindowPosition(win_, SDL_WINDOWPOS_CENTERED_DISPLAY(SDL_GetDisplayForWindow(win_)),
+                              SDL_WINDOWPOS_CENTERED_DISPLAY(SDL_GetDisplayForWindow(win_)));
+    }
+    opened = true;
+    SDL_SetWindowMinimumSize(win_, f.min_w, f.min_h);
+}
+
 void RenderHost::upload_fonts_to_gpu() {
 #ifdef __APPLE__
     @autoreleasepool {
@@ -153,6 +176,7 @@ bool RenderHost::init(int initial_ui_lang, bool enable_screenshot_readback) {
     io.IniFilename = nullptr;
 
     compute_scales(raster_scale_, fb_scale_, ui_scale_);
+    fit_window(true);
     ui_design::build_font_set(io, raster_scale_, fb_scale_, initial_ui_lang, fonts_);
     ui_design::apply_imgui_style(ImGui::GetStyle(), ui_scale_);
 
@@ -206,6 +230,7 @@ bool RenderHost::refresh_fonts_if_needed(int ui_lang) {
     ui_design::build_font_set(ImGui::GetIO(), raster_scale_, fb_scale_, ui_lang, fonts_);
     if (ui_changed) {
         ui_design::apply_imgui_style(ImGui::GetStyle(), ui_scale_);
+        fit_window(false);  // (moved to a display of another scale: another minimum)
     }
     upload_fonts_to_gpu();
     return true;
@@ -365,6 +390,7 @@ void RenderHost::shutdown(bool apply_fullscreen_on_play) {
         !std::getenv("LARECOMP_WINDOW") && !std::getenv("LARECOMP_HIDDEN")) {
         SDL_SetWindowFullscreen(win_, true);
     }
+    if (win_) SDL_SetWindowMinimumSize(win_, 0, 0);  // (the start screen's: the game's window may be any size)
 
 #ifdef __APPLE__
     @autoreleasepool {

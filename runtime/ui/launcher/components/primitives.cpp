@@ -160,6 +160,9 @@ bool button(const char *id, const char *label, ButtonVariant variant, bool enabl
     const bool has_text = (label_end > label_begin);
     const float content_w = (has_text ? text_sz.x : 0.0f) + (icon.has_value() ? icon_sz + (has_text ? icon_gap : 0.0f) : 0.0f);
     const float clip_pad = ui_design::sc(4.0f);
+#ifdef POKEV_UI_TEST_RECORD_BUTTON
+    pokev_ui_test_record_text(id, content_w, w - clip_pad);
+#endif
     float cx = (content_w <= w - clip_pad * 2.0f) ? (pos.x + (w - content_w) * 0.5f) : (pos.x + clip_pad);
     const float cy = pos.y + h * 0.5f;
     const ImU32 ink_u32 = ui_design::to_u32(ink);
@@ -174,6 +177,35 @@ bool button(const char *id, const char *label, ButtonVariant variant, bool enabl
     dl->PopClipRect();
 
     return enabled && pressed;
+}
+
+float button_width(const char *label, bool has_icon, ButtonVariant variant) {
+    const bool hero = variant == ButtonVariant::HeroPlay;
+    const char *begin = label ? label : "";
+    const float text_w = ImGui::CalcTextSize(begin, find_display_text_end(begin), false).x;
+    return text_w + ui_design::sc(hero ? 22.0f : 14.0f) * 2.0f +
+           (has_icon ? ui_design::sc(hero ? 18.0f : 15.0f) + ui_design::sc(8.0f) : 0.0f);
+}
+
+// Room to the right of the last item (the cursor is already at the start of the next row).
+static float room_after_last_item() {
+    return ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x - ImGui::GetItemRectMax().x;
+}
+
+void same_row(float next_w, float gap) {
+    if (room_after_last_item() >= gap + next_w) ImGui::SameLine(0.0f, gap);
+}
+
+void align_right(float w) {
+    if (room_after_last_item() >= ImGui::GetStyle().ItemSpacing.x + w) ImGui::SameLine();
+    const float rem = ImGui::GetContentRegionAvail().x;
+    if (rem > w) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (rem - w));
+}
+
+float badge_width(const char *label, bool has_icon) {
+    const char *begin = label ? label : "";
+    return ImGui::CalcTextSize(begin, find_display_text_end(begin), false).x + ui_design::sc(8.0f) * 2.0f +
+           (has_icon ? ui_design::sc(12.0f) + ui_design::sc(5.0f) : 0.0f);
 }
 
 void badge(const char *label, SemanticTone tone, std::optional<ui_design::Icon> icon) {
@@ -194,6 +226,9 @@ void badge(const char *label, SemanticTone tone, std::optional<ui_design::Icon> 
     ImGui::Dummy(ImVec2(w, h));
     ImDrawList *dl = ImGui::GetWindowDrawList();
     ImVec2 b(pos.x + w, pos.y + h);
+#ifdef POKEV_UI_TEST_RECORD_BUTTON
+    pokev_ui_test_record_badge(label, pos, b);
+#endif
 
     dl->AddRectFilled(pos, b, ui_design::to_u32(tint), rad);
     dl->AddRect(pos, b, ui_design::to_u32(ui_design::with_alpha(fg, 0.38f)), rad, 0, 1.0f);

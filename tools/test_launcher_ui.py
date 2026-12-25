@@ -273,6 +273,9 @@ static void end_headless_frame() {
 }
 
 // ------------------------------------------------------------------ Test 1: M4-C1 & M4-C2
+void pokev_ui_test_record_text(const char *, float, float) {}
+void pokev_ui_test_record_badge(const char *, ImVec2, ImVec2) {}
+
 static void test_m4_c1_stepper_and_c2_text_field() {
     // M4-C2: ui::text_field must pass (placeholder -> hint, osk_title -> title)
     {
@@ -1390,14 +1393,13 @@ def extract_shiny_tier_helpers():
     return src[start:end]
 
 
-def build_and_run(cxx, extra_flags, label, td, env_extra=None):
-    src = Path(td) / "ui_harness.cpp"
+def build_harness(cxx, extra_flags, label, td, harness, name):
+    """`harness` with the real views, components, workflows and translations (test_launcher_dpi.py builds its own too)."""
+    src = Path(td) / f"{name}.cpp"
     shiny_helpers = "\nextern \"C\" {\n" + extract_shiny_tier_helpers() + "\n}\n"
-    src.write_text(HARNESS_CPP + shiny_helpers, encoding="utf-8")
+    src.write_text(harness + shiny_helpers, encoding="utf-8")
     suffix = ".exe" if os.name == "nt" else ""
-    exe = Path(td) / f"test_launcher_ui_{label}{suffix}"
-    scratch = Path(td) / f"scratch_{label}"
-    scratch.mkdir(parents=True, exist_ok=True)
+    exe = Path(td) / f"{name}_{label}{suffix}"
 
     # Compile real runtime/ui_text.c with matching C compiler so EN/PT/ES/ZH translations are genuine.
     cxx0 = Path(cxx[0]).name
@@ -1474,6 +1476,13 @@ def build_and_run(cxx, extra_flags, label, td, env_extra=None):
     if r.returncode != 0:
         print(f"FAIL compile ui ({label}):\n{r.stdout}\n{r.stderr}", file=sys.stderr)
         sys.exit(1)
+    return exe
+
+
+def build_and_run(cxx, extra_flags, label, td, env_extra=None):
+    exe = build_harness(cxx, extra_flags, label, td, HARNESS_CPP, "test_launcher_ui")
+    scratch = Path(td) / f"scratch_{label}"
+    scratch.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     if env_extra:
         env.update(env_extra)

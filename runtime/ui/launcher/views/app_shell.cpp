@@ -38,10 +38,10 @@ struct NavSpec {
 };
 
 bool nav_item_row(const NavSpec &spec, bool active, bool enabled, bool collapsed,
-                  bool is_scarlet, bool show_dot, const ui_design::FontSet &fonts) {
+                  bool is_scarlet, bool show_dot, const ui_design::FontSet &fonts, float row_h) {
     const auto &t = ui_design::tokens();
     const float w = ImGui::GetContentRegionAvail().x;
-    const float h = ui_design::sc(38.0f);
+    const float h = row_h;
     const float rad = ui_design::sc(ui_design::RAD_MD);
 
     ImGui::BeginDisabled(!enabled);
@@ -242,7 +242,7 @@ void render_language_switcher(LauncherController &ctrl, bool collapsed, bool is_
             }
             if (rfoc) {
                 pdl->AddRect(ImVec2(rp.x - 1.0f, rp.y - 1.0f), ImVec2(rb.x + 1.0f, rb.y + 1.0f),
-                             ui_design::to_u32(t.focus_ring), rad_sm + 1.0f, 0, 2.0f);
+                             ui_design::to_u32(t.focus_ring), rad_sm + 1.0f, 0, ui_design::sc(2.0f));
             }
 
             ImFont *rf = (selected && fonts.body_bold) ? fonts.body_bold : (fonts.caption ? fonts.caption : ImGui::GetFont());
@@ -433,6 +433,10 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
     const float status_h = ui_design::sc(ui_design::STATUS_BAR_HEIGHT);
     const float main_h = std::max(ui_design::sc(100.0f), ds.y - status_h);
 
+    // A short window (1280x720 at 150% and up) has no room for the full rail: the brand goes, and the rows and gaps shrink
+    // to what is left, so that all seven sections and the language selector stay on it.
+    const bool short_rail = main_h < ui_design::sc(500.0f);
+
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
     ImGui::SetNextWindowSize(ds);
     ImGui::PushStyleColor(ImGuiCol_WindowBg, t.bg_canvas);
@@ -452,7 +456,7 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
         ImGui::SetCursorPos(ImVec2(0.0f, 0.0f));
         ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bg_sidebar);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
-                            ImVec2(ui_design::sc(collapsed ? 10.0f : 14.0f), ui_design::sc(16.0f)));
+                            ImVec2(ui_design::sc(collapsed ? 10.0f : 14.0f), ui_design::sc(short_rail ? 8.0f : 16.0f)));
         if (ImGui::BeginChild("##shell_sidebar", ImVec2(sidebar_w, main_h), false,
                               ImGuiWindowFlags_AlwaysUseWindowPadding | ImGuiWindowFlags_NoScrollbar |
                                   ImGuiWindowFlags_NoScrollWithMouse)) {
@@ -461,7 +465,9 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
             // Brand header (split Scarlet/Violet V mark)
             ImVec2 bp = ImGui::GetCursorScreenPos();
             const float icon_sz = ui_design::sc(30.0f);
-            if (collapsed) {
+            if (short_rail) {
+                // (no brand header)
+            } else if (collapsed) {
                 const float avail = ImGui::GetContentRegionAvail().x;
                 ui_design::draw_brand_v_icon(sdl, ImVec2(bp.x + avail * 0.5f, bp.y + icon_sz * 0.5f), icon_sz);
                 ImGui::Dummy(ImVec2(avail, icon_sz + ui_design::sc(6.0f)));
@@ -518,7 +524,7 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
                 }
             }
 
-            ui::divider(ui_design::SP_3);
+            ui::divider(short_rail ? ui_design::SP_1 : ui_design::SP_3);
 
             // 7 Primary Navigation Sections
             static const NavSpec kNav[7] = {
@@ -534,20 +540,30 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
             };
 
             // Compact vertical spacing keeps the footer language dropdown unclipped on short viewports.
-            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, ui_design::sc(4.0f)));
+            const float footer_y = main_h - ui_design::sc(short_rail ? 42.0f : 48.0f);
+            const float row_gap = ui_design::sc(short_rail ? 2.0f : 4.0f);
+            const float nav_h = footer_y - ImGui::GetCursorPosY() - ui_design::sc(4.0f);
+            const float row_h = std::clamp(std::floor(nav_h / 7.0f - row_gap), ui_design::sc(26.0f), ui_design::sc(38.0f));
+            // (shorter still: the sections scroll, above a language selector that stays put)
+            const bool nav_scrolls = (row_h + row_gap) * 7.0f - row_gap > nav_h + 1.0f;
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, row_gap));
+            if (nav_scrolls) {
+                ImGui::BeginChild("##shell_nav", ImVec2(0.0f, std::max(row_h, nav_h)), ImGuiChildFlags_NavFlattened,
+                                  ImGuiWindowFlags_NoBackground);
+            }
             for (const auto &spec : kNav) {
                 const bool active = (st.active_section == spec.section);
                 const bool enabled =
                     !ctrl.is_globally_busy() || (spec.section != NavSection::Pokemon && spec.section != NavSection::Settings);
                 const bool dot = (spec.section == NavSection::UpdatesDiagnostics && st.update_available);
-                if (nav_item_row(spec, active, enabled, collapsed, is_scarlet, dot, fonts)) {
+                if (nav_item_row(spec, active, enabled, collapsed, is_scarlet, dot, fonts, row_h)) {
                     ctrl.navigate_to(spec.section);
                 }
             }
+            if (nav_scrolls) ImGui::EndChild();
             ImGui::PopStyleVar();
 
             // Bottom-left Language Switcher (Globe icon + compact dropdown)
-            const float footer_y = main_h - ui_design::sc(48.0f);
             if (ImGui::GetCursorPosY() < footer_y) {
                 ImGui::SetCursorPosY(footer_y);
             }
@@ -570,13 +586,16 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
         fs.has_prev_section = true;
 
         const float content_w = std::max(ui_design::sc(200.0f), ds.x - sidebar_w);
-        const bool fill_height_view =
-            (st.active_section == NavSection::Settings || st.active_section == NavSection::Pokemon);
         const float max_w = ui_design::sc((st.active_section == NavSection::Pokemon) ? 1320.0f : ui_design::CONTENT_MAX_WIDTH);
-        const float base_pad = ui_design::sc(ui_design::SP_6);
+        const float base_pad = ui_design::sc(content_w < ui_design::sc(700.0f) ? ui_design::SP_3 : ui_design::SP_6);
         const float inner_avail = std::max(ui_design::sc(200.0f), content_w - base_pad * 2.0f);
         const float clamped_w = std::min(inner_avail, max_w);
         const float side_pad = std::max(0.0f, std::floor((inner_avail - clamped_w) * 0.5f));
+
+        // These two fill the page and scroll inside it; where they can't fit, the page scrolls like the others.
+        const bool fill_height_view =
+            (st.active_section == NavSection::Settings && main_h >= ui_design::sc(480.0f)) ||
+            (st.active_section == NavSection::Pokemon && pokemon_panes_fit(clamped_w));
 
         ImGui::SetCursorPos(ImVec2(sidebar_w, 0.0f));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(base_pad + side_pad, base_pad));
@@ -692,7 +711,7 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
         if (upd_foc) {
             root_dl->AddRect(ImVec2(rx - ui_design::sc(5.0f), main_h + ui_design::sc(3.0f)),
                              ImVec2(rx + rsz.x + ui_design::sc(5.0f), ds.y - ui_design::sc(3.0f)),
-                             ui_design::to_u32(t.focus_ring), ui_design::sc(ui_design::RAD_SM), 0, 2.0f);
+                             ui_design::to_u32(t.focus_ring), ui_design::sc(ui_design::RAD_SM), 0, ui_design::sc(2.0f));
         }
         root_dl->AddText(cap, cap_sz, ImVec2(rx, bar_cy - rsz.y * 0.5f),
                          ui_design::to_u32(upd_hov ? t.text_primary : right_col), right_msg.c_str());

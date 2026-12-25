@@ -25,25 +25,23 @@ void draw_card_icon_header(const ui_design::FontSet &fonts, ui_design::Icon icon
     const auto &t = ui_design::tokens();
     ImDrawList *dl = ImGui::GetWindowDrawList();
     ImVec2 p = ImGui::GetCursorScreenPos();
-    const float med = 30.0f;
-    dl->AddRectFilled(p, ImVec2(p.x + med, p.y + med), ui_design::to_u32(t.surface_2), ui_design::RAD_MD);
-    dl->AddRect(p, ImVec2(p.x + med, p.y + med), ui_design::to_u32(t.border_subtle), ui_design::RAD_MD, 0, 1.0f);
-    ui_design::draw_icon(dl, icon, ImVec2(p.x + med * 0.5f, p.y + med * 0.5f), 15.0f, ui_design::to_u32(icon_col));
+    const float med = ui_design::sc(30.0f);
+    dl->AddRectFilled(p, ImVec2(p.x + med, p.y + med), ui_design::to_u32(t.surface_2), ui_design::sc(ui_design::RAD_MD));
+    dl->AddRect(p, ImVec2(p.x + med, p.y + med), ui_design::to_u32(t.border_subtle), ui_design::sc(ui_design::RAD_MD), 0, 1.0f);
+    ui_design::draw_icon(dl, icon, ImVec2(p.x + med * 0.5f, p.y + med * 0.5f), ui_design::sc(15.0f), ui_design::to_u32(icon_col));
 
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + med + ui_design::SP_3);
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 4.0f);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + med + ui_design::sc(ui_design::SP_3));
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + ui_design::sc(4.0f));
     if (fonts.h2) ImGui::PushFont(fonts.h2);
     ImGui::TextColored(t.text_primary, "%s", title);
     if (fonts.h2) ImGui::PopFont();
 
     if (badge_lbl && *badge_lbl) {
-        ImGui::SameLine();
-        const float bw = ImGui::CalcTextSize(badge_lbl).x + 22.0f;
-        const float rem = ImGui::GetContentRegionAvail().x;
-        if (rem > bw) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (rem - bw));
+        const float bw = ImGui::CalcTextSize(badge_lbl).x + ui_design::sc(22.0f);
+        ui::align_right(bw);
         ui::badge(badge_lbl, badge_tone);
     }
-    ImGui::Dummy(ImVec2(0.0f, ui_design::SP_1));
+    ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_1)));
 }
 
 }  // namespace
@@ -71,9 +69,9 @@ void render_shared_assets_view(LauncherController &ctrl, const ui_design::FontSe
         // Recessed metadata well
         ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bg_sidebar);
         ImGui::PushStyleColor(ImGuiCol_Border, t.border_subtle);
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::RAD_MD);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::sc(ui_design::RAD_MD));
         ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::SP_3, ui_design::SP_2));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::sc(ui_design::SP_3), ui_design::sc(ui_design::SP_2)));
         if (ImGui::BeginChild("##shared_fonts_well", ImVec2(0.0f, 0.0f),
                               ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY,
                               ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
@@ -90,7 +88,7 @@ void render_shared_assets_view(LauncherController &ctrl, const ui_design::FontSe
         ImGui::PopStyleVar(3);
         ImGui::PopStyleColor(2);
 
-        ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
+        ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_2)));
         if (fonts.caption) ImGui::PushFont(fonts.caption);
         ImGui::PushStyleColor(ImGuiCol_Text, t.text_secondary);
         ImGui::TextWrapped("%s",
@@ -102,26 +100,26 @@ void render_shared_assets_view(LauncherController &ctrl, const ui_design::FontSe
         ui::divider(ui_design::SP_3);
 
         if (ui::button("##shared_import_fonts", UI_TR("Import fonts", "Importar fontes"),
-                       ui::ButtonVariant::Primary, !st.build.busy, ui_design::Icon::Import, 0.0f, 36.0f)) {
+                       ui::ButtonVariant::Primary, !st.build.busy, ui_design::Icon::Import, 0.0f, ui_design::sc(36.0f))) {
             ctrl.request_choose_fonts();
         }
         if (any_font) {
-            ImGui::SameLine(0.0f, ui_design::SP_2);
+            ui::same_row(ui::button_width(UI_TR("Use substitute font", "Usar fonte substituta"), false), ui_design::sc(ui_design::SP_2));
             if (ui::button("##shared_remove_fonts", UI_TR("Use substitute font", "Usar fonte substituta"),
-                           ui::ButtonVariant::Secondary, !st.build.busy, std::nullopt, 0.0f, 36.0f)) {
+                           ui::ButtonVariant::Secondary, !st.build.busy, std::nullopt, 0.0f, ui_design::sc(36.0f))) {
                 ctrl.request_remove_fonts();
             }
         }
     }
     ui::card_end();
 
-    ImGui::Dummy(ImVec2(0.0f, ui_design::SP_4));
+    ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_4)));
 
     // ---- 2. Shared Compilation Cache & HD Textures Overview
     const float avail_w = ImGui::GetContentRegionAvail().x;
     const bool two_col = avail_w >= ui_design::sc(760.0f);
-    const float col_w = two_col ? std::floor((avail_w - ui_design::SP_4) * 0.5f) : avail_w;
-    const float card_min_h = two_col ? 182.0f : 0.0f;
+    const float col_w = two_col ? std::floor((avail_w - ui_design::sc(ui_design::SP_4)) * 0.5f) : avail_w;
+    const float card_min_h = two_col ? ui_design::sc(182.0f) : 0.0f;
 
     if (card_min_h > 0.0f) {
         ImGui::SetNextWindowSizeConstraints(ImVec2(col_w, card_min_h), ImVec2(col_w, FLT_MAX));
@@ -138,19 +136,19 @@ void render_shared_assets_view(LauncherController &ctrl, const ui_design::FontSe
         ImGui::PopStyleColor();
         if (fonts.caption) ImGui::PopFont();
 
-        ImGui::Dummy(ImVec2(0.0f, ui_design::SP_3));
+        ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_3)));
         if (ui::button("##shared_open_data", UI_TR("Open Data Folder", "Abrir pasta de dados"),
                        ui::ButtonVariant::Secondary, !st.data_root.empty(),
-                       ui_design::Icon::Folder, 0.0f, 36.0f)) {
+                       ui_design::Icon::Folder, 0.0f, ui_design::sc(36.0f))) {
             ctrl.request_open_data_folder();
         }
     }
     ui::card_end();
 
     if (two_col) {
-        ImGui::SameLine(0.0f, ui_design::SP_4);
+        ImGui::SameLine(0.0f, ui_design::sc(ui_design::SP_4));
     } else {
-        ImGui::Dummy(ImVec2(0.0f, ui_design::SP_4));
+        ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_4)));
     }
 
     if (card_min_h > 0.0f) {
@@ -168,9 +166,9 @@ void render_shared_assets_view(LauncherController &ctrl, const ui_design::FontSe
         ImGui::PopStyleColor();
         if (fonts.caption) ImGui::PopFont();
 
-        ImGui::Dummy(ImVec2(0.0f, ui_design::SP_3));
+        ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_3)));
         if (ui::button("##shared_goto_hd", UI_TR("Open HD Textures", "Abrir Texturas HD"),
-                       ui::ButtonVariant::Secondary, true, ui_design::Icon::Tools, 0.0f, 36.0f)) {
+                       ui::ButtonVariant::Secondary, true, ui_design::Icon::Tools, 0.0f, ui_design::sc(36.0f))) {
             ctrl.set_tools_subtab(ToolsSubTab::HdTextures);
             ctrl.navigate_to(NavSection::Tools);
         }

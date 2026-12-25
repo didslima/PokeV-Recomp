@@ -344,6 +344,7 @@ jobs:
             tools/test_launcher_foundation.py
             tools/test_launcher_m2.py
             tools/test_launcher_ui.py
+            tools/test_launcher_dpi.py
           )
           if [ "${{ matrix.platform }}" = "linux" ]; then
             tests+=(
@@ -450,6 +451,7 @@ jobs:
           python3 tools/test_launcher_foundation.py
           python3 tools/test_launcher_m2.py
           python3 tools/test_launcher_ui.py
+          python3 tools/test_launcher_dpi.py
 
       - name: Validate recomplauncher.json Against Official Schema
         shell: bash

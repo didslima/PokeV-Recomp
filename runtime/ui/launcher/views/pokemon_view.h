@@ -24,6 +24,10 @@ struct PokemonViewCallbacks {
 const char *pokemon_error_heading(PokemonLoadErrorKind kind);
 const char *pokemon_error_body(PokemonLoadErrorKind kind, const std::string &raw_error);
 
+// Whether the boxes and the editor fit side by side in `avail_w` physical pixels (one above the other, in a page that
+// scrolls, otherwise).
+bool pokemon_panes_fit(float avail_w);
+
 void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                          const PokemonViewCallbacks &cb);
 

@@ -38,8 +38,8 @@ std::string format_bytes_gb(uint64_t bytes) {
 
 void draw_header_wash(ImDrawList *dl, ImVec2 wp, ImVec2 ws, const ImVec4 &accent, bool strong) {
     const float inset = 1.5f;
-    const float wash_h = std::min(ws.y - inset * 2.0f, strong ? 92.0f : 64.0f);
-    if (wash_h <= 4.0f) return;
+    const float wash_h = std::min(ws.y - inset * 2.0f, strong ? ui_design::sc(92.0f) : ui_design::sc(64.0f));
+    if (wash_h <= ui_design::sc(4.0f)) return;
     const ImVec2 a(wp.x + inset, wp.y + inset);
     const ImVec2 b(wp.x + ws.x - inset, wp.y + inset + wash_h);
     const ImU32 top_col = ui_design::to_u32(ui_design::with_alpha(accent, strong ? 0.14f : 0.06f));
@@ -47,8 +47,8 @@ void draw_header_wash(ImDrawList *dl, ImVec2 wp, ImVec2 ws, const ImVec4 &accent
     dl->PushClipRect(a, b, true);
     dl->AddRectFilledMultiColor(a, b, top_col, top_col, bot_col, bot_col);
     if (strong) {
-        dl->AddLine(ImVec2(wp.x + ui_design::RAD_LG, wp.y + 1.0f),
-                    ImVec2(wp.x + ws.x - ui_design::RAD_LG, wp.y + 1.0f),
+        dl->AddLine(ImVec2(wp.x + ui_design::sc(ui_design::RAD_LG), wp.y + 1.0f),
+                    ImVec2(wp.x + ws.x - ui_design::sc(ui_design::RAD_LG), wp.y + 1.0f),
                     ui_design::to_u32(ui_design::with_alpha(accent, 0.50f)), 1.0f);
     }
     dl->PopClipRect();
@@ -114,7 +114,7 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
         if (fonts.kicker) ImGui::PopFont();
 
         ImGui::SameLine();
-        const float badge_est = ImGui::CalcTextSize(status_lbl.c_str()).x + (status_icon ? 36.0f : 20.0f);
+        const float badge_est = ImGui::CalcTextSize(status_lbl.c_str()).x + (status_icon ? ui_design::sc(36.0f) : ui_design::sc(20.0f));
         const float avail_hdr = ImGui::GetContentRegionAvail().x;
         if (avail_hdr > badge_est) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail_hdr - badge_est));
         ui::badge(status_lbl.c_str(), status_tone, status_icon);
@@ -128,8 +128,8 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
         if (fonts.h1 || fonts.h2) ImGui::PopFont();
 
         if (is_active) {
-            ImGui::SameLine(0.0f, ui_design::SP_2);
-            ImGui::SetCursorPosY(title_y + 2.0f);
+            ImGui::SameLine(0.0f, ui_design::sc(ui_design::SP_2));
+            ImGui::SetCursorPosY(title_y + ui_design::sc(2.0f));
             ui::badge(UI_TR("Active", "Ativo"),
                       is_scarlet ? ui::SemanticTone::Scarlet : ui::SemanticTone::Violet);
         }
@@ -141,9 +141,9 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
             // Recessed compilation progress well
             ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bg_sidebar);
             ImGui::PushStyleColor(ImGuiCol_Border, t.border_subtle);
-            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::RAD_MD);
+            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::sc(ui_design::RAD_MD));
             ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::SP_4, ui_design::SP_3));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::sc(ui_design::SP_4), ui_design::sc(ui_design::SP_3)));
             char well_id[48];
             std::snprintf(well_id, sizeof well_id, "##gc_prog_well_%s", slot_key(slot));
             if (ImGui::BeginChild(well_id, ImVec2(0.0f, 0.0f),
@@ -165,7 +165,7 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
                 ImGui::TextColored(t.text_secondary, "%s", step_lbl);
                 if (fonts.caption) ImGui::PopFont();
 
-                ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
+                ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_2)));
                 auto step_state = [&](BuildStep target) -> ui::StepState {
                     if (static_cast<int>(st.build.step) > static_cast<int>(target)) return ui::StepState::Done;
                     if (st.build.step == target) return ui::StepState::Active;
@@ -185,12 +185,12 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
             ImGui::PopStyleVar(3);
             ImGui::PopStyleColor(2);
 
-            ImGui::Dummy(ImVec2(0.0f, ui_design::SP_3));
+            ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_3)));
             if (ui::button("##gc_cancel",
                            st.build.cancel_requested ? UI_TR("Cancelling...", "Cancelando...")
                                                      : UI_TR("Cancel Build", "Cancelar compilação"),
                            ui::ButtonVariant::Secondary, !st.build.cancel_requested,
-                           ui_design::Icon::Close, 0.0f, 36.0f)) {
+                           ui_design::Icon::Close, 0.0f, ui_design::sc(36.0f))) {
                 ctrl.request_cancel_build();
             }
             ImGui::Spacing();
@@ -205,9 +205,9 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
             // Recessed metadata well (layered dark-graphite surface depth)
             ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bg_sidebar);
             ImGui::PushStyleColor(ImGuiCol_Border, t.border_subtle);
-            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::RAD_MD);
+            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::sc(ui_design::RAD_MD));
             ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::SP_3, ui_design::SP_2));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::sc(ui_design::SP_3), ui_design::sc(ui_design::SP_2)));
             char meta_id[48];
             std::snprintf(meta_id, sizeof meta_id, "##gc_meta_%s", slot_key(slot));
             if (ImGui::BeginChild(meta_id, ImVec2(0.0f, 0.0f),
@@ -254,7 +254,7 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
 
             // Inline error details if this slot failed setup/compile or holds foreign files
             if (game.readiness == GameReadiness::ForeignFiles) {
-                ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
+                ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_2)));
                 ui::banner("##gc_foreign", ui::SemanticTone::Danger,
                            UI_TR("Foreign game files refused", "Arquivos de outro jogo recusados"),
                            !game.foreign_description.empty()
@@ -262,7 +262,7 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
                                : UI_TR("This folder belongs to another game and was not touched.",
                                        "Esta pasta pertence a outro jogo e não foi alterada."));
             } else if (st.build.failed && st.build.target_slot == slot) {
-                ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
+                ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_2)));
                 ui::banner("##gc_err", ui::SemanticTone::Danger,
                            UI_TR("Setup failed", "Falha na preparação"),
                            !st.build.failure_detail.empty()
@@ -283,13 +283,13 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
                         cb.on_play_slot(slot);
                     }
                 }
-                ImGui::SameLine(0.0f, ui_design::SP_2);
+                ui::same_row(ui::button_width(UI_TR("Recompile", "Recompilar"), true), ui_design::sc(ui_design::SP_2));
                 if (ui::button("##gc_recompile", UI_TR("Recompile", "Recompilar"),
                                ui::ButtonVariant::Secondary, !any_busy, ui_design::Icon::Refresh, 0.0f, btn_h)) {
                     ctrl.request_recompile(slot);
                 }
                 if (!is_active) {
-                    ImGui::SameLine(0.0f, ui_design::SP_2);
+                    ui::same_row(ui::button_width(UI_TR("Set Active", "Definir ativo"), false), ui_design::sc(ui_design::SP_2));
                     if (ui::button("##gc_activate", UI_TR("Set Active", "Definir ativo"),
                                    ui::ButtonVariant::Ghost, !any_busy, std::nullopt, 0.0f, btn_h)) {
                         ctrl.switch_active_game(slot);
@@ -306,7 +306,7 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
                     ctrl.request_compile_only(slot);
                 }
                 if (!is_active) {
-                    ImGui::SameLine(0.0f, ui_design::SP_2);
+                    ui::same_row(ui::button_width(UI_TR("Set Active", "Definir ativo"), false), ui_design::sc(ui_design::SP_2));
                     if (ui::button("##gc_activate_r", UI_TR("Set Active", "Definir ativo"),
                                    ui::ButtonVariant::Secondary, !any_busy, std::nullopt, 0.0f, btn_h)) {
                         ctrl.switch_active_game(slot);
@@ -325,7 +325,7 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
                         ctrl.request_choose_folder();
                     }
                 }
-                ImGui::SameLine(0.0f, ui_design::SP_2);
+                ui::same_row(ui::button_width(UI_TR("Set up the game", "Preparar o jogo"), true), ui_design::sc(ui_design::SP_2));
                 if (ui::button("##gc_setup", UI_TR("Set up the game", "Preparar o jogo"),
                                ui::ButtonVariant::Primary,
                                !any_busy && is_active && !st.setup_source_dir.empty(),
@@ -336,13 +336,13 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
 
             // Action row 2: maintenance & destructive controls
             if (game.readiness != GameReadiness::NotInstalled) {
-                ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
+                ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_2)));
                 if (ui::button("##gc_clear_cache", UI_TR("Clear Cache", "Limpar cache"),
                                ui::ButtonVariant::Secondary, !any_busy && game.build_cache_present,
                                std::nullopt, 0.0f, btn_h)) {
                     ctrl.open_confirm_clear_cache(slot);
                 }
-                ImGui::SameLine(0.0f, ui_design::SP_2);
+                ui::same_row(ui::button_width(UI_TR("Open Folder", "Abrir pasta"), true), ui_design::sc(ui_design::SP_2));
                 if (ui::button("##gc_open_dir", UI_TR("Open Folder", "Abrir pasta"),
                                ui::ButtonVariant::Secondary, !game.install_dir.empty(),
                                ui_design::Icon::Folder, 0.0f, btn_h)) {
@@ -351,14 +351,8 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
 
                 // Right-aligned destructive Delete Files (wraps onto next line on narrow cards)
                 const char *del_lbl = UI_TR("Delete Files", "Apagar arquivos");
-                const float del_w = ImGui::CalcTextSize(del_lbl).x + 48.0f;
-                ImGui::SameLine(0.0f, ui_design::SP_2);
-                const float rem = ImGui::GetContentRegionAvail().x;
-                if (rem >= del_w) {
-                    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (rem - del_w));
-                } else {
-                    ImGui::NewLine();
-                }
+                const float del_w = ImGui::CalcTextSize(del_lbl).x + ui_design::sc(48.0f);
+                ui::align_right(del_w);
                 if (ui::button("##gc_delete", del_lbl, ui::ButtonVariant::Danger,
                                !any_busy && game.readiness != GameReadiness::ForeignFiles,
                                ui_design::Icon::Trash, 0.0f, btn_h)) {
@@ -381,7 +375,7 @@ void render_games_view(LauncherController &ctrl, const ui_design::FontSet &fonts
     if (fonts.h1) ImGui::PushFont(fonts.h1);
     ImGui::TextColored(t.text_primary, "%s", UI_TR("Games", "Jogos"));
     if (fonts.h1) ImGui::PopFont();
-    ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
+    ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_2)));
 
     const char *subtabs[3] = {
         UI_TR("Installations", "Instalações"),
@@ -397,7 +391,7 @@ void render_games_view(LauncherController &ctrl, const ui_design::FontSet &fonts
     if (ui::subtab_bar("##games_subtabs", subtabs, 3, &cur_tab, is_scarlet, subtab_icons)) {
         ctrl.set_games_subtab(static_cast<GamesSubTab>(cur_tab));
     }
-    ImGui::Dummy(ImVec2(0.0f, ui_design::SP_4));
+    ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_4)));
 
     if (st.games_tab == GamesSubTab::Saves) {
         render_saves_view(ctrl, fonts);
@@ -411,36 +405,36 @@ void render_games_view(LauncherController &ctrl, const ui_design::FontSet &fonts
     // ---- Installations Sub-tab
     const float avail_w = ImGui::GetContentRegionAvail().x;
     const bool side_by_side = avail_w >= ui_design::sc(860.0f);
-    const float card_w = side_by_side ? std::floor((avail_w - ui_design::SP_4) * 0.5f) : avail_w;
+    const float card_w = side_by_side ? std::floor((avail_w - ui_design::sc(ui_design::SP_4)) * 0.5f) : avail_w;
 
     render_game_card(ctrl, fonts, GameSlot::Violet, card_w, cb);
     if (side_by_side) {
-        ImGui::SameLine(0.0f, ui_design::SP_4);
+        ImGui::SameLine(0.0f, ui_design::sc(ui_design::SP_4));
     } else {
-        ImGui::Dummy(ImVec2(0.0f, ui_design::SP_4));
+        ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_4)));
     }
     render_game_card(ctrl, fonts, GameSlot::Scarlet, card_w, cb);
 
-    ImGui::Dummy(ImVec2(0.0f, ui_design::SP_4));
+    ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_4)));
 
     // Shared Compilation Cache footer strip
     if (ui::card_begin("##shared_cache_strip", ImVec2(0.0f, 0.0f), std::nullopt, ImGuiWindowFlags_NoScrollbar)) {
         const float strip_w = ImGui::GetContentRegionAvail().x;
         const char *open_lbl = UI_TR("Open Data Folder", "Abrir pasta de dados");
-        const float btn_w = ImGui::CalcTextSize(open_lbl).x + 52.0f;
+        const float btn_w = ImGui::CalcTextSize(open_lbl).x + ui_design::sc(52.0f);
         const char *cache_title = UI_TR("Shared Compilation Cache", "Cache de compilação compartilhado");
         const char *cache_sub = UI_TR("· cache/objects · Reused automatically across Violet and Scarlet",
                                       "· cache/objects · Reutilizado automaticamente entre Violet e Scarlet");
 
         ImDrawList *dl = ImGui::GetWindowDrawList();
         ImVec2 p = ImGui::GetCursorScreenPos();
-        const float med = 32.0f;
-        dl->AddRectFilled(p, ImVec2(p.x + med, p.y + med), ui_design::to_u32(t.surface_2), ui_design::RAD_MD);
-        dl->AddRect(p, ImVec2(p.x + med, p.y + med), ui_design::to_u32(t.border_subtle), ui_design::RAD_MD, 0, 1.0f);
+        const float med = ui_design::sc(32.0f);
+        dl->AddRectFilled(p, ImVec2(p.x + med, p.y + med), ui_design::to_u32(t.surface_2), ui_design::sc(ui_design::RAD_MD));
+        dl->AddRect(p, ImVec2(p.x + med, p.y + med), ui_design::to_u32(t.border_subtle), ui_design::sc(ui_design::RAD_MD), 0, 1.0f);
         ui_design::draw_icon(dl, ui_design::Icon::Layers,
-                             ImVec2(p.x + med * 0.5f, p.y + med * 0.5f), 16.0f,
+                             ImVec2(p.x + med * 0.5f, p.y + med * 0.5f), ui_design::sc(16.0f),
                              ui_design::to_u32(t.cta_primary));
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + med + ui_design::SP_3);
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + med + ui_design::sc(ui_design::SP_3));
         ImGui::AlignTextToFramePadding();
         if (fonts.body_bold) ImGui::PushFont(fonts.body_bold);
         ImGui::TextColored(t.text_primary, "%s", cache_title);
@@ -451,25 +445,21 @@ void render_games_view(LauncherController &ctrl, const ui_design::FontSet &fonts
         const float sub_w = ImGui::CalcTextSize(cache_sub).x;
         if (fonts.caption) ImGui::PopFont();
 
-        const bool inline_all = (strip_w >= med + ui_design::SP_3 + title_w + ui_design::SP_2 + sub_w + ui_design::SP_4 + btn_w);
+        const bool inline_all = (strip_w >= med + ui_design::sc(ui_design::SP_3) + title_w + ui_design::sc(ui_design::SP_2) + sub_w + ui_design::sc(ui_design::SP_4) + btn_w);
         if (inline_all) {
-            ImGui::SameLine(0.0f, ui_design::SP_2);
+            ImGui::SameLine(0.0f, ui_design::sc(ui_design::SP_2));
             if (fonts.caption) ImGui::PushFont(fonts.caption);
             ImGui::TextColored(t.text_muted, "%s", cache_sub);
             if (fonts.caption) ImGui::PopFont();
-            ImGui::SameLine();
-            const float rem = ImGui::GetContentRegionAvail().x;
-            if (rem > btn_w) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (rem - btn_w));
+            ui::align_right(btn_w);
             if (ui::button("##open_data_root", open_lbl, ui::ButtonVariant::Secondary, true,
-                           ui_design::Icon::Folder, 0.0f, 34.0f)) {
+                           ui_design::Icon::Folder, 0.0f, ui_design::sc(34.0f))) {
                 ctrl.request_open_data_folder();
             }
         } else {
-            ImGui::SameLine();
-            const float rem = ImGui::GetContentRegionAvail().x;
-            if (rem >= btn_w) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (rem - btn_w));
+            ui::align_right(btn_w);
             if (ui::button("##open_data_root", open_lbl, ui::ButtonVariant::Secondary, true,
-                           ui_design::Icon::Folder, 0.0f, 34.0f)) {
+                           ui_design::Icon::Folder, 0.0f, ui_design::sc(34.0f))) {
                 ctrl.request_open_data_folder();
             }
             if (fonts.caption) ImGui::PushFont(fonts.caption);
@@ -481,7 +471,7 @@ void render_games_view(LauncherController &ctrl, const ui_design::FontSet &fonts
     }
     ui::card_end();
 
-    ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
+    ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_2)));
     if (fonts.caption) ImGui::PushFont(fonts.caption);
     ImGui::PushStyleColor(ImGuiCol_Text, t.text_muted);
     ImGui::TextWrapped("%s",

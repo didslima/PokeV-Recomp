@@ -94,7 +94,7 @@ std::string format_profile_badge(const ResolvedGameplayProfile &profile) {
 
 void draw_summary_bars_icon(ImDrawList *dl, ImVec2 center, float size, ImU32 col) {
     if (!dl || size <= 0.0f) return;
-    const float w = std::max(2.0f, size * 0.16f);
+    const float w = std::max(ui_design::sc(2.0f), size * 0.16f);
     const float gap = size * 0.24f;
     const float base = center.y + size * 0.42f;
     const float h1 = size * 0.46f;
@@ -228,9 +228,9 @@ void render_build_progress_block(LauncherController &ctrl, const BuildStateSnaps
                                   "Os objetos prontos são mantidos para retomar depois.");
     if (fonts.caption) ImGui::PushFont(fonts.caption);
     const float note_w = ImGui::CalcTextSize(keep_note).x;
-    const float rem_after_btn = ImGui::GetContentRegionAvail().x - (ImGui::GetItemRectSize().x + ui_design::SP_3);
+    const float rem_after_btn = ImGui::GetContentRegionAvail().x - (ImGui::GetItemRectSize().x + ui_design::sc(ui_design::SP_3));
     if (rem_after_btn >= note_w) {
-        ImGui::SameLine(0.0f, ui_design::SP_3);
+        ImGui::SameLine(0.0f, ui_design::sc(ui_design::SP_3));
         ImGui::AlignTextToFramePadding();
         ImGui::TextColored(t.text_muted, "%s", keep_note);
     } else {
@@ -274,8 +274,8 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
             const ImVec4 gacc = ui_design::game_accent(is_scarlet);
 
             // Subtle architectural micro-grid + game-accent atmospheric wash inset cleanly inside rounded corners
-            const ImVec2 inner_a(wp.x + 3.0f, wp.y + 3.0f);
-            const ImVec2 inner_b(wp.x + ws.x - 3.0f, wp.y + ws.y - 3.0f);
+            const ImVec2 inner_a(wp.x + ui_design::sc(3.0f), wp.y + ui_design::sc(3.0f));
+            const ImVec2 inner_b(wp.x + ws.x - ui_design::sc(3.0f), wp.y + ws.y - ui_design::sc(3.0f));
             const ImU32 wash_hi = ui_design::to_u32(ui_design::with_alpha(gacc, 0.13f));
             const ImU32 wash_mid = ui_design::to_u32(ui_design::with_alpha(gacc, 0.04f));
             const ImU32 wash_lo = ui_design::to_u32(ui_design::with_alpha(gacc, 0.0f));
@@ -283,7 +283,7 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                                         ImVec2(inner_b.x, inner_b.y),
                                         wash_lo, wash_hi, wash_mid, wash_lo);
             const ImU32 grid_col = ui_design::to_u32(ui_design::with_alpha(gacc, 0.045f));
-            const float step = 28.0f;
+            const float step = ui_design::sc(28.0f);
             for (float gx = wp.x + step; gx < inner_b.x; gx += step) {
                 dl->AddLine(ImVec2(gx, inner_a.y), ImVec2(gx, inner_b.y), grid_col, 1.0f);
             }
@@ -292,7 +292,7 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
             }
             // Subtle full game-accent border distinguishing the primary Active Game hero card
             dl->AddRect(wp, ImVec2(wp.x + ws.x, wp.y + ws.y),
-                        ui_design::to_u32(ui_design::with_alpha(gacc, 0.42f)), ui_design::RAD_LG, 0, 1.0f);
+                        ui_design::to_u32(ui_design::with_alpha(gacc, 0.42f)), ui_design::sc(ui_design::RAD_LG), 0, 1.0f);
 
             if (fonts.kicker) ImGui::PushFont(fonts.kicker);
             ImGui::TextColored(gacc, "%s", UI_TR("ACTIVE GAME", "JOGO ATIVO"));
@@ -306,7 +306,7 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
             if (!game.version.empty()) {
                 std::string vtag = "v" + game.version;
                 ui::badge(vtag.c_str(), ui::SemanticTone::Neutral);
-                ImGui::SameLine(0.0f, ui_design::SP_2);
+                ImGui::SameLine(0.0f, ui_design::sc(ui_design::SP_2));
             }
             if (game.readiness == GameReadiness::Ready || game.readiness == GameReadiness::NeedsRebuild ||
                 game.readiness == GameReadiness::ResumableBuild) {
@@ -316,7 +316,7 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                 ui::badge(game.has_dlc ? UI_TR("DLC Installed", "DLC Instalada")
                                        : UI_TR("Base Game", "Jogo Base"),
                           dlc_tone);
-                ImGui::SameLine(0.0f, ui_design::SP_2);
+                ImGui::SameLine(0.0f, ui_design::sc(ui_design::SP_2));
             }
             std::optional<ui_design::Icon> ready_ic = std::nullopt;
             if (!this_busy) {
@@ -328,7 +328,7 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
             ui::badge(readiness_label(game.readiness, this_busy),
                       readiness_tone(game.readiness, this_busy), ready_ic);
 
-            ImGui::Dummy(ImVec2(0.0f, ui_design::SP_4));
+            ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_4)));
 
             if (this_busy) {
                 render_build_progress_block(ctrl, st.build, fonts);
@@ -431,14 +431,14 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                                ui::ButtonVariant::Secondary, !any_busy, ui_design::Icon::Folder)) {
                     ctrl.request_choose_folder();
                 }
-                ImGui::SameLine(0.0f, ui_design::SP_2);
+                ui::same_row(ui::button_width(UI_TR("Set up the game", "Preparar o jogo"), true), ui_design::sc(ui_design::SP_2));
                 if (ui::button("##home_setup", UI_TR("Set up the game", "Preparar o jogo"),
                                ui::ButtonVariant::Primary, !any_busy && !st.setup_source_dir.empty(),
                                ui_design::Icon::Play)) {
                     ctrl.request_setup(slot);
                 }
                 if (st.changing_game_folder && game.readiness == GameReadiness::Ready) {
-                    ImGui::SameLine(0.0f, ui_design::SP_2);
+                    ui::same_row(ui::button_width(UI_TR("Cancel", "Cancelar"), false), ui_design::sc(ui_design::SP_2));
                     if (ui::button("##home_cancel_chg", UI_TR("Cancel", "Cancelar"), ui::ButtonVariant::Ghost)) {
                         ctrl.set_changing_game_folder(false);
                     }
@@ -454,13 +454,13 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
         }
         if (ui::card_begin("##home_summary_card", ImVec2(0, 0), std::nullopt, ImGuiWindowFlags_NoScrollbar)) {
             ImVec2 hp = ImGui::GetCursorScreenPos();
-            draw_summary_bars_icon(ImGui::GetWindowDrawList(), ImVec2(hp.x + 8.0f, hp.y + 9.0f), 14.0f,
+            draw_summary_bars_icon(ImGui::GetWindowDrawList(), ImVec2(hp.x + ui_design::sc(8.0f), hp.y + ui_design::sc(9.0f)), ui_design::sc(14.0f),
                                    ui_design::to_u32(t.text_secondary));
-            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 22.0f);
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ui_design::sc(22.0f));
             if (fonts.h2) ImGui::PushFont(fonts.h2);
             ImGui::TextColored(t.text_primary, "%s", UI_TR("Session Summary", "Resumo da sessão"));
             if (fonts.h2) ImGui::PopFont();
-            ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
+            ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_2)));
 
             std::string save_str = save.exists && save.mtime > 0
                                        ? format_timestamp(save.mtime)
@@ -497,9 +497,7 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
             const float label_w = ImGui::CalcTextSize(gp_lbl, nullptr, true).x;
             const float item_gap = std::max(ui_design::sc(ui_design::SP_3), ImGui::GetStyle().ItemSpacing.x);
             if (avail_row >= label_w + item_gap + controls_w) {
-                ImGui::SameLine();
-                const float rem_w = ImGui::GetContentRegionAvail().x;
-                if (rem_w > controls_w) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (rem_w - controls_w));
+                ui::align_right(controls_w);
             }
 
             ui::badge(pbadge.c_str(), profile_tone(profile));
@@ -517,7 +515,7 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
     };
 
     if (split_top) {
-        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(ui_design::SP_2, 0.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(ui_design::sc(ui_design::SP_2), 0.0f));
         if (ImGui::BeginTable("##home_top_tbl", 2,
                               ImGuiTableFlags_NoPadOuterX | ImGuiTableFlags_SizingStretchProp)) {
             ImGui::TableSetupColumn("##top_hero", ImGuiTableColumnFlags_WidthStretch, 0.64f);
@@ -532,13 +530,13 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
         ImGui::PopStyleVar();
     } else {
         render_active_game_card();
-        ImGui::Dummy(ImVec2(0.0f, ui_design::SP_4));
+        ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_4)));
         render_session_summary_card();
     }
 
     // ------------------------------------------------------------------ 2. Contextual Alerts (Real States Only)
     if (st.update_recovery_blocked) {
-        ImGui::Dummy(ImVec2(0.0f, ui_design::SP_3));
+        ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_3)));
         const char *msg = !st.update_recovery_error.empty()
                               ? st.update_recovery_error.c_str()
                               : UI_TR("An interrupted update left this installation incomplete. Restore the backup or reinstall before playing.",
@@ -550,7 +548,7 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
             ctrl.request_update_recovery();
         }
     } else if (st.build.failed && st.build.target_slot == slot) {
-        ImGui::Dummy(ImVec2(0.0f, ui_design::SP_3));
+        ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_3)));
         if (ui::banner("##home_build_fail", ui::SemanticTone::Danger,
                        UI_TR("Game setup failed", "Falha na preparação do jogo"),
                        !st.build.failure_detail.empty()
@@ -562,7 +560,7 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
             ctrl.navigate_to(NavSection::Games);
         }
     } else if (game.readiness == GameReadiness::ForeignFiles) {
-        ImGui::Dummy(ImVec2(0.0f, ui_design::SP_3));
+        ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_3)));
         ui::banner("##home_foreign", ui::SemanticTone::Danger,
                    UI_TR("Incompatible game files detected", "Arquivos de jogo incompatíveis detectados"),
                    !game.foreign_description.empty()
@@ -571,10 +569,10 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                                "A pasta de instalação contém arquivos de outro jogo e não foi modificada."));
     }
 
-    ImGui::Dummy(ImVec2(0.0f, ui_design::SP_4));
+    ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_4)));
 
     // ------------------------------------------------------------------ 3. Lower 65 / 35 Workspace (Concept B)
-    const bool two_col = avail_w >= 760.0f;
+    const bool two_col = avail_w >= ui_design::sc(760.0f);
 
     auto render_party_card = [&]() {
         if (ui::card_begin("##home_party_card", ImVec2(0.0f, 0.0f), std::nullopt, ImGuiWindowFlags_NoScrollbar)) {
@@ -583,16 +581,14 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
             if (fonts.h2) ImGui::PopFont();
 
             const char *manage_lbl = UI_TR("Manage Party & Boxes", "Gerenciar Equipe e Caixas");
-            const float btn_w = ImGui::CalcTextSize(manage_lbl).x + 28.0f;
-            ImGui::SameLine();
-            const float cur_avail = ImGui::GetContentRegionAvail().x;
-            if (cur_avail > btn_w) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (cur_avail - btn_w));
+            const float btn_w = ImGui::CalcTextSize(manage_lbl).x + ui_design::sc(28.0f);
+            ui::align_right(btn_w);
             if (ui::button("##home_open_pokemon", manage_lbl, ui::ButtonVariant::Secondary, !any_busy,
-                           std::nullopt, 0.0f, 28.0f)) {
+                           std::nullopt, 0.0f, ui_design::sc(28.0f))) {
                 ctrl.navigate_to(NavSection::Pokemon);
             }
 
-            ImGui::Dummy(ImVec2(0.0f, ui_design::SP_3));
+            ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_3)));
 
             if (party.empty()) {
                 const char *empty_body =
@@ -602,22 +598,22 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                                         "Nenhum save encontrado para este jogo ainda. Comece a jogar ou importe um save.");
                 ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bg_canvas);
                 ImGui::PushStyleColor(ImGuiCol_Border, t.border_subtle);
-                ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::RAD_MD);
-                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::SP_5, ui_design::SP_5));
+                ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::sc(ui_design::RAD_MD));
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::sc(ui_design::SP_5), ui_design::sc(ui_design::SP_5)));
                 if (ImGui::BeginChild("##home_party_empty_well", ImVec2(0.0f, 0.0f),
                                       ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY,
                                       ImGuiWindowFlags_NoScrollbar)) {
                     ImVec2 ep = ImGui::GetCursorScreenPos();
                     ui_design::draw_pokeball_fallback(ImGui::GetWindowDrawList(),
-                                                      ImVec2(ep.x + 14.0f, ep.y + 14.0f), 12.0f);
-                    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 36.0f);
+                                                      ImVec2(ep.x + ui_design::sc(14.0f), ep.y + ui_design::sc(14.0f)), ui_design::sc(12.0f));
+                    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ui_design::sc(36.0f));
                     ImGui::BeginGroup();
                     if (fonts.body) ImGui::PushFont(fonts.body);
                     ImGui::PushStyleColor(ImGuiCol_Text, t.text_secondary);
                     ImGui::TextWrapped("%s", empty_body);
                     ImGui::PopStyleColor();
                     if (fonts.body) ImGui::PopFont();
-                    ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
+                    ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_2)));
                     if (ui::button("##home_empty_saves", UI_TR("Saves & Backups", "Saves e Backups"),
                                    ui::ButtonVariant::Secondary, !any_busy, ui_design::Icon::Restore)) {
                         ctrl.set_games_subtab(GamesSubTab::Saves);
@@ -649,8 +645,8 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                     if (is_shiny) {
                         const ImU32 sw_hi = ui_design::to_u32(ui_design::with_alpha(t.status_warning, 0.11f));
                         const ImU32 sw_lo = ui_design::to_u32(ui_design::with_alpha(t.status_warning, 0.0f));
-                        dl->AddRectFilledMultiColor(ImVec2(p.x + 2.0f, p.y + 2.0f),
-                                                    ImVec2(b.x - 2.0f, b.y - 2.0f),
+                        dl->AddRectFilledMultiColor(ImVec2(p.x + ui_design::sc(2.0f), p.y + ui_design::sc(2.0f)),
+                                                    ImVec2(b.x - ui_design::sc(2.0f), b.y - ui_design::sc(2.0f)),
                                                     sw_lo, sw_hi, sw_lo, sw_lo);
                     }
                     if (filled) {
@@ -713,15 +709,15 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
     auto render_actions_card = [&]() {
         if (ui::card_begin("##home_actions_card", ImVec2(0.0f, 0.0f), std::nullopt, ImGuiWindowFlags_NoScrollbar)) {
             ImVec2 hp = ImGui::GetCursorScreenPos();
-            draw_pulse_icon(ImGui::GetWindowDrawList(), ImVec2(hp.x + 8.0f, hp.y + 9.0f), 14.0f,
+            draw_pulse_icon(ImGui::GetWindowDrawList(), ImVec2(hp.x + ui_design::sc(8.0f), hp.y + ui_design::sc(9.0f)), ui_design::sc(14.0f),
                             ui_design::to_u32(t.focus_ring));
-            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 22.0f);
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ui_design::sc(22.0f));
             if (fonts.h2) ImGui::PushFont(fonts.h2);
             ImGui::TextColored(t.text_primary, "%s", UI_TR("Status & Quick Actions", "Status e Ações Rápidas"));
             if (fonts.h2) ImGui::PopFont();
-            ImGui::Dummy(ImVec2(0.0f, ui_design::SP_3));
+            ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_3)));
 
-            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, ui_design::SP_2));
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, ui_design::sc(ui_design::SP_2)));
             if (quick_action_row("##qa_saves", ui_design::Icon::Restore,
                                  UI_TR("Saves & Backups", "Saves e Backups"))) {
                 ctrl.set_games_subtab(GamesSubTab::Saves);
@@ -748,7 +744,7 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
             }
             ImGui::PopStyleVar();
 
-            ImGui::Dummy(ImVec2(0.0f, ui_design::SP_3));
+            ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_3)));
 
             // Concise health / update indicator pill footer (real state only)
             ImVec4 dot_col = t.status_success;
@@ -770,18 +766,18 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
             ImFont *cf = fonts.caption ? fonts.caption : ImGui::GetFont();
             const float cfsz = cf->FontSize * ImGui::GetIO().FontGlobalScale;
             const ImVec2 tsz = cf->CalcTextSizeA(cfsz, FLT_MAX, 0.0f, status_txt.c_str());
-            const float pill_h = 26.0f;
+            const float pill_h = ui_design::sc(26.0f);
             const float avail_x = ImGui::GetContentRegionAvail().x;
-            const float pill_w = std::min(avail_x, tsz.x + 32.0f);
+            const float pill_w = std::min(avail_x, tsz.x + ui_design::sc(32.0f));
             ImVec2 pp = ImGui::GetCursorScreenPos();
             ImVec2 pb(pp.x + pill_w, pp.y + pill_h);
             ImGui::Dummy(ImVec2(pill_w, pill_h));
             ImDrawList *dl = ImGui::GetWindowDrawList();
-            dl->AddRectFilled(pp, pb, ui_design::to_u32(ui_design::with_alpha(dot_col, 0.14f)), ui_design::RAD_MD);
-            dl->AddRect(pp, pb, ui_design::to_u32(ui_design::with_alpha(dot_col, 0.36f)), ui_design::RAD_MD, 0, 1.0f);
-            dl->AddCircleFilled(ImVec2(pp.x + 12.0f, pp.y + pill_h * 0.5f), 3.8f, ui_design::to_u32(dot_col), 12);
-            dl->PushClipRect(ImVec2(pp.x + 21.0f, pp.y), ImVec2(pb.x - 8.0f, pb.y), true);
-            dl->AddText(cf, cfsz, ImVec2(pp.x + 22.0f, pp.y + (pill_h - tsz.y) * 0.5f),
+            dl->AddRectFilled(pp, pb, ui_design::to_u32(ui_design::with_alpha(dot_col, 0.14f)), ui_design::sc(ui_design::RAD_MD));
+            dl->AddRect(pp, pb, ui_design::to_u32(ui_design::with_alpha(dot_col, 0.36f)), ui_design::sc(ui_design::RAD_MD), 0, 1.0f);
+            dl->AddCircleFilled(ImVec2(pp.x + ui_design::sc(12.0f), pp.y + pill_h * 0.5f), ui_design::scf(3.8f), ui_design::to_u32(dot_col), 12);
+            dl->PushClipRect(ImVec2(pp.x + ui_design::sc(21.0f), pp.y), ImVec2(pb.x - ui_design::sc(8.0f), pb.y), true);
+            dl->AddText(cf, cfsz, ImVec2(pp.x + ui_design::sc(22.0f), pp.y + (pill_h - tsz.y) * 0.5f),
                         ui_design::to_u32(dot_col), status_txt.c_str());
             dl->PopClipRect();
         }
@@ -789,7 +785,7 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
     };
 
     if (two_col) {
-        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(ui_design::SP_2, 0.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(ui_design::sc(ui_design::SP_2), 0.0f));
         if (ImGui::BeginTable("##home_lower_tbl", 2,
                               ImGuiTableFlags_NoPadOuterX | ImGuiTableFlags_SizingStretchProp)) {
             ImGui::TableSetupColumn("##lower_party", ImGuiTableColumnFlags_WidthStretch, 0.64f);
@@ -804,7 +800,7 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
         ImGui::PopStyleVar();
     } else {
         render_party_card();
-        ImGui::Dummy(ImVec2(0.0f, ui_design::SP_4));
+        ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_4)));
         render_actions_card();
     }
 }
