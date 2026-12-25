@@ -41,6 +41,7 @@ static void wait_account(uint64_t elapsed) { assert(elapsed); accounts++; wait_w
 static void cq_resolve_done(uint64_t seq) { resolved=seq; }
 void vk_device_fault_report(void) { faults++; }
 void vk_devlost_dump(void) { dumps++; }
+void gt_gave_up(void) {}
 void rq_watch(const char *what, uint64_t arg) { (void)what; (void)arg; }  // (the render thread's hang dump view)
 // the recorder thread (record.c): what the translating thread queued (submit_seq), what the driver has (rec_submitted)
 static pthread_mutex_t seq_lock=PTHREAD_MUTEX_INITIALIZER;

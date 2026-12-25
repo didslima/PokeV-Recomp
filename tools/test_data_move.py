@@ -89,7 +89,7 @@ with tempfile.TemporaryDirectory() as directory:
     exe = S / ('data-move-test.exe' if os.name == 'nt' else 'data-move-test')
     subprocess.run(shlex.split(os.environ.get('CC', 'clang')) +
                    ['-std=gnu11', '-Iruntime', 'runtime/paths.c', 'runtime/diag.c', f'runtime/platform/{plat}.c',
-                    'tools/test_data_move.c', '-o', str(exe)] + flags + extra, cwd=ROOT, check=True)
+                    'runtime/session_log.c', 'tools/test_data_move.c', '-o', str(exe)] + flags + extra, cwd=ROOT, check=True)
     start, home = S / 'start', S / 'home'
     start.mkdir()
     home.mkdir()

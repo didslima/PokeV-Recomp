@@ -158,6 +158,7 @@ public:
     // Play, Update & Diagnostics actions
     bool can_play(GameSlot slot) const;
     bool request_play();
+    void set_plugin_preparing(bool busy, const std::string &mod_name = "");
     bool request_update_recovery();
     void request_check_updates();
     void open_confirm_install_update();

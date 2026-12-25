@@ -715,12 +715,50 @@ static void test_stage3e_updates_and_diagnostics(const fs::path &tmp) {
     ctrl.request_copy_diagnostics_report(false);
     assert(copied_clip.find(root.u8string()) != std::string::npos);
 
-    // 3. Log tail reader and URL launcher
+    // 3. Log tail reader (with log_private path/IP/code redaction) and URL launcher
     auto lines = ctrl.read_recent_log_lines(3);
     assert(lines.size() == 3);
     assert(lines[0] == "line2" && lines[1] == "line3" && lines[2] == "line4");
+    write_bytes(root / "logs" / "play.log",
+                "[launcher] file /home/alice/secret/save\n"
+                "[linkplay] peer 203.0.113.7 invite PKV-ABCD-EFGH-IJKL-MNOP\n");
+    auto priv_lines = ctrl.read_recent_log_lines(10);
+    assert(priv_lines.size() == 2);
+    assert(priv_lines[0].find("alice") == std::string::npos);
+    assert(priv_lines[0].find("/home/<user>/secret/save") != std::string::npos);
+    assert(priv_lines[1].find("203.0.113.7") == std::string::npos);
+    assert(priv_lines[1].find("<public address>") != std::string::npos);
+    assert(priv_lines[1].find("PKV-ABCD-EFGH-IJKL-MNOP") == std::string::npos);
+    assert(priv_lines[1].find("<code #") != std::string::npos);
     ctrl.request_open_url("https://github.com/didslima/PokeV-Recomp");
     assert(opened_url == "https://github.com/didslima/PokeV-Recomp");
+
+    // 4. Compass plugin preparation gating: blocks Play and game-slot switch until finished
+    {
+        LauncherBackendHooks phooks;
+        phooks.probe_installation = [](GameSlot s) {
+            GameInstallation g;
+            g.slot = s;
+            g.readiness = GameReadiness::Ready;
+            return g;
+        };
+        LauncherController pctrl(std::move(phooks), &upd);
+        pctrl.initialize("v0.26.0", root.u8string(), "Vulkan", GameSlot::Violet, 0, false);
+        pctrl.tick();
+        assert(pctrl.can_play(GameSlot::Violet));
+        pctrl.set_plugin_preparing(true, "Pokemon Compass");
+        assert(pctrl.state().plugin_preparing);
+        assert(pctrl.state().plugin_mod_name == "Pokemon Compass");
+        assert(!pctrl.can_play(GameSlot::Violet));
+        assert(!pctrl.switch_active_game(GameSlot::Scarlet));
+        assert(pctrl.state().active_game == GameSlot::Violet);
+        pctrl.set_plugin_preparing(false);
+        assert(!pctrl.state().plugin_preparing);
+        assert(pctrl.can_play(GameSlot::Violet));
+        assert(pctrl.switch_active_game(GameSlot::Scarlet));
+        assert(pctrl.state().active_game == GameSlot::Scarlet);
+        pctrl.shutdown();
+    }
 
     ctrl.shutdown();
 }
@@ -1802,7 +1840,15 @@ def build_and_run_party_icons_latch_suite(cxx, extra_flags, label, td):
     assert "GameReadiness::Ready" in cb_block, f"shell_cb.pokemon.kick_icons missing readiness guard:\n{cb_block}"
     assert "party_icons_kick_for(" in cb_block, f"shell_cb.pokemon.kick_icons missing slot-aware kick:\n{cb_block}"
 
+    # Verify redesigned AppShell PLAY path invokes plugin_prepare() (upstream PR #196 Compass).
+    play_start = launcher_src.index("launcher::views::render_app_shell(")
+    play_end = launcher_src.index("if (use_legacy_shell)", play_start)
+    play_block = launcher_src[play_start:play_end]
+    assert "plugin_prepare(" in play_block, "native AppShell PLAY path must invoke plugin_prepare()"
+    assert "set_plugin_preparing(" in play_block, "native AppShell PLAY path must update controller.set_plugin_preparing()"
+
     harness = f'''
+#include "log_private.h"
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -1925,6 +1971,7 @@ int main(int argc, char **argv) {{
 
     cmd = [
         *cxx, "-std=c++17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+        f"-I{ROOT / 'runtime'}",
         *extra_flags,
         str(test_cpp),
         "-o", str(exe),

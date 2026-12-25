@@ -72,10 +72,19 @@ std::string sanitize_zaimport_error(const std::string &line) {
 // ---- Minimal C / runtime stubs required by views & components ----
 extern "C" {
 #include "settings.h"
+Settings g_settings{};
 static int g_test_lang = UI_LANG_EN;  // Real UI_LANG_* constants (EN=1, PT=2, ZH=3, ES=4)
 int settings_ui_language(void) { return g_test_lang == UI_LANG_AUTO ? UI_LANG_EN : g_test_lang; }
 const char *ui_tr(const char *en, const char *pt) { return g_test_lang == UI_LANG_PT ? pt : en; }
 void settings_save(void) {}
+bool settings_sv_higher_shiny_rate_for(const Settings *s, const char *slot) {
+    if (!s) return false;
+    return (slot && std::strcmp(slot, "scarlet") == 0) ? s->sv_higher_shiny_rate_scarlet : s->sv_higher_shiny_rate_violet;
+}
+int settings_sv_shiny_rate_for(const Settings *s, const char *slot) {
+    if (!s) return 64;
+    return (slot && std::strcmp(slot, "scarlet") == 0) ? s->sv_shiny_rate_scarlet : s->sv_shiny_rate_violet;
+}
 void bind_capture_cancel(void) {}
 }
 
@@ -683,20 +692,39 @@ static void test_uat_navigation_and_isolation(const fs::path &tmp) {
     assert(pwf.state().loaded);
     assert(pwf.state().has_sel);
 
-    // Per-game runtime cheat state (starts OFF for both slots; verified via real Tools -> Cheats clicks!)
-    bool rt_higher[2] = {false, false};
+    // Per-game runtime cheat state (starts at 1 = 1/4096 for both slots; verified via real Tools -> Cheats clicks!)
+    uint32_t rt_rate[2] = {1u, 1u};
     int rt_get_calls[2] = {0, 0};
     views::AppShellCallbacks scb;
     scb.pokemon.workflow = &pwf;
+    scb.tools.get_mods = []() {
+        std::vector<ModEntry> out;
+        ModEntry m;
+        m.name = "SampleCodeMod";
+        m.files = 12;
+        m.global_on = true;
+        m.violet_on = true;
+        m.scarlet_on = false;
+        m.has_unrun_code = true;
+        out.push_back(std::move(m));
+        return out;
+    };
+    scb.tools.get_shiny_rate = [&](GameSlot slot) -> uint32_t {
+        rt_get_calls[slot_index(slot)]++;
+        return rt_rate[slot_index(slot)];
+    };
+    scb.tools.set_shiny_rate = [&](GameSlot slot, uint32_t rate) {
+        rt_rate[slot_index(slot)] = rate;
+    };
     scb.tools.get_runtime_cheat = [&](GameSlot slot, const std::string &id) {
         if (id == "higher_shiny_rate") {
             rt_get_calls[slot_index(slot)]++;
-            return rt_higher[slot_index(slot)];
+            return rt_rate[slot_index(slot)] > 1u;
         }
         return false;
     };
     scb.tools.set_runtime_cheat = [&](GameSlot slot, const std::string &id, bool on) {
-        if (id == "higher_shiny_rate") rt_higher[slot_index(slot)] = on;
+        if (id == "higher_shiny_rate") rt_rate[slot_index(slot)] = on ? 64u : 1u;
     };
     scb.tools.has_save_for_slot = [](GameSlot) { return true; };
 
@@ -909,24 +937,13 @@ static void test_uat_navigation_and_isolation(const fs::path &tmp) {
     press_key_once(ImGuiKey_GamepadFaceRight, 1600.0f, 900.0f);
     assert(ctrl.state().active_section == NavSection::Home);
 
-    // ---- 5. Tools -> Cheats per-slot Higher Shiny Rate toggle isolation (real UI interaction)
+    // ---- 5. Tools -> Cheats per-slot 5-tier Higher Shiny Rate selector isolation (real UI interaction)
     ctrl.switch_active_game(GameSlot::Violet);
     ctrl.set_tools_subtab(ToolsSubTab::Cheats);
     ctrl.navigate_to(NavSection::Tools);
     render_shell_frame(1600.0f, 900.0f);
     assert(rt_get_calls[0] > 0);
-    assert(!rt_higher[0] && !rt_higher[1]);
-    // Filter Cheats list to "Higher Shiny Rate" via the search input or scroll directly to the Higher Shiny Rate row:
-    // In default_cheat_catalog(), Higher Shiny Rate is index 12 (0-based), each row is 72px + SP_2 (8) + ItemSpacing.y (~8) = 88px;
-    // Better yet, type "Higher Shiny Rate" into the real ##cheat_search input (or click Shiny Cheats category tab)!
-    // Click "Shiny Cheats" category tab (5th tab in ##cheat_cats inside ##tools_cheats_hdr), or scroll ##shell_content_tools
-    // and click Higher Shiny Rate's ##rt_tog directly!
-    // Let's use the real ##tools_cheats_list window coordinates after clicking the 5th subtab ("Shiny Cheats"):
-    // First find ##tools_cheats_hdr to click the "Shiny Cheats" subtab, OR scroll ##shell_content_tools to the bottom!
-    // Actually: Higher Shiny Rate is the 2nd-to-last row in ##tools_cheats_list (row 12 of 14, index 13 is Tera Raid Shiny):
-    // Let's filter by clicking the "Shiny Cheats" pill? Even cleaner and zero coordinate guesswork:
-    // Scroll ##shell_content_tools to show the bottom of ##tools_cheats_list, compute Higher Shiny Rate row Y from
-    // list_win->Pos.y + list_win->Size.y! Row 13 (Tera Raid) is last, Row 12 (Higher Shiny Rate) is second-to-last!
+    assert(rt_rate[0] == 1u && rt_rate[1] == 1u);
     ImGuiWindow *tools_scroll = find_top_child("##shell_content_tools");
     assert(tools_scroll != nullptr);
     tools_scroll->Scroll.y = 9999.0f;  // Scroll to bottom so Shiny Cheats rows (indices 11, 12, 13) are in viewport
@@ -934,32 +951,50 @@ static void test_uat_navigation_and_isolation(const fs::path &tmp) {
     render_shell_frame(1600.0f, 900.0f);
     ImGuiWindow *cheats_list = find_window_containing("##tools_cheats_list");
     assert(cheats_list != nullptr);
-    // Row 12 (Higher Shiny Rate) is 2nd from bottom inside ##tools_cheats_list:
-    // Card padding bottom = SP_5 (20px); each row height = 72px, spacing between rows = SP_2(8) + ItemSpacing.y(8) = 16px?
-    // Wait: let's click the exact Higher Shiny Rate switch at (x = right_edge - 62 + 19, y = row_top + 26 + 10)
-    // by scanning rows from bottom of cheats_list until rt_higher[0] flips!
-    const float tog_x = cheats_list->Pos.x + cheats_list->Size.x - 20.0f - 62.0f + 19.0f;
-    float higher_tog_y = -1.0f;
+    // Higher Shiny Rate row has `-` (##odds_less) at right - 160px and `+` (##odds_more) at right - 32px
+    const float more_x = cheats_list->Pos.x + cheats_list->Size.x - 20.0f - 16.0f - 16.0f;
+    const float less_x = cheats_list->Pos.x + cheats_list->Size.x - 20.0f - 16.0f - 160.0f + 16.0f;
+    float higher_row_y = -1.0f;
     for (float dy = 120.0f; dy <= 240.0f; dy += 20.0f) {
         const float cand_y = cheats_list->Pos.y + cheats_list->Size.y - dy;
-        click_at(tog_x, cand_y, 1600.0f, 900.0f);
-        if (rt_higher[0]) {
-            higher_tog_y = cand_y;
+        click_at(more_x, cand_y, 1600.0f, 900.0f);
+        if (rt_rate[0] == 2u) {
+            higher_row_y = cand_y;
             break;
         }
     }
-    assert(higher_tog_y > 0.0f);
-    assert(rt_higher[0] && !rt_higher[1]);  // Violet toggled ON; Scarlet stays OFF!
+    assert(higher_row_y > 0.0f);
+    assert(rt_rate[0] == 2u && rt_rate[1] == 1u);  // Violet stepped 1/4096 -> 1/2048; Scarlet stays 1/4096
+    // Step Violet through all 5 tiers: 2 -> 4 -> 8 -> 64 (clamps at 64)
+    click_at(more_x, higher_row_y, 1600.0f, 900.0f);
+    assert(rt_rate[0] == 4u && rt_rate[1] == 1u);
+    click_at(more_x, higher_row_y, 1600.0f, 900.0f);
+    assert(rt_rate[0] == 8u && rt_rate[1] == 1u);
+    click_at(more_x, higher_row_y, 1600.0f, 900.0f);
+    assert(rt_rate[0] == 64u && rt_rate[1] == 1u);
 
-    // Switch active game to Scarlet -> Tools -> Cheats must query Scarlet independently and NOT touch Violet
+    // Switch active game to Scarlet -> Tools -> Cheats steps Scarlet independently without touching Violet
     ctrl.switch_active_game(GameSlot::Scarlet);
     render_shell_frame(1600.0f, 900.0f);
     assert(rt_get_calls[1] > 0);
-    assert(rt_higher[0] && !rt_higher[1]);
-    click_at(tog_x, higher_tog_y, 1600.0f, 900.0f);
-    assert(rt_higher[0] && rt_higher[1]);   // Scarlet toggled ON independently
-    click_at(tog_x, higher_tog_y, 1600.0f, 900.0f);
-    assert(rt_higher[0] && !rt_higher[1]);  // Scarlet toggled OFF; Violet remains ON!
+    assert(rt_rate[0] == 64u && rt_rate[1] == 1u);
+    click_at(more_x, higher_row_y, 1600.0f, 900.0f);
+    assert(rt_rate[0] == 64u && rt_rate[1] == 2u);
+    click_at(more_x, higher_row_y, 1600.0f, 900.0f);
+    assert(rt_rate[0] == 64u && rt_rate[1] == 4u);
+    click_at(less_x, higher_row_y, 1600.0f, 900.0f);
+    assert(rt_rate[0] == 64u && rt_rate[1] == 2u);
+    click_at(less_x, higher_row_y, 1600.0f, 900.0f);
+    assert(rt_rate[0] == 64u && rt_rate[1] == 1u);  // Scarlet back to 1/4096; Violet remains 1/64!
+
+    // ---- 6. Mods with has_unrun_code & Compass plugin_preparing UI rendering
+    ctrl.set_tools_subtab(ToolsSubTab::Mods);
+    render_shell_frame(1600.0f, 900.0f);
+    ctrl.navigate_to(NavSection::Home);
+    ctrl.set_plugin_preparing(true, "Pokemon Compass");
+    render_shell_frame(1600.0f, 900.0f);
+    ctrl.set_plugin_preparing(false);
+    render_shell_frame(1600.0f, 900.0f);
 
     g_test_lang = UI_LANG_EN;
     ctrl.shutdown();
@@ -1029,9 +1064,17 @@ def find_sanitizer_cxx(primary, san_flag):
     return None
 
 
+def extract_shiny_tier_helpers():
+    src = (ROOT / "runtime/hle/sv_shiny_rate.c").read_text(encoding="utf-8")
+    start = src.index("static const uint16_t k_tiers[] =")
+    end = src.index("\nstatic bool sv_shiny_rate_enabled_for_active_slot", start)
+    return src[start:end]
+
+
 def build_and_run(cxx, extra_flags, label, td, env_extra=None):
     src = Path(td) / "ui_harness.cpp"
-    src.write_text(HARNESS_CPP, encoding="utf-8")
+    shiny_helpers = "\nextern \"C\" {\n" + extract_shiny_tier_helpers() + "\n}\n"
+    src.write_text(HARNESS_CPP + shiny_helpers, encoding="utf-8")
     suffix = ".exe" if os.name == "nt" else ""
     exe = Path(td) / f"test_launcher_ui_{label}{suffix}"
     scratch = Path(td) / f"scratch_{label}"

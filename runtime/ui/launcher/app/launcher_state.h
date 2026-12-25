@@ -155,6 +155,8 @@ struct LauncherAppState {
     bool booted_once = false;
     bool maintenance_busy = false;
     bool save_op_busy = false;
+    bool plugin_preparing = false;  // Upstream PR #196: mod plugin code (e.g. Pokémon Compass) compiling before boot
+    std::string plugin_mod_name;
     bool exit_for_updater_requested = false;
     bool restart_requested = false;
     bool focus_play_requested = false;

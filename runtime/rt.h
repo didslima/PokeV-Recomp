@@ -6,22 +6,11 @@
 #include <stdio.h>
 
 #include "cpu.h"
+#include "log_private.h"
 #include "platform.h"
 
-// One write per line: stderr is unbuffered (main.c / platform: crash logs aren't lost), and Windows' CRT then wrote a
-// formatted line as dozens of separate WriteFile calls - the 2-second stats line cost ~40 ms, a hitch every 2 s.
-static inline void __attribute__((format(printf, 1, 2))) rt_log(const char *fmt, ...) {
-    char b[2048];
-    va_list ap;
-    va_start(ap, fmt);
-    int n = vsnprintf(b, sizeof b, fmt, ap);
-    va_end(ap);
-    if (n < 0) return;
-    if ((size_t)n < sizeof b) { fwrite(b, 1, (size_t)n, stderr); return; }
-    va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);  // (longer: as before)
-    va_end(ap);
-}
+// The log: one write a line, without the player's address, room code or user name (log_private.h)
+#define rt_log log_err
 #define LOG(...) rt_log(__VA_ARGS__)
 #define FATAL(...) (rt_fatal_msg(__VA_ARGS__), rt_fatal_trace())  // (runtime/crash_explain.c keeps the line)
 
@@ -106,6 +95,7 @@ Cpu *kernel_diag_cpu(bool *trusted);
 void kernel_note_run_cpu(Cpu *c);  // hle/fiber.c: this thread now runs on c
 uint64_t kernel_current_thread_id(void);
 extern int rt_romfs_files;
+void rt_crash_impossible_size(uint64_t size);  // crash_explain.c: the game asked for this much memory (hle/heaps.c)
 void crash_handler_install(void);  // per thread (alternate signal stack)
 
 // ---- kernel.c

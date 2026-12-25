@@ -69,6 +69,8 @@ extern "C" void plat_sleep_until_ns(uint64_t t) { auto now=plat_now_ns(); if(t>n
 extern "C" intptr_t plat_spawn(const char *const *a,const char *l,bool append) { return start_cb(a,l,append); }
 extern "C" int plat_proc_wait(intptr_t p,bool block) { return wait_cb(p,block); }
 extern "C" void plat_proc_kill(intptr_t p) { kill_cb(p); }
+extern "C" int plat_rename(const char *a,const char *b) { return rename(a,b); }
+extern "C" bool plat_remove_tree(const char *) { return true; }
 '''
 GENERATOR = r'''
 import pathlib,sys,time

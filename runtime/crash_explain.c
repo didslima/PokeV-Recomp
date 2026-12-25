@@ -3,11 +3,13 @@
 // Known causes are recognised from what the runtime knows when it stops: the fatal line, where the crash was (the
 // game code, LAS Recomp itself, the graphics driver), and the game files.
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
 
 #include "platform.h"
+#include "log_private.h"
 #include "rt.h"
 
 static char g_line[512];   // the first fatal line (FATAL message / "signal 11 accessing 0x10")
@@ -21,7 +23,7 @@ void rt_fatal_msg(const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(b, sizeof b, fmt, ap);
     va_end(ap);
-    fprintf(stderr, "FATAL: %s", b);
+    log_err("FATAL: %s", b);
     if (!g_line[0]) snprintf(g_line, sizeof g_line, "%s", b);
 }
 
@@ -41,8 +43,16 @@ void rt_crash_script_assertion(const char *msg) {
     snprintf(g_script_assert, sizeof g_script_assert, "%s", msg && *msg ? msg : "(no message)");  // (set: it picks the explanation)
 }
 
+// An allocation no working game asks for (over 1 TB; the console has 4 GB): a size read out of damaged game data, just before
+// the game stops at its own check (issue #176: 0x8820802242bb35f6, from a pack's file table)
+static atomic_bool g_impossible_size;
+void rt_crash_impossible_size(uint64_t size) {
+    if (size >> 40) atomic_store(&g_impossible_size, true);
+}
+
 static bool has(const char *s) { return strstr(g_line, s) != NULL; }
 
+const char *rt_version(void);  // runtime/ui/launcher.mm
 const char *rt_host_fn_name(uint64_t pc, uint64_t *offset);  // runtime/dispatch.c: inside the game code?
 
 static bool contains_nocase(const char *hay, const char *needle) {  // (no strcasestr on Windows)
@@ -104,6 +114,11 @@ void rt_crash_explain(char *out, size_t n, const char *log_path) {
                                                                          // unwind; runtime/hle/warp.c rt_cxa_throw)
         snprintf(head, sizeof head, "The game ran into an error it couldn't recover from");
         snprintf(what, sizeof what, "This is a bug in %s, not a problem with your game files or PC. %s", app, report);
+    } else if (has("game data is damaged") || (has("svcBreak") && atomic_load(&g_impossible_size))) {
+        snprintf(head, sizeof head, "Your game files look damaged");
+        snprintf(what, sizeof what, "The game data doesn't hold what it should. Dump the game and its update from your "
+                 "Switch again, unmodified, and set them up on the start screen (Game Files). Your saves are kept. If it "
+                 "happens again, please report it as a GitHub issue with the log file below.");
     } else if (has("svcBreak")) {  // (the game's own check failed: rarely, while it starts - a timing race)
         snprintf(head, sizeof head, "The game stopped at one of its own checks");
         snprintf(what, sizeof what, "Start it again: this happens now and then while the game starts, and the next "
@@ -112,6 +127,12 @@ void rt_crash_explain(char *out, size_t n, const char *log_path) {
         snprintf(head, sizeof head, "Your graphics driver crashed");
         snprintf(what, sizeof what, "Update your graphics driver (NVIDIA, AMD or Intel) and try again. If it keeps "
                  "happening, please report it with the log file below.");
+    } else if (has("device lost") || has(" failed: -4 (") || has("GPU did not finish")) {
+        snprintf(head, sizeof head, "The graphics card stopped responding");
+        snprintf(what, sizeof what, "What it was doing is in the log file below: please attach that file to a GitHub "
+                 "issue. Your progress up to your last save or autosave is safe.%s",
+                 strchr(rt_version(), '-') ? "\n\nThis is a test version: open it and press Play again. Each time, it tries "
+                 "another way to draw." : "");
     } else if (has("VK_") || has("Vulkan")) {
         snprintf(head, sizeof head, "Graphics driver error");
         snprintf(what, sizeof what, "%s needs a graphics driver with Vulkan 1.3: install the latest driver for "
@@ -126,7 +147,7 @@ void rt_crash_explain(char *out, size_t n, const char *log_path) {
         snprintf(head, sizeof head, "%s stopped because of an error", app);
         snprintf(what, sizeof what, "%s", report);
     }
-    fprintf(stderr, "[crash] %s\n", head);
+    log_err("[crash] %s\n", head);
     if (log_path && *log_path) snprintf(out, n, "%s\n\n%s\n\nLog file:\n%s", head, what, log_path);
     else snprintf(out, n, "%s\n\n%s", head, what);
 }

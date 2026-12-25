@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "sv_plugin.h"
+#include "session_log.h"
 #include "game_addresses.h"
 #include "gamelib.h"
 #include "paths.h"
@@ -57,36 +59,9 @@ static void cpu_name(char *buf, size_t size) {
     if (f) fclose(f);
 #endif
 }
-// The last session's log, kept in logs/sessions/ under the time it ended (play-YYYY-MM-DD_HH-MM-SS.log), before
-// logs/play.log is reused: play.log and play-anterior.log alone left only two sessions to compare performance over
-// (fps, slow frames, memory growth). The oldest go past LARECOMP_LOG_SESSIONS (default 20; 0: none kept).
-static int cmp_str(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
-static void log_keep_sessions(void) {
-    const char *e = getenv("LARECOMP_LOG_SESSIONS");
-    int keep = e ? atoi(e) : 20;
-    SDL_PathInfo pi;
-    if (keep <= 0 || !SDL_GetPathInfo("logs/play.log", &pi) || pi.size == 0) return;
-    SDL_CreateDirectory("logs/sessions");
-    time_t t = (time_t)SDL_NS_TO_SECONDS(pi.modify_time);
-    struct tm tm;
-    if (!localtime_r(&t, &tm)) return;
-    char dst[96];
-    strftime(dst, sizeof dst, "logs/sessions/play-%Y-%m-%d_%H-%M-%S.log", &tm);
-    if (!SDL_CopyFile("logs/play.log", dst)) return;
-    int n = 0;
-    char **all = SDL_GlobDirectory("logs/sessions", "play-*.log", 0, &n);
-    if (!all) return;
-    qsort(all, (size_t)n, sizeof *all, cmp_str);  // (the names sort by time)
-    for (int i = 0; i + keep < n; i++) {
-        char p[300];
-        snprintf(p, sizeof p, "logs/sessions/%s", all[i]);
-        SDL_RemovePath(p);
-    }
-    SDL_free(all);
-}
-
 static void log_system(void) {
     extern const char *rt_version(void);  // runtime/ui/launcher.mm
+    slog_begin();
     char cpu[128], os[160];
     cpu_name(cpu, sizeof cpu);
     plat_os_name(os, sizeof os);
@@ -263,6 +238,7 @@ static void teardown(bool release_save_lock) {
 }
 
 static void boot(const char *root) {
+    slog_game();
     char exefs[1024], romfs[1024], npdm_path[1024];
     snprintf(exefs, sizeof exefs, "%s/exefs", root);
     snprintf(romfs, sizeof romfs, "%s/romfs", root);
@@ -305,6 +281,10 @@ static void boot(const char *root) {
         }
     }
     if (!gamelib_load(root, why, sizeof why)) FATAL("%s\n", why);
+    {
+        const GameIdentity *gid = game_identity_for_dir(root);
+        sv_plugin_boot(gid && gid->slot ? gid->slot : "violet");  // (a mod's own code, loaded with the game's)
+    }
     loader_load(exefs);
     rando_boot();  // the chosen seed's data patches go into the freshly loaded module
     { extern void settings_load(void); settings_load(); }
@@ -503,8 +483,7 @@ int main(int argc, char **argv) {
     }
     {   // Pokémon Violet 4.0.0 (runtime/game_identity.h; until v0.0.24 this list was other games' builds, copied
         // over from the fork, and Violet's own wasn't in it): the start screen sets its files up from the player's packages
-        // (zaimport). Started without a log redirect (a double click): the log goes to logs/play.log (the previous one:
-        // logs/play-anterior.log).
+        // (zaimport). Started without a log redirect (a double click): the log goes to logs/play.log.
         char mp[1100];
         uint8_t id[8] = {0};
         snprintf(mp, sizeof mp, "%s/exefs/main", root);
@@ -515,10 +494,10 @@ int main(int argc, char **argv) {
             extern int rt_stderr_is_console(void);
             if (rt_stderr_is_console()) {
                 SDL_CreateDirectory("logs");
-                log_keep_sessions();  // (logs/sessions/: the last 20 sessions' logs, for following performance over time)
-                remove("logs/play-anterior.log");
-                rename("logs/play.log", "logs/play-anterior.log");
-                if (freopen("logs/play.log", "w", stderr)) {
+                slog_keep("logs/play.log", "logs");    // (into logs/sessions/: session_log.h)
+                remove("logs/play-anterior.log");      // (before v0.22.2: a second copy of the newest of those)
+                if (freopen("logs/play.log", "a+", stderr)) {  // (added to: another copy may still be writing its own there)
+                    slog_watch();
                     setvbuf(stderr, NULL, _IONBF, 0);
                     extern void rt_log_moved(const char *path);
                     rt_log_moved("logs/play.log");  // (the crash dialog's "Log file:")
@@ -536,6 +515,14 @@ int main(int argc, char **argv) {
     char active_root[1024];
     snprintf(active_root, sizeof active_root, "%s", root);
     for (bool title = !skip_launcher;;) {
+        if (!title && !no_launcher && !getenv("LARECOMP_INPUT")) {  // (--play: a mod's code still to be built, after an update)
+            const GameIdentity *gid = game_identity_for_dir(active_root);
+            settings_load();
+            if (gid && gid->slot && !sv_plugin_ready(gid->slot)) {
+                LOG("[main] a mod's code has to be prepared: start screen first\n");
+                title = true;
+            }
+        }
         if (title && no_launcher) {
             fprintf(stderr, "[main] LARECOMP_NO_LAUNCHER is set: not showing the start screen - exiting\n");
             exit(3);

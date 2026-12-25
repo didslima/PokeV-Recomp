@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory() as directory:
     directory = Path(directory).resolve()
     exe = directory / 'data-dir-test'
     subprocess.run(shlex.split(os.environ.get('CC', 'clang')) +
-                   ['-std=gnu11', '-Iruntime', 'runtime/paths.c', 'runtime/platform/linux.c', 'tools/test_data_dir.c',
+                   ['-std=gnu11', '-Iruntime', 'runtime/paths.c', 'runtime/platform/linux.c', 'runtime/session_log.c', 'tools/test_data_dir.c',
                     '-o', str(exe)] + flags + ['-pthread', '-ldl'], cwd=ROOT, check=True)
 
     home = directory / 'home'

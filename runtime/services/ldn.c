@@ -10,6 +10,7 @@
 // AttachStateChangeEvent, Initialize, Finalize, Initialize2) so nn::ldn::Initialize() succeeds without
 // crashing on a null service pointer, while rejecting active Local Wireless operations with controlled
 // module-203 LDN errors (no fake networks, lobbies, or peers).
+#include <stdatomic.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -124,9 +125,9 @@ static void trace_ni(const char *what, const uint8_t *ni) {
     memcpy(&ip, ni + NODES_OFF, 4);
     memcpy(&ver, ni + NODES_OFF + 0x2E, 2);
     memcpy(&adv, ni + 0x50 + 0x21A, 2);
-    LOG("[ldn] trace %s: lcid %016llx scene %u, ssid len %u, channel %d, nodes %u/%u, node0 ip %08x connected %u name '%.32s' ver %d, "
+    LOG("[ldn] trace %s: lcid %016llx scene %u, ssid len %u, channel %d, nodes %u/%u, node0 ip %08x connected %u name of %zu bytes ver %d, "
         "accept %u, adv %u bytes, secmode %u\n", what, (unsigned long long)lcid, *(const uint16_t *)(ni + 10), ni[0x26], *(const int16_t *)(ni + 0x48),
-        ni[0x50 + 0x17], ni[0x50 + 0x16], ip, ni[NODES_OFF + NODE_CONNECTED], (const char *)(ni + NODES_OFF + 0x0C), ver, ni[0x50 + 0x12], adv,
+        ni[0x50 + 0x17], ni[0x50 + 0x16], ip, ni[NODES_OFF + NODE_CONNECTED], strnlen((const char *)(ni + NODES_OFF + 0x0C), 32), ver, ni[0x50 + 0x12], adv,
         *(const uint16_t *)(ni + 0x50 + 0x10));
 }
 
@@ -137,10 +138,10 @@ static void ldn_coop_handler(coop_node *n, IpcReq *req, IpcResp *resp) {
         const uint8_t *nc = req->data + (cmd == 202 ? 0x78 : 0x98);
         uint64_t lcid;
         memcpy(&lcid, nc, 8);
-        LOG("[ldn] trace %s NetworkConfig: lcid %016llx scene %u channel %u nodemax %u ver %u; SecurityConfig mode %u passlen %u; user '%.32s'\n",
+        LOG("[ldn] trace %s NetworkConfig: lcid %016llx scene %u channel %u nodemax %u ver %u; SecurityConfig mode %u passlen %u; user name of %zu bytes\n",
             ldn_cmd_name(cmd), (unsigned long long)lcid, *(const uint16_t *)(nc + 10), *(const uint16_t *)(nc + 0x10), nc[0x12],
             *(const uint16_t *)(nc + 0x14), *(const uint16_t *)req->data, *(const uint16_t *)(req->data + 2),
-            (const char *)(req->data + (cmd == 202 ? 0x44 : 0x64)));
+            strnlen((const char *)(req->data + (cmd == 202 ? 0x44 : 0x64)), 32));  // (players' names stay out of the log)
     }
     if (net_trace_enabled() && cmd == 206) {
         IpcBuf *b = in_buf(req, 0);
@@ -352,7 +353,12 @@ static void ldn_user_handler(Service *s, IpcReq *req, IpcResp *resp) {
     case 301:  // CloseStation
     case 304:  // Disconnect
         resp->result = LDN_RESULT_BAD_STATE;
-        LOG("[ldn] IUserLocalCommunicationService cmd %u -> 0x%x (bad state=%u)\n", req->cmd, resp->result, st->state);
+        {   // (the game asks ~80 times a second while it isn't in a session: over half of a log. The first few, then each doubling)
+            static _Atomic uint32_t asked[512];
+            uint32_t k = ++asked[req->cmd & 511];
+            if (k <= 3 || !(k & (k - 1)))
+                LOG("[ldn] IUserLocalCommunicationService cmd %u -> 0x%x (bad state=%u), time %u\n", req->cmd, resp->result, st->state, k);
+        }
         break;
     default:  // Includes unhandled cmds such as 104/105 (not imported by Violet 4.0.0)
         resp->result = LDN_RESULT_DISABLED;

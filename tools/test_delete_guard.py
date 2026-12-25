@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory() as directory:
     exe = directory / ('delete-guard-test.exe' if os.name == 'nt' else 'delete-guard-test')
     subprocess.run(shlex.split(os.environ.get('CC', 'clang')) +
                    ['-std=gnu11', '-Iruntime', 'runtime/paths.c', 'runtime/diag.c', f'runtime/platform/{plat}.c',
-                    'tools/test_delete_guard.c', '-o', str(exe)] + flags + extra, cwd=ROOT, check=True)
+                    'runtime/session_log.c', 'tools/test_delete_guard.c', '-o', str(exe)] + flags + extra, cwd=ROOT, check=True)
     scratch = directory / 'scratch'
     scratch.mkdir()
     run = subprocess.run([str(exe), str(scratch)], capture_output=True, text=True)

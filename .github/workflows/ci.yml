@@ -288,13 +288,19 @@ jobs:
             tools/test_delete_guard.py
             tools/test_diag.py
             tools/test_rec_trace.py
+            tools/test_gpu_trace.py
+            tools/test_layer_gs.py
+            tools/test_session_log.py
+            tools/test_log_private.py
             tools/test_dynres.py
             tools/test_fence_sequence.py
             tools/test_field_regions.py
             tools/test_flagfuse.py
             tools/test_fmt.py
             tools/test_gamebuild_resume.py
+            tools/test_game_files_la.py
             tools/test_game_identity.py
+            tools/test_guest_pool.py
             tools/test_hang_watch.py
             tools/test_hd_pack.py
             tools/test_hd_read.py
@@ -318,6 +324,8 @@ jobs:
             tools/test_scratchpromote.py
             tools/test_settings.py
             tools/test_fast_forward.py
+            tools/test_controller_change.py
+            tools/test_sv_iv_judge.py
             tools/test_tex_hash.py
             tools/test_sw_water.py
             tools/test_updater.py
@@ -327,6 +335,8 @@ jobs:
             tools/test_xbox_attack_prepare.py
             tools/test_zaprompts_font.py
             tools/test_zaimport_nup.py
+            tools/test_zaimport_integrity.py
+            tools/test_pack_check.py
             tools/test_pokemon_editor.py
             tools/test_pokemon_tab.py
             tools/test_ui_text.py
@@ -340,9 +350,11 @@ jobs:
               tools/test_bcat.py
               tools/test_data_dir.py
               tools/test_issue22_fix.py
+              tools/test_linkplay_invite.py
               tools/test_net_services.py
               tools/test_sv_indoor_camera.py
               tools/test_sv_move_arrival.py
+              tools/test_sv_event_wait.py
               tools/test_sv_timeline.py
               tools/test_sv_turn_steps.py
               tools/test_sv_shiny_c.py
@@ -351,6 +363,7 @@ jobs:
               tools/test_sv_tera_raid_shiny_patches.py
               tools/test_sv_nuzlocke.py
             tools/test_sv_nuzlocke_mark.py
+              tools/test_sv_plugin.py
               tools/test_sv_prologue.py
               tools/test_sv_raid_tables.py
               tools/test_sv_zukan_units.py

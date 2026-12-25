@@ -15,7 +15,9 @@
 #endif
 
 #include <pthread.h>
+#include <stdatomic.h>
 
+#include "../sv_plugin.h"
 #include "../hle.h"
 #include "../platform.h"
 #include "../rando.h"
@@ -24,6 +26,7 @@
 #include "../romfs_build.h"
 #include "../input_bind.h"
 #include "../xbox_attack_layout.h"
+#include "../pack_check.h"
 #include "net_common.h"
 
 #ifndef O_BINARY
@@ -89,7 +92,14 @@ static uint64_t base_size(void) {
 
 // n bytes of the base image at off (past its end: zeros)
 static ssize_t base_pread(void *dst_, uint64_t n, uint64_t off) {
-    if (g_base_fd >= 0) return pread(g_base_fd, dst_, n, (off_t)off);
+    if (g_base_fd >= 0) {
+        ssize_t r = pread(g_base_fd, dst_, n, (off_t)off);
+        static atomic_int said;  // (the game is told the read went well either way: the log has to say it didn't)
+        if (r != (ssize_t)n && atomic_fetch_add(&said, 1) < 8)
+            LOG("[fs] ERROR: short read of the game data at %#llx: %lld of %llu bytes (%s)\n", (unsigned long long)off,
+                (long long)r, (unsigned long long)n, r < 0 ? strerror(errno) : "past the file's end");
+        return r;
+    }
     uint8_t *dst = dst_;
     memset(dst, 0, n);
     uint64_t end = off + n;
@@ -380,6 +390,10 @@ static void layer_init(void) {
         if (e->d_name[0] == '.' || e->d_name[0] == '_') continue;
         if (!settings_mod_enabled_for(&g_settings, e->d_name, g_game_slot)) {
             LOG("[fs] mod %s: off (%s)\n", e->d_name, g_game_slot);
+            continue;
+        }
+        if (sv_plugin_blocks(e->d_name)) {  // (its scripts call functions its code adds: never one without the other)
+            LOG("[fs] mod %s: left out, its code isn't running\n", e->d_name);
             continue;
         }
         char p[1100];
@@ -716,6 +730,26 @@ static void prompt_patch(void) {
     LOG("[fs] button prompts: %d patches from %s\n", applied, path);
 }
 
+// Scarlet / Violet's pack file, a sample of it, before the game reads it (runtime/pack_check.c: a bad import used to end
+// in a crash that looked like a bug). LARECOMP_PACK_CHECK=0: off, =all: every pack.
+static bool pack_read(void *user, void *dst, uint64_t n, uint64_t off) {
+    return base_pread(dst, n, *(const uint64_t *)user + off) == (ssize_t)n;
+}
+static void packs_check(void) {
+    const char *e = getenv("LARECOMP_PACK_CHECK");
+    if (g_game_is_la || (e && !strcmp(e, "0"))) return;
+    for (int i = 0; i < rom_nfiles; i++) {
+        if (strcmp(rom_files[i].path, "arc/data.trpfs")) continue;
+        char why[160];
+        uint32_t n;
+        uint64_t t0 = plat_now_ns();
+        if (!pack_check(pack_read, &rom_files[i].off, rom_files[i].size, e && !strcmp(e, "all") ? 0 : 64, &n, why, sizeof why))
+            FATAL("the game data is damaged: arc/data.trpfs, %s\n", why);
+        LOG("[fs] game data: %u packs checked, %llu ms\n", n, (unsigned long long)((plat_now_ns() - t0) / 1000000));
+        return;
+    }
+}
+
 static void rom_index(void) {
     uint64_t h[10];
     if (base_pread(h, sizeof h, 0) != (ssize_t)sizeof h) return;
@@ -745,6 +779,7 @@ static void rom_index(void) {
         rom_files[rom_nfiles++] = (RomFile){rom_data_off + data, size, path, (uint32_t)o};
         o += 0x20 + ((namelen + 3) & ~3u);
     }
+    packs_check();
     // Layered files (mods, a randomizer seed): replacements are served from their folders. The file-meta table is patched
     // (in a copy) to point them at data appended past the end of the image; reads there go to host files.
     trpfd_unlist(fmeta, foff, fsz);

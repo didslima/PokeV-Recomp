@@ -46,7 +46,7 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
     const auto &sz = st.game_sizes[idx];
     const bool is_active = (st.active_game == slot);
     const bool this_busy = st.build.busy && st.build.target_slot == slot;
-    const bool any_busy = st.build.busy || st.maintenance_busy;
+    const bool any_busy = st.build.busy || st.maintenance_busy || st.plugin_preparing;
 
     char card_id[32];
     std::snprintf(card_id, sizeof card_id, "##game_card_%s", slot_key(slot));

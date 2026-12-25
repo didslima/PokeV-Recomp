@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <string>
@@ -26,6 +27,8 @@
 
 extern "C" {
 #include "settings.h"
+uint32_t rt_sv_shiny_tier_step(uint32_t rate, int dir);
+int rt_sv_shiny_tier_label(char *out, size_t n, uint32_t rate);
 }
 
 // Provided by runtime/ui/menu.mm (shared single-source-of-truth Battle Tower panel).
@@ -263,16 +266,21 @@ void render_mods_subtab(LauncherController &ctrl, const ui_design::FontSet &font
                 dl->AddText(bf, bfsz, ImVec2(text_x, pos.y + 13.0f),
                             ui_design::to_u32(m.global_on ? t.text_primary : t.text_muted), m.name.c_str());
 
-                char sub[224];
+                char sub[320];
                 std::snprintf(sub, sizeof sub,
                               UI_TR("%d files · mods/%s · Violet: %s · Scarlet: %s",
                                     "%d arquivos · mods/%s · Violet: %s · Scarlet: %s"),
                               m.files, m.name.c_str(),
                               m.enabled_for(GameSlot::Violet) ? UI_TR("on", "sim") : UI_TR("off", "não"),
                               m.enabled_for(GameSlot::Scarlet) ? UI_TR("on", "sim") : UI_TR("off", "não"));
+                const std::string sub_line =
+                    m.has_unrun_code
+                        ? (std::string(UI_TR("Its code doesn't run here · ", "O código dele não roda aqui · ")) + sub)
+                        : std::string(sub);
                 ImFont *cf = fonts.caption ? fonts.caption : ImGui::GetFont();
                 const float cfsz = cf->FontSize * ImGui::GetIO().FontGlobalScale;
-                dl->AddText(cf, cfsz, ImVec2(text_x, pos.y + 37.0f), ui_design::to_u32(t.text_muted), sub);
+                const ImVec4 sub_col = (m.has_unrun_code && m.global_on) ? t.status_warning : t.text_muted;
+                dl->AddText(cf, cfsz, ImVec2(text_x, pos.y + 37.0f), ui_design::to_u32(sub_col), sub_line.c_str());
                 dl->PopClipRect();
 
                 // Right-side controls: Violet pill | Scarlet pill | Global toggle | Up | Down | Delete
@@ -477,7 +485,15 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
             const float rh = 72.0f;
             ImDrawList *dl = ImGui::GetWindowDrawList();
             ImVec2 b(pos.x + rw, pos.y + rh);
-            const bool rt_on = c.runtime && cb.get_runtime_cheat && cb.get_runtime_cheat(cheat_slot, c.id);
+            const bool is_shiny_odds = c.runtime && (std::strcmp(c.id, "higher_shiny_rate") == 0);
+            const uint32_t shiny_rate =
+                is_shiny_odds ? (cb.get_shiny_rate
+                                     ? cb.get_shiny_rate(cheat_slot)
+                                     : (cb.get_runtime_cheat && cb.get_runtime_cheat(cheat_slot, c.id) ? 64u : 1u))
+                              : 1u;
+            const bool rt_on =
+                is_shiny_odds ? (shiny_rate > 1u)
+                              : (c.runtime && cb.get_runtime_cheat && cb.get_runtime_cheat(cheat_slot, c.id));
             const bool sc_on = c.toggle && wf_snap.shiny_charm_for(cheat_slot).valid &&
                                wf_snap.shiny_charm_for(cheat_slot).owned;
             const bool row_active = was_applied || rt_on || sc_on;
@@ -493,7 +509,7 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
             }
 
             const float text_x = pos.x + 16.0f;
-            const float right_w = c.has_qty ? 324.0f : 220.0f;
+            const float right_w = c.has_qty ? 324.0f : is_shiny_odds ? 276.0f : 220.0f;
             dl->PushClipRect(ImVec2(text_x, pos.y), ImVec2(std::max(text_x + 120.0f, b.x - right_w), b.y), true);
 
             ImFont *bf = fonts.body_bold ? fonts.body_bold : ImGui::GetFont();
@@ -531,7 +547,46 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
             dl->PopClipRect();
 
             // Right-hand controls per cheat type
-            if (c.runtime) {
+            if (is_shiny_odds) {
+                // Upstream PR #189 + per-game isolation: 5 selectable base odds tiers (1/4096 off .. 1/64, or custom Nx)
+                const uint32_t less = rt_sv_shiny_tier_step(shiny_rate, -1);
+                const uint32_t more = rt_sv_shiny_tier_step(shiny_rate, +1);
+                uint32_t want = shiny_rate;
+                const float bw = 32.0f, lw = 84.0f, gap = 6.0f;
+                const float ctrl_w = bw * 2.0f + lw + gap * 2.0f;
+                const float sx = b.x - 16.0f - ctrl_w;
+                ImGui::SetCursorScreenPos(ImVec2(sx - 82.0f, pos.y + 24.0f));
+                ui::badge(UI_TR("Runtime", "Runtime"), ui::SemanticTone::Info);
+
+                ImGui::SetCursorScreenPos(ImVec2(sx, pos.y + 20.0f));
+                if (ui::button("##odds_less", "-", ui::ButtonVariant::Secondary, less != shiny_rate, std::nullopt, bw, 32.0f)) {
+                    want = less;
+                }
+                const ImVec2 box_a(sx + bw + gap, pos.y + 20.0f);
+                const ImVec2 box_b(box_a.x + lw, box_a.y + 32.0f);
+                dl->AddRectFilled(box_a, box_b, ui_design::to_u32(t.surface_1), ui_design::RAD_SM);
+                dl->AddRect(box_a, box_b,
+                            ui_design::to_u32(shiny_rate > 1u ? ui_design::with_alpha(t.status_success, 0.55f) : t.border_subtle),
+                            ui_design::RAD_SM, 0, 1.0f);
+                char odds_buf[24];
+                rt_sv_shiny_tier_label(odds_buf, sizeof odds_buf, shiny_rate);
+                const ImVec2 osz = bf->CalcTextSizeA(bfsz, FLT_MAX, 0.0f, odds_buf);
+                dl->AddText(bf, bfsz,
+                            ImVec2(box_a.x + (lw - osz.x) * 0.5f, box_a.y + (32.0f - osz.y) * 0.5f),
+                            ui_design::to_u32(shiny_rate > 1u ? t.status_success : t.text_secondary), odds_buf);
+
+                ImGui::SetCursorScreenPos(ImVec2(box_b.x + gap, pos.y + 20.0f));
+                if (ui::button("##odds_more", "+", ui::ButtonVariant::Secondary, more != shiny_rate, std::nullopt, bw, 32.0f)) {
+                    want = more;
+                }
+                if (want != shiny_rate) {
+                    if (cb.set_shiny_rate) {
+                        cb.set_shiny_rate(cheat_slot, want);
+                    } else if (cb.set_runtime_cheat) {
+                        cb.set_runtime_cheat(cheat_slot, c.id, want > 1u);
+                    }
+                }
+            } else if (c.runtime) {
                 ImGui::SetCursorScreenPos(ImVec2(b.x - 166.0f, pos.y + 24.0f));
                 ui::badge(UI_TR("Runtime", "Runtime"), ui::SemanticTone::Info);
                 ImGui::SetCursorScreenPos(ImVec2(b.x - 62.0f, pos.y + 26.0f));

@@ -255,7 +255,7 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
     const auto &party = st.party[idx];
     const auto &profile = st.resolved_profile[idx];
     const bool this_busy = st.build.busy && st.build.target_slot == slot;
-    const bool any_busy = st.build.busy || st.maintenance_busy;
+    const bool any_busy = st.build.busy || st.maintenance_busy || st.plugin_preparing;
 
     const float avail_w = ImGui::GetContentRegionAvail().x;
     const bool split_top = avail_w >= 760.0f;
@@ -346,7 +346,10 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                     ctrl.consume_focus_play_request();
                 }
                 if (fonts.body_bold) ImGui::PushFont(fonts.body_bold);
-                if (ui::button("##home_play", UI_TR("Play", "Jogar"), ui::ButtonVariant::HeroPlay,
+                const char *play_lbl = st.plugin_preparing
+                                           ? UI_TR("Preparing...", "Preparando...")
+                                           : UI_TR("Play", "Jogar");
+                if (ui::button("##home_play", play_lbl, ui::ButtonVariant::HeroPlay,
                                can_launch, ui_design::Icon::Play, play_w, btn_h)) {
                     if (ctrl.request_play() && cb.on_play_triggered) {
                         cb.on_play_triggered();

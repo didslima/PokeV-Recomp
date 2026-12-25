@@ -160,8 +160,11 @@ typedef struct {
                               // a legal shiny seed in place of the den's at generation (runtime/hle/sv_tera_raid_shiny.c); off
     bool battle_tower;      // Scarlet/Violet Battle Tower (runtime/hle/sv_battle_tower.c): the academy's tournament, from the next start
     bool nuzlocke_watermark;  // Scarlet/Violet Nuzlocke mode: its mark in the corner while playing (runtime/hle/sv_nuzlocke_mark.c); on
+    bool sv_iv_judge;       // Scarlet/Violet: the Boxes' Judge from the start, IVs as numbers (runtime/hle/sv_iv_judge.c); off
     int battle_tower_mode;  // TOWER_*: climb (UU, OU, Ubers, AG) or one tier
-    int sv_shiny_rate;  // its multiplier of the wild shiny draws while on (default 64, 1..4096; runtime/hle/sv_shiny_rate.c)
+    int sv_shiny_rate;  // legacy/global wild shiny multiplier while on (default 64, 1..4096; runtime/hle/sv_shiny_rate.c)
+    int sv_shiny_rate_violet;   // Per-game wild shiny multiplier for Pokémon Violet (default 64, 1..4096)
+    int sv_shiny_rate_scarlet;  // Per-game wild shiny multiplier for Pokémon Scarlet (default 64, 1..4096)
     int ui_lang;      // UI_LANG_*: the start screen's language (runtime/ui/launcher.mm); auto = the system's
     int active_game;  // ACTIVE_GAME_*: selected game in the launcher (auto / violet / scarlet)
     // mods/ folders (runtime/services/fs.c layers them): '|' between names. order: first wins where two replace the
@@ -197,6 +200,8 @@ bool settings_list_has(const char *list, const char *name);
 // Per-game Higher Shiny Rate helpers (slot: "violet" or "scarlet"; unknown/NULL defaults to violet).
 bool settings_sv_higher_shiny_rate_for(const Settings *s, const char *slot);
 void settings_set_sv_higher_shiny_rate_for(Settings *s, const char *slot, bool on);
+int settings_sv_shiny_rate_for(const Settings *s, const char *slot);
+void settings_set_sv_shiny_rate_for(Settings *s, const char *slot, int rate);
 
 // Whether mod `name` is enabled globally AND for `slot` ("violet" or "scarlet").
 static inline bool settings_mod_enabled_for(const Settings *s, const char *name, const char *slot) {

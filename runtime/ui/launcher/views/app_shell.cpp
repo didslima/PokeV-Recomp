@@ -408,7 +408,7 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
     const auto &st = ctrl.state();
     const auto &t = ui_design::tokens();
     const bool is_scarlet = (st.active_game == GameSlot::Scarlet);
-    const bool shell_busy = st.build.busy || st.maintenance_busy || st.save_op_busy;
+    const bool shell_busy = st.build.busy || st.maintenance_busy || st.save_op_busy || st.plugin_preparing;
     const ImVec2 ds = ImGui::GetIO().DisplaySize;
 
     auto &fs = shell_frame_state();
@@ -622,6 +622,10 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
             dot_col = t.status_danger;
             left_msg = UI_TR("Update recovery required — Play disabled",
                              "Recuperação de atualização necessária — Jogar desativado");
+        } else if (st.plugin_preparing) {
+            dot_col = t.status_warning;
+            left_msg = std::string(UI_TR("Preparing the code of ", "Preparando o código de ")) +
+                       (st.plugin_mod_name.empty() ? "mod" : st.plugin_mod_name) + "...";
         } else if (active_game.readiness == GameReadiness::Ready) {
             dot_col = t.status_success;
             left_msg = std::string(UI_TR("Ready", "Pronto")) + " · " +

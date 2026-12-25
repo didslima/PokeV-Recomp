@@ -13,6 +13,8 @@
 //   room =                 ; the friend's room code, when joining (from the invite)
 //   host_room =            ; this player's own room code, when hosting: made once, kept (the menu's New invite replaces it)
 //   join_lan =             ; the invite host's address on its own network: used when both are behind the same router
+//   public_ip =            ; this player's public IPv4, for the invite when the router does not tell it (no UPnP, the port
+//                          ; forwarded by hand); the router's answer wins
 //   upnp = true            ; hosting: ask the router (UPnP) to forward the port while a room is open
 //   relay =                ; <IPv4>[:47610]: a relay instead (tools/coop-relay's protocol; none is run for this project)
 //   uid =                  ; 32 hex digits; default: linkplay-uid.txt in the data folder, made once from the OS random source
@@ -28,6 +30,10 @@ coop_node *linkplay_node(void);
 // The node when ldn:u already made it and the game's LDN is initialized (bsd.c: the game's UDP sockets go to the virtual
 // network then), else NULL. Never makes it.
 coop_node *linkplay_node_active(void);
+// The other version's LocalCommunicationId (Scarlet's for Violet's and back), 0 for any other ID
+#define LCID_SCARLET 0x0100A3D008C5C000ull
+#define LCID_VIOLET 0x01008F6008C5E000ull
+uint64_t linkplay_lcid_alt(uint64_t lcid);
 // A room open or joined: other players' games follow this one (fast_forward.c)
 bool linkplay_in_room(void);
 // The state-change hook's target: ldn.c's AttachStateChangeEvent event (NULL: none attached yet).

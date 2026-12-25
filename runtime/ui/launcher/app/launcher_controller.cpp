@@ -272,7 +272,7 @@ void LauncherController::set_updates_subtab(UpdatesSubTab tab) {
 
 bool LauncherController::switch_active_game(GameSlot slot) {
     if (state_.build.busy || state_.maintenance_busy || is_maintenance_busy() ||
-        state_.save_op_busy || is_save_busy()) {
+        state_.save_op_busy || is_save_busy() || state_.plugin_preparing) {
         return false;
     }
     if (state_.active_game == slot) return true;
@@ -650,7 +650,7 @@ void LauncherController::handle_file_drop(const std::string &path, bool is_direc
 
 bool LauncherController::can_play(GameSlot slot) const {
     if (state_.build.busy || state_.maintenance_busy || is_maintenance_busy() ||
-        state_.save_op_busy || is_save_busy()) {
+        state_.save_op_busy || is_save_busy() || state_.plugin_preparing) {
         return false;
     }
     if (state_.restart_requested || state_.exit_for_updater_requested) return false;
@@ -660,6 +660,11 @@ bool LauncherController::can_play(GameSlot slot) const {
 
 bool LauncherController::request_play() {
     return can_play(state_.active_game);
+}
+
+void LauncherController::set_plugin_preparing(bool busy, const std::string &mod_name) {
+    state_.plugin_preparing = busy;
+    state_.plugin_mod_name = busy ? mod_name : std::string{};
 }
 
 bool LauncherController::request_update_recovery() {

@@ -1219,7 +1219,8 @@ static void tab_link_play(bool in_game) {
     opt_begin("##linkplay", ImGui::GetFontSize() / 34);
     static LinkplaySettings st;
     static bool loaded;
-    if (!loaded) linkplay_settings_load(&st), loaded = true;
+    static char typed_ip[64];  // (the Public address row's text: st.public_ip only when it is one)
+    if (!loaded) linkplay_settings_load(&st), snprintf(typed_ip, sizeof typed_ip, "%s", st.public_ip), loaded = true;
     bool changed = false;
     opt_section(TR("Link Play (beta)", "Link Play (beta)"));
     // On: by invite (internet play, which also finds a host behind the same router: the invite carries its LAN address).
@@ -1261,11 +1262,19 @@ static void tab_link_play(bool in_game) {
             static char lan[48];  // (this PC's address on the network: looked up once, not every frame)
             if (ls.local_ip[0]) snprintf(lan, sizeof lan, "%s", ls.local_ip);
             else if (!lan[0]) linkplay_local_ip(lan, sizeof lan);
-            bool have = linkplay_invite_make(ls.public_ip, lan, ls.port ? ls.port : 47600, st.host_room, invite, sizeof invite);
+            // The address in the invite: the router's, else the one typed below (no UPnP, or a router that is itself behind
+            // another one). A private router address with none typed still makes one: it works behind the same router.
+            char router_ip[16];
+            const bool router_knows = linkplay_public_ip_parse(ls.public_ip, router_ip);
+            const bool by_hand = !router_knows && st.public_ip[0];
+            bool have = linkplay_invite_make(by_hand ? st.public_ip : ls.public_ip, lan, ls.port ? ls.port : 47600, st.host_room, invite, sizeof invite);
             bool no_router = ls.upnp == LINKPLAY_UPNP_NO_ROUTER || ls.upnp == LINKPLAY_UPNP_REFUSED;
+            // (the router search is over without a public address: local_ip comes with the router's answer)
+            const bool ask_ip = !router_knows && (no_router || ls.public_ip[0] || ls.local_ip[0]);
+            const bool pending = linkplay_room_pending(st.host_room);
             if (!have) opt_disable_next();
             if (opt_action(TR("Copy my invite", "Copiar meu convite"),
-                           !have ? (no_router ? TR("unavailable", "indisponível") : TR("finding...", "buscando..."))
+                           !have ? (ask_ip ? TR("needs your address", "falta o endereço") : TR("finding...", "buscando..."))
                                  : now - copied_at < 3 ? TR("copied!", "copiado!") : TR("copy", "copiar"),
                            TR("Copies your invite: paste it to the friends you play with (a chat, a message). Then host a "
                               "room in the game (Union Circle: invite others). Share it with friends only: it lets them "
@@ -1276,7 +1285,8 @@ static void tab_link_play(bool in_game) {
                 clip_set(invite);
                 copied_at = now;
             }
-            if (no_router) opt_warn_next();
+            const bool forwarded = by_hand && ls.upnp == LINKPLAY_UPNP_NO_ROUTER;
+            if (no_router && !forwarded) opt_warn_next();
             const char *state, *desc;
             switch (ls.upnp) {
             case LINKPLAY_UPNP_OPEN:
@@ -1284,11 +1294,21 @@ static void tab_link_play(bool in_game) {
                 desc = TR("Your room is open and the router lets friends in.", "A sua sala está aberta e o roteador deixa os amigos entrarem.");
                 break;
             case LINKPLAY_UPNP_NO_ROUTER:
+                if (forwarded) {
+                    state = TR("by hand", "à mão");
+                    desc = TR("Your invites use the public address below. Friends get in if port 47600 TCP and UDP is "
+                              "forwarded to this PC in the router.",
+                              "Os seus convites usam o endereço público abaixo. Os amigos entram se a porta 47600 TCP e UDP "
+                              "estiver encaminhada para este PC no roteador.");
+                    break;
+                }
                 state = TR("no UPnP", "sem UPnP");
-                desc = TR("The router did not answer UPnP: turn UPnP on in the router's settings (often under Advanced), "
-                          "or forward port 47600 TCP and UDP to this PC by hand. Then restart the game.",
+                desc = TR("The router did not answer UPnP: turn UPnP on in the router's settings (often under Advanced) "
+                          "and restart the game, or forward port 47600 TCP and UDP to this PC by hand and fill in Public "
+                          "address below.",
                           "O roteador não respondeu ao UPnP: ligue o UPnP nas configurações do roteador (muitas vezes em "
-                          "Avançado), ou encaminhe a porta 47600 TCP e UDP para este PC à mão. Depois reinicie o jogo.");
+                          "Avançado) e reinicie o jogo, ou encaminhe a porta 47600 TCP e UDP para este PC à mão e preencha "
+                          "Endereço público abaixo.");
                 break;
             case LINKPLAY_UPNP_REFUSED:
                 state = TR("refused", "recusado");
@@ -1301,9 +1321,32 @@ static void tab_link_play(bool in_game) {
                           "O roteador abre a porta sozinho (UPnP) enquanto você hospeda uma sala, e fecha depois.");
             }
             opt_action(TR("Router", "Roteador"), state, desc);
-            if (opt_action(TR("New invite", "Novo convite"), "",
-                           TR("A new room code: invites sent before stop working.",
-                              "Um novo código de sala: convites mandados antes deixam de funcionar.")))
+            if (ask_ip) {
+                const char *label = TR("Public address", "Endereço público");
+                // Taken when the row stops being edited, not only on Enter: a click elsewhere keeps the text on the row,
+                // and it must be what the invite has. Not an address: shown in red, and no invite with an old one.
+                if (!opt_text_editing(label)) {
+                    char ip[16];
+                    bool ok = linkplay_public_ip_parse(typed_ip, ip);
+                    if (strcmp(ip, st.public_ip)) snprintf(st.public_ip, sizeof st.public_ip, "%s", ip), changed = true;
+                    if (typed_ip[0] && !ok) opt_warn_next();
+                }
+                opt_text(label, typed_ip, sizeof typed_ip, TR("none", "nenhum"),
+                         TR("Your router didn't tell the game its public address, and the invite needs it. On this PC, "
+                            "search the web for \"what is my IP\" and type the IPv4 address here (four numbers, like "
+                            "203.0.113.7). In red: not a public IPv4 address. Internet providers may change it: if friends "
+                            "stop getting in, check it and send a new copy of the invite.",
+                            "O roteador não informou ao jogo o endereço público, e o convite precisa dele. Neste PC, "
+                            "procure na web por \"qual é o meu IP\" e digite o endereço IPv4 aqui (quatro números, como "
+                            "203.0.113.7). Em vermelho: não é um endereço IPv4 público. O provedor pode mudá-lo: se os amigos "
+                            "deixarem de conseguir entrar, confira e mande o convite copiado de novo."));
+            }
+            if (pending) opt_warn_next();
+            if (opt_action(TR("New invite", "Novo convite"), pending ? TR("restart the game", "reinicie o jogo") : "",
+                           TR("A new room code: invites sent before stop working. If the game already used Link Play since "
+                              "it started, restart it: until then only the earlier invites work.",
+                              "Um novo código de sala: convites mandados antes deixam de funcionar. Se o jogo já usou o Link "
+                              "Play desde que abriu, reinicie-o: até lá só os convites anteriores funcionam.")))
                 linkplay_new_room(st.host_room), changed = true;
         }
         // joining: the friend's invite from the clipboard
@@ -1401,7 +1444,7 @@ static void tab_game(bool in_game) {
     opt_end();
 }
 
-// Scarlet / Violet: session-only cheats (runtime/hle/sv_cheats.c), volatile across restarts.
+// Scarlet / Violet: the cheats (runtime/hle/sv_cheats.c: this session's only; runtime/hle/sv_iv_judge.c: a setting).
 static void sv_cheats_draw(float scale) {
     opt_begin("##sv_cheats", scale);
     opt_section(TR("Session Cheats", "Cheats da Sessão"));
@@ -1413,6 +1456,13 @@ static void sv_cheats_draw(float scale) {
                       "Reseta ao reiniciar o jogo."))) {
         sv_cheat_trade_evo_set(on);  // session-only: never saved to larecomp.ini
     }
+    // (kept in larecomp.ini, unlike the one above; both work at once while playing)
+    opt_section(TR("Boxes", "Caixas"));
+    opt_toggle(TR("Judge with numbers", "Avaliação com números"), &g_settings.sv_iv_judge, false,  // (runtime/hle/sv_iv_judge.c)
+               TR("The Boxes' Judge from the start of the game, with each individual value (IV) as a number, 0 to 31, "
+                  "instead of words; 31 and 0 stand out. Stats raised with a Bottle Cap still say so. Your save isn't changed.",
+                  "A avaliação das Caixas desde o começo do jogo, com cada valor individual (IV) em número, de 0 a 31, em vez "
+                  "de palavras; 31 e 0 ficam em destaque. Atributos treinados com Bottle Cap continuam indicados. O seu save não é alterado."));
     opt_end();
 }
 

@@ -9,6 +9,7 @@
 #include <sstream>
 
 extern "C" {
+#include "log_private.h"
 #include "paths.h"
 #include "platform.h"
 }
@@ -55,9 +56,8 @@ ZaImportCallResult ProcessZaImportClient::exec_args(const std::vector<std::strin
     ZaImportCallResult res;
     std::string tool;
     if (!resolve_tool(tool)) {
-        std::fprintf(stderr,
-                     "[launcher] zaimport: helper binary not found (expected zaimport/zaimport%s or build/zaimport/zaimport%s)\n",
-                     PLAT_EXE_SUFFIX, PLAT_EXE_SUFFIX);
+        log_err("[launcher] zaimport: helper binary not found (expected zaimport/zaimport%s or build/zaimport/zaimport%s)\n",
+                PLAT_EXE_SUFFIX, PLAT_EXE_SUFFIX);
         res.exit_code = -1;
         res.last_line = "error: save editor helper (zaimport) is missing";
         return res;
@@ -71,7 +71,7 @@ ZaImportCallResult ProcessZaImportClient::exec_args(const std::vector<std::strin
 
     PlatProc p = plat_spawn(argv.data(), log_path.c_str(), false);
     if (!p) {
-        std::fprintf(stderr, "[launcher] zaimport: failed to start '%s'\n", tool.c_str());
+        log_err("[launcher] zaimport: failed to start '%s'\n", tool.c_str());
         utf8_remove_file(log_path);
         res.exit_code = -1;
         res.last_line = "error: failed to start the save editor helper";

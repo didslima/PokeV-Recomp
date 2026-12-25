@@ -405,16 +405,15 @@ static void host_frame(coop_node *n, conn *c, int type, const uint8_t *b, size_t
     case M_JOIN: {
         if (len < MP_JOIN_LEN) { bad_input(n, c, "station", "a short JOIN"); return; }
         if (!bucket_take(&c->joins, now, RATE_JOINS, RATE_JOINS, 1)) { uint8_t r[4]; put32(r, COOP_LDN_CONNECT_REJECTED); cmp_send_frame(n, c, M_REFUSE, r, 4); rate_drop(n, c, "joins"); break; }
-        char sb[17], name[40]; uint64_t sm;
+        char sb[17]; uint64_t sm;   // pokev extension: the player's name stays out of the log
         if (!ident_get(b + 0x5A, sb, &sm)) { bad_input(n, c, "station", "a JOIN with a bad build ID"); return; }
         uint16_t lcv = get16(b + 0x50);
-        cldn_name(name, b + 0x20, 32);
         cldn_ident(n);
         uint32_t res = c->node > 0 ? COOP_LDN_INVALID_STATE : cldn_host_join(n, c, b, b + 0x20, lcv, get64(b + 0x52), sb, sm);
         if (res) {
             uint8_t r[4]; put32(r, res); cmp_send_frame(n, c, M_REFUSE, r, 4);
             n->refused_join++;
-            coop_logf(n, "mp: join from link %d (\"%s\", LocalCommunicationVersion %u) refused: %#x", (int)(c - n->hc), name, lcv, res);
+            coop_logf(n, "mp: join from link %d (LocalCommunicationVersion %u) refused: %#x", (int)(c - n->hc), lcv, res);
             break;
         }
         // ACCEPT waits until the host's game has read a NetworkInfo that lists the station: KTGL knows senders only from its member table, and the
@@ -422,7 +421,7 @@ static void host_frame(coop_node *n, conn *c, int type, const uint8_t *b, size_t
         c->accept_pending = 1; c->accept_gen = n->info_gen; c->accept_due = now + ACCEPT_WAIT_MS;
         for (int i = 0; i < HOST_CONNS; i++) if (&n->hc[i] != c && n->hc[i].state == CONN_READY && n->hc[i].node > 0 && !n->hc[i].accept_pending) cmp_send_frame(n, &n->hc[i], M_SYNC, n->info, LDN_NETINFO);
         uint32_t ip = vip_of(n, c->node);
-        coop_logf(n, "mp: node %d joins (\"%s\", LocalCommunicationVersion %u) as 169.254.%u.%u; %u of %u nodes", c->node, name, lcv, ip >> 8 & 0xFF, ip & 0xFF,
+        coop_logf(n, "mp: node %d joins (LocalCommunicationVersion %u) as 169.254.%u.%u; %u of %u nodes", c->node, lcv, ip >> 8 & 0xFF, ip & 0xFF,
                   n->info[0x67], n->info[0x66]);
         break;
     }

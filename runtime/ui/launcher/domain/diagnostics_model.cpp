@@ -1,11 +1,24 @@
 #include "diagnostics_model.h"
 #include "../infra/utf8_path.h"
+#include "log_private.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <sstream>
 
 namespace launcher {
+
+namespace {
+
+std::string redact_line(const std::string &in) {
+    if (in.empty()) return in;
+    size_t need = log_private(in.c_str(), nullptr, 0);
+    std::string out(need, '\0');
+    log_private(in.c_str(), out.data(), need + 1);
+    return out;
+}
+
+}  // namespace
 
 std::string diagnostics_format_report(const DiagnosticsSummary &s, bool redact_paths) {
     std::ostringstream os;
@@ -36,7 +49,7 @@ std::vector<std::string> diagnostics_tail_lines(const std::string &log_text, siz
         size_t end = (nl == std::string::npos) ? log_text.size() : nl;
         std::string line = log_text.substr(pos, end - pos);
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        lines.push_back(std::move(line));
+        lines.push_back(redact_line(line));
         pos = (nl == std::string::npos) ? log_text.size() : nl + 1;
     }
     if (lines.size() > max_lines) {

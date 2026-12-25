@@ -17,6 +17,7 @@
 #endif
 
 #include "gamelib.h"
+#include "log_private.h"
 #include "game_identity.h"
 #include "paths.h"
 #include "platform.h"
@@ -142,7 +143,7 @@ static bool writable(const char *dir) {
 }
 
 static void fail(const char *msg) {
-    fprintf(stderr, "%s\n", msg);
+    log_err("%s\n", msg);
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "PokeV-Recomp", msg, NULL);
     exit(1);
 }
@@ -263,7 +264,7 @@ static bool pointer_root(const char *home, char *out, size_t n) {
     join(p, sizeof p, home, POINTER_FILE);
     if (!read_line(p, out, n)) return false;
     if (in_app(out)) {
-        fprintf(stderr, "[paths] %s points into the app (%s): ignored\n", p, out);
+        log_err("[paths] %s points into the app (%s): ignored\n", p, out);
         return false;
     }
     return true;
@@ -308,7 +309,7 @@ static bool remove_entries(const char *dir) {
 // An unfinished copy (MARK_PARTIAL) in dir removed: what a move had put there
 static void remove_partial(const char *dir) {
     char p[1100];
-    fprintf(stderr, "[paths] removing an unfinished copy of the data in %s\n", dir);
+    log_err("[paths] removing an unfinished copy of the data in %s\n", dir);
     remove_entries(dir);
     join(p, sizeof p, dir, NOTE_FROM);
     remove(p);
@@ -333,7 +334,7 @@ static void finish_moves(const char *root, void (*progress)(int, double)) {
     join(note, sizeof note, root, NOTE_FROM);
     if (read_line(note, other, sizeof other)) {
         if (!overlap(root, other) && is_dir(other)) {
-            fprintf(stderr, "[paths] removing the old copy of the data in %s\n", other);
+            log_err("[paths] removing the old copy of the data in %s\n", other);
             join(p, sizeof p, other, NOTE_TO);
             remove(p);  // (first: that folder can never undo this move)
             for (size_t i = 0; i < N_ENTRIES; i++) {
@@ -370,7 +371,7 @@ void rt_paths_init(void) {
                                                   {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 2, "Quit"}};
             const SDL_MessageBoxData box = {SDL_MESSAGEBOX_WARNING, NULL, "PokeV-Recomp", msg, 3, b, NULL};
             int k = 2;
-            if (!SDL_ShowMessageBox(&box, &k)) fprintf(stderr, "%s\n", msg);
+            if (!SDL_ShowMessageBox(&box, &k)) log_err("%s\n", msg);
             if (k == 2) exit(1);
             if (k == 1) {  // (the data there stays; the start screen can switch back to it)
                 char p[1100];
@@ -392,7 +393,7 @@ void rt_paths_init(void) {
         fail(msg);
     }
     if (!getcwd(g_root, sizeof g_root)) snprintf(g_root, sizeof g_root, "%s", root);
-    fprintf(stderr, "[paths] data: %s\n", g_root);
+    log_err("[paths] data: %s\n", g_root);
     if (!g_dev && !(env && *env)) finish_moves(g_root, NULL);
     // The game's release settings (the upscaler, the anti-aliasing, video_recommended = auto...): the app ships them
     // as za-default.ini (tools/za/dist.sh, dist-linux.sh) and a first run copies them into the data folder as the
@@ -406,7 +407,7 @@ void rt_paths_init(void) {
         size_t k;
         while (out && (k = fread(buf, 1, sizeof buf, in)) > 0) fwrite(buf, 1, k, out);
         if (in) fclose(in);
-        if (out) fclose(out), fprintf(stderr, "[paths] first run: the release's settings from %s\n", def);
+        if (out) fclose(out), log_err("[paths] first run: the release's settings from %s\n", def);
     }
 }
 
@@ -438,7 +439,7 @@ static const char *const GAME_FILES[] = {"exefs", "romfs", "romfs.bin", "aoc", G
 static bool game_dir_resolve_allowed(const char *game_dir, char *resolved_out, size_t n) {
     char root[1100], got[1100];
     if (is_link(game_dir)) {
-        fprintf(stderr, "[paths] %s is a link (symlink / junction): its game files are not ours to delete\n", game_dir);
+        log_err("[paths] %s is a link (symlink / junction): its game files are not ours to delete\n", game_dir);
         return false;
     }
     if (!g_root[0] || !resolve(g_root, root, sizeof root) || !resolve(game_dir, got, sizeof got)) return false;
@@ -450,7 +451,7 @@ static bool game_dir_resolve_allowed(const char *game_dir, char *resolved_out, s
             return true;
         }
     }
-    fprintf(stderr, "[paths] %s resolves to %s, not an app-managed game folder in %s\n", game_dir, got, root);
+    log_err("[paths] %s resolves to %s, not an app-managed game folder in %s\n", game_dir, got, root);
     return false;
 }
 
@@ -463,21 +464,21 @@ bool rt_remove_game_file(const char *game_dir, const char *name) {
     for (size_t i = 0; i < sizeof GAME_FILES / sizeof *GAME_FILES; i++) known |= !strcmp(name, GAME_FILES[i]);
     char want[1100], got[1100];
     if (!known || !game_dir_resolve_allowed(game_dir, want, sizeof want)) {
-        fprintf(stderr, "[paths] refusing to delete %s/%s (not app-created game files in the data root)\n", game_dir, name);
+        log_err("[paths] refusing to delete %s/%s (not app-created game files in the data root)\n", game_dir, name);
         return false;
     }
     char p[1100];
     snprintf(p, sizeof p, "%s" SEP "%s", game_dir, name);
     if (!exists(p) && !is_link(p)) return true;
     if (is_link(p)) {
-        fprintf(stderr, "[paths] refusing to delete %s (a link)\n", p);
+        log_err("[paths] refusing to delete %s (a link)\n", p);
         return false;
     }
     // the entry itself must resolve inside the allowed game_dir too (belt and braces: neither it nor game_dir is a link)
     size_t wl = strlen(want);
     if (!wl || !resolve(p, got, sizeof got) || strlen(got) <= wl || !path_prefix(got, want, wl) ||
         (got[wl] != '/' && got[wl] != '\\')) {
-        fprintf(stderr, "[paths] refusing to delete %s (resolves outside %s)\n", p, wl ? want : "the data folder");
+        log_err("[paths] refusing to delete %s (resolves outside %s)\n", p, wl ? want : "the data folder");
         return false;
     }
     return is_dir(p) ? plat_remove_tree(p) : remove(p) == 0;  // (plat_remove_tree doesn't follow links inside)
@@ -495,7 +496,7 @@ bool rt_game_files_foreign(const char *game_dir, char *what, size_t n) {
 
 bool rt_remove_game_files(const char *game_dir) {
     if (!game_dir_ok(game_dir)) {
-        fprintf(stderr, "[paths] refusing to delete game files in %s (not <data root>/extracted)\n", game_dir);
+        log_err("[paths] refusing to delete game files in %s (not <data root>/extracted)\n", game_dir);
         return false;
     }
     // Another recomp's game files (Legends: Arceus, Z-A, Link's Awakening: runtime/game_identity.h) are never ours to
@@ -504,7 +505,7 @@ bool rt_remove_game_files(const char *game_dir) {
     // Pokémon Violet's own files and unknown builds (an interrupted or wrong-version setup's) are removed as before.
     char what[160];
     if (rt_game_files_foreign(game_dir, what, sizeof what)) {
-        fprintf(stderr, "[paths] refusing to delete game files in %s: they are %s's, another app's\n", game_dir, what);
+        log_err("[paths] refusing to delete game files in %s: they are %s's, another app's\n", game_dir, what);
         return false;
     }
     bool ok = true;
@@ -823,7 +824,7 @@ bool rt_data_use(const char *to, char *err, size_t n) {
         snprintf(err, n, "Couldn't save the data folder's location in %s.", g_home);
         return false;
     }
-    fprintf(stderr, "[paths] data folder: %s from the next start\n", to);
+    log_err("[paths] data folder: %s from the next start\n", to);
     return true;
 }
 
@@ -845,7 +846,7 @@ bool rt_data_move(const char *to, void (*progress)(int step, double frac), char 
     join(q, sizeof q, from, NOTE_TO);
     bool ok = m.buf && m.buf2 && write_line(p, from) && write_line(q, abs_to);
     if (!ok) move_fail(&m, "Couldn't write to", abs_to);
-    fprintf(stderr, "[paths] moving the data (%.2f GB) from %s to %s\n", m.total / 1e9, from, abs_to);
+    log_err("[paths] moving the data (%.2f GB) from %s to %s\n", m.total / 1e9, from, abs_to);
     for (int step = 0; step < 2 && ok; step++) {  // copy, then check every file of the copy
         m.step = step, m.done = 0;
         moved(&m, 0);
@@ -867,13 +868,13 @@ bool rt_data_move(const char *to, void (*progress)(int step, double frac), char 
     }
     if (ok && !point_to(abs_to)) ok = false, snprintf(err, n, "Couldn't save the data folder's location in %s.", g_home);
     if (!ok) {
-        fprintf(stderr, "[paths] move failed: %s\n", err);
+        log_err("[paths] move failed: %s\n", err);
         remove_partial(abs_to);
         join(q, sizeof q, from, NOTE_TO);
         remove(q);
         return false;
     }
-    fprintf(stderr, "[paths] data moved to %s\n", abs_to);
+    log_err("[paths] data moved to %s\n", abs_to);
     finish_moves(abs_to, progress);  // (the old copy; interrupted, the next start finishes it)
     return true;
 }
@@ -881,9 +882,9 @@ bool rt_data_move(const char *to, void (*progress)(int step, double frac), char 
 const char *rt_exe_dir(void) { return g_exe_dir; }
 
 void rt_paths_restart(void) {
-    fprintf(stderr, "[paths] restarting\n");
+    log_err("[paths] restarting\n");
     fflush(stderr);
-    if (chdir(g_start) != 0) fprintf(stderr, "[paths] can't go back to %s\n", g_start);  // (not the old data folder:
+    if (chdir(g_start) != 0) log_err("[paths] can't go back to %s\n", g_start);  // (not the old data folder:
     plat_exec(NULL);                                                                     //  dev mode there)
 }
 

@@ -21,6 +21,8 @@
 #include "shaders.h"
 #include "vk.h"
 #include "record.h"
+#include "gpu_trace.h"
+#include "layer_gs.h"
 #include "vk_fsr2.h"
 #include "vk_dlaa.h"
 #include "vk_xess.h"
@@ -270,6 +272,7 @@ void vk_wait_seq(uint64_t seq) {
     // Callers recycle command buffers and allocations after this returns; a timeout is not completion.
     if (r == VK_TIMEOUT) {
         ir_dump();
+        gt_gave_up();
         FATAL("[vk] GPU did not finish submission %llu within 10 s; stopping before reusing in-flight resources\n",
               (unsigned long long)seq);
     } else if (r == VK_SUCCESS) cq_resolve_done(seq);  // (the game reads its timing counters after waiting)
@@ -620,53 +623,29 @@ static void gw_explain(uint64_t pa) {
 #define GP_MAX 4096  // (marks a frame: a town at World detail 4x has ~550 passes and ~70 submissions)
 static char gp_label[GP_MAX][112];
 static uint32_t gp_draws[GP_MAX];
-// LARECOMP_VK_DEVLOST_TRACE=1: the last 64 GPU operations, dumped on device loss (with LARECOMP_SYNC_SUBMIT=1 the
-// dump ends with the command list that faulted).
+// The GPU trace's labels (gpu_trace.h: what a pass or draw is for, among the commands it queues). Without the recorder
+// (LARECOMP_VK_RECORDER=0) the last 64 are dumped on device loss instead. LARECOMP_VK_DEVLOST_TRACE=2: a submission per
+// pass or copy (with LARECOMP_SYNC_SUBMIT=1 the report ends with the command list that faulted).
 #define DL_N 4096  // (a power of two)
 static char dl_ring[DL_N][128];
-static uint64_t dl_args[DL_N];
-static uint32_t dl_snap[DL_N][5];  // (those parameters when the draw was recorded)  // a GPU indirect draw's parameters (guest = host address): read back in the dump
 static unsigned dl_n;
 static int dl_on = -1;
 static void dl_note(const char *fmt, ...) {
-    if (dl_on < 0) dl_on = ENV("LARECOMP_VK_DEVLOST_TRACE") ? atoi(ENV("LARECOMP_VK_DEVLOST_TRACE")) : 0;
+    if (dl_on < 0) dl_on = !gt_notes() ? 0 : ENV("LARECOMP_VK_DEVLOST_TRACE") ? atoi(ENV("LARECOMP_VK_DEVLOST_TRACE")) : 1;
     if (!dl_on) return;
     va_list ap;
     va_start(ap, fmt);
-    dl_args[dl_n & (DL_N - 1)] = 0;
-    vsnprintf(dl_ring[dl_n++ & (DL_N - 1)], sizeof dl_ring[0], fmt, ap);
+    char *t = dl_ring[dl_n++ & (DL_N - 1)];
+    vsnprintf(t, sizeof dl_ring[0], fmt, ap);
     va_end(ap);
+    rec_label(t);
 }
 void vk_dl_note_upload(void *img, uint32_t w, uint32_t h, uint32_t lv) { dl_note("  upload %p %ux%u lv%u", img, w, h, lv); }
 void vk_devlost_dump(void) {
-    if (!dl_on) return;
+    gt_report(true);
+    if (!dl_on || rec_on()) return;  // (the trace has the same labels, among the commands)
     LOG("[vk] last GPU operations before the device loss (oldest first):\n");
-    for (unsigned i = dl_n > 64 ? dl_n - 64 : 0; i < dl_n; i++) {
-        const uint32_t *q = (const uint32_t *)(uintptr_t)dl_args[i & (DL_N - 1)];
-        if (q) LOG("[vk]   %s (args now: %u %u %u %d %u)\n", dl_ring[i & (DL_N - 1)], q[0], q[1], q[2], (int)q[3], q[4]);
-        else LOG("[vk]   %s\n", dl_ring[i & (DL_N - 1)]);
-    }
-    // VK_NV_device_diagnostic_checkpoints: the last draw / dispatch each pipeline stage reached
-    extern uint32_t vk_checkpoints(uint64_t *mark, uint32_t *stage, uint32_t max);
-    uint64_t mark[16];
-    uint32_t stage[16], n = vk_checkpoints(mark, stage, 16);
-    for (uint32_t i = 0; i < n; i++) {
-        uint64_t m = mark[i];
-        LOG("[vk] checkpoint stage %#x: #%llu %s\n", stage[i], (unsigned long long)m,
-            m && m <= dl_n && dl_n - m < DL_N ? dl_ring[(m - 1) & (DL_N - 1)] : "(out of the trace)");
-    }
-    // the operations from the oldest checkpoint on (in flight when the GPU stopped), with indirect parameters
-    uint64_t lo = ~0ull;
-    for (uint32_t i = 0; i < n; i++) if (mark[i] && mark[i] < lo) lo = mark[i];
-    if (lo != ~0ull && dl_n - lo < DL_N)
-        for (uint64_t m = lo; m <= dl_n && m < lo + 48; m++) {
-            const uint32_t *q = (const uint32_t *)(uintptr_t)dl_args[(m - 1) & (DL_N - 1)];
-            const uint32_t *w = dl_snap[(m - 1) & (DL_N - 1)];
-            if (q) LOG("[vk]   #%llu %s (args %llx now: %u %u %u %d %u, recorded: %u %u %u %d %u)\n", (unsigned long long)m,
-                       dl_ring[(m - 1) & (DL_N - 1)], (unsigned long long)(uintptr_t)q, q[0], q[1], q[2], (int)q[3], q[4],
-                       w[0], w[1], w[2], (int)w[3], w[4]);
-            else LOG("[vk]   #%llu %s\n", (unsigned long long)m, dl_ring[(m - 1) & (DL_N - 1)]);
-        }
+    for (unsigned i = dl_n > 64 ? dl_n - 64 : 0; i < dl_n; i++) LOG("[vk]   %s\n", dl_ring[i & (DL_N - 1)]);
 }
 static void gp_mark(VkCommandBuffer cb, const char *fmt, ...) {
     if (!g_gpuprof_frame || gp_n >= GP_MAX - 1) return;
@@ -2341,6 +2320,7 @@ typedef struct {
     uint64_t code[2], cmax[2];  // translation inputs (copied: translated on the translator thread)
     ShaderKey vkey, fkey;
     VkShaderModule vs, fs;
+    VkShaderModule gs;       // layered drawing without shaderOutputLayer (layer_gs.h); or NULL
     VkShaderModule fs_late;  // (lazy chunks) fs without early fragment tests, for alpha to coverage pipelines; or NULL
     VkBindingInfo binds[MAX_BIND];
     int nbinds;
@@ -2465,7 +2445,20 @@ static void compile_program(void *arg) {
     uint64_t t0 = SDL_GetTicksNS();
     int bs = build_begin("modules vs/fs", p->code[0] ? p->code[0] : p->prep_vh, p->code[1] ? p->code[1] : p->prep_fh);
     size_t nv = 0, nf = 0;
-    uint32_t *sv = vk_glsl_to_spirv(p->vi->msl, STAGE_VERTEX, "vs", &nv);
+    char *lvs = NULL;
+    if (p->vi->writes_layer && !g_vk.vs_layer) {  // (never gl_Layer in the vertex shader there: the GPU hangs, #157)
+        int loc = 0;
+        lvs = layer_vertex_glsl(p->vi->msl, p->vi->out_mask, &loc);
+        char *g = lvs && g_vk.gs ? layer_geometry_glsl(p->vi->out_mask, loc) : NULL;
+        p->gs = g ? vk_compile_glsl(g, STAGE_GEOMETRY, "layer gs") : VK_NULL_HANDLE;
+        free(g);
+        static _Atomic int n;
+        if (n++ < 8) LOG("[shader] vs %llx chooses the layer: %s\n", (unsigned long long)(p->code[0] ? p->code[0] : p->prep_vh),
+                         p->gs ? "through a geometry shader" : lvs ? "layer 0 only" : "not drawn");
+        if (!lvs) { atomic_store(&p->state, 2); build_end(bs); return; }
+    }
+    uint32_t *sv = vk_glsl_to_spirv(lvs ? lvs : p->vi->msl, STAGE_VERTEX, "vs", &nv);
+    free(lvs);
     uint32_t *sf = sv ? vk_glsl_to_spirv(p->fi->msl, STAGE_FRAGMENT, "fs", &nf) : NULL;
     if (!sv || !sf) { free(sv); free(sf); atomic_store(&p->state, 2); build_end(bs); return; }
     p->nbinds = vk_reflect(sv, nv, p->binds, MAX_BIND);
@@ -3226,7 +3219,7 @@ static void pipe_key_fill(PipeKey *k, Prog *pr, const PipeIn *in, const VkFormat
 
 // A pipeline's create info from its key (the structures point into each other and into the key: filled in place)
 typedef struct {
-    VkPipelineShaderStageCreateInfo stages[2];
+    VkPipelineShaderStageCreateInfo stages[3];
     VkPipelineShaderStageRequiredSubgroupSizeCreateInfo req32_fs;
     VkVertexInputAttributeDescription va[32];
     VkVertexInputBindingDescription vb[17];
@@ -3346,6 +3339,12 @@ static void pipe_ci_fill(PipeCI *c, const PipeKey *k) {
                                            .pInputAssemblyState = &c->ia, .pViewportState = &c->vs, .pRasterizationState = &c->rs,
                                            .pMultisampleState = &c->ms, .pDepthStencilState = &c->ds, .pColorBlendState = &c->cb,
                                            .pDynamicState = &c->dy, .layout = k->prog->layout};
+    if (k->prog->gs && c->ia.topology >= VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST) {  // (it takes triangles; layered points or
+                                                                                 // lines would only reach layer 0)
+        c->stages[2] = (VkPipelineShaderStageCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_GEOMETRY_BIT, .module = k->prog->gs, .pName = "main"};
+        c->pi.stageCount = 3;
+    }
 }
 
 static void build_pipeline(void *arg) {
@@ -4875,15 +4874,23 @@ static uint64_t gmem_size;
 // revalidated by amdgpu at every submit: 1.75 ms x 75 submits a frame, 87 % of the render thread (6.7 fps; 21 fps without the import). The game's compute
 // storage buffers all sit in an 8 MB spot near the heap's end. gmem_lo: heap offset of the import's first byte (0: the whole heap).
 static uint64_t gmem_lo, gmem_window;
+static bool gmem_userptr;  // the heap is imported by host pointer: userptr (vertex cache default, vcache_lookup)
 #define GM_IN(a, sz) (gmem_buf && (a) >= gwin_base + gmem_lo && (a) + (sz) <= gwin_base + gmem_lo + gmem_size)
 #define GM_OFF(a) ((a) - gwin_base - gmem_lo)
 // The window is anchored at the end of the physical region (gwin_max: constant for the session, so shaders may bake it): [lo, gwin_max).
 // Only with a physical-memory window (no heap), else the whole heap as before. The generated shader code computes ga = addr - base, ok = ga < size,
 // so translate_program / build_compute set base and size to the window too (the window changed them by lo: text and buildings read the wrong place).
-// default: on an integrated GPU (the Steam Deck: the full import cost 87 % of the render thread), 256 MB; LARECOMP_VK_GMEM_WINDOW=0 imports it all
+// default: on an integrated GPU (the Steam Deck: the full import cost 87 % of the render thread), 256 MB (raised to 1 GB
+// below); LARECOMP_VK_GMEM_WINDOW=0 imports it all. Dedicated AMD GPUs on Linux too: the import is a userptr buffer
+// there as well, and an RX 9070 XT ran at 15.6 fps with all of it imported, its GPU busy 1-6 of the 64 ms, 3 submissions
+// a frame whatever was drawn (issue #182, from the player's logs). Other drivers (NVIDIA's pins the pages once) and Windows keep the whole import.
 static void gmem_window_init(void) {
     const char *w = ENV("LARECOMP_VK_GMEM_WINDOW");
-    gmem_window = w ? strtoull(w, NULL, 10) << 20 : g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 256ull << 20 : 0;
+    bool small = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+#ifdef __linux__
+    small |= g_vk.props.vendorID == 0x1002;
+#endif
+    gmem_window = w ? strtoull(w, NULL, 10) << 20 : small ? 256ull << 20 : 0;
 }
 // A game with a heap besides the physical window (seen in another game on this runtime) spreads its storage buffers lower: its glyph
 // instances 450 KB below the top 256 MB, its exposure's compute buffers ~790 MB below the top - read as zero outside
@@ -4892,7 +4899,9 @@ static void gmem_window_init(void) {
 // 7.4 GB machine pushed the rest into swap - vkQueueSubmit2 stalled 20-30 s, twice in half an hour of play.
 // Pokémon Scarlet / Violet, with no heap at all, needs the same: with 256, 512 and 768 MB its characters, trees and
 // text weren't drawn (Radeon 610M, the first field), with 1 GB everything is.
+static bool pool_window(uint64_t *lo, uint64_t *len);  // (below: the game's pool as driver memory)
 static void gmem_window_get(uint64_t *lo, uint64_t *len) {
+    if (pool_window(lo, len)) return;  // (nothing to check again there: all of it)
     static pthread_once_t once = PTHREAD_ONCE_INIT;  // (the translator and the render thread - run_queued_now - both ask)
     pthread_once(&once, gmem_window_init);
     uint64_t w = gmem_window;
@@ -5064,32 +5073,32 @@ static bool gmem_import(uint64_t lo, uint64_t size) {
 static bool gmem_dmabuf;  // the heap is the driver's memory mapped at HEAP_BASE
 static bool gmem_placed;  // ... by the driver (vkMapMemory2KHR, placed): unmapped through it at a reboot
 
-// The driver maps `mem` (HEAP_MAX, one allocation) at HEAP_BASE. NULL, or why not; HEAP_BASE is ordinary guest
-// memory again after a failure.
-static const char *heap_map_placed(VkDeviceMemory mem) {
+// The driver maps `mem` (size bytes, one allocation) at the guest address `at` (HEAP_BASE, or the game's pool). NULL,
+// or why not; the range is ordinary guest memory again after a failure.
+static const char *heap_map_placed(VkDeviceMemory mem, uint64_t at, uint64_t size) {
 #ifndef VK_EXT_map_memory_placed
-    (void)mem;
+    (void)mem, (void)at, (void)size;
     return "built without VK_EXT_map_memory_placed";  // (g_vk.map_placed is never set then)
 #else
     PFN_vkMapMemory2KHR map2 = (PFN_vkMapMemory2KHR)vkGetDeviceProcAddr(g_vk.dev, "vkMapMemory2KHR");
     PFN_vkUnmapMemory2KHR unmap2 = (PFN_vkUnmapMemory2KHR)vkGetDeviceProcAddr(g_vk.dev, "vkUnmapMemory2KHR");
     if (!map2 || !unmap2) return "no vkMapMemory2KHR";
-    // First mapped anywhere, to know the driver can map it at all: a placed map replaces what's at HEAP_BASE before
+    // First mapped anywhere, to know the driver can map it at all: a placed map replaces what's there before
     // the driver's own mmap can fail
     VkMemoryMapInfoKHR mi = {.sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR, .memory = mem, .offset = 0, .size = VK_WHOLE_SIZE};
     VkMemoryUnmapInfoKHR ui = {.sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR, .memory = mem};
     void *p = NULL;
     if (map2(g_vk.dev, &mi, &p) != VK_SUCCESS || !p) return "the driver can't map it";
     unmap2(g_vk.dev, &ui);
-    VkMemoryMapPlacedInfoEXT pl = {.sType = VK_STRUCTURE_TYPE_MEMORY_MAP_PLACED_INFO_EXT, .pPlacedAddress = (void *)(uintptr_t)HEAP_BASE};
+    VkMemoryMapPlacedInfoEXT pl = {.sType = VK_STRUCTURE_TYPE_MEMORY_MAP_PLACED_INFO_EXT, .pPlacedAddress = (void *)(uintptr_t)at};
     mi.flags = VK_MEMORY_MAP_PLACED_BIT_EXT;
     mi.pNext = &pl;
     p = NULL;
     VkResult r = map2(g_vk.dev, &mi, &p);
-    if (r == VK_SUCCESS && p == (void *)(uintptr_t)HEAP_BASE) return NULL;
+    if (r == VK_SUCCESS && p == (void *)(uintptr_t)at) return NULL;
     if (r == VK_SUCCESS) unmap2(g_vk.dev, &ui);
     // (the old mapping may be gone: plain zeroed memory again, registered for write tracking like a reboot's)
-    if (!plat_reset_guest(HEAP_BASE, HEAP_BASE + HEAP_MAX)) FATAL("cannot restore the guest heap mapping\n");
+    if (!plat_reset_guest(at, at + size)) FATAL("cannot restore the guest heap mapping\n");
     return "the driver's placed mapping failed";
 #endif
 }
@@ -5097,15 +5106,17 @@ static const char *heap_map_placed(VkDeviceMemory mem) {
 // The driver memory heap at a reboot (vk_exec_reset, GPU idle, guest threads stopped): the driver's mapping is left
 // as a reserved range (or unmapped), then HEAP_BASE gets fresh zeroed guest memory at once, so no hole is left in the
 // guest window until the window's reset.
-static void heap_unmap_placed(void) {
-    if (!gmem_placed) return;
+static void unmap_placed(VkDeviceMemory mem) {
     PFN_vkUnmapMemory2KHR unmap2 = (PFN_vkUnmapMemory2KHR)vkGetDeviceProcAddr(g_vk.dev, "vkUnmapMemory2KHR");
-    VkMemoryUnmapInfoKHR ui = {.sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR, .memory = gmem_mem,
+    VkMemoryUnmapInfoKHR ui = {.sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR, .memory = mem,
                                .flags = 0};
 #ifdef VK_EXT_map_memory_placed
     if (g_vk.unmap_reserve) ui.flags = VK_MEMORY_UNMAP_RESERVE_BIT_EXT;
 #endif
     if (unmap2) unmap2(g_vk.dev, &ui);
+}
+static void heap_unmap_placed(void) {
+    if (gmem_placed) unmap_placed(gmem_mem);
     gmem_placed = false;
 }
 
@@ -5172,7 +5183,7 @@ static bool guest_heap_dmabuf(void) {
     if (r != VK_SUCCESS) { LOG("[vk] heap as driver memory: allocation failed (%d)\n", r); vkDestroyBuffer(g_vk.dev, buf, NULL); return false; }
     const char *why = NULL;
     if (placed) {
-        why = vkBindBufferMemory(g_vk.dev, buf, mem, 0) != VK_SUCCESS ? "binding failed" : heap_map_placed(mem);
+        why = vkBindBufferMemory(g_vk.dev, buf, mem, 0) != VK_SUCCESS ? "binding failed" : heap_map_placed(mem, HEAP_BASE, HEAP_MAX);
         if (why) {
             LOG("[vk] heap as driver memory: placed mapping at %llx failed (%s): the heap is shared as before\n",
                 (unsigned long long)HEAP_BASE, why);
@@ -5232,6 +5243,117 @@ mapped:;
         "once the GPU first uses it\n", gmem_placed ? "placed map" : "dma-buf", type, (unsigned long long)(size >> 20), (unsigned long long)HEAP_BASE);
     return true;
 }
+
+// The same for a game without a heap (Scarlet / Violet): its pool - one ~3.1 GB svcMapPhysicalMemory, that the guest
+// window covers (gwin) - as driver memory mapped where the game asked for it. As a userptr import the pool cost
+// amdgpu's page check on each submission, 3 a frame: an RX 9070 XT ran at 15.6 fps with all of it imported (64.3 ms a
+// frame) and at 49 with the top 1 GB (20.2 ms: in proportion to the size), its GPU busy 1-3 ms (issue #182). Called
+// by the kernel (svcMapPhysicalMemory) before the game gets the range, so nothing is in it yet; true: [addr, addr +
+// *mapped) is the driver's mapping, zeroed, with room behind the game's part for the storage copies' ring (gwin_pick).
+// Where it can't be, the import as before (gmem_window_get: 1 GB on AMD).
+// By default on dedicated GPUs with RADV, where the driver's system memory heap is at least twice the pool (it is half
+// the RAM or so, and all of the pool is held in memory once the GPU uses it); LARECOMP_VK_HEAP_DMABUF=0 off, =1 on
+// integrated GPUs and other drivers with placed maps too, and wherever that heap just holds the pool.
+static VkBuffer pool_buf;
+static VkDeviceMemory pool_mem;
+static uint64_t pool_base, pool_size;
+bool backend_guest_pool(uint64_t addr, uint64_t size, uint64_t *mapped) {
+    if (pool_buf || gmem_buf || !g_vk.dev || !g_vk.map_placed || gc_lazy || ENV("LARECOMP_VK_NO_GMEM") || ENV("LARECOMP_GWIN")) return false;
+    const char *e = ENV("LARECOMP_VK_HEAP_DMABUF");
+    if (e ? !atoi(e) : !strstr(g_vk.props.deviceName, "RADV") || g_vk.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) return false;
+    const uint64_t align = 64 << 10;  // (minPlacedMemoryMapAlignment: 64 KB at most)
+    uint64_t want_size = size + GWIN_RING;
+    extern bool kernel_range_free(uint64_t a, uint64_t n);
+    if (want_size > HEAP_MAX || !kernel_range_free(addr + size, GWIN_RING)) want_size = size;
+    if ((addr | want_size) & (align - 1)) { LOG("[vk] game's pool %llx +%llx: not aligned for driver memory\n", (unsigned long long)addr, (unsigned long long)want_size); return false; }
+    VkPhysicalDeviceMemoryProperties mp;
+    vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &mp);
+    const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+                                       VK_MEMORY_PROPERTY_HOST_CACHED_BIT;  // (cached: the game's CPU work runs in it)
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = want_size,
+                             .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                                      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+                                      VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | (g_vk.gmem_addr ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0)};
+    VkBuffer buf;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    if (vkCreateBuffer(g_vk.dev, &bi, NULL, &buf) != VK_SUCCESS) { LOG("[vk] game's pool as driver memory: buffer failed\n"); return false; }
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(g_vk.dev, buf, &req);
+    int type = -1;
+    for (uint32_t i = 0; i < mp.memoryTypeCount && type < 0; i++)
+        if ((req.memoryTypeBits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & want) == want &&
+            mp.memoryHeaps[mp.memoryTypes[i].heapIndex].size >= (e ? 1 : 2) * want_size) type = (int)i;
+    const char *why = NULL;
+    if (type < 0) why = e ? "no cached system memory heap that holds it" : "no cached system memory heap of twice its size";
+    else if (req.size != want_size) why = "the allocation would have another size";
+    else {
+        VkMemoryDedicatedAllocateInfo ded = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .buffer = buf};
+        VkMemoryAllocateFlagsInfo fl = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, .pNext = &ded, .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT};
+        VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = g_vk.gmem_addr ? (void *)&fl : (void *)&ded,
+                                   .allocationSize = want_size, .memoryTypeIndex = (uint32_t)type};
+        if (vkAllocateMemory(g_vk.dev, &ai, NULL, &mem) != VK_SUCCESS) mem = VK_NULL_HANDLE, why = "allocation failed";
+        else if (vkBindBufferMemory(g_vk.dev, buf, mem, 0) != VK_SUCCESS) why = "binding failed";
+        else why = heap_map_placed(mem, addr, want_size);
+    }
+    if (why) {
+        LOG("[vk] game's pool as driver memory: %s (%llu MB): imported as before\n", why, (unsigned long long)(want_size >> 20));
+        vkDestroyBuffer(g_vk.dev, buf, NULL);
+        if (mem) vkFreeMemory(g_vk.dev, mem, NULL);
+        return false;
+    }
+    static const uint8_t zero_page[4096];  // (as the heap above: the kernel hands out zeroed pages, checked to be sure)
+    for (int i = 0; i < 8; i++)
+        if (memcmp((const void *)(uintptr_t)(addr + (want_size / 8 & ~4095ull) * i), zero_page, sizeof zero_page)) {
+            LOG("[vk] game's pool as driver memory: not zeroed, clearing it\n");
+            memset((void *)(uintptr_t)addr, 0, want_size);
+            break;
+        }
+    pool_buf = buf, pool_mem = mem, pool_base = addr, pool_size = want_size;
+    gmem_userptr = false;  // (submission chunks cost nothing there)
+    plat_write_tracking_off("the game's pool is driver memory");  // (it can't watch this either)
+    gmem_dmabuf = true;
+    *mapped = want_size;
+    LOG("[vk] game's pool as driver memory (placed map, memory type %d): %llu MB at %llx\n", type, (unsigned long long)(want_size >> 20), (unsigned long long)addr);
+    return true;
+}
+// The guest window's part that is the pool (offset in the window, size): what shaders and binds see of guest memory
+static bool pool_window(uint64_t *lo, uint64_t *len) {
+    if (!pool_buf || !gwin()->phys || pool_base < gwin_base || pool_base >= gwin_base + gwin_max) return false;
+    *lo = pool_base - gwin_base;
+    *len = gwin_max - *lo < pool_size ? gwin_max - *lo : pool_size;
+    return true;
+}
+// ... taken as the window's GPU buffer, in place of an import (gmem_info: under its lock)
+static bool pool_adopt(void) {
+    uint64_t lo, len;
+    if (gmem_buf || !pool_window(&lo, &len)) return false;
+    atomic_fetch_add_explicit(&gmem_seq, 1, memory_order_acq_rel);
+    gmem_buf = pool_buf, gmem_mem = pool_mem, gmem_size = len, gmem_lo = lo;
+    atomic_fetch_add_explicit(&gmem_seq, 1, memory_order_release);
+    if (g_vk.gmem_addr) {  // (as gmem_import's: a page fault's address minus this start is the guest address)
+        VkBufferDeviceAddressInfo ai = {.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = pool_buf};
+        extern uint64_t g_gmem_va, g_gmem_guest, g_gmem_va_size;
+        g_gmem_va = vkGetBufferDeviceAddress(g_vk.dev, &ai), g_gmem_guest = pool_base, g_gmem_va_size = pool_size;
+        LOG("[vk] game's pool at device address [%#llx, %#llx) = guest %llx\n", (unsigned long long)g_gmem_va,
+            (unsigned long long)(g_gmem_va + pool_size), (unsigned long long)pool_base);
+    }
+    return true;
+}
+// A reboot (vk_exec_reset: GPU idle, guest threads stopped): the next boot's pool is made again, zeroed
+static void pool_reset(void) {
+    if (!pool_buf) return;
+    if (gmem_buf == pool_buf) gmem_buf = VK_NULL_HANDLE, gmem_mem = VK_NULL_HANDLE;
+    unmap_placed(pool_mem);
+    vkDestroyBuffer(g_vk.dev, pool_buf, NULL);
+    vkFreeMemory(g_vk.dev, pool_mem, NULL);
+    pool_buf = VK_NULL_HANDLE, pool_mem = VK_NULL_HANDLE;
+    if (!plat_reset_guest(pool_base, pool_base + pool_size)) FATAL("cannot restore the guest pool mapping\n");
+    gmem_dmabuf = false;  // (gmem_userptr: backend_guest_heap_prepare, at the next boot)
+}
+#else
+static bool pool_window(uint64_t *lo, uint64_t *len) { (void)lo, (void)len; return false; }
+static bool pool_adopt(void) { return false; }
+static void pool_reset(void) {}
 #endif
 
 // The guest heap's GPU memory on Linux: the driver's own (above) where it can be, else host-pointer imports - the
@@ -5245,7 +5367,6 @@ mapped:;
 // tracking is off, as on Beta 4 (the vertex cache and the texture checks go without it). NVIDIA's own driver pins
 // the pages instead and keeps it. Decided here, at boot, before any query protected a page. LARECOMP_WRITE_TRACKING=1:
 // on anyway.
-static bool gmem_userptr;  // the heap is imported by host pointer: userptr (vertex cache default, vcache_lookup)
 static bool heap_is_userptr(void) { return gmem_userptr; }  // (the storage write watch: off over a userptr import)
 static const char *heap_tracking_reason(void) {  // (overlap_on: why there is no page write tracking here)
     if (gmem_userptr) return "the guest heap is a userptr import, which the OS can't track";
@@ -5303,8 +5424,9 @@ static VkDescriptorBufferInfo gmem_info(void) {
     gmem_window_get(&wlo, &wlen);
     if (!gmem_window) wlo = 0;
     static int nlog;
+    if (!off) pool_adopt();
     if (!nlog++) LOG("[vk] gmem: window %llu MB, import %s\n", (unsigned long long)(want >> 20), off ? "off" : "on");
-    if (!off && want > gmem_lo + gmem_size && !gmem_import(wlo, want - wlo)) {
+    if (!off && !pool_window(&wlo, &wlen) && want > gmem_lo + gmem_size && !gmem_import(wlo, want - wlo)) {
         LOG("[vk] guest heap import failed (%llu MB): shader global memory reads return zero\n", (unsigned long long)(want >> 20));
         off = 1;
     }
@@ -6925,6 +7047,7 @@ static int g_cs_n;  // (compute program table below)
 // programs, shared copies - and the heap import: its pages are replaced (re-imported on first use).
 static void lighting_views_reset(void);  // (below, with the water pass)
 void vk_exec_reset(void) {
+    pool_reset();
     kv_clear(&prog_kv);
     kv_clear(&pipe_kv);
     key_gen++;  // (the key memo: the tables' answers are gone)
@@ -7777,7 +7900,6 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
     gp_mark(cb, "dispatch %ux%ux%u (local %ux%ux%u) cs %llx gmem %d", gx, gy, gz, cp->local[0], cp->local[1], cp->local[2],
             (unsigned long long)st.program->stages[5].code_addr, cp->si->uses_gmem);
     dl_note("dispatch %ux%ux%u cs %llx gmem %d", gx, gy, gz, (unsigned long long)st.program->stages[5].code_addr, cp->si->uses_gmem);
-    if (dl_on > 0) vk_checkpoint(cb, dl_n);
     nfeedback = 0;
     if (ct_on()) {
         LOG("[ct] dispatch cs %llx %ux%ux%u | tex", (unsigned long long)st.program->stages[5].code_addr, gx, gy, gz);
@@ -9343,11 +9465,10 @@ static void draw_(CmdRec *r, bool indexed) {
         planar_light(pr, pp, fii, vset, dyn, nv_dyn, rs0, tint, vl.used_streams, &pl_dc);
     dl_note("draw vs %llx fs %llx%s xfb %d", (unsigned long long)st.program->stages[0].code_addr,
             (unsigned long long)st.program->stages[1].code_addr, g_ind_gpu && ind_ok ? " indirect" : "", xfb_on);
-    if (g_ind_gpu && ind_ok && dl_on > 0) {
-        dl_args[(dl_n - 1) & (DL_N - 1)] = gwin_base + gmem_lo + g_ind_off;
-        memcpy(dl_snap[(dl_n - 1) & (DL_N - 1)], (const void *)(uintptr_t)(gwin_base + gmem_lo + g_ind_off), 20);
+    if (g_ind_gpu && ind_ok && dl_on > 0) {  // (the draw's parameters as they are now: guest = host address)
+        const uint32_t *q = (const uint32_t *)(uintptr_t)(gwin_base + gmem_lo + g_ind_off);
+        dl_note("  its parameters: %u %u %u %d %u", q[0], q[1], q[2], (int)q[3], q[4]);
     }
-    if (dl_on > 0) vk_checkpoint(cb, dl_n);
     stat_draws++;
     cum_draws++;
     if (g_gpuprof_frame && gp_n) {

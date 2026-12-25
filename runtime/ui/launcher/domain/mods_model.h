@@ -15,6 +15,7 @@ struct ModEntry {
     bool global_on = true;
     bool violet_on = true;
     bool scarlet_on = true;
+    bool has_unrun_code = false;  // Mod carries unsupported exefs code (not a known sv_plugin like Compass)
 
     bool enabled_for(GameSlot slot) const {
         if (!global_on) return false;

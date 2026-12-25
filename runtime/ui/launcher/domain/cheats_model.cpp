@@ -67,8 +67,8 @@ std::vector<CheatEntry> default_cheat_catalog() {
          "Desbloqueia todas as TMs legais para a revis\xc3\xa3o do seu save com pelo menos esta quantidade (1-999).",
          true, 1, 999, true, 1, false, false, false},
         {"higher_shiny_rate", CHEAT_CAT_SHINY, "Higher Shiny Rate", "Higher Shiny Rate",
-         "Wild Pok\xc3\xa9mon only: 64x the shiny draws (192 with the Shiny Charm). Not raids, eggs or fixed encounters.",
-         "S\xc3\xb3 Pok\xc3\xa9mon selvagens: 64x os sorteios de shiny (192 com o Shiny Charm). N\xc3\xa3o vale para raids, ovos ou encontros fixos.",
+         "Wild Pok\xc3\xa9mon only: the base shiny odds; the Shiny Charm still triples them. Not raids, eggs or fixed encounters.",
+         "S\xc3\xb3 Pok\xc3\xa9mon selvagens: a chance base de shiny; o Shiny Charm ainda a triplica. N\xc3\xa3o vale para raids, ovos ou encontros fixos.",
          false, 0, 0, true, 0, false, false, true},
         {"tera_raid_shiny", CHEAT_CAT_SHINY, "Tera Raid Shiny Cheat", "Tera Raid Shiny Cheat",
          "Normal Paldea Tera Raids, offline: the raid Pok\xc3\xa9mon is shiny. Same species, stars and Tera Type; its IVs, nature, "

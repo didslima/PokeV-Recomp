@@ -380,7 +380,8 @@ void input_cursor_event(const SDL_Event *e) {
 // SDL drops controller events without keyboard focus unless this hint is set; it reads the hint live. (On macOS the
 // hint makes the system ask for Input Monitoring - reading HID input for a background app - so it was taken out as a
 // default there; the player opts in here.)
-SDL_JoystickID input_active_pad(void) { return pad ? SDL_GetGamepadID(pad) : 0; }
+// (0 too when it is gone: the start screen has the events then, and pads_update has yet to look)
+SDL_JoystickID input_active_pad(void) { return pad && SDL_GamepadConnected(pad) ? SDL_GetGamepadID(pad) : 0; }
 void input_apply_background(void) {
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, g_settings.bg_input ? "1" : "0");
 }
@@ -508,15 +509,69 @@ void input_mouse_release(SDL_Window *w) {
     mouse_acc_x = mouse_acc_y = 0;
     LOG("[input] mouse free (start screen)\n");
 }
-void input_handle_event(const SDL_Event *e) {
-    static bool scanned;  // pads present at startup: their ADDED event may have gone to the start screen's loop
-    if (!scanned) {
-        scanned = true;
-        int n = 0;
-        SDL_JoystickID *ids = SDL_GetGamepads(&n);
-        if (n > 0 && !pad) { pad = SDL_OpenGamepad(ids[0]); LOG("[input] gamepad: %s\n", SDL_GetGamepadName(pad)); note_family(); }
-        SDL_free(ids);
+// Which controller the game reads (`pad`). Every connected one is open, so that its events come; the game's is the one
+// the player uses. UI thread only.
+static bool pads_scanned;  // since the game booted: what came and went before that, the start screen's loop was told
+static bool pad_trig[2];   // the triggers as buttons, as last noted (note_press)
+RT_ON_RESET(input_pads_reset) { pads_scanned = false; }
+
+static void pad_use(SDL_Gamepad *g, const char *why) {
+    if (g == pad) return;
+    if (pad) {
+        if (SDL_GamepadConnected(pad)) {
+            SDL_RumbleGamepad(pad, 0, 0, 0);
+            led_restore("another controller");
+        } else SDL_CloseGamepad(pad);
+        led_forget();  // (gone: it shows its own colour when it comes back)
+        rumble_clear(); rumble_last_lo = rumble_last_hi = 0; rumble_warned = false;
     }
+    pad = g;
+    memset(pad_trig, 0, sizeof pad_trig);
+    static int nlog;  // (two controllers in use at once would go on for ever)
+    if (nlog < 100) {
+        nlog++;
+        const char *name = g ? SDL_GetGamepadName(g) : NULL;
+        LOG("[input] gamepad: %s (%s%s)\n", g ? name ? name : "unnamed" : "none", why, nlog == 100 ? "; further changes not logged" : "");
+    }
+    note_family();
+    if (!g && g_settings.ff_toggle[BIND_DEV_PAD]) ff_switch_off();  // (nothing left to switch it off with)
+    if (!input_user_blocked_any()) recompute_pad();
+}
+
+// At the game's boot and whenever a controller comes or goes: open the ones that aren't, and if the game's is gone take
+// another. A pad that slept and came back while the start screen was up is a new one to SDL: the game kept reading the
+// old, sticks at rest for good, while the new one's button events still got through as taps (issue #181).
+static void pads_update(const char *why) {
+    int n = 0;
+    SDL_JoystickID *ids = SDL_GetGamepads(&n);
+    SDL_Gamepad *first = NULL;
+    for (int i = 0; ids && i < n; i++) {
+        SDL_Gamepad *g = SDL_GetGamepadFromID(ids[i]);
+        if (!g && !(g = SDL_OpenGamepad(ids[i]))) LOG("[input] a controller didn't open: %s\n", SDL_GetError());
+        if (!first) first = g;
+    }
+    SDL_free(ids);
+    if (!pad || !SDL_GamepadConnected(pad)) pad_use(first, why);
+}
+
+static bool pad_busy(void) {  // the game's controller has something held (its triggers and sticks past half way)
+    for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; i++) if (SDL_GetGamepadButton(pad, (SDL_GamepadButton)i)) return true;
+    for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT; a++) if (abs(SDL_GetGamepadAxis(pad, (SDL_GamepadAxis)a)) > 16000) return true;
+    return false;
+}
+// A press or a clear push on another controller makes it the game's, once nothing is held on the one before: a single
+// pad seen as two (Steam Input, DS4Windows) must not swap them in the middle of a press. True: the event is the game's
+// controller's.
+static bool pad_event_ours(SDL_JoystickID which, bool used) {
+    if (pad && SDL_GetGamepadID(pad) == which) return true;
+    SDL_Gamepad *g = used && !host_test && (!pad || !pad_busy()) ? SDL_GetGamepadFromID(which) : NULL;
+    if (!g) return false;
+    pad_use(g, "used");
+    return true;
+}
+
+void input_handle_event(const SDL_Event *e) {
+    if (!pads_scanned) { pads_scanned = true; pads_update("at the game's start"); }
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: {
         if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F9 && !e->key.repeat) g_debug_frame_request = 1;
@@ -530,19 +585,18 @@ void input_handle_event(const SDL_Event *e) {
         break;
     }
     case SDL_EVENT_GAMEPAD_ADDED:
-        if (!pad) { pad = SDL_OpenGamepad(e->gdevice.which); LOG("[input] gamepad: %s\n", SDL_GetGamepadName(pad)); note_family(); }
+        pads_update("connected");
         break;
-    case SDL_EVENT_GAMEPAD_REMOVED:
-        if (pad && SDL_GetGamepadID(pad) == e->gdevice.which) {
-            SDL_RumbleGamepad(pad, 0, 0, 0);
-            SDL_CloseGamepad(pad); pad = NULL; note_family();
-            if (g_settings.ff_toggle[BIND_DEV_PAD]) ff_switch_off();  // (nothing left to switch it off with)
-            led_forget();  // (gone: it shows its own colour when it comes back)
-            rumble_clear(); rumble_last_lo = rumble_last_hi = 0; rumble_warned = false;
-        }
-        recompute_pad();
+    case SDL_EVENT_GAMEPAD_REMOVED: {
+        bool ours = pad && SDL_GetGamepadID(pad) == e->gdevice.which;
+        if (ours) LOG("[input] gamepad disconnected\n");
+        else SDL_CloseGamepad(SDL_GetGamepadFromID(e->gdevice.which));  // (NULL: fine)
+        pads_update("the one before is gone");
         break;
+    }
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        // (another controller's: not noted either, or its presses reach the game as taps with nothing ever held)
+        if (e->gbutton.which != TEST_DEVICE && !pad_event_ours(e->gbutton.which, e->gbutton.down)) break;
         if (!host_test || e->gbutton.which == TEST_DEVICE) {  // (the press as the event has it, before reading the pad)
             uint64_t b = pad_bits(e->gbutton.button);
             note_press(e->gbutton.down ? b : 0, e->gbutton.down ? 0 : b);
@@ -550,15 +604,15 @@ void input_handle_event(const SDL_Event *e) {
         recompute_pad();
         break;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        if (!pad_event_ours(e->gaxis.which, abs(e->gaxis.value) > 16000)) break;
         if ((e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) &&
             !host_test) {  // (the triggers as buttons: past half way)
-            static bool trig[2];
             int t = e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
             bool on = e->gaxis.value > 16000;
-            if (on != trig[t]) {
+            if (on != pad_trig[t]) {
                 uint64_t b = pad_bits(PADB_LTRIGGER + t);
                 note_press(on ? b : 0, on ? 0 : b);
-                trig[t] = on;
+                pad_trig[t] = on;
             }
         }
         recompute_pad();

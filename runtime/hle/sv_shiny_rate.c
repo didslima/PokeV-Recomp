@@ -103,11 +103,40 @@ uint32_t rt_sv_shiny_rate_effective(int enabled, long multiplier) {
     return enabled ? clamp_rate(multiplier) : 1;
 }
 
+// The base odds the launcher offers (issue #183), as multipliers of the game's 1/4096: 1/4096 (off), 1/2048, 1/1024,
+// 1/512 and 1/64 (the only one until 2026-12-24, still the ini's default). No 1/8192: these games never had it, and
+// half a draw can't be asked of the loop. The draws are independent, so 1/512 is really 1/512.4.
+static const uint16_t k_tiers[] = {1, 2, 4, 8, 64};
+enum { N_TIERS = sizeof k_tiers / sizeof *k_tiers };
+
+// The next tier up (dir > 0) or down from a multiplier, which may lie between two; the same one at either end.
+uint32_t rt_sv_shiny_tier_step(uint32_t rate, int dir) {
+    if (dir > 0) {
+        for (int i = 0; i < N_TIERS; i++) if (k_tiers[i] > rate) return k_tiers[i];
+    } else {
+        for (int i = N_TIERS; i-- > 0;) if (k_tiers[i] < rate) return k_tiers[i];
+    }
+    return rate;
+}
+
+// "1/512" for a tier, "16x" for any other multiplier (the ini's: 1..4096, where 1/n would soon be wrong)
+int rt_sv_shiny_tier_label(char *out, size_t n, uint32_t rate) {
+    for (int i = 0; i < N_TIERS; i++) if (k_tiers[i] == rate) return snprintf(out, n, "1/%u", 4096u / rate);
+    return snprintf(out, n, "%ux", rate);
+}
+
 static bool sv_shiny_rate_enabled_for_active_slot(void) {
     int slot = __atomic_load_n(&g_sv_shiny_slot, __ATOMIC_RELAXED);
     if (slot == 0) return g_settings.sv_higher_shiny_rate_violet;
     if (slot == 1) return g_settings.sv_higher_shiny_rate_scarlet;
     return g_settings.sv_higher_shiny_rate;
+}
+
+static int sv_shiny_rate_multiplier_for_active_slot(void) {
+    int slot = __atomic_load_n(&g_sv_shiny_slot, __ATOMIC_RELAXED);
+    if (slot == 0) return g_settings.sv_shiny_rate_violet > 0 ? g_settings.sv_shiny_rate_violet : g_settings.sv_shiny_rate;
+    if (slot == 1) return g_settings.sv_shiny_rate_scarlet > 0 ? g_settings.sv_shiny_rate_scarlet : g_settings.sv_shiny_rate;
+    return g_settings.sv_shiny_rate;
 }
 
 uint32_t rt_sv_shiny_rate_setting(void) {
@@ -120,7 +149,7 @@ uint32_t rt_sv_shiny_rate_setting(void) {
         env_state = ok ? 1 : 2;
     }
     if (env_state == 1) return clamp_rate(env_val);  // (diagnostic override, as before)
-    return rt_sv_shiny_rate_effective(sv_shiny_rate_enabled_for_active_slot(), g_settings.sv_shiny_rate);
+    return rt_sv_shiny_rate_effective(sv_shiny_rate_enabled_for_active_slot(), sv_shiny_rate_multiplier_for_active_slot());
 }
 
 // Called at game boot (runtime/main.c) once the active slot ("violet" / "scarlet") and settings are loaded.
@@ -134,7 +163,7 @@ void rt_sv_shiny_rate_set_slot(const char *slot) {
     bool enabled = sv_shiny_rate_enabled_for_active_slot();
     uint32_t eff = rt_sv_shiny_rate_setting();
     LOG("[sv-shiny-rate] slot=%s enabled=%d multiplier=%d effective=%ux\n",
-        idx == 1 ? "scarlet" : "violet", enabled ? 1 : 0, g_settings.sv_shiny_rate, eff);
+        idx == 1 ? "scarlet" : "violet", enabled ? 1 : 0, sv_shiny_rate_multiplier_for_active_slot(), eff);
 }
 
 void rt_sv_shiny_rolls_tag(uint64_t block, uint64_t offset, uint32_t value) {

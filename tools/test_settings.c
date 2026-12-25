@@ -102,6 +102,21 @@ int main(int argc, char **argv) {
         settings_save();
         return 0;
     }
+    if (argc == 6 && !strcmp(argv[1], "shiny-rates")) {  // Per-game Higher Shiny Rate tiers (Violet & Scarlet)
+        settings_load();
+        int want_v = atoi(argv[2]), want_s = atoi(argv[3]);
+        int set_v = atoi(argv[4]), set_s = atoi(argv[5]);
+        int got_v = settings_sv_higher_shiny_rate_for(&g_settings, "violet")
+                        ? settings_sv_shiny_rate_for(&g_settings, "violet") : 1;
+        int got_s = settings_sv_higher_shiny_rate_for(&g_settings, "scarlet")
+                        ? settings_sv_shiny_rate_for(&g_settings, "scarlet") : 1;
+        assert(got_v == want_v);
+        assert(got_s == want_s);
+        settings_set_sv_shiny_rate_for(&g_settings, "violet", set_v);
+        settings_set_sv_shiny_rate_for(&g_settings, "scarlet", set_s);
+        settings_save();
+        return 0;
+    }
     if (argc == 6 && !strcmp(argv[1], "tower")) {  // Battle Tower: off by default; a mode out of range is the climb
         settings_load();
         assert(g_settings.battle_tower == (atoi(argv[2]) != 0) && g_settings.battle_tower_mode == atoi(argv[3]));
@@ -114,6 +129,13 @@ int main(int argc, char **argv) {
         settings_load();
         assert(g_settings.nuzlocke_watermark == (atoi(argv[2]) != 0));
         g_settings.nuzlocke_watermark = atoi(argv[3]) != 0;
+        settings_save();
+        return 0;
+    }
+    if (argc == 4 && !strcmp(argv[1], "iv-judge")) {  // the Boxes' Judge with numbers: off unless turned on
+        settings_load();
+        assert(g_settings.sv_iv_judge == (atoi(argv[2]) != 0));
+        g_settings.sv_iv_judge = atoi(argv[3]) != 0;
         settings_save();
         return 0;
     }

@@ -15,6 +15,7 @@
 
 #include <tlhelp32.h>
 #include "../platform.h"
+#include "../log_private.h"
 
 void rt_crash_explain(char *out, size_t n, const char *log_path);  // runtime/crash_explain.c
 
@@ -859,7 +860,7 @@ typedef struct { double dur; char path[260]; } ProfJob;
 static DWORD WINAPI prof_main(void *arg) {
     ProfJob *j = arg;
     size_t n = stack_sampler_to(j->dur, false, j->path);
-    fprintf(stderr, "[pc] render profile: %llu stacks of the render thread -> %s\n", (unsigned long long)n, j->path);
+    log_err("[pc] render profile: %llu stacks of the render thread -> %s\n", (unsigned long long)n, j->path);
     free(j);
     InterlockedExchange(&g_prof_busy, 0);
     return 0;
@@ -957,7 +958,7 @@ static DWORD WINAPI gprof_main(void *arg) {
         free(seen);
         fclose(f);
     }
-    fprintf(stderr, "[pc] game profile: %llu stacks of %d game threads -> %s\n", (unsigned long long)n, nh, j->path);
+    log_err("[pc] game profile: %llu stacks of %d game threads -> %s\n", (unsigned long long)n, nh, j->path);
     free(stk);
     free(who);
     free(j);
@@ -1551,7 +1552,7 @@ PlatProc plat_spawn(const char *const argv[], const char *log_path, bool append_
     for (wchar_t *p = wprog; *p; p++) if (*p == L'/') *p = L'\\';
     const wchar_t *app = GetFullPathNameW(wprog, MAX_PATH, wfull, NULL) ? wfull : NULL;
     BOOL ok = CreateProcessW(app, wcmd, NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, NULL, NULL, &si, &pi);
-    if (!ok) fprintf(stderr, "[plat] could not start %s (error %lu)\n", argv[0], GetLastError());
+    if (!ok) log_err("[plat] could not start %s (error %lu)\n", argv[0], GetLastError());
     CloseHandle(log);
     if (!ok) return 0;
     // A separate job per helper: cancelling one compiler also stops its children immediately,
@@ -1569,7 +1570,7 @@ PlatProc plat_spawn(const char *const argv[], const char *log_path, bool append_
         !AssignProcessToJobObject(job, pi.hProcess)) {
         // A restricted parent job can prevent assignment. Still run the helper, as before jobs were added;
         // cancellation can stop this process only in that case, not its descendants.
-        fprintf(stderr, "[plat] could not supervise %s (error %lu); starting without a job\n", argv[0], GetLastError());
+        log_err("[plat] could not supervise %s (error %lu); starting without a job\n", argv[0], GetLastError());
         if (job) CloseHandle(job);
         job = NULL;
     }
