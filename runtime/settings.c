@@ -326,6 +326,7 @@ void settings_load(void) {
         else if (!strcmp(key, "sv_tera_raid_shiny")) g_settings.sv_tera_raid_shiny = atoi(val) != 0;
         else if (!strcmp(key, "battle_tower")) g_settings.battle_tower = atoi(val) != 0;
         else if (!strcmp(key, "nuzlocke_watermark")) g_settings.nuzlocke_watermark = atoi(val) != 0;
+        else if (!strcmp(key, "sv_iv_judge")) g_settings.sv_iv_judge = atoi(val) != 0;
         else if (!strcmp(key, "battle_tower_mode")) { int n = atoi(val); g_settings.battle_tower_mode = n < 0 || n > 4 ? 0 : n; }
         else if (!strcmp(key, "sv_shiny_rate")) { int n = atoi(val); g_settings.sv_shiny_rate = n < 1 ? 1 : n > 4096 ? 4096 : n; }
         else if (!strcmp(key, "hdr")) g_settings.hdr = atoi(val) != 0;
@@ -490,6 +491,7 @@ void settings_save(void) {
     fprintf(f, "sv_shiny_rate = %d\n", g_settings.sv_shiny_rate);
     fprintf(f, "battle_tower = %d\n", g_settings.battle_tower);
     fprintf(f, "nuzlocke_watermark = %d\n", g_settings.nuzlocke_watermark);
+    fprintf(f, "sv_iv_judge = %d\n", g_settings.sv_iv_judge);
     fprintf(f, "battle_tower_mode = %d\n", g_settings.battle_tower_mode);
     fprintf(f, "sv_tera_raid_shiny = %d\n", g_settings.sv_tera_raid_shiny);
     fprintf(f, "aniso16 = %d\n", g_settings.aniso16);

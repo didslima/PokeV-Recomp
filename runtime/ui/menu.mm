@@ -1444,7 +1444,7 @@ static void tab_game(bool in_game) {
     opt_end();
 }
 
-// Scarlet / Violet: session-only cheats (runtime/hle/sv_cheats.c), volatile across restarts.
+// Scarlet / Violet: the cheats (runtime/hle/sv_cheats.c: this session's only; runtime/hle/sv_iv_judge.c: a setting).
 static void sv_cheats_draw(float scale) {
     opt_begin("##sv_cheats", scale);
     opt_section(TR("Session Cheats", "Cheats da Sessão"));
@@ -1456,6 +1456,13 @@ static void sv_cheats_draw(float scale) {
                       "Reseta ao reiniciar o jogo."))) {
         sv_cheat_trade_evo_set(on);  // session-only: never saved to larecomp.ini
     }
+    // (kept in larecomp.ini, unlike the one above; both work at once while playing)
+    opt_section(TR("Boxes", "Caixas"));
+    opt_toggle(TR("Judge with numbers", "Avaliação com números"), &g_settings.sv_iv_judge, false,  // (runtime/hle/sv_iv_judge.c)
+               TR("The Boxes' Judge from the start of the game, with each individual value (IV) as a number, 0 to 31, "
+                  "instead of words; 31 and 0 stand out. Stats raised with a Bottle Cap still say so. Your save isn't changed.",
+                  "A avaliação das Caixas desde o começo do jogo, com cada valor individual (IV) em número, de 0 a 31, em vez "
+                  "de palavras; 31 e 0 ficam em destaque. Atributos treinados com Bottle Cap continuam indicados. O seu save não é alterado."));
     opt_end();
 }
 
