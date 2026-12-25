@@ -7,7 +7,11 @@
 Settings g_settings;
 // the guest's globals the file reads by address (WORD_SET) and what it calls, replaced below
 static struct { uint64_t pad[10], mon, more[4]; } panel;  // +0x30: the text handle, +0x38: the layout, +0x50, +0x60: the view
-static uint64_t mon[16], words = 0x77, word_owner;
+static uint64_t mon[16], word_owner;
+static uint16_t slot_text[64];  // the word set: +0x60 its slots, the first one's string (+0x30 text, +0x50 room, +0x52 length)
+static uint64_t slot_string[12], slot[3] = {0}, word_set[16], words;
+static int room = 64;
+static char shown[6][24];  // what each text ends up as: colours as {n}, * for the star, v for the triangle
 static uint32_t ivs[6], trained_bits, last_number;
 static int texts, methods;
 static char wrote[6][40];
@@ -22,13 +26,26 @@ void guest_call(Cpu *c, uint64_t f) {
     else if (f == AFTER_FN) { assert(c->x[0] == PTR(box_screen) && c->x[1] == 44 && refreshed); after++; }
     else if (f == TRAINED_FN) { assert(c->x[0] == 0xc0e); c->x[0] = trained_bits; }
     else if (f == IV_FN) { assert(c->x[0] == PTR(mon) && c->x[1] < 6); c->x[0] = ivs[c->x[1]]; }
-    else if (f == NUMBER_FN) { assert(c->x[0] == words && !c->x[1] && c->x[3] == 3 && !c->x[4] && c->x[5] == 1); last_number = (uint32_t)c->x[2]; }
+    else if (f == NUMBER_FN) { assert(c->x[0] == words && !c->x[1] && c->x[3] == 3 && !c->x[4] && c->x[5] == 1); last_number = (uint32_t)c->x[2];
+        char t[8];
+        int n = snprintf(t, sizeof t, "%u", last_number);
+        for (int i = 0; i <= n; i++) slot_text[i] = (uint16_t)t[i];
+        ST16(PTR(slot_string) + 0x50, room), ST16(PTR(slot_string) + 0x52, n);
+    }
     else {
         const GuestName *pane = (const void *)(uintptr_t)c->x[1], *file = (const void *)(uintptr_t)c->x[2], *msg = (const void *)(uintptr_t)c->x[3];
         assert(f == TEXT_FN && c->x[0] == PTR(&panel) + 0x30 && !pane->keep);
         assert(!strcmp(file->text, "box") && file->len == 3 && file->hash == 0xe6b50e272d8cd992ull);  // (hashes: the game's code)
         assert(!strcmp(msg->text, "msg_ui_box_status") && msg->len == 17 && msg->hash == 0x006e318271e06fbeull);
         assert(pane->len == strlen(pane->text) && texts < 6);
+        char *o = shown[texts];
+        int n = LD16(PTR(slot_string) + 0x52);
+        for (int i = 0; i < n; i++) {
+            if (slot_text[i] == 0x10) { assert(slot_text[i + 1] == 2 && slot_text[i + 2] == 0xff00); o += sprintf(o, "{%d}", slot_text[i + 3]), i += 3; }
+            else *o++ = slot_text[i] == 0x2605 ? '*' : slot_text[i] == 0x25bc ? 'v' : (char)slot_text[i];
+        }
+        *o = 0;
+        assert(!slot_text[n]);
         strcpy(wrote[texts], pane->text), wrote_iv[texts++] = last_number;
     }
     for (int i = 0; i < 31; i++) if (i) c->x[i] = 0xdead;  // (a copy of the registers: none of this may be seen)
@@ -87,6 +104,7 @@ int main(void) {
     assert(rt_sv_iv_name("T_hp_param_01").hash == 0x0a511e4394889440ull);
     assert(rt_sv_iv_name("T_attack_param_01").hash == 0xeb37ff60ae422a84ull);
     assert(rt_sv_iv_name("T_speed_param_01").hash == 0xbff2704a3202ec6dull);
+    words = PTR(word_set), word_set[12] = PTR(slot), slot[0] = PTR(slot_string), slot_string[6] = PTR(slot_text);
     word_owner = PTR(&words);
     test_word_set = PTR(&word_owner);
     *(uint64_t *)((char *)&panel + 0x30) = 1, *(uint64_t *)((char *)&panel + 0x38) = 0x1a, *(uint64_t *)((char *)&panel + 0x50) = PTR(mon);
@@ -101,6 +119,12 @@ int main(void) {
     point(JUDGE_LR);
     assert(texts == 6);
     for (int i = 0; i < 6; i++) assert(!strcmp(wrote[i], PANES[i]) && wrote_iv[i] == v[i]);
+    static const char *const looks[6] = {"{5}31 *{0}", "{8}0 v{0}", "15", "30", "7", "26"};
+    for (int i = 0; i < 6; i++) assert(!strcmp(shown[i], looks[i]));
+    room = 12;  // (31 needs 12 and the end: one too few, the plain number; 0 has just enough)
+    point(JUDGE_LR);
+    assert(!strcmp(shown[0], "31") && !strcmp(shown[1], looks[1]));
+    room = 64;
     trained_bits = 0x22;
     point(JUDGE_LR);
     assert(texts == 4 && !strcmp(wrote[1], "T_defense_param_01") && !strcmp(wrote[3], "T_spdefense_param_01"));  // (Attack, Speed: Hyper trained!)

@@ -1460,9 +1460,9 @@ static void sv_cheats_draw(float scale) {
     opt_section(TR("Boxes", "Caixas"));
     opt_toggle(TR("Judge with numbers", "Avaliação com números"), &g_settings.sv_iv_judge, false,  // (runtime/hle/sv_iv_judge.c)
                TR("The Boxes' Judge from the start of the game, with each individual value (IV) as a number, 0 to 31, "
-                  "instead of words. Stats raised with a Bottle Cap still say so. Your save isn't changed.",
+                  "instead of words; 31 and 0 stand out. Stats raised with a Bottle Cap still say so. Your save isn't changed.",
                   "A avaliação das Caixas desde o começo do jogo, com cada valor individual (IV) em número, de 0 a 31, em vez "
-                  "de palavras. Atributos treinados com Bottle Cap continuam indicados. O seu save não é alterado."));
+                  "de palavras; 31 e 0 ficam em destaque. Atributos treinados com Bottle Cap continuam indicados. O seu save não é alterado."));
     opt_end();
 }
 
