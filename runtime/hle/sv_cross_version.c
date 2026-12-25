@@ -15,7 +15,8 @@
 // Lua stack, before the scripts see it. So the game code stays as it is (nothing for players to compile again).
 // c93450143 has a function of the same name (0x70024e50b0, the ROM's version): not this one.
 //
-// Nothing here writes to the save, the settings or a file: what the game saves is what it did itself (items, places).
+// Nothing here writes to the save, the settings or a file. The game itself saves what came of it: the items exchanged, and
+// where the moved person stands (below).
 #include "../hle.h"
 #include "../rt.h"
 #include <stdlib.h>
@@ -94,13 +95,15 @@ static int exchange(uint64_t ci, int own) {
 // It is then placed a few steps aside, by the game's own function for that. Nothing of the map's files is changed.
 // The save has a record of every person of the world (block 0x01FD031F, 512 bytes each, both of these people's in both
 // games): the game writes there where this one stands now, as it does for any. So the next load may find them aside
-// already. With the option off again they are hidden as before, and the record means nothing (seen in both games).
+// already. With the option off again they are hidden as before, and the record means nothing (seen in both games); but in a
+// save taken to the other game they are that game's own person, who then stands on SPOT, option or not. Only a place: the
+// exchange is the same there (seen). Nothing here puts it back: that would be writing to the player's save.
 #define NAME_FN 0x7001939740ull    // c016374C1.fE9C29DA1
 #define PERSON_LINE 258218
 #define PERSON_SIZE 15
 #define PERSON_PC 8
 static const double SPOT[4] = {3155.6, 150.297, -2824.2, 0.36};  // x, y, z, and the way they face (radians)
-static const double BOTH[2] = {3154.663, -2821.8};  // x, z where the map has both
+static const double BOTH[4] = {3154.663, 150.297, -2821.8, 0.36};  // where the map has both
 #define LOOK_FRAMES 600  // (the object is asked about before it is loaded)
 static int g_look;   // frames left to look for the person let in last (the scripts' thread only, as all below)
 static int g_other;  // who that is: SCARLET's or VIOLET's
@@ -126,34 +129,51 @@ static const uint8_t *in(uint64_t globals, const char *table, const char *name) 
 }
 static LuaValue number(double d) { LuaValue v = {0, 0x13}; memcpy(&v.v, &d, 8); return v; }
 
-// From rt_sv_lua_call (framepace.c), on the scripts' thread, once a game frame: the other person off the shared spot, for as
-// long as the place may still be loading. Someone who stands elsewhere (moved already, or by an event) is left alone.
+// {owner = the object} of this person, or nil (CDCBFD50A277E546D.S85408C520C8BD28D: no wait in it), left on top of the
+// stack: nothing else holds it, and any call may collect. And where they stand. The caller puts L->top back.
+static bool find(uint64_t L, uint64_t globals, int who, LuaValue *npc, double where[3]) {
+    const uint8_t *name = in(globals, "C2B2312516D5F0A2E", who == SCARLET ? "SC8A832BA93BDE809" : "S6B0EE382CBAD6777");
+    if (person(name) != who) return false;
+    LuaValue arg = {rd64((uint64_t)(uintptr_t)name), name[8]}, pos[3];
+    if (!rt_lua_ask(L, in(globals, "CDCBFD50A277E546D", "S85408C520C8BD28D"), &arg, 1, npc, 1) || (npc->tag & 0xff) != LUA_TABLE) return false;
+    uint64_t top = rd64(L + 0x10);
+    if (rd64(L + 0x28) < top + 16) return false;
+    memcpy((void *)(uintptr_t)top, npc, 9);
+    *(uint64_t *)(uintptr_t)(L + 0x10) = top + 16;
+    const uint8_t *owner = rt_lua_find(npc->v, "owner");
+    if (!owner || (owner[8] & 0x7f) != 0x47) return false;  // (a full userdata: its methods are in its metatable, 0x18)
+    LuaValue me = {rd64((uint64_t)(uintptr_t)owner), owner[8]};
+    uint64_t methods = rd64(me.v + 0x18);
+    if (!methods || !rt_lua_ask(L, rt_lua_find(methods, "f750133BA"), &me, 1, pos, 3)) return false;
+    for (int i = 0; i < 3; i++) {
+        if ((pos[i].tag & 0xff) != 0x13) return false;
+        memcpy(&where[i], &pos[i].v, 8);
+    }
+    return true;
+}
+static bool beside(const double a[3], const double b[3]) {  // (less than a step: the two spots are 2.6 apart)
+    double dx = a[0] - b[0], dz = a[2] - b[2];
+    return dx * dx + dz * dz < 1;
+}
+
+// From rt_sv_lua_call (framepace.c), on the scripts' thread, once a game frame, for as long as the place may still be
+// loading: when the two stand in each other, the other game's person goes to the spot this game's isn't on. That is SPOT,
+// except in a save the other game has played with this option: there this game's own person was the one put on SPOT, and
+// was saved there. This game's person is never moved, nor one who stands elsewhere (moved already, or by an event).
 bool rt_sv_cross_version_wants_scripts(void) { return g_look > 0; }
 void rt_sv_cross_version_script(uint64_t L, uint64_t globals) {
     if (g_look <= 0) return;
     g_look--;
-    // {owner = the object} of the one with this name, or nil (CDCBFD50A277E546D.S85408C520C8BD28D: no wait in it)
-    const uint8_t *name = in(globals, "C2B2312516D5F0A2E", g_other == SCARLET ? "SC8A832BA93BDE809" : "S6B0EE382CBAD6777");
-    if (person(name) != g_other) return;
-    LuaValue arg = {rd64((uint64_t)(uintptr_t)name), name[8]}, npc, pos[3];
-    if (!rt_lua_ask(L, in(globals, "CDCBFD50A277E546D", "S85408C520C8BD28D"), &arg, 1, &npc, 1) || (npc.tag & 0xff) != LUA_TABLE) return;
-    uint64_t top = rd64(L + 0x10), off = top - rd64(L + 0x30);
-    if (rd64(L + 0x28) < top + 16) return;
-    memcpy((void *)(uintptr_t)top, &npc, 9);  // (kept on the stack: nothing else holds it, and the calls below may collect)
-    *(uint64_t *)(uintptr_t)(L + 0x10) = top + 16;
-    const uint8_t *owner = rt_lua_find(npc.v, "owner");
-    if (owner && (owner[8] & 0x7f) == 0x47) {  // (a full userdata: its methods are in its metatable, 0x18)
-        LuaValue me = {rd64((uint64_t)(uintptr_t)owner), owner[8]};
-        uint64_t methods = rd64(me.v + 0x18);
-        double at_[3];
-        if (methods && rt_lua_ask(L, rt_lua_find(methods, "f750133BA"), &me, 1, pos, 3) && (pos[0].tag & 0xff) == 0x13 && (pos[2].tag & 0xff) == 0x13) {
-            for (int i = 0; i < 3; i++) memcpy(&at_[i], &pos[i].v, 8);
-            double dx = at_[0] - BOTH[0], dz = at_[2] - BOTH[1];
-            LuaValue to[5] = {npc}, none;
-            for (int i = 0; i < 4; i++) to[i + 1] = number(SPOT[i]);
-            if (dx * dx + dz * dz < 0.25 && rt_lua_ask(L, in(globals, "CDCBFD50A277E546D", "S4355CF1BEE6A6A36"), to, 5, &none, 0))
-                LOG("[crossver] the armor exchange: %s moved aside, from %.2f %.2f %.2f\n", g_other == SCARLET ? "the old man" : "the old woman", at_[0], at_[1], at_[2]);
-        }
+    uint64_t off = rd64(L + 0x10) - rd64(L + 0x30);
+    LuaValue npc, none;
+    double own[3], other[3];
+    bool both = find(L, globals, !g_other, &npc, own);
+    const double *to = !both ? NULL : beside(own, BOTH) ? SPOT : beside(own, SPOT) ? BOTH : NULL;
+    if (to && find(L, globals, g_other, &npc, other) && beside(own, other)) {
+        LuaValue args[5] = {npc, number(to[0]), number(to[1]), number(to[2]), number(to[3])};
+        if (rt_lua_ask(L, in(globals, "CDCBFD50A277E546D", "S4355CF1BEE6A6A36"), args, 5, &none, 0))
+            LOG("[crossver] the armor exchange: %s moved aside, from %.2f %.2f %.2f to %.2f %.2f\n", g_other == SCARLET ? "the old man" : "the old woman",
+                other[0], other[1], other[2], to[0], to[2]);
     }
     *(uint64_t *)(uintptr_t)(L + 0x10) = rd64(L + 0x30) + off;  // (the stack may have been moved)
 }

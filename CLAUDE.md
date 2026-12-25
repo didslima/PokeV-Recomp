@@ -49,8 +49,8 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
   log lines. A table or a row that isn't 4.0.0's (a mod's): refused, nothing written. `tools/test_sv_encounters.py`.
 - `runtime/hle/sv_cross_version.c`: the scripts' "is this Scarlet?" answered as the other game's for the functions listed
   there (ASKERS) and nobody else. `LARECOMP_SV_CROSS_VERSION_ARMOR=1` (off by default): both of Zapapico's armor
-  exchanges in one game, by who is talked to; the other game's person is let in and placed beside the fountain (the save's
-  own record of that person then has the new place). `[crossver]` log lines. `tools/test_sv_cross_version.py`.
+  exchanges in one game, by who is talked to; the other game's person is let in and placed beside the fountain (never this
+  game's own). The game saves where they stand, so the same save in the other game shows its own person there. `[crossver]` log lines. `tools/test_sv_cross_version.py`.
 - `runtime/nvn/vulkan/device.c`: present, `[mem]` and `[scale]` log lines, screenshots.
 - `runtime/nvn/maxwell/translate.c`: Maxwell shader -> GLSL/MSL.
 - `runtime/ui/launcher.mm`: the start screen (game-file setup, save import, update check).

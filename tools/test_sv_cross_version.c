@@ -92,7 +92,8 @@ static bool heard(Fn f, const char *wanted, const char *name, const char *want) 
 typedef struct { u64 v, tag; } Value;
 bool rt_lua_ask(u64 L, const uint8_t *f, const Value *args, int n, Value *res, int nres);
 enum { FIND = 1, WHERE, PLACE };
-static struct { const char *there; double x, y, z; u64 object; int finds, places, move_stack; bool fails; } world;
+typedef struct { bool there; double x, y, z; u64 object; } Person;
+static struct { Person man, woman; int finds, places, move_stack; bool fails, place_fails; } world;
 static u64 stack;
 static double num(Value v) { double d; assert(v.tag == 0x13); memcpy(&d, &v.v, 8); return d; }
 static Value val(double d) { Value v = {0, 0x13}; memcpy(&v.v, &d, 8); return v; }
@@ -102,19 +103,29 @@ bool rt_lua_ask(u64 th, const uint8_t *f, const Value *args, int n, Value *res, 
     u64 what = r64(P(f));
     if (what == FIND) {
         assert(n == 1 && nres == 1 && args[0].tag == S);
+        const char *name = (char *)B(r64(P(args)) + 0x18);
+        Person *p = !strcmp(name, MAN) ? &world.man : &world.woman;
+        assert(p == &world.man || !strcmp(name, WOMAN));
         world.finds++, res[0] = (Value){0, 0};
-        if (!world.there || strcmp(world.there, (char *)B(r64(P(args)) + 0x18))) return true;
+        if (!p->there) return true;
         u64 npc = table(0);
-        set(npc, "owner", world.object, 0x47), res[0] = (Value){npc, T};
+        set(npc, "owner", p->object, 0x47), res[0] = (Value){npc, T};
         return true;
     }
     u64 kept = r64(th + 0x10) - 16;  // (the npc, where a collection sees it)
     assert(*B(kept + 8) == T);
     if (world.move_stack) { u64 to = mem(16 * 64); memcpy(B(to), B(stack), 16 * 64); w64(th + 0x10, r64(th + 0x10) - stack + to), w64(th + 0x28, to + 16 * 59), w64(th + 0x30, to), stack = to; }
     if (world.fails) return false;
-    if (what == WHERE) { assert(n == 1 && nres == 3 && args[0].v == world.object); res[0] = val(world.x), res[1] = val(world.y), res[2] = val(world.z); return true; }
-    assert(what == PLACE && n == 5 && args[0].tag == T && args[0].v == r64(r64(th + 0x10) - 16));
-    world.places++, world.x = num(args[1]), world.y = num(args[2]), world.z = num(args[3]), (void)num(args[4]);
+    if (what == WHERE) {
+        Person *p = args[0].v == world.man.object ? &world.man : &world.woman;
+        assert(n == 1 && nres == 3 && args[0].tag == 0x47 && args[0].v == p->object);
+        res[0] = val(p->x), res[1] = val(p->y), res[2] = val(p->z);
+        return true;
+    }
+    assert(what == PLACE && n == 5 && args[0].tag == T && args[0].v == r64(kept));
+    if (world.place_fails) return false;
+    Person *p = r64(P(rt_lua_find(args[0].v, "owner"))) == world.man.object ? &world.man : &world.woman;
+    world.places++, p->x = num(args[1]), p->y = num(args[2]), p->z = num(args[3]), assert(num(args[4]) == 0.36);
     return true;
 }
 static u64 scripts(void) {  // the globals, and a thread
@@ -122,7 +133,8 @@ static u64 scripts(void) {  // the globals, and a thread
     set(names, "SC8A832BA93BDE809", str(MAN), S), set(names, "S6B0EE382CBAD6777", str(WOMAN), S);
     set(npcs, "S85408C520C8BD28D", FIND, 0x46), set(npcs, "S4355CF1BEE6A6A36", PLACE, 0x46), set(methods, "f750133BA", WHERE, 0x46);
     set(g, "C2B2312516D5F0A2E", names, T), set(g, "CDCBFD50A277E546D", npcs, T);
-    world.object = mem(0x28), w64(world.object + 0x18, methods);
+    world.man.object = mem(0x28), w64(world.man.object + 0x18, methods);
+    world.woman.object = mem(0x28), w64(world.woman.object + 0x18, methods);
     L = mem(0x60), stack = mem(16 * 64), w64(L + 0x30, stack), w64(L + 0x10, stack + 32), w64(L + 0x28, stack + 16 * 59);
     return g;
 }
@@ -131,7 +143,9 @@ static void frame(u64 g, u64 th) {
     rt_sv_cross_version_script(th, g);
     assert(r64(th + 0x10) - r64(th + 0x30) == off);  // (nothing left on the stack)
 }
-static bool at_spot(double x, double z) { return world.x > x - .01 && world.x < x + .01 && world.z > z - .01 && world.z < z + .01; }
+static const double BOTH_X = 3154.663, BOTH_Z = -2821.8, SPOT_X = 3155.6, SPOT_Z = -2824.2;
+static void put(Person *p, double x, double z) { p->there = true, p->x = x, p->y = 150.297, p->z = z; }
+static bool is_at(const Person *p, double x, double z) { return p->x > x - .01 && p->x < x + .01 && p->z > z - .01 && p->z < z + .01; }
 
 static void test_person(void) {
     static const Fn AT = {258218, 15, 8};
@@ -150,36 +164,51 @@ static void test_person(void) {
     for (int violet = 0; violet < 2; violet++) {
         const char *own = violet ? WOMAN : MAN, *other = violet ? MAN : WOMAN;
         u64 g = scripts(), th = L;
-        world.there = NULL, world.x = 3154.663, world.y = 150.297, world.z = -2821.8, world.finds = world.places = 0, logs = 0;
+        Person *mine = violet ? &world.woman : &world.man, *theirs = violet ? &world.man : &world.woman;
+        world.man.there = world.woman.there = false, world.finds = world.places = 0, logs = 0;
         assert(heard(AT, own, other, own) && rt_sv_cross_version_wants_scripts() && logs == 1);
         assert(heard(AT, own, other, own) && logs == 1);  // (said once)
-        for (int i = 0; i < 100; i++) frame(g, th);        // (not loaded yet)
-        assert(world.finds == 100 && !world.places);
-        world.there = own, frame(g, th);                   // (only the other one is looked for)
-        assert(!world.places);
-        world.there = other, world.move_stack = violet, frame(g, th), world.move_stack = 0;
-        assert(world.places == 1 && !at_spot(3154.663, -2821.8) && logs == 2);
-        double x = world.x, z = world.z;
-        assert((x - 3154.663) * (x - 3154.663) + (z + 2821.8) * (z + 2821.8) > 1.5 * 1.5);    // (clear of the first)
-        assert((x - 3153.89) * (x - 3153.89) + (z + 2823.3) * (z + 2823.3) > 1.5 * 1.5);      // (and of the fountain)
+        for (int i = 0; i < 100; i++) frame(g, th);       // (not loaded yet)
+        put(theirs, BOTH_X, BOTH_Z), frame(g, th);        // (nor this game's person: who is where isn't known)
+        theirs->there = false, put(mine, BOTH_X, BOTH_Z), frame(g, th);
+        assert(!world.places && world.finds >= 100);
+        put(theirs, BOTH_X, BOTH_Z), world.move_stack = violet, frame(g, th), world.move_stack = 0;
+        assert(world.places == 1 && is_at(theirs, SPOT_X, SPOT_Z) && is_at(mine, BOTH_X, BOTH_Z) && logs == 2);
+        double fx = SPOT_X - 3153.89, fz = SPOT_Z + 2823.3;
+        assert(fx * fx + fz * fz > 1.5 * 1.5);            // (clear of the fountain)
         for (int i = 0; i < 20; i++) frame(g, th);
         assert(world.places == 1);                        // (there already)
-        world.x = 3154.663, world.z = -2821.8, frame(g, th);
-        assert(world.places == 2 && at_spot(x, z));       // (put back by the load: again)
-        world.x = 3160, world.z = -2830, frame(g, th);
+        put(theirs, BOTH_X + .6, BOTH_Z), frame(g, th);
+        assert(world.places == 2 && is_at(theirs, SPOT_X, SPOT_Z));  // (put back by the load, and pushed off the other: again)
+        put(theirs, 3160, -2830), frame(g, th);
         assert(world.places == 2);                        // (an event's place: left alone)
-        world.x = 3154.663, world.z = -2821.8, world.fails = true, frame(g, th), world.fails = false;
-        assert(world.places == 2);
-        w64(th + 0x28, r64(th + 0x10)), frame(g, th), w64(th + 0x28, r64(th + 0x30) + 16 * 59);
-        assert(world.places == 2);                        // (no room on the stack: not now)
-        frame(table(0), th);                               // (the scripts aren't loaded)
-        assert(world.places == 2);
-        for (int i = 0; i < 700; i++) world.there = NULL, frame(g, th);
-        assert(!rt_sv_cross_version_wants_scripts() && world.finds < 700);  // (not for ever)
-        world.there = other, frame(g, th);
-        assert(world.places == 2);
+        put(mine, 3160, -2830), frame(g, th);
+        put(theirs, BOTH_X, BOTH_Z), frame(g, th);
+        assert(world.places == 2);                        // (this game's person at neither spot: nobody is moved)
+        put(mine, BOTH_X, BOTH_Z);
+
+        // a save the other game has played with the option on: this game's person is on SPOT, and stays there
+        put(mine, SPOT_X, SPOT_Z), frame(g, th);
+        assert(world.places == 2 && is_at(theirs, BOTH_X, BOTH_Z));  // (the other where the map has them: nothing to do)
+        put(theirs, SPOT_X, SPOT_Z), frame(g, th);
+        assert(world.places == 3 && is_at(theirs, BOTH_X, BOTH_Z) && is_at(mine, SPOT_X, SPOT_Z));  // (saved in each other)
+        put(mine, BOTH_X, BOTH_Z);
+
+        world.fails = true, frame(g, th), world.fails = false;
+        world.place_fails = true, logs = 0, frame(g, th), world.place_fails = false;
+        assert(world.places == 3 && !logs);
+        w64(th + 0x28, r64(th + 0x10)), frame(g, th);
+        w64(th + 0x28, r64(th + 0x30) + 16 * 59);
+        assert(world.places == 3);                        // (no room on the stack: not now)
+        frame(table(0), th);                              // (the scripts aren't loaded)
+        assert(world.places == 3);
+        world.man.there = world.woman.there = false;
+        for (int i = 0; i < 700; i++) frame(g, th);
+        assert(!rt_sv_cross_version_wants_scripts() && world.finds < 1400);  // (not for ever)
+        put(theirs, BOTH_X, BOTH_Z), put(mine, BOTH_X, BOTH_Z), frame(g, th);
+        assert(world.places == 3);
         assert(heard(AT, own, other, own)), frame(g, th);  // (the place loaded again)
-        assert(world.places == 3 && at_spot(x, z));
+        assert(world.places == 4 && is_at(theirs, SPOT_X, SPOT_Z) && is_at(mine, BOTH_X, BOTH_Z));
         sv_cross_version_reset();
         assert(!rt_sv_cross_version_wants_scripts());
     }
