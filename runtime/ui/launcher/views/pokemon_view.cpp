@@ -415,12 +415,19 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
                        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
         const pk::Mon *base = st.has_sel ? st.save.at(st.sel.first, st.sel.second) : nullptr;
         if (!st.loaded) {
-            ui::empty_state("##pk_ed_wait", ui_design::Icon::Pokemon,
-                            st.error.empty() ? UI_TR("Reading the save...", "Lendo o save...")
-                                             : UI_TR("No Pokémon loaded", "Nenhum Pokémon carregado"),
-                            st.error.empty() ? UI_TR("Loading party, boxes, and PKHeX legality catalog...",
-                                                     "Carregando time, boxes e catálogo de legalidade PKHeX...")
-                                             : st.error.c_str());
+            const char *retry_lbl = (!st.error.empty() && st.error_kind != PokemonLoadErrorKind::NoSave)
+                                        ? UI_TR("Retry", "Tentar novamente")
+                                        : nullptr;
+            if (ui::empty_state("##pk_ed_wait", ui_design::Icon::Pokemon,
+                                st.error.empty() ? UI_TR("Reading the save...", "Lendo o save...")
+                                                 : pokemon_error_heading(st.error_kind),
+                                st.error.empty() ? UI_TR("Loading party, boxes, and PKHeX legality catalog...",
+                                                         "Carregando time, boxes e catálogo de legalidade PKHeX...")
+                                                 : pokemon_error_body(st.error_kind, st.error),
+                                retry_lbl)) {
+                wf.retry_load();
+                wf.poll();
+            }
             ui::card_end();
             return;
         }
@@ -805,6 +812,43 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
 
 }  // namespace
 
+const char *pokemon_error_heading(PokemonLoadErrorKind kind) {
+    switch (kind) {
+        case PokemonLoadErrorKind::NoSave:
+            return UI_TR("No save file found", "Nenhum save encontrado");
+        case PokemonLoadErrorKind::HelperMissing:
+            return UI_TR("Save editor helper missing", "Utilitário de edição ausente");
+        case PokemonLoadErrorKind::HelperLaunchFailed:
+            return UI_TR("Save editor helper failed to start", "Falha ao iniciar o utilitário de edição");
+        case PokemonLoadErrorKind::HelperFailed:
+        case PokemonLoadErrorKind::InvalidResponse:
+        case PokemonLoadErrorKind::None:
+        default:
+            return UI_TR("Could not load Pokémon save", "Não foi possível carregar o save");
+    }
+}
+
+const char *pokemon_error_body(PokemonLoadErrorKind kind, const std::string &raw_error) {
+    switch (kind) {
+        case PokemonLoadErrorKind::NoSave:
+            return UI_TR("No save file found for this game yet. Launch it and save at least once first.",
+                         "Nenhum save encontrado para este jogo ainda. Abra o jogo e salve pelo menos uma vez antes.");
+        case PokemonLoadErrorKind::HelperMissing:
+            return UI_TR(
+                "The save editor helper (zaimport) is missing from this build. Install a full release package or stage zaimport next to the launcher.",
+                "O utilitário de edição de save (zaimport) não está nesta build. Instale um pacote completo ou coloque o zaimport ao lado do launcher.");
+        case PokemonLoadErrorKind::HelperLaunchFailed:
+            return UI_TR(
+                "The save editor helper (zaimport) failed to start. Verify that it is executable and its runtime dependencies are available.",
+                "O utilitário de edição de save (zaimport) falhou ao iniciar. Verifique se ele é executável e se as dependências estão disponíveis.");
+        case PokemonLoadErrorKind::HelperFailed:
+        case PokemonLoadErrorKind::InvalidResponse:
+        case PokemonLoadErrorKind::None:
+        default:
+            return raw_error.c_str();
+    }
+}
+
 void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                          const PokemonViewCallbacks &cb) {
     const auto &lst = ctrl.state();
@@ -868,12 +912,19 @@ void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fon
         ui::divider(ui_design::SP_2);
 
         if (!st.loaded) {
-            ui::empty_state("##pk_list_state", ui_design::Icon::Pokemon,
-                            st.error.empty() ? UI_TR("Reading the save...", "Lendo o save...")
-                                             : UI_TR("No save file loaded", "Nenhum save carregado"),
-                            st.error.empty() ? UI_TR("Scanning party and boxes via PKHeX.Core...",
-                                                     "Lendo time e boxes via PKHeX.Core...")
-                                             : st.error.c_str());
+            const char *retry_lbl = (!st.error.empty() && st.error_kind != PokemonLoadErrorKind::NoSave)
+                                        ? UI_TR("Retry", "Tentar novamente")
+                                        : nullptr;
+            if (ui::empty_state("##pk_list_state", ui_design::Icon::Pokemon,
+                                st.error.empty() ? UI_TR("Reading the save...", "Lendo o save...")
+                                                 : pokemon_error_heading(st.error_kind),
+                                st.error.empty() ? UI_TR("Scanning party and boxes via PKHeX.Core...",
+                                                         "Lendo time e boxes via PKHeX.Core...")
+                                                 : pokemon_error_body(st.error_kind, st.error),
+                                retry_lbl)) {
+                wf.retry_load();
+                wf.poll();
+            }
         } else {
             // Register non-Latin species/nicknames/trainer/box names into CJK_NAMES once per loaded save/lang
             // so Chinese Pokémon names (e.g. 新叶喵) render cleanly without '?'.

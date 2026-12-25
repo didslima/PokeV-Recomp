@@ -910,9 +910,13 @@ static void test_stage3c_pokemon_workflow_isolation_and_guards(const fs::path &t
 class MockM4Client final : public IZaImportClient {
 public:
     bool is_available = true;
+    bool launch_fail_list = false;
     bool fail_list = false;
+    bool non_json_nonzero_list = false;
+    bool non_obj_json_list = false;
     bool malformed_list = false;
     bool stderr_prefix_list = false;
+    bool stderr_suffix_list = false;
     std::atomic<int> query_calls{0};
     std::atomic<int> apply_calls{0};
     std::atomic<int> remove_calls{0};
@@ -964,6 +968,9 @@ public:
                     "\"balls\":[{\"id\":4,\"name\":\"Poke Ball\"}]}"};
         }
         if (has("--list")) {
+            if (launch_fail_list) return {-1, "error: failed to start the save editor helper", ""};
+            if (non_json_nonzero_list) return {1, "error: unknown option: --pokemon", "error: unknown option: --pokemon\n"};
+            if (non_obj_json_list) return {0, "null", "null\n"};
             if (fail_list) return {1, "error: corrupt save", "{\"ok\":false,\"error\":\"corrupt save\"}"};
             if (malformed_list) return {0, "", "{broken json"};
             std::string json =
@@ -977,6 +984,9 @@ public:
                 "\"abilitySlot\":0,\"heldItem\":0,\"teraType\":11,\"ball\":4,\"shiny\":false,"
                 "\"ivs\":[10,10,10,10,10,10],\"evs\":[0,0,0,0,0,0],\"moves\":[33,0,0,0],"
                 "\"stats\":[30,20,18,16,16,22]}]}";
+            if (stderr_prefix_list && stderr_suffix_list) {
+                return {0, "", "Warning: dotnet diagnostic line\n" + json + "\nWarning: trailing shutdown line\n"};
+            }
             if (stderr_prefix_list) {
                 return {0, "", "Warning: dotnet diagnostic line\n" + json};
             }
@@ -1175,7 +1185,10 @@ static void test_m4_save_cheat_pokemon_hardening(const fs::path &tmp) {
 
         PokemonWorkflowDeps deps;
         deps.resolve_save_root = [&](GameSlot) { return v_root.u8string(); };
-        deps.save_key = [&](GameSlot s) { return std::string(slot_key(s)) + "|k" + std::to_string(key_ver.load()); };
+        deps.save_key = [&](GameSlot s) {
+            int kv = key_ver.load();
+            return kv == 0 ? std::string{} : std::string(slot_key(s)) + "|k" + std::to_string(kv);
+        };
         deps.ui_lang_code = [&]() { return cur_lang; };
         deps.now_ms = [&]() { return fake_clock.load(); };
         deps.with_save_edit_lock = [&](const std::string &, bool &out_busy, const std::function<void()> &body) {
@@ -1190,22 +1203,105 @@ static void test_m4_save_cheat_pokemon_hardening(const fs::path &tmp) {
 
         PokemonWorkflow wf(jobs, client, toasts, std::move(deps));
 
-        // 1. Malformed JSON from --list fails cleanly
+        // 0a. Missing save distinguishes NoSave cleanly
+        key_ver.store(0);
+        wf.poll();
+        assert(!wf.state().loaded && wf.state().error_kind == PokemonLoadErrorKind::NoSave);
+        assert(!wf.state().error.empty());
+
+        // 0b. Existing save + missing zaimport helper reports HelperMissing (NOT NoSave)
+        key_ver.store(10);
+        client.is_available = false;
+        wf.poll();
+        jobs.wait(PokemonWorkflow::kJobKey);
+        wf.poll();
+        assert(!wf.state().loaded && wf.state().error_kind == PokemonLoadErrorKind::HelperMissing);
+        assert(wf.state().error.find("zaimport") != std::string::npos);
+
+        // 0b2. A1 regression: failure (tried_key=k10) -> NoSave (key_ver=0) -> restore same k10 must reload!
+        key_ver.store(0);
+        wf.poll();
+        assert(!wf.state().loaded && wf.state().error_kind == PokemonLoadErrorKind::NoSave);
+        client.is_available = true;
+        key_ver.store(10);
+        wf.poll();
+        jobs.wait(PokemonWorkflow::kJobKey);
+        wf.poll();
+        assert(wf.state().loaded && wf.state().error_kind == PokemonLoadErrorKind::None);
+
+        // 0b3. A2 regression: retry_load() retries the same save key after a failure without slot switch
+        key_ver.store(14);
+        client.is_available = false;
+        wf.poll();
+        jobs.wait(PokemonWorkflow::kJobKey);
+        wf.poll();
+        assert(!wf.state().loaded && wf.state().error_kind == PokemonLoadErrorKind::HelperMissing);
+        client.is_available = true;
+        wf.retry_load();
+        wf.poll();
+        jobs.wait(PokemonWorkflow::kJobKey);
+        wf.poll();
+        assert(wf.state().loaded && wf.state().error_kind == PokemonLoadErrorKind::None);
+
+        // 0c. Existing save + process launch failure (-1) reports HelperLaunchFailed
+        key_ver.store(11);
+        client.launch_fail_list = true;
+        wf.poll();
+        jobs.wait(PokemonWorkflow::kJobKey);
+        wf.poll();
+        assert(!wf.state().loaded && wf.state().error_kind == PokemonLoadErrorKind::HelperLaunchFailed);
+        client.launch_fail_list = false;
+
+        // 0d. Existing save + non-zero exit / ok:false reports HelperFailed with tool error
+        key_ver.store(12);
+        client.fail_list = true;
+        wf.poll();
+        jobs.wait(PokemonWorkflow::kJobKey);
+        wf.poll();
+        assert(!wf.state().loaded && wf.state().error_kind == PokemonLoadErrorKind::HelperFailed);
+        assert(wf.state().error == "corrupt save");
+        client.fail_list = false;
+
+        // 0e. A3 regression: non-zero exit without JSON reports HelperFailed with sanitized detail
+        key_ver.store(15);
+        client.non_json_nonzero_list = true;
+        wf.poll();
+        jobs.wait(PokemonWorkflow::kJobKey);
+        wf.poll();
+        assert(!wf.state().loaded && wf.state().error_kind == PokemonLoadErrorKind::HelperFailed);
+        assert(wf.state().error.find("unknown option: --pokemon") != std::string::npos);
+        client.non_json_nonzero_list = false;
+
+        // 0f. A3 regression: non-object JSON with exit 0 reports InvalidResponse (not HelperFailed exit 0)
+        key_ver.store(16);
+        client.non_obj_json_list = true;
+        wf.poll();
+        jobs.wait(PokemonWorkflow::kJobKey);
+        wf.poll();
+        assert(!wf.state().loaded && wf.state().error_kind == PokemonLoadErrorKind::InvalidResponse);
+        client.non_obj_json_list = false;
+
+        // 1. Malformed JSON from --list fails cleanly with InvalidResponse
+        key_ver.store(1);
         client.malformed_list = true;
         wf.poll();
         jobs.wait(PokemonWorkflow::kJobKey);
         wf.poll();
-        assert(!wf.state().loaded && !wf.state().error.empty());
+        assert(!wf.state().loaded && wf.state().error_kind == PokemonLoadErrorKind::InvalidResponse);
+        assert(!wf.state().error.empty());
         client.malformed_list = false;
 
-        // 2. Stderr-prefixed JSON recovers cleanly on reload
+        // 2. Stderr-prefixed AND stderr-suffixed JSON recovers cleanly on reload and clears error_kind
         client.stderr_prefix_list = true;
+        client.stderr_suffix_list = true;
         key_ver.store(2);
         wf.poll();
         jobs.wait(PokemonWorkflow::kJobKey);
         wf.poll();
-        assert(wf.state().loaded && wf.state().save.mons.size() == 1);
+        assert(wf.state().loaded && wf.state().error_kind == PokemonLoadErrorKind::None);
+        assert(wf.state().save.mons.size() == 1);
         client.stderr_prefix_list = false;
+        client.stderr_suffix_list = false;
 
         // 3. Stage edit -> check -> undo_slot & undo_all
         pk::Values ed = wf.state().save.mons[0].v;
@@ -1685,6 +1781,165 @@ def build_and_run_vk_glue_suite(cxx, extra_flags, label, td):
     print(f"PASS [vk_glue:{label}] ({Path(cxx[0]).name}): {run.stdout.strip()}")
 
 
+def build_and_run_party_icons_latch_suite(cxx, extra_flags, label, td):
+    """Extracts the real party_icons_kick_for()/party_icons_kick() from runtime/ui/launcher.mm and
+    proves:
+      1. Missing romfs or zaprompts never latches last_root and retries once prerequisites appear.
+      2. Steady-state .made.v3 latches last_root immediately (0 per-frame stat() calls).
+      3. plat_spawn failure does not spin-loop; tries >= 3 stops spawning.
+      4. Explicit Scarlet root works even while g_root is uninstalled Violet.
+      5. shell_cb.pokemon.kick_icons checks GameReadiness::Ready and calls party_icons_kick_for()."""
+    launcher_src = (ROOT / "runtime/ui/launcher.mm").read_text(encoding="utf-8")
+    start_marker = "static PlatProc g_party_icons_proc;\nstatic void party_icons_kick_for("
+    start = launcher_src.index(start_marker)
+    end = launcher_src.index("\n// The Tera Raid Shiny Cheat", start)
+    fn_src = launcher_src[start:end]
+
+    # Verify shell_cb.pokemon.kick_icons guards on GameReadiness::Ready and uses party_icons_kick_for().
+    cb_start = launcher_src.index("shell_cb.pokemon.kick_icons =")
+    cb_end = launcher_src.index("\n                };", cb_start)
+    cb_block = launcher_src[cb_start:cb_end]
+    assert "GameReadiness::Ready" in cb_block, f"shell_cb.pokemon.kick_icons missing readiness guard:\n{cb_block}"
+    assert "party_icons_kick_for(" in cb_block, f"shell_cb.pokemon.kick_icons missing slot-aware kick:\n{cb_block}"
+
+    harness = f'''
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <sys/stat.h>
+
+#define PARTY_ICONS "cache/party_icons"
+#define PLAT_EXE_SUFFIX ""
+
+using PlatProc = intptr_t;
+static std::string g_root = "extracted";
+static bool g_tool_available = false;
+static bool g_spawn_fail = false;
+static int g_spawn_calls = 0;
+static int g_stat_calls = 0;
+static std::string g_last_romfs_arg;
+
+static bool file_exists(const std::string &p) {{
+    g_stat_calls++;
+    std::error_code ec;
+    return std::filesystem::exists(p, ec);
+}}
+static bool is_dir(const std::string &p) {{
+    std::error_code ec;
+    return std::filesystem::is_directory(p, ec);
+}}
+static bool rt_resource(const char *, const char *, char *out, size_t n) {{
+    if (!g_tool_available) return false;
+    std::snprintf(out, n, "/fake/zaprompts");
+    return true;
+}}
+static PlatProc plat_spawn(const char *const *argv, const char *, bool) {{
+    g_spawn_calls++;
+    if (argv && argv[1] && std::strcmp(argv[1], "--romfs") == 0 && argv[2]) {{
+        g_last_romfs_arg = argv[2];
+    }}
+    return g_spawn_fail ? 0 : (PlatProc)g_spawn_calls;
+}}
+#ifdef _WIN32
+#include <direct.h>
+#define mkdir(p, m) _mkdir(p)
+#endif
+
+{fn_src}
+
+int main(int argc, char **argv) {{
+    assert(argc >= 2);
+    std::filesystem::path wd = argv[1];
+    std::filesystem::create_directories(wd);
+    std::filesystem::current_path(wd);
+
+    // 1. No romfs, no zaprompts -> must NOT spawn and must NOT latch last_root.
+    party_icons_kick();
+    assert(g_spawn_calls == 0);
+    assert(g_party_icons_proc == 0);
+
+    // 2. romfs.bin appears, but zaprompts still missing -> must NOT spawn and must NOT latch last_root.
+    std::filesystem::create_directories(wd / "extracted");
+    {{ std::ofstream f(wd / "extracted" / "romfs.bin", std::ios::binary); f << "ROMFS"; }}
+    party_icons_kick();
+    assert(g_spawn_calls == 0);
+    assert(g_party_icons_proc == 0);
+
+    // 3. zaprompts now becomes available for the SAME g_root -> must spawn immediately!
+    g_tool_available = true;
+    party_icons_kick();
+    assert(g_spawn_calls == 1);
+    assert(g_party_icons_proc == 1);
+    assert(g_last_romfs_arg == "extracted/romfs.bin");
+
+    // 4. Subsequent call while active or after draining on the same root must NOT double-spawn.
+    party_icons_kick();
+    assert(g_spawn_calls == 1);
+    g_party_icons_proc = 0;
+    party_icons_kick();
+    assert(g_spawn_calls == 1);
+
+    // 5. D2: Explicit Scarlet root works even while g_root stays "extracted"; missing Scarlet romfs does NOT latch.
+    party_icons_kick_for("games/scarlet");
+    assert(g_spawn_calls == 1);
+    std::filesystem::create_directories(wd / "games/scarlet");
+    {{ std::ofstream f(wd / "games/scarlet" / "romfs.bin", std::ios::binary); f << "SCARLET_ROMFS"; }}
+    g_spawn_fail = true;  // Failed spawn must latch last_root (no spin-loop) and increment .v3.tried.
+    party_icons_kick_for("games/scarlet");
+    assert(g_spawn_calls == 2);
+    assert(g_party_icons_proc == 0);
+    assert(g_last_romfs_arg == "games/scarlet/romfs.bin");
+    party_icons_kick_for("games/scarlet");
+    assert(g_spawn_calls == 2);  // No spin-loop after failed spawn
+    g_spawn_fail = false;
+
+    // 6. tries >= 3 stops spawning even on a new root.
+    {{ std::ofstream f(wd / "cache/party_icons.v3.tried", std::ios::binary); f << "3"; }}
+    std::filesystem::create_directories(wd / "games/violet");
+    {{ std::ofstream f(wd / "games/violet" / "romfs.bin", std::ios::binary); f << "V_ROMFS"; }}
+    party_icons_kick_for("games/violet");
+    assert(g_spawn_calls == 2);
+
+    // 7. D1: Steady-state .made.v3 latches last_root immediately -> 0 stat() calls on subsequent frames!
+    std::filesystem::create_directories(wd / "cache/party_icons");
+    {{ std::ofstream f(wd / "cache/party_icons/.made.v3", std::ios::binary); f << "ok"; }}
+    party_icons_kick_for("extracted");
+    int stats_after_first = g_stat_calls;
+    party_icons_kick_for("extracted");
+    party_icons_kick_for("extracted");
+    assert(g_stat_calls == stats_after_first);
+
+    std::printf("ok: party_icons_kick prerequisite retry, steady-state latch & slot-aware regression passed\\n");
+    return 0;
+}}
+'''
+    test_cpp = Path(td) / f"test_party_icons_latch_{label}.cpp"
+    test_cpp.write_text(harness, encoding="utf-8")
+    exe = exe_name(td, f"test_party_icons_latch_{label}")
+    scratch = Path(td) / f"scratch_party_icons_{label}"
+    scratch.mkdir(parents=True, exist_ok=True)
+
+    cmd = [
+        *cxx, "-std=c++17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+        *extra_flags,
+        str(test_cpp),
+        "-o", str(exe),
+    ]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"FAIL compile party_icons_latch ({label}):\n{r.stdout}\n{r.stderr}", file=sys.stderr)
+        sys.exit(1)
+    run = subprocess.run([str(exe), str(scratch)], capture_output=True, text=True)
+    if run.returncode != 0:
+        print(f"FAIL run party_icons_latch ({label}):\n{run.stdout}\n{run.stderr}", file=sys.stderr)
+        sys.exit(1)
+    print(f"PASS [party_icons_latch:{label}] ({Path(cxx[0]).name}): {run.stdout.strip()}")
+
+
 def main():
     require_san = os.environ.get("REQUIRE_SANITIZERS", "0") == "1"
     skip_san = os.environ.get("SKIP_SANITIZERS", "0") == "1" or os.name == "nt"
@@ -1692,6 +1947,7 @@ def main():
         cxx = find_cxx()
         build_and_run_controller_suite(cxx, ["-O2"], "standard", td)
         build_and_run_vk_glue_suite(cxx, ["-O2"], "standard", td)
+        build_and_run_party_icons_latch_suite(cxx, ["-O2"], "standard", td)
 
         if not skip_san:
             asan_cxx = find_sanitizer_cxx(cxx, "-fsanitize=address,undefined")
@@ -1699,6 +1955,8 @@ def main():
                 build_and_run_controller_suite(
                     asan_cxx, ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"], "asan_ubsan", td)
                 build_and_run_vk_glue_suite(
+                    asan_cxx, ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"], "asan_ubsan", td)
+                build_and_run_party_icons_latch_suite(
                     asan_cxx, ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"], "asan_ubsan", td)
             elif require_san:
                 print("FAIL: ASan/UBSan unavailable", file=sys.stderr)
@@ -1709,6 +1967,8 @@ def main():
                 build_and_run_controller_suite(
                     tsan_cxx, ["-fsanitize=thread", "-fno-omit-frame-pointer"], "tsan", td)
                 build_and_run_vk_glue_suite(
+                    tsan_cxx, ["-fsanitize=thread", "-fno-omit-frame-pointer"], "tsan", td)
+                build_and_run_party_icons_latch_suite(
                     tsan_cxx, ["-fsanitize=thread", "-fno-omit-frame-pointer"], "tsan", td)
             elif require_san:
                 print("FAIL: TSan unavailable", file=sys.stderr)

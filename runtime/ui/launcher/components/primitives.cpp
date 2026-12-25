@@ -271,9 +271,13 @@ bool empty_state(const char *id, ui_design::Icon icon, const char *title, const 
                              ui_design::to_u32(t.text_muted));
         if (title && *title) {
             float tw = ImGui::CalcTextSize(title).x;
-            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (avail - tw) * 0.5f));
             ImGui::PushStyleColor(ImGuiCol_Text, t.text_primary);
-            ImGui::TextUnformatted(title);
+            if (tw <= avail) {
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - tw) * 0.5f);
+                ImGui::TextUnformatted(title);
+            } else {
+                ImGui::TextWrapped("%s", title);
+            }
             ImGui::PopStyleColor();
         }
         if (body && *body) {

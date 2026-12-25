@@ -2672,16 +2672,20 @@ static bool party_resolve_icon_model(int species, int form, int *out_model, int 
 }
 
 static PlatProc g_party_icons_proc;
-static void party_icons_kick(void) {  // made when missing (3 tries: cache/party_icons.v3.tried)
-    static std::string last_root;  // (once per game root)
+static void party_icons_kick_for(const std::string &root) {  // made when missing (3 tries: cache/party_icons.v3.tried)
+    static std::string last_root;  // (once per game root, only after prerequisites are present or icons already exist)
     char tool[1100];
-    if (last_root == g_root) return;
-    last_root = g_root;
+    if (root.empty() || g_party_icons_proc || last_root == root) return;
+    if (file_exists(PARTY_ICONS "/.made.v3")) {
+        last_root = root;
+        return;
+    }
     // (the game's data: the RomFS image the setup makes, else a romfs/ folder extracted by the player)
-    std::string romfs = file_exists(g_root + "/romfs.bin") ? g_root + "/romfs.bin" : g_root + "/romfs";
-    if (file_exists(PARTY_ICONS "/.made.v3") || !file_exists(romfs + (is_dir(romfs) ? "/arc/data.trpfs" : "")) ||
+    std::string romfs = file_exists(root + "/romfs.bin") ? root + "/romfs.bin" : root + "/romfs";
+    if (!file_exists(romfs + (is_dir(romfs) ? "/arc/data.trpfs" : "")) ||
         !rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool))
         return;
+    last_root = root;
     int tries = 0;
     if (FILE *f = fopen(PARTY_ICONS ".v3.tried", "rb")) tries = fscanf(f, "%d", &tries) == 1 ? tries : 0, fclose(f);
     if (tries >= 3) return;
@@ -2691,6 +2695,7 @@ static void party_icons_kick(void) {  // made when missing (3 tries: cache/party
     g_party_icons_proc = plat_spawn(argv, PARTY_ICONS ".log", false);
     fprintf(stderr, "[launcher] team icons: %s\n", g_party_icons_proc ? "being made (" PARTY_ICONS ".log)" : "zaprompts didn't start");
 }
+static void party_icons_kick(void) { party_icons_kick_for(g_root); }
 
 // The Tera Raid Shiny Cheat's encounter tables (runtime/hle/sv_tera_raid_shiny.c): drawn from the player's romfs.bin
 // into cache/sv_raid_tables.txt by zaprompts --raid-tables (tools/za/sv_raid_tables.py: a few seconds, in the
@@ -3857,9 +3862,22 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
 
                 // Stage 3C: Native Pokémon Manager callbacks (PKHeX.Core workflow + 6/frame throttled icons)
                 shell_cb.pokemon.workflow = pokemon_workflow.get();
-                // M4-H1: Never call party_icons_clear() mid-frame; pre-frame drain at line 3626 handles finished procs.
-                shell_cb.pokemon.kick_icons = []() {
-                    party_icons_kick();
+                // M4-H1: Never call party_icons_clear() mid-frame; pre-frame drain at line 3636 handles finished procs.
+                // Shared cache/party_icons/: use the Pokémon view's selected slot when Ready, else any Ready slot.
+                shell_cb.pokemon.kick_icons = [&controller, &pokemon_workflow]() {
+                    const auto &st = controller.state();
+                    const launcher::GameSlot pref = pokemon_workflow ? pokemon_workflow->state().slot : st.active_game;
+                    const launcher::GameSlot order[2] = {
+                        pref,
+                        (pref == launcher::GameSlot::Scarlet) ? launcher::GameSlot::Violet : launcher::GameSlot::Scarlet,
+                    };
+                    for (launcher::GameSlot s : order) {
+                        const auto &inst = st.games[launcher::slot_index(s)];
+                        if (inst.readiness == launcher::GameReadiness::Ready && !inst.install_dir.empty()) {
+                            party_icons_kick_for(inst.install_dir);
+                            return;
+                        }
+                    }
                 };
                 // M4-H8: Always serve cache hits from g_party_icons even when budget == 0 (only gate new disk+GPU uploads).
                 shell_cb.pokemon.lookup_icon = [](int species, int form, bool shiny, bool egg, int &budget) -> uint64_t {

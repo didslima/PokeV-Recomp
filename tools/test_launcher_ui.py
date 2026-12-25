@@ -509,6 +509,65 @@ static void test_all_views_responsive_and_i18n(const fs::path &tmp) {
     ctrl.shutdown();
 }
 
+static void test_pokemon_error_headings_and_states(const fs::path &tmp) {
+    g_test_lang = 0;  // EN
+    assert(std::string(views::pokemon_error_heading(PokemonLoadErrorKind::NoSave)) == "No save file found");
+    assert(std::string(views::pokemon_error_heading(PokemonLoadErrorKind::HelperMissing)) == "Save editor helper missing");
+    assert(std::string(views::pokemon_error_heading(PokemonLoadErrorKind::HelperLaunchFailed)) == "Save editor helper failed to start");
+    assert(std::string(views::pokemon_error_heading(PokemonLoadErrorKind::HelperFailed)) == "Could not load Pokémon save");
+    assert(std::string(views::pokemon_error_heading(PokemonLoadErrorKind::InvalidResponse)) == "Could not load Pokémon save");
+    assert(std::string(views::pokemon_error_body(PokemonLoadErrorKind::HelperMissing, "")).find("zaimport") != std::string::npos);
+    assert(std::string(views::pokemon_error_body(PokemonLoadErrorKind::HelperFailed, "custom detail")) == "custom detail");
+
+    g_test_lang = 1;  // PT
+    assert(std::string(views::pokemon_error_heading(PokemonLoadErrorKind::NoSave)) == "Nenhum save encontrado");
+    assert(std::string(views::pokemon_error_heading(PokemonLoadErrorKind::HelperMissing)) == "Utilitário de edição ausente");
+    assert(std::string(views::pokemon_error_heading(PokemonLoadErrorKind::HelperLaunchFailed)) == "Falha ao iniciar o utilitário de edição");
+    assert(std::string(views::pokemon_error_heading(PokemonLoadErrorKind::HelperFailed)) == "Não foi possível carregar o save");
+    assert(std::string(views::pokemon_error_body(PokemonLoadErrorKind::HelperMissing, "")).find("zaimport") != std::string::npos);
+    assert(std::string(views::pokemon_error_body(PokemonLoadErrorKind::NoSave, "")).find("Nenhum save") != std::string::npos);
+    g_test_lang = 0;
+
+    // Verify rendering PokemonView at narrow (960x640) & standard viewports across all 4 languages when helper is missing
+    NullUpdater upd;
+    NullZaClient missing_client;
+    LauncherController ctrl(LauncherBackendHooks{}, &upd);
+    ctrl.initialize("v0.25.0", tmp.u8string(), "Vulkan", GameSlot::Violet, 0, false);
+
+    PokemonWorkflowDeps pdeps;
+    pdeps.resolve_save_root = [&](GameSlot) { return tmp.u8string(); };
+    pdeps.save_key = [](GameSlot) { return std::string("save/save_0/main|4435308|1700000000"); };
+    pdeps.ui_lang_code = []() { return std::string("en"); };
+    PokemonWorkflow pwf(ctrl.jobs(), missing_client, ctrl.notifications(), std::move(pdeps));
+    pwf.poll();
+    ctrl.jobs().wait(PokemonWorkflow::kJobKey);
+    pwf.poll();
+    assert(!pwf.state().loaded);
+    assert(pwf.state().error_kind == PokemonLoadErrorKind::HelperMissing);
+    assert(pwf.state().error.find("zaimport") != std::string::npos);
+
+    views::PokemonViewCallbacks pcb;
+    pcb.workflow = &pwf;
+    ui_design::FontSet fonts{};
+    ImGuiIO &io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(960.0f, 640.0f);
+    io.DeltaTime = 1.0f / 60.0f;
+    for (int lang = 0; lang < 4; lang++) {
+        g_test_lang = lang;
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(960, 640));
+        ImGui::Begin("##pk_err_host", nullptr, ImGuiWindowFlags_NoDecoration);
+        views::render_pokemon_view(ctrl, fonts, pcb);
+        ImGui::End();
+        ImGui::Render();
+        assert(!pwf.state().loaded);
+        assert(pwf.state().error_kind == PokemonLoadErrorKind::HelperMissing);
+    }
+    g_test_lang = 0;
+    ctrl.shutdown();
+}
+
 int main(int argc, char **argv) {
     assert(argc >= 2);
     fs::path tmp = fs::u8path(argv[1]);
@@ -530,6 +589,7 @@ int main(int argc, char **argv) {
     test_m4_c1_stepper_and_c2_text_field();
     test_m4_h10_dialogs_and_shortcuts(tmp);
     test_all_views_responsive_and_i18n(tmp);
+    test_pokemon_error_headings_and_states(tmp);
 
     ImGui::DestroyContext(ctx);
     std::printf("ok: headless ImGui UI suite passed (M4-C1/C2/H10 + 7 views x 4 viewports x 4 langs)\n");

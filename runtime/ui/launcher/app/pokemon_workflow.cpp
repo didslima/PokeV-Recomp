@@ -39,11 +39,19 @@ bool PokemonWorkflow::select_slot(GameSlot slot) {
     st_.box = 0;
     st_.key.clear();
     st_.tried_key.clear();
+    st_.error_kind = PokemonLoadErrorKind::None;
     st_.error.clear();
     st_.status_msg.clear();
     st_.status_error = false;
     drop_edits_internal();
     return true;
+}
+
+void PokemonWorkflow::retry_load() {
+    if (st_.busy) return;
+    st_.tried_key.clear();
+    st_.error_kind = PokemonLoadErrorKind::None;
+    st_.error.clear();
 }
 
 void PokemonWorkflow::select_mon(PkSlot slot_pos) {
@@ -137,46 +145,101 @@ bool PokemonWorkflow::start_job(PokemonJobKind kind) {
         res.want_catalog = want_catalog;
         res.rev = rev;
 
-        auto run_pk = [&](const std::vector<std::string> &args, pk::Json &out, std::string &err) -> bool {
+        auto run_pk = [&](const std::vector<std::string> &args, pk::Json &out,
+                          PokemonLoadErrorKind &err_kind, std::string &err) -> bool {
             if (!client_.available()) {
-                err = "the save editor helper (zaimport) is missing from this build";
+                std::fprintf(stderr,
+                             "[launcher] pokemon (%s): save editor helper (zaimport) is missing "
+                             "(expected zaimport/zaimport or build/zaimport/zaimport)\n",
+                             slot_str.c_str());
+                err_kind = PokemonLoadErrorKind::HelperMissing;
+                err = "The save editor helper (zaimport) is missing from this build. "
+                      "Install a full release package or stage zaimport next to the launcher.";
                 return false;
             }
             ZaImportCallResult r = client_.run_pokemon(args, sr);
             bool parsed = pk::json_parse(r.full_output, out);
             if (!parsed) {
-                // If .NET/dyld prepended stderr warnings before the JSON payload, try parsing from
-                // the last line starting with '{'.
+                // If .NET/dyld prepended or appended stderr warnings around the JSON line, try parsing
+                // the last line starting with '{' (bounded to that line so trailing stderr doesn't break it).
                 const size_t pos = r.full_output.rfind("\n{");
-                if (pos != std::string::npos) {
-                    parsed = pk::json_parse(r.full_output.substr(pos + 1), out);
+                const size_t start = (pos != std::string::npos) ? (pos + 1)
+                                   : (!r.full_output.empty() && r.full_output[0] == '{' ? 0 : std::string::npos);
+                if (start != std::string::npos) {
+                    const size_t eol = r.full_output.find('\n', start);
+                    const std::string line = (eol == std::string::npos)
+                                                 ? r.full_output.substr(start)
+                                                 : r.full_output.substr(start, eol - start);
+                    parsed = pk::json_parse(line, out);
                 }
             }
             if (!parsed) {
-                err = (r.exit_code == -1) ? "the save editor helper didn't start"
-                                          : "the save editor helper stopped without an answer";
+                if (r.exit_code == -1) {
+                    std::fprintf(stderr, "[launcher] pokemon (%s): zaimport failed to start (exit -1)\n",
+                                 slot_str.c_str());
+                    err_kind = PokemonLoadErrorKind::HelperLaunchFailed;
+                    err = "The save editor helper (zaimport) failed to start. "
+                          "Verify that it is executable and its runtime dependencies are available.";
+                } else if (r.exit_code != 0) {
+                    std::string detail = r.last_line;
+                    if (detail.rfind("error: ", 0) == 0) detail.erase(0, 7);
+                    std::fprintf(stderr,
+                                 "[launcher] pokemon (%s): zaimport exited %d without JSON: %.300s\n",
+                                 slot_str.c_str(), r.exit_code, r.full_output.c_str());
+                    err_kind = PokemonLoadErrorKind::HelperFailed;
+                    err = detail.empty()
+                              ? ("The save editor helper failed (exit " + std::to_string(r.exit_code) + ").")
+                              : ("The save editor helper failed (exit " + std::to_string(r.exit_code) + "): " + detail);
+                } else {
+                    std::fprintf(stderr,
+                                 "[launcher] pokemon (%s): zaimport returned invalid JSON (exit 0): %.300s\n",
+                                 slot_str.c_str(), r.full_output.c_str());
+                    err_kind = PokemonLoadErrorKind::InvalidResponse;
+                    err = "The save editor helper returned an invalid response. Check the console or logs for details.";
+                }
+                return false;
+            }
+            if (out.type != pk::Json::OBJ) {
+                std::fprintf(stderr,
+                             "[launcher] pokemon (%s): zaimport returned non-object JSON (exit %d)\n",
+                             slot_str.c_str(), r.exit_code);
+                err_kind = PokemonLoadErrorKind::InvalidResponse;
+                err = "The save editor helper returned an invalid response. Check the console or logs for details.";
                 return false;
             }
             if (r.exit_code != 0 || !out["ok"].b()) {
-                err = out["error"].str.empty() ? "?" : out["error"].str;
+                err_kind = PokemonLoadErrorKind::HelperFailed;
+                err = out["error"].str.empty()
+                          ? ("The save editor helper failed (exit " + std::to_string(r.exit_code) + ").")
+                          : out["error"].str;
+                std::fprintf(stderr, "[launcher] pokemon (%s): zaimport error (exit %d): %s\n",
+                             slot_str.c_str(), r.exit_code, err.c_str());
                 return false;
             }
+            err_kind = PokemonLoadErrorKind::None;
             return true;
         };
 
-        const char *kUnexpected = "unexpected answer from the save editor helper";
+        const char *kUnexpected = "Unexpected answer from the save editor helper. Check the console or logs for details.";
         pk::Json out;
         if (kind == PokemonJobKind::List) {
-            res.ok = run_pk({"--save", main_path, "--game", slot_str, "--lang", lang, "--list"}, out, res.error);
+            res.ok = run_pk({"--save", main_path, "--game", slot_str, "--lang", lang, "--list"},
+                            out, res.error_kind, res.error);
             if (res.ok && !pk::read_save(out, res.save)) {
                 res.ok = false;
+                res.error_kind = PokemonLoadErrorKind::InvalidResponse;
                 res.error = kUnexpected;
+                std::fprintf(stderr, "[launcher] pokemon (%s): unexpected JSON structure from --list\n",
+                             slot_str.c_str());
             }
             if (res.ok && want_catalog) {
-                res.ok = run_pk({"--lang", lang, "--catalog"}, out, res.error);
+                res.ok = run_pk({"--lang", lang, "--catalog"}, out, res.error_kind, res.error);
                 if (res.ok && !pk::read_catalog(out, res.cat)) {
                     res.ok = false;
+                    res.error_kind = PokemonLoadErrorKind::InvalidResponse;
                     res.error = kUnexpected;
+                    std::fprintf(stderr, "[launcher] pokemon (%s): unexpected JSON structure from --catalog\n",
+                                 slot_str.c_str());
                 }
             }
         } else {
@@ -204,14 +267,17 @@ bool PokemonWorkflow::start_job(PokemonJobKind kind) {
                     res.ok = run_pk(
                         {"--save", main_path, "--game", slot_str, "--lang", lang,
                          kind == PokemonJobKind::Apply ? "--apply" : "--check", edits_file},
-                        out, res.error);
+                        out, res.error_kind, res.error);
                 } else {
                     res.error = "the save folder can't be written";
                 }
                 utf8_remove_file(edits_file);
                 if (res.ok && !pk::read_mons(out["pokemon"], res.mons)) {
                     res.ok = false;
+                    res.error_kind = PokemonLoadErrorKind::InvalidResponse;
                     res.error = kUnexpected;
+                    std::fprintf(stderr, "[launcher] pokemon (%s): unexpected JSON structure from %s\n",
+                                 slot_str.c_str(), kind == PokemonJobKind::Apply ? "--apply" : "--check");
                 }
             };
 
@@ -275,6 +341,7 @@ void PokemonWorkflow::poll() {
             }
             if (mine) {
                 st_.loaded = done.ok;
+                st_.error_kind = done.ok ? PokemonLoadErrorKind::None : done.error_kind;
                 st_.error = done.ok ? "" : done.error;
                 if (done.ok) {
                     st_.save = std::move(done.save);
@@ -329,7 +396,9 @@ void PokemonWorkflow::poll() {
     if (live_key.empty()) {
         st_.loaded = false;
         st_.key.clear();
+        st_.tried_key.clear();
         drop_edits_internal();
+        st_.error_kind = PokemonLoadErrorKind::NoSave;
         st_.error = "No save file found for this game yet. Launch it and save at least once first.";
     } else if (live_key != (st_.loaded ? st_.key : st_.tried_key) ||
                (st_.loaded && st_.edits.empty() && st_.lang != ui_lang)) {
@@ -339,6 +408,7 @@ void PokemonWorkflow::poll() {
             st_.status_error = true;
         }
         st_.loaded = false;
+        st_.error_kind = PokemonLoadErrorKind::None;
         st_.error.clear();
         start_job(PokemonJobKind::List);
     } else if (st_.loaded && st_.checked_rev != st_.rev && current_ms() >= st_.check_due_ms) {

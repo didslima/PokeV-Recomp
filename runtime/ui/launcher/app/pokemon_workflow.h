@@ -28,6 +28,15 @@ enum class PokemonJobKind {
     Apply,
 };
 
+enum class PokemonLoadErrorKind {
+    None = 0,
+    NoSave,
+    HelperMissing,
+    HelperLaunchFailed,
+    HelperFailed,
+    InvalidResponse,
+};
+
 struct PokemonWorkflowDeps {
     std::function<std::string(GameSlot)> resolve_save_root;
     std::function<std::string(GameSlot)> save_key;  // path|size|mtime or "" if missing
@@ -52,6 +61,7 @@ struct PokemonEditorState {
     pk::Save save;
     pk::Catalog cat;
     std::string lang;
+    PokemonLoadErrorKind error_kind = PokemonLoadErrorKind::None;
     std::string error;
     std::string status_msg;
     bool status_error = false;
@@ -83,6 +93,9 @@ public:
     // initial/changed save list or debounced legality check.
     void poll();
 
+    // Clears a failed load attempt for the current save so the next poll() retries immediately.
+    void retry_load();
+
     // Mutates staged edits for `slot_pos` (removes entry if equal to base save values).
     void set_edit(PkSlot slot_pos, const pk::Values &val);
     void undo_slot(PkSlot slot_pos);
@@ -107,6 +120,7 @@ private:
         bool want_catalog = false;
         unsigned rev = 0;
         bool ok = false;
+        PokemonLoadErrorKind error_kind = PokemonLoadErrorKind::None;
         std::string error;
         std::string backup;
         pk::Save save;

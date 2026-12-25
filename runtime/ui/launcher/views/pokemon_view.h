@@ -20,6 +20,10 @@ struct PokemonViewCallbacks {
     std::function<uint64_t(int species, int form, bool shiny, bool egg, int &budget)> lookup_icon;
 };
 
+// Returns the localized empty-state heading / body corresponding to a load error category.
+const char *pokemon_error_heading(PokemonLoadErrorKind kind);
+const char *pokemon_error_body(PokemonLoadErrorKind kind, const std::string &raw_error);
+
 void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                          const PokemonViewCallbacks &cb);
 
