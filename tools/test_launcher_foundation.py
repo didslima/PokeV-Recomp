@@ -545,6 +545,10 @@ static void test_infra_job_runner() {
     auto s = runner.snapshot("k1");
     assert(s.status == JobStatus::Running && s.step == "half");
     runner.cancel("k1");
+    {
+        std::lock_guard<std::mutex> lk(m);
+        release = true;
+    }
     cv.notify_all();
     runner.wait("k1");
     assert(runner.snapshot("k1").status == JobStatus::Cancelled);
