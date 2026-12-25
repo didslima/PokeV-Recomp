@@ -1627,6 +1627,11 @@ static const struct { const char *en, *zh, *es; } T[] = {
     {"Imported", "已导入", "Importada"},
     {"Partial", "部分导入", "Parcial"},
     {"Substitute", "替代字体", "Sustituta"},
+    {"Preparing mod code...", "正在准备模组代码...", "Preparando código del mod..."},
+    {"Preparing code for ", "正在准备代码：", "Preparando código de "},
+    {"Wait for mod code preparation to finish before modifying mods.",
+     "请等待模组代码准备完成后再修改模组。",
+     "Espera a que termine la preparación del código del mod antes de modificar los mods."},
 };
 enum { N_T = sizeof T / sizeof T[0], N_SLOTS = 4096 };  // (a power of two, well over N_T)
 _Static_assert(N_T * 2 <= N_SLOTS, "ui_text: grow N_SLOTS");

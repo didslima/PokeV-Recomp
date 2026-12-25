@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 HARNESS_CPP = r'''
 #include "launcher/app/cheat_workflow.h"
 #include "launcher/app/launcher_controller.h"
+#include "launcher/app/plugin_prep.h"
 #include "launcher/app/pokemon_workflow.h"
 #include "launcher/domain/gameplay_profile.h"
 
@@ -1441,6 +1442,304 @@ static void test_m4_save_cheat_pokemon_hardening(const fs::path &tmp) {
     }
 }
 
+static void test_plugin_prep_coordinator_and_busy_gating(const fs::path &tmp) {
+    // 1. Already prepared -> Ready immediately, 0 builds.
+    {
+        int build_calls = 0;
+        int fail_calls = 0;
+        PluginPrepHooks hooks;
+        hooks.is_ready = [](const std::string &) { return true; };
+        hooks.find_pending_mod = [](const std::string &) { return std::string("PokemonCompass"); };
+        hooks.build_plugin = [&](const std::string &, std::string &) { build_calls++; return true; };
+        hooks.on_failed = [&](const std::string &, const std::string &) { fail_calls++; };
+        PluginPrepCoordinator coord(std::move(hooks));
+        PluginPrepResult r = coord.prepare("violet");
+        assert(r.status == PluginPrepStatus::Ready);
+        assert(!coord.is_preparing());
+        assert(build_calls == 0);
+        assert(fail_calls == 0);
+    }
+
+    // 2. Needs prep -> Preparing -> CV-synchronized completion -> Ready (proves zero TOCTOU race even
+    //    when worker finishes BEFORE UI calls prepare() again!).
+    {
+        std::mutex mu;
+        std::condition_variable cv;
+        bool worker_started = false;
+        bool allow_finish = false;
+        bool worker_finished = false;
+        std::atomic<bool> violet_built{false};
+        std::atomic<bool> scarlet_built{false};
+        int build_calls = 0;
+        int fail_calls = 0;
+
+        PluginPrepHooks hooks;
+        hooks.is_ready = [&](const std::string &slot) {
+            return slot == "scarlet" ? scarlet_built.load() : violet_built.load();
+        };
+        hooks.find_pending_mod = [&](const std::string &slot) -> std::string {
+            if (slot == "scarlet") return scarlet_built.load() ? "" : "CompassScarlet";
+            return violet_built.load() ? "" : "CompassViolet";
+        };
+        hooks.build_plugin = [&](const std::string &mod, std::string &) {
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                build_calls++;
+                worker_started = true;
+            }
+            cv.notify_all();
+            {
+                std::unique_lock<std::mutex> lk(mu);
+                cv.wait(lk, [&] { return allow_finish; });
+            }
+            if (mod == "CompassScarlet") scarlet_built.store(true);
+            else violet_built.store(true);
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                worker_finished = true;
+            }
+            cv.notify_all();
+            return true;
+        };
+        hooks.on_failed = [&](const std::string &, const std::string &) { fail_calls++; };
+
+        PluginPrepCoordinator coord(std::move(hooks));
+
+        // Start Violet build
+        PluginPrepResult r1 = coord.prepare("violet");
+        assert(r1.status == PluginPrepStatus::Preparing);
+        assert(r1.mod_name == "CompassViolet");
+        {
+            std::unique_lock<std::mutex> lk(mu);
+            cv.wait(lk, [&] { return worker_started; });
+        }
+        std::string cur_mod;
+        assert(coord.is_preparing(&cur_mod) && cur_mod == "CompassViolet");
+
+        // Second prepare() while worker still blocked -> still Preparing
+        PluginPrepResult r2 = coord.prepare("violet");
+        assert(r2.status == PluginPrepStatus::Preparing);
+        assert(r2.mod_name == "CompassViolet");
+
+        // Let worker complete BEFORE UI calls prepare() (classic TOCTOU window!)
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            allow_finish = true;
+        }
+        cv.notify_all();
+        {
+            std::unique_lock<std::mutex> lk(mu);
+            cv.wait(lk, [&] { return worker_finished; });
+        }
+        // UI calls prepare() after worker finished -> MUST return Ready, NEVER Failed!
+        PluginPrepResult r3 = coord.prepare("violet");
+        assert(r3.status == PluginPrepStatus::Ready);
+        assert(!coord.is_preparing());
+        assert(fail_calls == 0);
+        assert(build_calls == 1);
+
+        // 7. Violet/Scarlet switch: Violet is Ready, Scarlet still needs prep!
+        assert(coord.prepare("violet").status == PluginPrepStatus::Ready);
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            worker_started = false;
+            worker_finished = false;
+        }
+        PluginPrepResult rs1 = coord.prepare("scarlet");
+        assert(rs1.status == PluginPrepStatus::Preparing);
+        assert(rs1.mod_name == "CompassScarlet");
+        {
+            std::unique_lock<std::mutex> lk(mu);
+            cv.wait(lk, [&] { return worker_finished; });
+        }
+        PluginPrepResult rs2 = coord.prepare("scarlet");
+        assert(rs2.status == PluginPrepStatus::Ready);
+        assert(build_calls == 2);
+        assert(fail_calls == 0);
+    }
+
+    // 4. Async build failure -> on_failed invoked once with non-empty reason; retry after failure succeeds.
+    {
+        std::mutex mu;
+        std::condition_variable cv;
+        bool worker_done = false;
+        bool should_succeed = false;
+        bool ready = false;
+        int fail_calls = 0;
+        std::string failed_mod, failed_why;
+
+        PluginPrepHooks hooks;
+        hooks.is_ready = [&](const std::string &) { return ready; };
+        hooks.find_pending_mod = [&](const std::string &) { return ready ? "" : "CompassMod"; };
+        hooks.build_plugin = [&](const std::string &, std::string &why) {
+            bool ok = should_succeed;
+            if (!ok) why = "clang missing";
+            else ready = true;
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                worker_done = true;
+            }
+            cv.notify_all();
+            return ok;
+        };
+        hooks.on_failed = [&](const std::string &m, const std::string &w) {
+            fail_calls++;
+            failed_mod = m;
+            failed_why = w;
+        };
+
+        PluginPrepCoordinator coord(std::move(hooks));
+        assert(coord.prepare("violet").status == PluginPrepStatus::Preparing);
+        {
+            std::unique_lock<std::mutex> lk(mu);
+            cv.wait(lk, [&] { return worker_done; });
+        }
+        PluginPrepResult rf = coord.prepare("violet");
+        assert(rf.status == PluginPrepStatus::Failed);
+        assert(rf.mod_name == "CompassMod");
+        assert(rf.error_detail == "clang missing");
+        assert(fail_calls == 1 && failed_mod == "CompassMod" && failed_why == "clang missing");
+        assert(!coord.is_preparing());
+
+        // 6. Retry after failure now succeeds cleanly.
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            worker_done = false;
+            should_succeed = true;
+        }
+        assert(coord.prepare("violet").status == PluginPrepStatus::Preparing);
+        {
+            std::unique_lock<std::mutex> lk(mu);
+            cv.wait(lk, [&] { return worker_done; });
+        }
+        assert(coord.prepare("violet").status == PluginPrepStatus::Ready);
+        assert(fail_calls == 1);
+    }
+
+    // 5. Synchronous thread-launch failure -> routes immediately through on_failed & returns Failed.
+    {
+        int fail_calls = 0;
+        std::string failed_mod, failed_why;
+        PluginPrepHooks hooks;
+        hooks.is_ready = [](const std::string &) { return false; };
+        hooks.find_pending_mod = [](const std::string &) { return std::string("CompassMod"); };
+        hooks.build_plugin = [](const std::string &, std::string &) { return true; };
+        hooks.on_failed = [&](const std::string &m, const std::string &w) {
+            fail_calls++;
+            failed_mod = m;
+            failed_why = w;
+        };
+        hooks.spawn_thread = [](std::thread &, std::function<void()>) { return false; };
+
+        PluginPrepCoordinator coord(std::move(hooks));
+        PluginPrepResult r = coord.prepare("violet");
+        assert(r.status == PluginPrepStatus::Failed);
+        assert(r.mod_name == "CompassMod");
+        assert(!r.error_detail.empty());
+        assert(fail_calls == 1 && failed_mod == "CompassMod" && !failed_why.empty());
+        assert(!coord.is_preparing());
+    }
+
+    // 8. shutdown() while worker is in-flight joins cleanly (zero UAF/race under ASan/TSan).
+    {
+        std::mutex mu;
+        std::condition_variable cv;
+        bool started = false;
+        bool release = false;
+        std::atomic<bool> finished{false};
+
+        PluginPrepHooks hooks;
+        hooks.is_ready = [](const std::string &) { return false; };
+        hooks.find_pending_mod = [](const std::string &) { return std::string("SlowMod"); };
+        hooks.build_plugin = [&](const std::string &, std::string &) {
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                started = true;
+            }
+            cv.notify_all();
+            {
+                std::unique_lock<std::mutex> lk(mu);
+                cv.wait(lk, [&] { return release; });
+            }
+            finished.store(true);
+            return true;
+        };
+
+        PluginPrepCoordinator coord(std::move(hooks));
+        assert(coord.prepare("violet").status == PluginPrepStatus::Preparing);
+        {
+            std::unique_lock<std::mutex> lk(mu);
+            cv.wait(lk, [&] { return started; });
+        }
+        std::thread releaser([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                release = true;
+            }
+            cv.notify_all();
+        });
+        coord.shutdown();
+        assert(finished.load());
+        assert(!coord.is_preparing());
+        releaser.join();
+    }
+
+    // 9. LauncherController::is_globally_busy() blocks conflicting actions during plugin_preparing.
+    {
+        fs::path root = tmp / "busy_gating";
+        fs::create_directories(root);
+        MockUpdater upd;
+        int mod_drops = 0, save_import_runs = 0;
+
+        LauncherBackendHooks ch;
+        ch.probe_installation = [&](GameSlot s) {
+            GameInstallation info;
+            info.slot = s;
+            info.readiness = GameReadiness::Ready;
+            info.install_dir = (root / (s == GameSlot::Scarlet ? "games/scarlet" : "extracted")).string();
+            return info;
+        };
+        ch.probe_save = [](GameSlot) { return SaveSummary{}; };
+        ch.load_party = [](GameSlot) { return std::vector<PartyMon>{}; };
+        ch.handle_mod_drop = [&](const std::string &) { mod_drops++; };
+        ch.save_hooks.resolve_save_root = [&](GameSlot) { return (root / "save").string(); };
+        ch.save_hooks.on_finished = [&](const SaveOpResult &) { save_import_runs++; };
+
+        LauncherController ctrl(std::move(ch), &upd);
+        ctrl.initialize("v0.26.0", root.string(), "Vulkan", GameSlot::Violet, 1, false);
+
+        assert(!ctrl.is_globally_busy());
+        ctrl.set_plugin_preparing(true, "CompassMod");
+        assert(ctrl.is_globally_busy());
+
+        assert(!ctrl.switch_active_game(GameSlot::Scarlet));
+        assert(!ctrl.navigate_to(NavSection::Pokemon));
+        assert(!ctrl.navigate_to(NavSection::Settings));
+        assert(ctrl.navigate_to(NavSection::Tools));  // Non-mutating view navigation stays allowed
+        assert(!ctrl.request_setup(GameSlot::Violet));
+        assert(!ctrl.request_compile_only(GameSlot::Violet));
+        assert(!ctrl.request_recompile(GameSlot::Violet));
+        assert(!ctrl.request_import_save(GameSlot::Violet, (root / "in").string()));
+        assert(!ctrl.request_export_save(GameSlot::Violet, (root / "out.zip").string()));
+        ctrl.open_confirm_delete_files(GameSlot::Violet);
+        assert(ctrl.state().confirm_modal.kind == PendingConfirmKind::None);
+        ctrl.open_confirm_clear_cache(GameSlot::Violet);
+        assert(ctrl.state().confirm_modal.kind == PendingConfirmKind::None);
+        ctrl.set_tools_subtab(ToolsSubTab::Mods);
+        ctrl.handle_file_drop((root / "mod.zip").string(), false);
+        assert(mod_drops == 0);
+
+        // Once plugin_preparing clears, gating releases immediately.
+        ctrl.set_plugin_preparing(false, {});
+        assert(!ctrl.is_globally_busy());
+        assert(ctrl.switch_active_game(GameSlot::Scarlet));
+        assert(ctrl.navigate_to(NavSection::Pokemon));
+        ctrl.shutdown();
+        assert(save_import_runs == 0);
+    }
+}
+
 int main(int argc, char **argv) {
     assert(argc >= 2);
     fs::path tmp = fs::u8path(argv[1]);
@@ -1453,8 +1752,9 @@ int main(int argc, char **argv) {
     test_stage3e_updates_and_diagnostics(tmp);
     test_stage3c_pokemon_workflow_isolation_and_guards(tmp);
     test_m4_save_cheat_pokemon_hardening(tmp);
+    test_plugin_prep_coordinator_and_busy_gating(tmp);
 
-    std::printf("ok: milestone 2.5 + 3A + 3C + 3E + M4 hardening domain, isolation, concurrency & controller tests passed\n");
+    std::printf("ok: milestone 2.5 + 3A + 3C + 3E + M4 hardening + plugin_prep & busy-gating tests passed\n");
     return 0;
 }
 '''
@@ -1919,12 +2219,16 @@ def build_and_run_party_icons_latch_suite(cxx, extra_flags, label, td):
     assert "GameReadiness::Ready" in cb_block, f"shell_cb.pokemon.kick_icons missing readiness guard:\n{cb_block}"
     assert "party_icons_kick_for(" in cb_block, f"shell_cb.pokemon.kick_icons missing slot-aware kick:\n{cb_block}"
 
-    # Verify redesigned AppShell PLAY path invokes plugin_prepare() (upstream PR #196 Compass).
+    # Verify redesigned AppShell PLAY path invokes plugin_prepare() with explicit PluginPrepStatus (no TOCTOU).
     play_start = launcher_src.index("launcher::views::render_app_shell(")
     play_end = launcher_src.index("if (use_legacy_shell)", play_start)
     play_block = launcher_src[play_start:play_end]
     assert "plugin_prepare(" in play_block, "native AppShell PLAY path must invoke plugin_prepare()"
+    assert "PluginPrepStatus::Ready" in play_block, "native AppShell PLAY path must check PluginPrepStatus::Ready"
+    assert "PluginPrepStatus::Preparing" in play_block, "native AppShell PLAY path must check PluginPrepStatus::Preparing"
     assert "set_plugin_preparing(" in play_block, "native AppShell PLAY path must update controller.set_plugin_preparing()"
+    assert "g_play_pending = false;" in play_block, "native AppShell PLAY path must clear g_play_pending when launch_blocked"
+    assert "g_plugin_prep.shutdown();" in launcher_src, "launcher_run must join plugin prep worker on shutdown"
 
     harness = f'''
 #include "log_private.h"

@@ -120,6 +120,9 @@ public:
     // Language
     void set_ui_language(int ui_lang);
 
+    // True while any exclusive background workflow (build/setup, maintenance, or Compass plugin prep) is active.
+    bool is_globally_busy() const;
+
     // Setup / Build / Recompile / Cancel
     void set_setup_source_dir(const std::string &path);
     void set_changing_game_folder(bool changing);

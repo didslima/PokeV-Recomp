@@ -45,6 +45,7 @@
 #include "launcher/domain/mods_model.h"
 #include "launcher/domain/party_reader.h"
 #include "launcher/app/cheat_workflow.h"
+#include "launcher/app/plugin_prep.h"
 #include "launcher/app/pokemon_workflow.h"
 #include "launcher/infra/file_size_cache.h"
 #include "launcher/infra/font_store.h"
@@ -1582,41 +1583,58 @@ static void mods_refresh(void) {
 }
 
 // ---- a mod's own code (runtime/sv_plugin.c): compiled when PLAY is pressed with the mod on and no library for it yet (a
-// new mod, or an update of PokeV-Recomp), on a thread. A failure switches the mod off and says so: the game starts
-// without it at the next PLAY, never with half of it.
-static std::atomic<int> g_plugin_state{0};  // 0: idle, 1: building, 2: built, 3: failed
-static std::string g_plugin_name, g_plugin_why, g_plugin_msg;  // (the thread's while it is 1)
-static void *plugin_thread(void *) {
-    std::string nso = "mods/" + g_plugin_name + "/" SV_PLUGIN_FILE;
-    char lib[1100], id[128], why[256] = "";
-    int jobs = SDL_GetNumLogicalCPUCores(), ram = SDL_GetSystemRAM() / 2048;  // (small files: far from 2 GB each)
-    jobs = jobs < ram ? jobs : ram;
-    GameBuildOpts o = {NULL, jobs < 1 ? 1 : jobs > 8 ? 8 : jobs, NULL};
-    bool ok = sv_plugin_lib(nso.c_str(), lib, sizeof lib, id, sizeof id) && gamebuild_plugin(nso.c_str(), lib, id, &o, why, sizeof why);
-    g_plugin_why = why;
-    g_plugin_state = ok ? 2 : 3;
-    return NULL;
-}
-// true: PLAY has to wait
-static bool plugin_prepare(const char *slot) {
-    if (g_plugin_state == 1) return true;
-    if (g_plugin_state == 3) {
-        g_plugin_state = 0;
-        for (auto &m : g_mods) if (m.name == g_plugin_name) m.on = false;
+// new mod, or an update of PokeV-Recomp), on an owned joinable worker thread (PluginPrepCoordinator). A failure switches
+// the mod off and says so: the game starts without it at the next PLAY, never with half of it.
+static launcher::PluginPrepCoordinator g_plugin_prep;
+static std::string g_plugin_msg;
+
+static void init_plugin_prep_hooks() {
+    static bool inited = false;
+    if (inited) return;
+    inited = true;
+    launcher::PluginPrepHooks hooks;
+    hooks.is_ready = [](const std::string &slot) {
+        return sv_plugin_ready(slot.c_str()) != 0;
+    };
+    hooks.find_pending_mod = [](const std::string &slot) -> std::string {
+        char mod[256] = "";
+        if (!sv_plugin_mod(slot.c_str(), mod, sizeof mod)) return {};
+        return std::string(mod);
+    };
+    hooks.build_plugin = [](const std::string &mod_name, std::string &out_why) -> bool {
+        const std::string nso = "mods/" + mod_name + "/" SV_PLUGIN_FILE;
+        char lib[1100], id[128], why[256] = "";
+        int jobs = SDL_GetNumLogicalCPUCores(), ram = SDL_GetSystemRAM() / 2048;  // (small files: far from 2 GB each)
+        jobs = jobs < ram ? jobs : ram;
+        GameBuildOpts o = {NULL, jobs < 1 ? 1 : jobs > 8 ? 8 : jobs, NULL};
+        const bool ok = sv_plugin_lib(nso.c_str(), lib, sizeof lib, id, sizeof id) &&
+                        gamebuild_plugin(nso.c_str(), lib, id, &o, why, sizeof why);
+        if (!ok) {
+            out_why = why[0] ? std::string(why) : std::string("plugin build failed");
+        }
+        return ok;
+    };
+    hooks.on_failed = [](const std::string &mod_name, const std::string &why) {
+        for (auto &m : g_mods) {
+            if (m.name == mod_name) m.on = false;
+        }
         mods_store();
-        g_plugin_msg = g_plugin_name + TR(" was switched off: its code couldn't be prepared. ", " foi desligado: não deu para preparar o código dele. ") + g_plugin_why;
-        log_err("[launcher] plugin of mod %s: %s\n", g_plugin_name.c_str(), g_plugin_why.c_str());
-        return true;
+        g_plugin_msg = mod_name +
+                       TR(" was switched off: its code couldn't be prepared. ",
+                          " foi desligado: não deu para preparar o código dele. ") +
+                       why;
+        log_err("[launcher] plugin of mod %s: %s\n", mod_name.c_str(), why.c_str());
+    };
+    g_plugin_prep.set_hooks(std::move(hooks));
+}
+
+static launcher::PluginPrepResult plugin_prepare(const char *slot) {
+    init_plugin_prep_hooks();
+    const std::string s = (slot && *slot) ? std::string(slot) : std::string{};
+    if (!g_plugin_prep.is_preparing()) {
+        g_plugin_msg.clear();
     }
-    if (sv_plugin_ready(slot)) { g_plugin_state = 0; return false; }
-    char mod[256];
-    if (!sv_plugin_mod(slot, mod, sizeof mod)) return false;
-    g_plugin_name = mod, g_plugin_msg.clear();
-    g_plugin_state = 1;
-    pthread_t t;
-    if (pthread_create(&t, NULL, plugin_thread, NULL) == 0) pthread_detach(t);
-    else g_plugin_why = "no thread", g_plugin_state = 3;
-    return true;
+    return g_plugin_prep.prepare(s);
 }
 
 static void *mod_install_thread(void *) {
@@ -1691,7 +1709,7 @@ done:
     return NULL;
 }
 static void mod_install(const std::string &path) {
-    if (path.empty() || g_mod_busy.exchange(true)) return;
+    if (path.empty() || g_plugin_prep.is_preparing() || g_mod_busy.exchange(true)) return;
     pthread_mutex_lock(&g_mod_lock);
     g_mod_pick = path, g_mod_msg = TR("Installing...", "Instalando...");
     g_mod_failed = false;
@@ -3779,6 +3797,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     }
     static bool typed_before;
     bool popup_before = false;
+    bool shell_plugin_play = false;
+    bool legacy_plugin_play = false;
     while (!play) {
 #ifdef __APPLE__
         @autoreleasepool {
@@ -3891,6 +3911,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
             if (!launcher_pad_event(e)) ImGui_ImplSDL3_ProcessEvent(&e);
             if (e.type == SDL_EVENT_QUIT) {
                 g_cancel_build = true;
+                g_plugin_prep.shutdown();
                 controller.shutdown();
                 g_files_size_cache.stop();
                 party_icons_clear();
@@ -3908,7 +3929,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
             if (status.empty()) g_changing_folder = false, g_focus_play = true;
             controller.mark_refresh_needed();
         }
-        files_size_cache_sync_busy(busy || controller.state().build.busy || controller.state().maintenance_busy);
+        files_size_cache_sync_busy(busy || controller.is_globally_busy());
         was_busy = busy;
         busy |= test_busy;
 
@@ -4057,6 +4078,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     return msg;
                 };
                 shell_cb.tools.update_mod_toggles = [&controller](size_t idx, bool global_on, bool violet_on, bool scarlet_on) {
+                    if (g_plugin_prep.is_preparing()) return;
                     if (idx >= g_mods.size()) return;
                     g_mods[idx].on = global_on;
                     g_mods[idx].violet = violet_on;
@@ -4065,6 +4087,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     controller.mark_refresh_needed();
                 };
                 shell_cb.tools.move_mod = [&controller](size_t idx, int delta) {
+                    if (g_plugin_prep.is_preparing()) return;
                     const int dst = static_cast<int>(idx) + delta;
                     if (idx >= g_mods.size() || dst < 0 || dst >= static_cast<int>(g_mods.size())) return;
                     std::swap(g_mods[idx], g_mods[static_cast<size_t>(dst)]);
@@ -4072,6 +4095,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     controller.mark_refresh_needed();
                 };
                 shell_cb.tools.delete_mod = [&controller](const std::string &name) {
+                    if (g_plugin_prep.is_preparing()) return;
                     if (name.empty() || name == "." || name == ".." ||
                         name.find('/') != std::string::npos || name.find('\\') != std::string::npos ||
                         name.find("..") != std::string::npos) {
@@ -4109,10 +4133,12 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     });
                 };
                 shell_cb.tools.open_mod_file_picker = [win]() {
+                    if (g_plugin_prep.is_preparing()) return;
                     static const SDL_DialogFileFilter mod_f[] = {{"Mods (.zip, .rar, .7z)", "zip;rar;7z"}};
                     SDL_ShowOpenFileDialog(picked_mod, NULL, win, mod_f, 1, NULL, false);
                 };
                 shell_cb.tools.open_mod_folder_picker = [win]() {
+                    if (g_plugin_prep.is_preparing()) return;
                     SDL_ShowOpenFolderDialog(picked_mod, NULL, win, NULL, false);
                 };
                 shell_cb.tools.open_mods_folder = []() {
@@ -4240,35 +4266,44 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
 
                 // Keep controller's Compass plugin-preparation state synchronized before rendering.
                 {
-                    const bool prep_busy = (g_plugin_state.load() == 1);
-                    controller.set_plugin_preparing(prep_busy, prep_busy ? g_plugin_name : std::string{});
+                    std::string prep_mod;
+                    const bool prep_busy = g_plugin_prep.is_preparing(&prep_mod);
+                    controller.set_plugin_preparing(prep_busy, prep_mod);
                 }
 
                 // Defer toasts until after onboarding modals render (prevents z-order occlusion).
                 launcher::views::render_app_shell(controller, render_host.fonts(), shell_cb, false);
 
-                // Compass / mod plugin preparation + Onboarding modals on Play (preserved identically)
+                // Compass / mod plugin preparation + Onboarding modals on Play (single-lock status, no TOCTOU)
                 const bool launch_blocked = updater_is_recovery_blocked();
-                if (!launch_blocked && g_play_pending) shell_play_clicked = true, g_play_pending = false;
-                static bool shell_plugin_play = false;
+                if (launch_blocked) {
+                    g_play_pending = false;
+                    shell_play_clicked = false;
+                } else if (g_play_pending) {
+                    shell_play_clicked = true;
+                    g_play_pending = false;
+                }
                 if (shell_play_clicked && !launch_blocked) shell_plugin_play = true;
                 bool shell_ready_to_launch = false;
                 if (shell_plugin_play && !launch_blocked) {
                     const char *play_slot = launcher::slot_key(controller.state().active_game);
-                    const bool waiting = plugin_prepare(play_slot);
-                    const bool prep_busy = (g_plugin_state.load() == 1);
-                    controller.set_plugin_preparing(prep_busy, prep_busy ? g_plugin_name : std::string{});
-                    if (!waiting) {
+                    const launcher::PluginPrepResult prep = plugin_prepare(play_slot);
+                    if (prep.status == launcher::PluginPrepStatus::Ready) {
+                        controller.set_plugin_preparing(false, {});
                         shell_plugin_play = false;
                         shell_ready_to_launch = true;
-                    } else if (!prep_busy) {
-                        // Preparation failed: plugin_prepare switched the mod off and populated g_plugin_msg.
+                    } else if (prep.status == launcher::PluginPrepStatus::Preparing) {
+                        controller.set_plugin_preparing(true, prep.mod_name);
+                    } else {
+                        // Preparation failed (async build failure or sync spawn failure): on_failed already
+                        // disabled the mod, stored mods, logged, and populated g_plugin_msg.
+                        controller.set_plugin_preparing(false, {});
                         shell_plugin_play = false;
                         controller.mark_refresh_needed();
                         controller.notifications().push(
                             launcher::ToastKind::Error,
                             UI_TR("Mod code could not be prepared", "Não foi possível preparar o código do mod"),
-                            g_plugin_msg);
+                            g_plugin_msg.empty() ? prep.error_detail : g_plugin_msg);
                     }
                 } else if (launch_blocked) {
                     shell_plugin_play = false;
@@ -4663,19 +4698,31 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     if (launch_blocked) {
                         pressed = false;
                         g_play_pending = false;
+                        legacy_plugin_play = false;
                         bar = Status{C_RED, TR("Update recovery required — Play disabled",
                                                "Recuperação de atualização necessária — Jogar desativado")};
                     }
                     if (!launch_blocked && g_play_pending) pressed = true, g_play_pending = false;
-                    static bool plugin_play;  // PLAY was pressed and waits for a mod's code
-                    if (pressed && !launch_blocked) plugin_play = true;
-                    if (plugin_play) {
-                        pressed = !plugin_prepare(active_slot_name());
-                        if (pressed || g_plugin_state != 1) plugin_play = false;  // (ready, or it failed)
+                    if (pressed && !launch_blocked) legacy_plugin_play = true;
+                    if (legacy_plugin_play) {
+                        const launcher::PluginPrepResult prep = plugin_prepare(active_slot_name());
+                        if (prep.status == launcher::PluginPrepStatus::Ready) {
+                            pressed = true;
+                            legacy_plugin_play = false;
+                        } else if (prep.status == launcher::PluginPrepStatus::Preparing) {
+                            pressed = false;
+                        } else {
+                            pressed = false;
+                            legacy_plugin_play = false;
+                        }
                     }
-                    if (g_plugin_state == 1)
-                        bar = Status{C_GOLD, TR("Preparing the code of ", "Preparando o código de ") + g_plugin_name + "..."};
-                    else if (!g_plugin_msg.empty()) bar = Status{C_RED, g_plugin_msg};
+                    {
+                        std::string prep_mod;
+                        if (g_plugin_prep.is_preparing(&prep_mod))
+                            bar = Status{C_GOLD, TR("Preparing the code of ", "Preparando o código de ") + prep_mod + "..."};
+                        else if (!g_plugin_msg.empty())
+                            bar = Status{C_RED, g_plugin_msg};
+                    }
                     // (a settings file from before the recommendation that already holds it: nothing to offer)
                     if (g_settings.video_rec == VREC_ASK && g_video_rec.known && settings_video_matches_recommended())
                         g_settings.video_rec = VREC_DONE, settings_save();
@@ -5758,6 +5805,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
 #ifdef _WIN32
                 if (ust == UPD_DONE) {  // the new program, same command line; this one ends
                     log_err("[update] starting the new version\n");
+                    g_plugin_prep.shutdown();
                     if (plat_relaunch()) exit(0);
                     rt_paths_restart();  // (could not start it detached: the old way, waited for)
                 }
@@ -6091,6 +6139,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                                                             "Verificado (SHA-256 OK). Pronto para substituir o AppImage e reiniciar."));
                                 if (ImGui::Button(TR("Install & Restart", "Instalar e reiniciar"), ImVec2(220 * g_s, 0))) {
                                     if (updater_launch_external_apply_and_exit_ready()) {
+                                        g_plugin_prep.shutdown();
                                         updater_shutdown();
                                         exit(0);
                                     }
@@ -6193,6 +6242,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
             const char *shot_path = getenv("LARECOMP_SHOT_PATH") ? getenv("LARECOMP_SHOT_PATH") : "build/launcher.png";
             render_host.end_frame(shot ? shot_path : nullptr);
             if (controller.consume_exit_for_updater_request()) {
+                g_plugin_prep.shutdown();
                 controller.shutdown();
                 g_files_size_cache.stop();
                 party_icons_clear();
@@ -6202,6 +6252,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 exit(0);
             }
             if (controller.consume_restart_request()) {
+                g_plugin_prep.shutdown();
                 controller.shutdown();
                 g_files_size_cache.stop();
                 party_icons_clear();
@@ -6215,6 +6266,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 rt_paths_restart();
             }
             if (shot) {
+                g_plugin_prep.shutdown();
                 controller.shutdown();
                 g_files_size_cache.stop();
                 party_icons_clear();
@@ -6229,6 +6281,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     }
     // play: hand the window to the game - fullscreen now, if that is the setting (the start screen always opens in a
     // window: ui_window_init and menu_apply_window_requests leave it windowed while g_start_screen is set)
+    g_plugin_prep.shutdown();
     controller.shutdown();
     g_files_size_cache.stop();
     g_files_size_cache_suspended = false;

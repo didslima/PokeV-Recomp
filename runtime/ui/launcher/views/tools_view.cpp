@@ -123,6 +123,7 @@ bool mod_game_pill(const char *id, const char *label, bool active, bool enabled,
 // ========================================================================= 1. Mods
 void render_mods_subtab(LauncherController &ctrl, const ui_design::FontSet &fonts,
                         const ToolsViewCallbacks &cb) {
+    const auto &st = ctrl.state();
     const auto &t = ui_design::tokens();
     std::vector<ModEntry> mods = cb.get_mods ? cb.get_mods() : std::vector<ModEntry>{};
     const bool have_ptbr = mods_has_ptbr_translation(mods);
@@ -187,13 +188,14 @@ void render_mods_subtab(LauncherController &ctrl, const ui_design::FontSet &font
         if (fonts.caption) ImGui::PopFont();
 
         ImGui::Dummy(ImVec2(1.0f, ui_design::SP_2));
+        const bool mods_locked = mod_busy || st.plugin_preparing;
         if (ui::button("##tools_mod_arch", UI_TR("Install archive", "Instalar arquivo"),
-                       ui::ButtonVariant::Primary, !mod_busy, ui_design::Icon::Import)) {
+                       ui::ButtonVariant::Primary, !mods_locked, ui_design::Icon::Import)) {
             if (cb.open_mod_file_picker) cb.open_mod_file_picker();
         }
         ImGui::SameLine(0.0f, ui_design::SP_2);
         if (ui::button("##tools_mod_dir", UI_TR("Install folder", "Instalar pasta"),
-                       ui::ButtonVariant::Secondary, !mod_busy, ui_design::Icon::Folder)) {
+                       ui::ButtonVariant::Secondary, !mods_locked, ui_design::Icon::Folder)) {
             if (cb.open_mod_folder_picker) cb.open_mod_folder_picker();
         }
         ImGui::SameLine(0.0f, ui_design::SP_2);
@@ -202,7 +204,17 @@ void render_mods_subtab(LauncherController &ctrl, const ui_design::FontSet &font
             if (cb.open_mods_folder) cb.open_mods_folder();
         }
 
-        if (mod_busy || !mod_status.empty()) {
+        if (st.plugin_preparing) {
+            ImGui::Spacing();
+            std::string prep_detail = st.plugin_mod_name.empty()
+                                          ? std::string(UI_TR("Wait for mod code preparation to finish before modifying mods.",
+                                                              "Aguarde a preparação do código do mod terminar antes de alterar mods."))
+                                          : (std::string(UI_TR("Preparing code for ", "Preparando código de ")) +
+                                             st.plugin_mod_name + "...");
+            ui::banner("##tools_plugin_prep", ui::SemanticTone::Info,
+                       UI_TR("Preparing mod code...", "Preparando código do mod..."),
+                       prep_detail.c_str());
+        } else if (mod_busy || !mod_status.empty()) {
             ImGui::Spacing();
             ui::banner("##tools_mod_status",
                        mod_busy ? ui::SemanticTone::Info : ui::SemanticTone::Neutral,
@@ -286,32 +298,32 @@ void render_mods_subtab(LauncherController &ctrl, const ui_design::FontSet &font
                 // Right-side controls: Violet pill | Scarlet pill | Global toggle | Up | Down | Delete
                 const float cx = b.x - 356.0f;
                 ImGui::SetCursorScreenPos(ImVec2(cx, pos.y + 19.0f));
-                if (mod_game_pill("##mv", "Violet", m.global_on && m.violet_on, m.global_on, false, 72.0f)) {
+                if (mod_game_pill("##mv", "Violet", m.global_on && m.violet_on, m.global_on && !mods_locked, false, 72.0f)) {
                     if (cb.update_mod_toggles) cb.update_mod_toggles(i, m.global_on, !m.violet_on, m.scarlet_on);
                 }
                 ImGui::SetCursorScreenPos(ImVec2(cx + 78.0f, pos.y + 19.0f));
-                if (mod_game_pill("##ms", "Scarlet", m.global_on && m.scarlet_on, m.global_on, true, 76.0f)) {
+                if (mod_game_pill("##ms", "Scarlet", m.global_on && m.scarlet_on, m.global_on && !mods_locked, true, 76.0f)) {
                     if (cb.update_mod_toggles) cb.update_mod_toggles(i, m.global_on, m.violet_on, !m.scarlet_on);
                 }
 
                 // Global ON/OFF toggle
                 ImGui::SetCursorScreenPos(ImVec2(cx + 166.0f, pos.y + 23.0f));
                 bool g_on = m.global_on;
-                if (ui::toggle_switch("##mgon", &g_on, true)) {
+                if (ui::toggle_switch("##mgon", &g_on, !mods_locked)) {
                     if (cb.update_mod_toggles) cb.update_mod_toggles(i, g_on, m.violet_on, m.scarlet_on);
                 }
 
                 // Up / Down / Delete
                 ImGui::SetCursorScreenPos(ImVec2(cx + 216.0f, pos.y + 17.0f));
-                if (ui::button("##mup", "", ui::ButtonVariant::Ghost, i > 0, ui_design::Icon::ChevUp, 36.0f, 32.0f)) {
+                if (ui::button("##mup", "", ui::ButtonVariant::Ghost, !mods_locked && i > 0, ui_design::Icon::ChevUp, 36.0f, 32.0f)) {
                     if (cb.move_mod) cb.move_mod(i, -1);
                 }
                 ImGui::SetCursorScreenPos(ImVec2(cx + 256.0f, pos.y + 17.0f));
-                if (ui::button("##mdn", "", ui::ButtonVariant::Ghost, i + 1 < mods.size(), ui_design::Icon::ChevDown, 36.0f, 32.0f)) {
+                if (ui::button("##mdn", "", ui::ButtonVariant::Ghost, !mods_locked && i + 1 < mods.size(), ui_design::Icon::ChevDown, 36.0f, 32.0f)) {
                     if (cb.move_mod) cb.move_mod(i, +1);
                 }
                 ImGui::SetCursorScreenPos(ImVec2(cx + 298.0f, pos.y + 17.0f));
-                if (ui::button("##mrm", "", ui::ButtonVariant::Ghost, true, ui_design::Icon::Trash, 42.0f, 32.0f)) {
+                if (ui::button("##mrm", "", ui::ButtonVariant::Ghost, !mods_locked, ui_design::Icon::Trash, 42.0f, 32.0f)) {
                     pending_delete_mod = m.name;
                     open_delete_modal = true;
                 }

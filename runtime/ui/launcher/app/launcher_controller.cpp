@@ -238,10 +238,14 @@ void LauncherController::sync_external_build_snapshot(const BuildStateSnapshot &
     state_.build = snap;
 }
 
+bool LauncherController::is_globally_busy() const {
+    return state_.build.busy || state_.maintenance_busy || state_.plugin_preparing;
+}
+
 bool LauncherController::navigate_to(NavSection section) {
     if (section == NavSection::Count) return false;
-    // Keep user away from save/settings-mutating tabs while active game setup/compile runs.
-    if (state_.build.busy &&
+    // Keep user away from save/settings-mutating tabs while active game setup/compile/plugin prep runs.
+    if (is_globally_busy() &&
         (section == NavSection::Pokemon || section == NavSection::Settings)) {
         return false;
     }
@@ -373,9 +377,7 @@ void LauncherController::request_choose_folder() {
 }
 
 bool LauncherController::request_setup(GameSlot slot) {
-    if (state_.build.busy || state_.maintenance_busy || is_maintenance_busy() ||
-        state_.save_op_busy || is_save_busy() ||
-        state_.setup_source_dir.empty() || !build_workflow_) {
+    if (is_globally_busy() || state_.setup_source_dir.empty() || !build_workflow_) {
         return false;
     }
     const std::string &dir = state_.games[slot_index(slot)].install_dir;
@@ -384,8 +386,7 @@ bool LauncherController::request_setup(GameSlot slot) {
 }
 
 bool LauncherController::request_compile_only(GameSlot slot) {
-    if (state_.build.busy || state_.maintenance_busy || is_maintenance_busy() ||
-        state_.save_op_busy || is_save_busy() || !build_workflow_) {
+    if (is_globally_busy() || !build_workflow_) {
         return false;
     }
     const std::string &dir = state_.games[slot_index(slot)].install_dir;
@@ -394,8 +395,7 @@ bool LauncherController::request_compile_only(GameSlot slot) {
 }
 
 bool LauncherController::request_recompile(GameSlot slot) {
-    if (state_.build.busy || state_.maintenance_busy || is_maintenance_busy() ||
-        state_.save_op_busy || is_save_busy() || !build_workflow_) {
+    if (is_globally_busy() || !build_workflow_) {
         return false;
     }
     const std::string &dir = state_.games[slot_index(slot)].install_dir;
@@ -408,8 +408,7 @@ void LauncherController::request_cancel_build() {
 }
 
 void LauncherController::open_confirm_delete_files(GameSlot slot) {
-    if (state_.build.busy || state_.maintenance_busy || is_maintenance_busy() ||
-        state_.save_op_busy || is_save_busy()) {
+    if (is_globally_busy()) {
         return;
     }
     state_.confirm_modal = PendingConfirmModal{};
@@ -419,8 +418,7 @@ void LauncherController::open_confirm_delete_files(GameSlot slot) {
 }
 
 void LauncherController::open_confirm_clear_cache(GameSlot slot) {
-    if (state_.build.busy || state_.maintenance_busy || is_maintenance_busy() ||
-        state_.save_op_busy || is_save_busy()) {
+    if (is_globally_busy()) {
         return;
     }
     state_.confirm_modal = PendingConfirmModal{};
@@ -431,8 +429,7 @@ void LauncherController::open_confirm_clear_cache(GameSlot slot) {
 
 void LauncherController::open_confirm_restore_backup(GameSlot slot, const std::string &backup_dir,
                                                      const std::string &backup_label) {
-    if (backup_dir.empty() || state_.build.busy || state_.maintenance_busy || is_maintenance_busy() ||
-        state_.save_op_busy || is_save_busy()) {
+    if (backup_dir.empty() || is_globally_busy()) {
         return;
     }
     state_.confirm_modal = PendingConfirmModal{};
@@ -463,7 +460,7 @@ void LauncherController::confirm_pending_modal() {
     }
 
     if (kind == PendingConfirmKind::RestoreBackup) {
-        if (state_.build.busy || state_.maintenance_busy || is_maintenance_busy() || is_save_busy()) {
+        if (is_globally_busy()) {
             notifications_.push(ToastKind::Warning, "Operation already running",
                                 "Wait for the current save or build operation to finish first.");
             return;
@@ -478,7 +475,7 @@ void LauncherController::confirm_pending_modal() {
         return;
     }
 
-    if (state_.build.busy || state_.maintenance_busy || is_maintenance_busy() || is_save_busy()) {
+    if (is_globally_busy()) {
         notifications_.push(ToastKind::Warning, "Maintenance already running",
                             "Wait for the current file or save operation to finish first.");
         return;
@@ -546,17 +543,17 @@ void LauncherController::set_saves_slot(GameSlot slot) {
 }
 
 void LauncherController::request_choose_save_import(GameSlot slot) {
-    if (state_.save_op_busy || is_save_busy()) return;
+    if (is_globally_busy()) return;
     if (hooks_.open_save_import_picker) hooks_.open_save_import_picker(slot);
 }
 
 void LauncherController::request_choose_save_export(GameSlot slot) {
-    if (state_.save_op_busy || is_save_busy()) return;
+    if (is_globally_busy()) return;
     if (hooks_.open_save_export_picker) hooks_.open_save_export_picker(slot);
 }
 
 bool LauncherController::request_import_save(GameSlot slot, const std::string &source_path) {
-    if (!save_workflow_ || source_path.empty() || state_.save_op_busy || is_save_busy()) return false;
+    if (!save_workflow_ || source_path.empty() || is_globally_busy()) return false;
     if (save_workflow_->start_import(slot, source_path)) {
         state_.save_op_busy = true;
         return true;
@@ -565,7 +562,7 @@ bool LauncherController::request_import_save(GameSlot slot, const std::string &s
 }
 
 bool LauncherController::request_export_save(GameSlot slot, const std::string &out_zip_path) {
-    if (!save_workflow_ || out_zip_path.empty() || state_.save_op_busy || is_save_busy()) return false;
+    if (!save_workflow_ || out_zip_path.empty() || is_globally_busy()) return false;
     if (save_workflow_->start_export(slot, out_zip_path)) {
         state_.save_op_busy = true;
         return true;
@@ -623,7 +620,7 @@ void LauncherController::request_open_data_folder() {
 }
 
 void LauncherController::handle_file_drop(const std::string &path, bool is_directory_or_nup) {
-    if (path.empty()) return;
+    if (path.empty() || is_globally_busy()) return;
     if (state_.active_section == NavSection::Tools && state_.tools_tab == ToolsSubTab::Mods) {
         if (hooks_.handle_mod_drop) hooks_.handle_mod_drop(path);
         return;
