@@ -11,11 +11,16 @@ void draw_brand_v_icon(ImDrawList *dl, ImVec2 center, float size) {
     const float r = size * 0.5f;
     const UiTokens &t = kDarkTokens;
 
-    // Subtle dark rounded square emblem backing
+    // Dark graphite rounded-square emblem with subtle violet edge and top specular highlight
     const ImVec2 a(center.x - r, center.y - r);
     const ImVec2 b(center.x + r, center.y + r);
-    dl->AddRectFilled(a, b, to_u32(t.surface_2), size * 0.22f);
-    dl->AddRect(a, b, to_u32(t.border_strong), size * 0.22f, 0, 1.0f);
+    const float rad = size * 0.24f;
+    dl->AddRectFilled(a, b, to_u32(t.surface_2), rad);
+    dl->AddRect(ImVec2(a.x - 1.0f, a.y - 1.0f), ImVec2(b.x + 1.0f, b.y + 1.0f),
+                to_u32(with_alpha(t.cta_primary, 0.22f)), rad + 1.0f, 0, 1.5f);
+    dl->AddRect(a, b, to_u32(t.border_accent), rad, 0, 1.0f);
+    dl->AddLine(ImVec2(a.x + rad * 0.6f, a.y + 1.0f), ImVec2(b.x - rad * 0.6f, a.y + 1.0f),
+                to_u32(t.surface_sheen), 1.0f);
 
     // Split Scarlet (left arm) / Violet (right arm) geometric "V"
     const float top_y = center.y - r * 0.54f;

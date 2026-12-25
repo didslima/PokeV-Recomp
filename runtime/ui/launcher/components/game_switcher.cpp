@@ -22,9 +22,9 @@ bool game_switcher(const char *id, GameSlot *slot, bool enabled, bool full_width
     ImVec2 origin = ImGui::GetCursorScreenPos();
     ImDrawList *dl = ImGui::GetWindowDrawList();
 
-    // Outer track
+    // Recessed dark graphite outer track
     dl->AddRectFilled(origin, ImVec2(origin.x + total_w, origin.y + h),
-                      ui_design::to_u32(t.surface_2), ui_design::RAD_MD);
+                      ui_design::to_u32(t.bg_canvas), ui_design::RAD_MD);
     dl->AddRect(origin, ImVec2(origin.x + total_w, origin.y + h),
                 ui_design::to_u32(t.border_subtle), ui_design::RAD_MD, 0, 1.0f);
 
@@ -46,14 +46,16 @@ bool game_switcher(const char *id, GameSlot *slot, bool enabled, bool full_width
         bool focused = ImGui::IsItemFocused();
 
         if (active) {
+            if (enabled) {
+                draw_subtle_glow(dl, a, b, ui_design::game_accent(is_scarlet), ui_design::RAD_SM, 0.55f);
+            }
             dl->AddRectFilled(a, b, ui_design::game_tint_u32(is_scarlet), ui_design::RAD_SM);
             dl->AddRect(a, b, ui_design::game_accent_u32(is_scarlet), ui_design::RAD_SM, 0, 1.0f);
         } else if (hovered && enabled) {
             dl->AddRectFilled(a, b, ui_design::to_u32(t.surface_hover), ui_design::RAD_SM);
         }
         if (focused && enabled) {
-            dl->AddRect(ImVec2(a.x - 1.0f, a.y - 1.0f), ImVec2(b.x + 1.0f, b.y + 1.0f),
-                        ui_design::to_u32(t.focus_ring), ui_design::RAD_SM + 1.0f, 0, 2.0f);
+            draw_focus_ring(dl, a, b, ui_design::RAD_SM);
         }
 
         const char *label = full_width ? slot_short_name(s) : slot_display_name(s);

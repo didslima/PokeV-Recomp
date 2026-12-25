@@ -56,9 +56,9 @@ void apply_imgui_style(ImGuiStyle &style, float dpi_scale) {
     c[ImGuiCol_MenuBarBg] = t.bg_sidebar;
 
     c[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
-    c[ImGuiCol_ScrollbarGrab] = rgba(0xFF, 0xFF, 0xFF, 38);
-    c[ImGuiCol_ScrollbarGrabHovered] = rgba(0xFF, 0xFF, 0xFF, 64);
-    c[ImGuiCol_ScrollbarGrabActive] = rgba(0xFF, 0xFF, 0xFF, 96);
+    c[ImGuiCol_ScrollbarGrab] = rgba(0xE8, 0xEC, 0xFF, 34);
+    c[ImGuiCol_ScrollbarGrabHovered] = rgba(0x8F, 0x73, 0xFF, 96);
+    c[ImGuiCol_ScrollbarGrabActive] = rgba(0x7C, 0x5C, 0xFF, 160);
 
     c[ImGuiCol_CheckMark] = t.cta_primary;
     c[ImGuiCol_SliderGrab] = t.cta_primary;
@@ -91,9 +91,9 @@ void apply_imgui_style(ImGuiStyle &style, float dpi_scale) {
     c[ImGuiCol_TableBorderStrong] = t.border_strong;
     c[ImGuiCol_TableBorderLight] = t.border_subtle;
     c[ImGuiCol_TableRowBg] = ImVec4(0, 0, 0, 0);
-    c[ImGuiCol_TableRowBgAlt] = rgba(0xFF, 0xFF, 0xFF, 6);
+    c[ImGuiCol_TableRowBgAlt] = rgba(0xE8, 0xEC, 0xFF, 5);
 
-    c[ImGuiCol_TextSelectedBg] = with_alpha(t.status_info, 0.28f);
+    c[ImGuiCol_TextSelectedBg] = with_alpha(t.cta_primary, 0.32f);
     c[ImGuiCol_DragDropTarget] = t.cta_primary;
     c[ImGuiCol_NavCursor] = t.focus_ring;
     c[ImGuiCol_NavWindowingHighlight] = t.focus_ring;
@@ -115,6 +115,14 @@ ImU32 game_accent_u32(bool is_scarlet) {
 
 ImU32 game_tint_u32(bool is_scarlet) {
     return to_u32(game_tint(is_scarlet));
+}
+
+ImU32 brand_glow_u32(float alpha) {
+    return to_u32(with_alpha(tokens().cta_primary, std::clamp(alpha, 0.0f, 1.0f)));
+}
+
+ImU32 game_glow_u32(bool is_scarlet, float alpha) {
+    return to_u32(with_alpha(game_accent(is_scarlet), std::clamp(alpha, 0.0f, 1.0f)));
 }
 
 }  // namespace ui_design

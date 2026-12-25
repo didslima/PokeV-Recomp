@@ -34,8 +34,27 @@ int main(int, char **a) {
     const pk::Mon *m = s.at(0, 3);
     assert(m && !s.at(0, 4) && !s.at(-1, 3) && m->species == 25 && m->v.nickname == "Z\xC3\xA9 \"P\"\\" && !m->legal);
     assert(m->issues.size() == 2 && m->abilities[2] == 31 && m->v.ivs[5] == 6 && m->stats[0] == 50 && m->tera_editable);
-    assert(m->types.size() == 1 && m->types[0] == 12);
+    assert(m->types.size() == 1 && m->types[0] == 12 && !m->has_base_stats);
     assert(m->can_learn(98) && !m->can_learn(99));
+    // optional baseStats parsing (when emitted by current zaimport)
+    {
+        pk::Json j2;
+        assert(pk::json_parse(
+            "{\"box\":-1,\"slot\":0,\"fingerprint\":\"ff00\",\"species\":25,\"form\":0,\"name\":\"Pikachu\",\"nickname\":\"Pikachu\","
+            "\"nicknamed\":false,\"egg\":false,\"level\":50,\"gender\":0,\"shiny\":false,\"nature\":12,\"statNature\":12,"
+            "\"ability\":9,\"abilitySlot\":0,\"abilities\":[],\"ivs\":[31,31,31,31,31,31],\"evs\":[101,53,3,0,0,0],"
+            "\"stats\":[123,82,61,70,70,110],\"baseStats\":[35,55,40,50,50,90],\"moves\":[85,0,0,0],\"heldItem\":0,"
+            "\"teraType\":12,\"teraOriginal\":12,\"teraEditable\":true,\"ball\":4,\"trainer\":\"Red\",\"trainerId\":1,"
+            "\"maxNickname\":12,\"locked\":false,\"legal\":true,\"issues\":[],\"types\":[12],\"legalMoves\":[85]}", j2));
+        pk::Mon m2;
+        assert(pk::read_mon(j2, m2) && m2.has_base_stats);
+        assert(m2.base_stats[0] == 35 && m2.base_stats[1] == 55 && m2.base_stats[2] == 40 &&
+               m2.base_stats[3] == 50 && m2.base_stats[4] == 50 && m2.base_stats[5] == 90);
+        // Non-multiple-of-4 existing EVs preserved on untouched edits
+        pk::Values v2 = m2.v;
+        v2.level = 51;
+        assert(pk::edit_json(m2, v2).find("\"evs\"") == std::string::npos);
+    }
     // searching: accents and case don't matter; the edited and the saved values both count
     assert(pk::fold("Flab\xC3\xA9" "b\xC3\xA9 \xC3\x89") == "flabebe e" && pk::fold("\xC3") == "\xC3" && pk::fold("\xC3\xB1\xC3\x91\xC3\xBC\xC3\x87") == "nnuc");
     {
@@ -74,6 +93,34 @@ int main(int, char **a) {
     assert(pk::ev_cap(ev, 3) == 6 && pk::ev_cap(ev, 1) == 248 && pk::ev_cap(full, 4) == 0);
     ev[2] = 0;
     assert(pk::ev_cap(ev, 0) == 248 && pk::ev_cap(ev, 1) == 252);
+    // Smogon EV slider (0..63 -> 0..252, step 4 EVs, max effective budget 127 units = 508 EVs, non-destructive on non-mult-of-4)
+    assert(pk::ev_to_slider(-5) == 0 && pk::ev_to_slider(0) == 0 && pk::ev_to_slider(3) == 0 && pk::ev_to_slider(4) == 1);
+    assert(pk::ev_to_slider(128) == 32 && pk::ev_to_slider(252) == 63 && pk::ev_to_slider(999) == 63);
+    assert(pk::slider_to_ev(-1) == 0 && pk::slider_to_ev(0) == 0 && pk::slider_to_ev(1) == 4 && pk::slider_to_ev(32) == 128 && pk::slider_to_ev(63) == 252 && pk::slider_to_ev(99) == 252);
+    {
+        int s_ev[6] = {0, 0, 0, 0, 0, 0};
+        assert(pk::ev_remaining_effective(s_ev) == 508 && pk::ev_is_valid(s_ev) && !pk::ev_has_non_multiple_of_4(s_ev));
+        assert(pk::ev_apply_slider_step(s_ev, 0, 63) && s_ev[0] == 252 && pk::ev_remaining_effective(s_ev) == 256);
+        assert(pk::ev_apply_slider_step(s_ev, 1, 63) && s_ev[1] == 252 && pk::ev_remaining_effective(s_ev) == 4);
+        assert(pk::ev_apply_slider_step(s_ev, 5, 63) && s_ev[5] == 4 && pk::ev_total(s_ev) == 508 && pk::ev_remaining_effective(s_ev) == 0);
+        // Budget exhausted at 127 units (508 EVs): cannot add any step to another stat
+        assert(pk::ev_slider_max_step(s_ev, 2) == 0 && !pk::ev_apply_slider_step(s_ev, 2, 1) && s_ev[2] == 0);
+        assert(pk::ev_is_valid(s_ev) && pk::ev_total(s_ev) == 508);
+    }
+    {
+        // Existing non-multiple-of-4 EV values are never silently rounded when untouched or when editing other stats
+        int nm4[6] = {101, 53, 3, 0, 0, 0};
+        assert(pk::ev_has_non_multiple_of_4(nm4) && pk::ev_is_valid(nm4) && pk::ev_total(nm4) == 157);
+        assert(!pk::ev_apply_slider_step(nm4, 0, pk::ev_to_slider(101)) && nm4[0] == 101);
+        assert(pk::ev_apply_slider_step(nm4, 3, 10) && nm4[3] == 40 && nm4[0] == 101 && nm4[1] == 53 && nm4[2] == 3);
+        assert(pk::ev_apply_slider_step(nm4, 0, 26) && nm4[0] == 104 && nm4[1] == 53 && nm4[2] == 3);
+        // Near-budget non-multiple-of-4: total 507 cannot accept +4 on an empty stat (would be 511 > 510)
+        int edge[6] = {252, 252, 3, 0, 0, 0};
+        assert(pk::ev_slider_max_step(edge, 3) == 0 && !pk::ev_apply_slider_step(edge, 3, 1) && edge[3] == 0);
+        assert(pk::ev_slider_max_step(edge, 2) == 1 && pk::ev_apply_slider_step(edge, 2, 1) && edge[2] == 4 && pk::ev_total(edge) == 508);
+        // HP (stat 0) is unaffected by nature clicks
+        assert(pk::nature_click(15, 0, true) == 15 && pk::nature_click(15, 0, false) == 15);
+    }
     // every truncation of the answer is refused, never read past its end
     std::string t = slurp(a[1]);
     while (!t.empty() && t.back() != '}') t.pop_back();

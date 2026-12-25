@@ -30,6 +30,13 @@ enum class SemanticTone {
     Scarlet,
 };
 
+// Shared keyboard/gamepad focus ring (2 px luminous focus border + soft outer halo).
+void draw_focus_ring(ImDrawList *dl, ImVec2 a, ImVec2 b, float radius);
+
+// Subtle 2-layer neon edge glow for primary CTAs, active switcher pills, and active indicators.
+void draw_subtle_glow(ImDrawList *dl, ImVec2 a, ImVec2 b, ImVec4 color, float radius,
+                      float strength = 1.0f);
+
 // Standard auto-sizing (or fixed width when width > 0) accessible button.
 bool button(const char *id, const char *label, ButtonVariant variant = ButtonVariant::Secondary,
             bool enabled = true, std::optional<ui_design::Icon> icon = std::nullopt,
@@ -66,8 +73,9 @@ bool empty_state(const char *id, ui_design::Icon icon, const char *title, const 
 void kv_row(const char *label, const char *value,
             std::optional<ImVec4> value_color = std::nullopt, bool bottom_divider = true);
 
-// Horizontal underline sub-tab bar (keyboard & controller navigable). Returns true when selection changes.
+// Horizontal underline sub-tab bar (keyboard & controller navigable, optional per-tab icons).
+// Returns true when selection changes.
 bool subtab_bar(const char *id, const char *const *labels, int count, int *selected,
-                bool is_scarlet = false);
+                bool is_scarlet = false, const ui_design::Icon *icons = nullptr);
 
 }  // namespace launcher::ui

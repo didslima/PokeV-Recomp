@@ -1579,6 +1579,23 @@ static const struct { const char *en, *zh, *es; } T[] = {
     {"Save Legality & Editor", "存档合法性与编辑器", "Editor y legalidad de partidas"},
     {"UI & Platform", "界面与平台", "Interfaz y plataforma"},
     {"Typography", "字体排版", "Tipografía"},
+    // ---- Visual Redesign Phase 3: Smogon EV Slider & Tools polish
+    {"Stats & EVs", "能力值与努力值", "Estadísticas y EVs"},
+    {"%d / 510 EVs · Over limit", "%d / 510 努力值 · 超出上限", "%d / 510 EVs · Límite superado"},
+    {"%d / 510 EVs · %d left (exact)", "%d / 510 努力值 · 剩余 %d（精确值）", "%d / 510 EVs · %d rest. (exacto)"},
+    {"%d / 508 EVs · %d left", "%d / 508 努力值 · 剩余 %d", "%d / 508 EVs · %d rest."},
+    {"Stat", "能力", "Stat"},
+    {"Base", "种族", "Base"},
+    {"EV Allocation (step 4)", "努力值分配（每格 4 点）", "Asignación de EV (paso 4)"},
+    {"EV", "努力值", "EV"},
+    {"Final", "最终值", "Final"},
+    {"%s EV: %d (exact saved value preserved until moved)\nStep %d/63 · Right click: max (%d)",
+     "%s 努力值：%d（移动前保留存档精确值）\n步进 %d/63 · 右键：设为最大（%d）",
+     "%s EV: %d (valor guardado exacto conservado hasta mover)\nPaso %d/63 · Clic derecho: máx. (%d)"},
+    {"%s EV: %d (step %d/63 · 4 EVs per step)\nRight click: max (%d)",
+     "%s 努力值：%d（步进 %d/63 · 每步 4 点）\n右键：设为最大（%d）",
+     "%s EV: %d (paso %d/63 · 4 EVs por paso)\nClic derecho: máx. (%d)"},
+    {"F1 menu sync", "与 F1 菜单同步", "Sinc. menú F1"},
 };
 enum { N_T = sizeof T / sizeof T[0], N_SLOTS = 4096 };  // (a power of two, well over N_T)
 _Static_assert(N_T * 2 <= N_SLOTS, "ui_text: grow N_SLOTS");

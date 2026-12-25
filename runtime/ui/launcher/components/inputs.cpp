@@ -38,14 +38,26 @@ bool search_bar(const char *id, char *buf, size_t cap, const char *placeholder, 
 
     ImVec2 p = ImGui::GetCursorScreenPos();
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(28.0f, ui_design::SP_2));
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, t.bg_canvas);
+    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, t.surface_2);
+    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, t.surface_2);
     changed = text_field("##search_in", buf, cap, placeholder, input_w, 0, placeholder);
+    const bool focused = ImGui::IsItemActive() || ImGui::IsItemFocused();
+    const bool hovered = ImGui::IsItemHovered();
+    ImGui::PopStyleColor(3);
     ImGui::PopStyleVar();
 
     ImVec2 rmin = ImGui::GetItemRectMin();
     ImVec2 rmax = ImGui::GetItemRectMax();
+    if (focused || hovered) {
+        ImGui::GetWindowDrawList()->AddRect(
+            rmin, rmax,
+            ui_design::to_u32(focused ? t.border_accent : t.border_strong),
+            ui_design::RAD_MD, 0, 1.0f);
+    }
     ui_design::draw_icon(ImGui::GetWindowDrawList(), ui_design::Icon::Search,
                          ImVec2(rmin.x + 14.0f, (rmin.y + rmax.y) * 0.5f), 14.0f,
-                         ui_design::to_u32(t.text_muted));
+                         ui_design::to_u32(focused ? t.text_primary : t.text_muted));
     (void)p;
 
     if (clear_w > 0.0f) {
@@ -77,18 +89,22 @@ bool toggle_switch(const char *id, bool *value, bool enabled) {
     ImDrawList *dl = ImGui::GetWindowDrawList();
     ImVec2 b(pos.x + w, pos.y + h);
 
-    ImVec4 track = on ? t.status_success : t.surface_active;
-    ImVec4 knob = ImVec4(1, 1, 1, 1);
+    ImVec4 track = on ? t.status_success : t.surface_2;
+    ImVec4 border = on ? ui_design::with_alpha(t.status_success, 0.65f) : t.border_strong;
+    ImVec4 knob = ImVec4(0.97f, 0.98f, 1.0f, 1.0f);
     if (!enabled) {
         track.w *= 0.45f;
+        border.w *= 0.45f;
         knob.w *= 0.45f;
     }
 
+    if (on && enabled) {
+        draw_subtle_glow(dl, pos, b, t.status_success, ui_design::RAD_PILL, 0.55f);
+    }
     dl->AddRectFilled(pos, b, ui_design::to_u32(track), ui_design::RAD_PILL);
-    dl->AddRect(pos, b, ui_design::to_u32(t.border_subtle), ui_design::RAD_PILL, 0, 1.0f);
+    dl->AddRect(pos, b, ui_design::to_u32(border), ui_design::RAD_PILL, 0, 1.0f);
     if (focused && enabled) {
-        dl->AddRect(ImVec2(pos.x - 1.5f, pos.y - 1.5f), ImVec2(b.x + 1.5f, b.y + 1.5f),
-                    ui_design::to_u32(t.focus_ring), ui_design::RAD_PILL, 0, 2.0f);
+        draw_focus_ring(dl, pos, b, ui_design::RAD_PILL);
     }
     const float kr = 7.0f;
     const float kx = on ? (b.x - 10.0f) : (pos.x + 10.0f);

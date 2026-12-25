@@ -223,10 +223,10 @@ public:
                     "\"egg\":false,\"locked\":false,\"legal\":true,\"teraEditable\":true,"
                     "\"abilities\":[{\"slot\":0,\"id\":65},{\"slot\":1,\"id\":65},{\"slot\":2,\"id\":65}],"
                     "\"issues\":[],\"legalMoves\":[33],\"types\":[11],"
-                    "\"nickname\":\"Sprigatito\",\"level\":10,\"nature\":0,\"statNature\":0,"
+                    "\"nickname\":\"Sprigatito\",\"level\":10,\"nature\":12,\"statNature\":12,"
                     "\"abilitySlot\":0,\"heldItem\":0,\"teraType\":11,\"ball\":4,\"shiny\":false,"
-                    "\"ivs\":[10,10,10,10,10,10],\"evs\":[0,0,0,0,0,0],\"moves\":[33,0,0,0],"
-                    "\"stats\":[30,20,18,16,16,22]}]}"};
+                    "\"ivs\":[10,10,10,10,10,10],\"evs\":[101,252,0,0,0,152],\"moves\":[33,0,0,0],"
+                    "\"stats\":[30,20,18,16,16,22],\"baseStats\":[40,61,54,45,45,65]}]}"};
         }
         return {0, "", "{\"ok\":true,\"legal\":true,\"issues\":[]}"};
     }
@@ -768,6 +768,18 @@ static void test_uat_navigation_and_isolation(const fs::path &tmp) {
             }
         }
         assert(found_pk_row1);
+        // Verify separate 6-column IV row (##iv0..##iv5) stays aligned on one baseline and within viewport
+        assert(g_recorded_inputs["##iv0"].seen && g_recorded_inputs["##iv5"].seen);
+        assert(std::fabs(g_recorded_inputs["##iv0"].min.y - g_recorded_inputs["##iv5"].min.y) < 0.5f);
+        assert(g_recorded_inputs["##iv5"].max.x < vp.x);
+    }
+    // Rendering the Smogon EV slider must NOT silently round or dirty existing non-multiple-of-4 EVs (101 HP)
+    assert(pwf.state().loaded);
+    assert(pwf.state().edits.empty());
+    {
+        const pk::Mon *loaded_m = pwf.state().save.at(-1, 0);
+        assert(loaded_m != nullptr && loaded_m->has_base_stats && loaded_m->base_stats[0] == 40 &&
+               loaded_m->v.evs[0] == 101 && loaded_m->v.evs[1] == 252 && loaded_m->v.evs[5] == 152);
     }
 
     // ---- 2. Home Ready CTA button alignment & heights + scroll isolation from a scrolled non-Home section
@@ -788,21 +800,22 @@ static void test_uat_navigation_and_isolation(const fs::path &tmp) {
     assert(home_win->Scroll.y == 0.0f);
     assert(find_top_child("##shell_center_col") == nullptr);
 
-    // Verify Home hero & lower 2-column tables exist cleanly (no nested AutoResizeY overlap)
-    bool found_hero_tbl = false;
-    bool found_lower_tbl = false;
+    // Verify Home top (Active Game + Session Summary) & lower (Active Party + Quick Actions) 2-column tables
+    // exist cleanly inside ##shell_content_home with independent non-overlapping cards.
+    int home_two_col_tables = 0;
     for (int ti = 0; ti < GImGui->Tables.GetBufSize(); ti++) {
         ImGuiTable *tbl = GImGui->Tables.GetByIndex(ti);
         if (!tbl || tbl->ColumnsCount != 2 || !tbl->OuterWindow || !tbl->OuterWindow->Name) continue;
-        if (std::strstr(tbl->OuterWindow->Name, "##home_hero")) found_hero_tbl = true;
-        if (std::strstr(tbl->OuterWindow->Name, "##shell_content_home")) found_lower_tbl = true;
+        if (std::strstr(tbl->OuterWindow->Name, "##shell_content_home")) home_two_col_tables++;
     }
-    assert(found_hero_tbl && found_lower_tbl);
+    assert(home_two_col_tables >= 2);
 
-    // Real click on Home Play & Game Folder CTAs (inside ##home_hero left column) confirms alignment & wiring.
-    // navigate_to(Home) calls SetKeyboardFocusHere() on ##home_play, populating hero_win->NavRectRel[0] with its exact rect.
+    // Real click on Home Play & Game Folder CTAs (inside independent ##home_hero card) confirms alignment & wiring,
+    // and verify ##home_summary_card sits independently to the right without overlapping ##home_hero.
     ImGuiWindow *hero_win = find_window_containing("##home_hero");
-    assert(hero_win != nullptr);
+    ImGuiWindow *summary_win = find_window_containing("##home_summary_card");
+    assert(hero_win != nullptr && summary_win != nullptr);
+    assert(hero_win->Pos.x + hero_win->Size.x <= summary_win->Pos.x + 1.0f);
     const ImRect play_rel = hero_win->NavRectRel[0];
     const float play_w_actual = play_rel.Max.x - play_rel.Min.x;
     const float play_h_actual = play_rel.Max.y - play_rel.Min.y;

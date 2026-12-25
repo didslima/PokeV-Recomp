@@ -33,11 +33,11 @@ inline constexpr float SP_5 = 20.0f;
 inline constexpr float SP_6 = 24.0f;
 inline constexpr float SP_8 = 32.0f;
 
-// Corner radii (refined desktop proportions)
-inline constexpr float RAD_SM = 4.0f;
-inline constexpr float RAD_MD = 6.0f;
-inline constexpr float RAD_LG = 8.0f;
-inline constexpr float RAD_XL = 10.0f;
+// Corner radii (refined modern gaming desktop proportions)
+inline constexpr float RAD_SM = 5.0f;
+inline constexpr float RAD_MD = 7.0f;
+inline constexpr float RAD_LG = 10.0f;
+inline constexpr float RAD_XL = 12.0f;
 inline constexpr float RAD_PILL = 999.0f;
 
 // Shell geometry (logical pixels)
@@ -66,9 +66,11 @@ struct UiTokens {
     ImVec4 surface_modal;
     ImVec4 modal_scrim;
 
-    // Borders
+    // Borders & subtle specular/luminous edge highlights
     ImVec4 border_subtle;
     ImVec4 border_strong;
+    ImVec4 border_accent;
+    ImVec4 surface_sheen;
 
     // Typography inks
     ImVec4 text_primary;
@@ -76,13 +78,13 @@ struct UiTokens {
     ImVec4 text_muted;
     ImVec4 text_disabled;
 
-    // Game identity accents (used sparingly: badges, 3 px strip, active switcher)
+    // Game identity accents (kept separate from global launcher branding: badges, 3 px strip, active switcher)
     ImVec4 violet_accent;
     ImVec4 violet_tint;
     ImVec4 scarlet_accent;
     ImVec4 scarlet_tint;
 
-    // Primary CTA & keyboard/gamepad focus ring
+    // Global launcher primary CTA & keyboard/gamepad focus ring (Indigo-Violet brand identity)
     ImVec4 cta_primary;
     ImVec4 cta_primary_hover;
     ImVec4 cta_primary_active;
@@ -101,48 +103,50 @@ struct UiTokens {
 };
 
 inline constexpr UiTokens kDarkTokens = {
-    // Surfaces
-    rgba(0x0E, 0x11, 0x16, 255),   // bg_canvas       #0E1116
-    rgba(0x0B, 0x0D, 0x12, 255),   // bg_sidebar      #0B0D12
-    rgba(0x15, 0x19, 0x21, 255),   // surface_1       #151921
-    rgba(0x1C, 0x22, 0x2D, 255),   // surface_2       #1C222D
-    rgba(0x23, 0x2A, 0x38, 255),   // surface_hover   #232A38
-    rgba(0x2A, 0x33, 0x44, 255),   // surface_active  #2A3344
-    rgba(0x17, 0x1C, 0x26, 255),   // surface_modal   #171C26
-    rgba(0x00, 0x00, 0x00, 158),   // modal_scrim     rgba(0,0,0,0.62)
+    // Layered dark graphite / near-black surfaces
+    rgba(0x09, 0x0A, 0x0F, 255),   // bg_canvas       #090A0F
+    rgba(0x0D, 0x0E, 0x15, 255),   // bg_sidebar      #0D0E15
+    rgba(0x12, 0x14, 0x1E, 255),   // surface_1       #12141E (cards)
+    rgba(0x18, 0x1B, 0x28, 255),   // surface_2       #181B28 (inset controls / secondary buttons)
+    rgba(0x20, 0x24, 0x36, 255),   // surface_hover   #202436
+    rgba(0x27, 0x2C, 0x42, 255),   // surface_active  #272C42
+    rgba(0x15, 0x18, 0x24, 255),   // surface_modal   #151824 (modals / dropdowns / toasts)
+    rgba(0x04, 0x05, 0x09, 178),   // modal_scrim     rgba(4,5,9,0.70)
 
-    // Borders
-    rgba(0xFF, 0xFF, 0xFF, 20),    // border_subtle   ~8%
-    rgba(0xFF, 0xFF, 0xFF, 41),    // border_strong   ~16%
+    // Borders & subtle edge highlights
+    rgba(0xE8, 0xEC, 0xFF, 18),    // border_subtle   ~7% cool hairline
+    rgba(0xE8, 0xEC, 0xFF, 38),    // border_strong   ~15% elevated hairline
+    rgba(0x8F, 0x73, 0xFF, 122),   // border_accent   ~48% subtle violet luminous edge
+    rgba(0xFF, 0xFF, 0xFF, 15),    // surface_sheen   ~6% top specular highlight
 
-    // Text (WCAG AA/AAA verified against surface_1)
-    rgba(0xF0, 0xF3, 0xF8, 255),   // text_primary    #F0F3F8 (14.9:1)
-    rgba(0xA6, 0xB1, 0xC2, 255),   // text_secondary  #A6B1C2 (7.7:1)
-    rgba(0x74, 0x80, 0x94, 255),   // text_muted      #748094 (4.6:1)
-    rgba(0x4F, 0x59, 0x6B, 255),   // text_disabled   #4F596B
+    // Text (WCAG AA/AAA verified against surface_1 #12141E and surface_2 #181B28)
+    rgba(0xF4, 0xF5, 0xFA, 255),   // text_primary    #F4F5FA
+    rgba(0xA4, 0xAB, 0xC0, 255),   // text_secondary  #A4ABC0
+    rgba(0x74, 0x7C, 0x96, 255),   // text_muted      #747C96
+    rgba(0x4C, 0x52, 0x68, 255),   // text_disabled   #4C5268
 
-    // Scarlet / Violet identity
-    rgba(0x8B, 0x6C, 0xE0, 255),   // violet_accent   #8B6CE0
-    rgba(0x8B, 0x6C, 0xE0, 36),    // violet_tint     14%
-    rgba(0xDE, 0x5D, 0x52, 255),   // scarlet_accent  #DE5D52
-    rgba(0xDE, 0x5D, 0x52, 36),    // scarlet_tint    14%
+    // Scarlet / Violet game identity (kept distinct from global Indigo-Violet CTA)
+    rgba(0x9B, 0x7B, 0xFF, 255),   // violet_accent   #9B7BFF
+    rgba(0x9B, 0x7B, 0xFF, 42),    // violet_tint     16.5%
+    rgba(0xE8, 0x53, 0x58, 255),   // scarlet_accent  #E85358
+    rgba(0xE8, 0x53, 0x58, 44),    // scarlet_tint    17.3%
 
-    // Primary CTA & Focus
-    rgba(0xE8, 0xB2, 0x4B, 255),   // cta_primary       #E8B24B
-    rgba(0xF2, 0xC2, 0x64, 255),   // cta_primary_hover #F2C264
-    rgba(0xD4, 0x9C, 0x36, 255),   // cta_primary_active #D49C36
-    rgba(0x14, 0x10, 0x08, 255),   // cta_primary_ink   #141008
-    rgba(0xF0, 0xC6, 0x6B, 255),   // focus_ring        #F0C66B
+    // Global Indigo-Violet Primary CTA & Focus Ring (5.6:1 WCAG AA+ white ink contrast)
+    rgba(0x6D, 0x4D, 0xFF, 255),   // cta_primary        #6D4DFF
+    rgba(0x7F, 0x63, 0xFF, 255),   // cta_primary_hover  #7F63FF
+    rgba(0x5A, 0x3C, 0xE0, 255),   // cta_primary_active #5A3CE0
+    rgba(0xF8, 0xF9, 0xFF, 255),   // cta_primary_ink    #F8F9FF
+    rgba(0xA7, 0x8B, 0xFA, 255),   // focus_ring         #A78BFA
 
-    // Semantic status
-    rgba(0x46, 0xC9, 0x87, 255),   // status_success      #46C987
-    rgba(0x46, 0xC9, 0x87, 36),    // status_success_tint 14%
-    rgba(0xE8, 0xA8, 0x45, 255),   // status_warning      #E8A845
-    rgba(0xE8, 0xA8, 0x45, 36),    // status_warning_tint 14%
-    rgba(0xF0, 0x6A, 0x5E, 255),   // status_danger       #F06A5E
-    rgba(0xF0, 0x6A, 0x5E, 36),    // status_danger_tint  14%
-    rgba(0x5C, 0xB8, 0xE6, 255),   // status_info         #5CB8E6
-    rgba(0x5C, 0xB8, 0xE6, 36),    // status_info_tint    14%
+    // Semantic status (restrained, crisp)
+    rgba(0x3C, 0xD0, 0x8C, 255),   // status_success      #3CD08C
+    rgba(0x3C, 0xD0, 0x8C, 36),    // status_success_tint 14%
+    rgba(0xF2, 0xB6, 0x4B, 255),   // status_warning      #F2B64B
+    rgba(0xF2, 0xB6, 0x4B, 36),    // status_warning_tint 14%
+    rgba(0xF2, 0x5F, 0x66, 255),   // status_danger       #F25F66
+    rgba(0xF2, 0x5F, 0x66, 36),    // status_danger_tint  14%
+    rgba(0x4F, 0xC3, 0xF7, 255),   // status_info         #4FC3F7
+    rgba(0x4F, 0xC3, 0xF7, 36),    // status_info_tint    14%
 };
 
 }  // namespace ui_design

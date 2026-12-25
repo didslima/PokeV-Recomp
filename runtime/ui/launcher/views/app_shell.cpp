@@ -55,18 +55,22 @@ bool nav_item_row(const NavSpec &spec, bool active, bool enabled, bool collapsed
 
     if (active) {
         dl->AddRectFilled(pos, b, ui_design::to_u32(t.surface_2), ui_design::RAD_MD);
-        // Concept A signature: crisp 3 px left Scarlet/Violet active indicator bar
+        dl->AddRectFilled(pos, b, ui_design::game_glow_u32(is_scarlet, 0.08f), ui_design::RAD_MD);
+        dl->AddRect(pos, b, ui_design::game_glow_u32(is_scarlet, 0.24f), ui_design::RAD_MD, 0, 1.0f);
+        // Signature crisp 3 px left Scarlet/Violet active indicator bar with subtle glow
+        dl->AddRectFilled(ImVec2(pos.x, pos.y + 4.0f), ImVec2(pos.x + 6.0f, b.y - 4.0f),
+                          ui_design::game_glow_u32(is_scarlet, 0.22f), 3.0f);
         dl->AddRectFilled(ImVec2(pos.x, pos.y + 4.0f), ImVec2(pos.x + 3.0f, b.y - 4.0f),
                           ui_design::game_accent_u32(is_scarlet), 2.0f);
     } else if (hovered && enabled) {
         dl->AddRectFilled(pos, b, ui_design::to_u32(t.surface_hover), ui_design::RAD_MD);
+        dl->AddRect(pos, b, ui_design::to_u32(t.border_subtle), ui_design::RAD_MD, 0, 1.0f);
     }
     if (focused && enabled) {
-        dl->AddRect(ImVec2(pos.x - 1.0f, pos.y - 1.0f), ImVec2(b.x + 1.0f, b.y + 1.0f),
-                    ui_design::to_u32(t.focus_ring), ui_design::RAD_MD + 1.0f, 0, 2.0f);
+        ui::draw_focus_ring(dl, pos, b, ui_design::RAD_MD);
     }
 
-    ImVec4 icon_col = active ? t.text_primary : (hovered ? t.text_primary : t.text_secondary);
+    ImVec4 icon_col = active ? ui_design::game_accent(is_scarlet) : (hovered ? t.text_primary : t.text_secondary);
     ImVec4 text_col = active ? t.text_primary : (hovered ? t.text_primary : t.text_secondary);
     if (!enabled) {
         icon_col.w *= 0.4f;
@@ -163,12 +167,11 @@ void render_language_switcher(LauncherController &ctrl, bool collapsed, bool is_
     const bool focused = ImGui::IsItemFocused();
 
     const ImVec4 bg = popup_open ? t.surface_active : (hovered ? t.surface_hover : t.surface_2);
-    const ImVec4 border = popup_open ? t.border_strong : t.border_subtle;
+    const ImVec4 border = (popup_open || hovered) ? t.border_accent : t.border_subtle;
     dl->AddRectFilled(pos, b, ui_design::to_u32(bg), ui_design::RAD_MD);
     dl->AddRect(pos, b, ui_design::to_u32(border), ui_design::RAD_MD, 0, 1.0f);
     if (focused) {
-        dl->AddRect(ImVec2(pos.x - 1.0f, pos.y - 1.0f), ImVec2(b.x + 1.0f, b.y + 1.0f),
-                    ui_design::to_u32(t.focus_ring), ui_design::RAD_MD + 1.0f, 0, 2.0f);
+        ui::draw_focus_ring(dl, pos, b, ui_design::RAD_MD);
     }
 
     const float cy = pos.y + h * 0.5f;
@@ -204,7 +207,7 @@ void render_language_switcher(LauncherController &ctrl, bool collapsed, bool is_
     ImGui::SetNextWindowPos(ImVec2(pos.x, std::max(148.0f, pos.y - 4.0f)), ImGuiCond_Always, ImVec2(0.0f, 1.0f));
     ImGui::SetNextWindowSize(ImVec2(popup_w, 0.0f), ImGuiCond_Always);
     ImGui::PushStyleColor(ImGuiCol_PopupBg, t.surface_modal);
-    ImGui::PushStyleColor(ImGuiCol_Border, t.border_strong);
+    ImGui::PushStyleColor(ImGuiCol_Border, t.border_accent);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, ui_design::RAD_MD);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 6.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 2.0f));
@@ -476,13 +479,16 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
                 bool hov = ImGui::IsItemHovered();
                 bool foc = ImGui::IsItemFocused();
                 ImGui::EndDisabled();
+                if (!shell_busy) {
+                    ui::draw_subtle_glow(sdl, sp, ImVec2(sp.x + aw, sp.y + 32.0f),
+                                         ui_design::game_accent(is_scarlet), ui_design::RAD_MD, 0.55f);
+                }
                 sdl->AddRectFilled(sp, ImVec2(sp.x + aw, sp.y + 32.0f),
                                    ui_design::game_tint_u32(is_scarlet), ui_design::RAD_MD);
                 sdl->AddRect(sp, ImVec2(sp.x + aw, sp.y + 32.0f),
                              ui_design::game_accent_u32(is_scarlet), ui_design::RAD_MD, 0, 1.0f);
                 if (foc && !shell_busy) {
-                    sdl->AddRect(ImVec2(sp.x - 1.5f, sp.y - 1.5f), ImVec2(sp.x + aw + 1.5f, sp.y + 33.5f),
-                                 ui_design::to_u32(t.focus_ring), ui_design::RAD_MD + 1.5f, 0, 2.0f);
+                    ui::draw_focus_ring(sdl, sp, ImVec2(sp.x + aw, sp.y + 32.0f), ui_design::RAD_MD);
                 }
                 const char *ch = is_scarlet ? "S" : "V";
                 ImVec2 csz = ImGui::CalcTextSize(ch);

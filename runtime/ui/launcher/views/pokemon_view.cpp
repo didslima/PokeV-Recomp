@@ -114,10 +114,12 @@ void draw_mon_icon(ImDrawList *dl, const PokemonViewCallbacks &cb, const pk::Mon
 bool pk_text_field(const char *id, float width, char *buf, size_t cap, bool digits, bool enabled,
                    const char *title, const char *hint = nullptr) {
     const auto &t = ui_design::tokens();
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f, 5.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(9.0f, 5.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, ui_design::RAD_SM);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
-    ImGui::PushStyleColor(ImGuiCol_FrameBg, enabled ? t.surface_2 : t.surface_1);
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, enabled ? t.bg_sidebar : t.surface_1);
+    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, enabled ? t.surface_2 : t.surface_1);
+    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, enabled ? t.surface_active : t.surface_1);
     ImGui::PushStyleColor(ImGuiCol_Border, t.border_subtle);
     ImGui::SetNextItemWidth(width);
     ImGui::BeginDisabled(!enabled);
@@ -133,11 +135,17 @@ bool pk_text_field(const char *id, float width, char *buf, size_t cap, bool digi
     const ImGuiInputTextFlags flags =
         digits ? (ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_AutoSelectAll) : 0;
     const bool r = ui_input_text(id, k.now, cap, flags, hint, title);
+    const bool active = ImGui::IsItemActive();
+    const bool focused = ImGui::IsItemFocused();
+    if (enabled && (active || focused)) {
+        ui::draw_focus_ring(ImGui::GetWindowDrawList(), ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
+                            ui_design::RAD_SM);
+    }
     std::snprintf(k.left, sizeof k.left, "%s", k.now);
     std::snprintf(buf, cap, "%s", k.now);
 
     ImGui::EndDisabled();
-    ImGui::PopStyleColor(2);
+    ImGui::PopStyleColor(4);
     ImGui::PopStyleVar(3);
     return r;
 }
@@ -164,7 +172,7 @@ bool pk_number_field(const char *id, float width, int *val, int lo, int hi, bool
 bool pk_dropdown(const char *id, const char *label, float width, int *val,
                  const std::vector<pk::Named> &opts, const pk::Catalog &cat, const char *none_label,
                  bool enabled, const ui_design::FontSet &fonts, const pk::Named *shown = nullptr,
-                 bool highlight_bad = false) {
+                 bool highlight_bad = false, float height = 28.0f) {
     const auto &t = ui_design::tokens();
     ImGui::PushID(id);
     if (label && label[0]) {
@@ -174,7 +182,7 @@ bool pk_dropdown(const char *id, const char *label, float width, int *val,
     }
 
     static char find_buf[48] = "";
-    const float h = 28.0f;
+    const float h = height;
     ImVec2 pos = ImGui::GetCursorScreenPos();
     ImGui::BeginDisabled(!enabled);
     const bool clicked = ui_invisible_button("##f", ImVec2(width, h), ImGuiButtonFlags_EnableNav);
@@ -188,30 +196,48 @@ bool pk_dropdown(const char *id, const char *label, float width, int *val,
 
     ImDrawList *dl = ImGui::GetWindowDrawList();
     ImVec2 b(pos.x + width, pos.y + h);
-    dl->AddRectFilled(pos, b, ui_design::to_u32(!enabled ? t.surface_1 : hov ? t.surface_hover : t.surface_2),
-                      ui_design::RAD_SM);
-    dl->AddRect(pos, b, ui_design::to_u32(foc ? t.focus_ring : hov ? t.border_strong : t.border_subtle),
-                ui_design::RAD_SM, 0, foc ? 1.5f : 1.0f);
+    const ImVec4 fill = !enabled ? t.surface_1 : hov ? t.surface_hover : t.bg_sidebar;
+    dl->AddRectFilled(pos, b, ui_design::to_u32(fill), ui_design::RAD_SM);
+    const ImVec4 bcol = !enabled ? t.border_subtle
+                      : highlight_bad ? t.status_danger
+                      : hov ? t.border_strong
+                      : t.border_subtle;
+    dl->AddRect(pos, b, ui_design::to_u32(bcol), ui_design::RAD_SM, 0, 1.0f);
+    if (foc) ui::draw_focus_ring(dl, pos, b, ui_design::RAD_SM);
 
     const char *cur = shown ? shown->name.c_str() : pk::name_of(opts, *val);
     std::string fallback = "#" + std::to_string(*val);
     if (!cur) cur = (none_label && *val == 0) ? none_label : fallback.c_str();
 
+    float right_pad = 24.0f;
+    const char *move_type_nm = (shown && shown->type >= 0) ? pk::name_of(cat.types, shown->type) : nullptr;
+    if (move_type_nm && width >= 210.0f) {
+        ImFont *cf = fonts.caption ? fonts.caption : ImGui::GetFont();
+        const float cfsz = cf->FontSize * ImGui::GetIO().FontGlobalScale;
+        const ImVec2 msz = cf->CalcTextSizeA(cfsz, FLT_MAX, 0.0f, move_type_nm);
+        const float pw = msz.x + 12.0f;
+        const float ph = 18.0f;
+        const float px0 = b.x - 24.0f - pw;
+        const float py0 = pos.y + (h - ph) * 0.5f;
+        dl->AddRectFilled(ImVec2(px0, py0), ImVec2(px0 + pw, py0 + ph), pk_type_color(shown->type), ph * 0.5f);
+        dl->AddText(cf, cfsz, ImVec2(px0 + 6.0f, py0 + (ph - msz.y) * 0.5f), IM_COL32(14, 17, 24, 255), move_type_nm);
+        right_pad = 24.0f + pw + 6.0f;
+    }
     const bool has_cat = (shown && shown->category >= 0);
     if (has_cat) {
-        draw_category_icon(dl, ImVec2(b.x - 46.0f, pos.y + 7.0f), 14.0f, shown->category);
+        draw_category_icon(dl, ImVec2(b.x - right_pad - 24.0f, pos.y + (h - 14.0f) * 0.5f), 14.0f, shown->category);
+        right_pad += 30.0f;
     }
     ImFont *f = fonts.body ? fonts.body : ImGui::GetFont();
     const float fsz = f->FontSize * ImGui::GetIO().FontGlobalScale;
     ImVec2 tsz = f->CalcTextSizeA(fsz, FLT_MAX, 0.0f, cur);
-    dl->PushClipRect(ImVec2(pos.x + 8.0f, pos.y), ImVec2(b.x - (has_cat ? 52.0f : 24.0f), b.y), true);
+    dl->PushClipRect(ImVec2(pos.x + 9.0f, pos.y), ImVec2(std::max(pos.x + 28.0f, b.x - right_pad), b.y), true);
     const ImVec4 txt_col = !enabled ? t.text_muted : highlight_bad ? t.status_danger : t.text_primary;
-    dl->AddText(f, fsz, ImVec2(pos.x + 8.0f, pos.y + (h - tsz.y) * 0.5f), ui_design::to_u32(txt_col), cur);
+    dl->AddText(f, fsz, ImVec2(pos.x + 9.0f, pos.y + (h - tsz.y) * 0.5f), ui_design::to_u32(txt_col), cur);
     dl->PopClipRect();
     if (enabled) {
-        const float ax = b.x - 12.0f, ay = pos.y + h * 0.5f;
-        dl->AddTriangleFilled(ImVec2(ax - 4.0f, ay - 2.0f), ImVec2(ax + 4.0f, ay - 2.0f),
-                              ImVec2(ax, ay + 3.0f), ui_design::to_u32(t.text_muted));
+        ui_design::draw_icon(dl, ui_design::Icon::ChevDown, ImVec2(b.x - 12.0f, pos.y + h * 0.5f), 11.0f,
+                             ui_design::to_u32(hov ? t.text_secondary : t.text_muted));
     }
 
     // Reopen list if gamepad OSK closed the popup while searching
@@ -238,7 +264,7 @@ bool pk_dropdown(const char *id, const char *label, float width, int *val,
 
     ImGui::SetNextWindowPos(ImVec2(px, py));
     ImGui::SetNextWindowSize(ImVec2(lw, lh));
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, t.surface_2);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, t.surface_modal);
     ImGui::PushStyleColor(ImGuiCol_Border, t.border_strong);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 8.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f, 4.0f));
@@ -333,35 +359,150 @@ bool filter_chip(const char *id, const char *label, int count, bool active, ImVe
     const auto &t = ui_design::tokens();
     std::string text = (count >= 0) ? (std::string(label) + " " + std::to_string(count)) : std::string(label);
     const ImVec2 tsz = ImGui::CalcTextSize(text.c_str());
-    const float w = tsz.x + 18.0f;
-    const float h = 24.0f;
+    const float w = tsz.x + 20.0f;
+    const float h = 25.0f;
     ImVec2 pos = ImGui::GetCursorScreenPos();
     const bool clicked = ui_invisible_button(id, ImVec2(w, h), ImGuiButtonFlags_EnableNav);
     const bool hov = ImGui::IsItemHovered();
     const bool foc = ImGui::IsItemFocused();
     ImDrawList *dl = ImGui::GetWindowDrawList();
     ImVec2 b(pos.x + w, pos.y + h);
-    const ImVec4 fill = active ? ImVec4(accent_col.x, accent_col.y, accent_col.z, 0.22f)
-                               : (hov ? t.surface_hover : t.surface_2);
+    const ImVec4 fill = active ? ui_design::with_alpha(accent_col, 0.20f)
+                               : (hov ? t.surface_hover : ui_design::with_alpha(accent_col, 0.08f));
     dl->AddRectFilled(pos, b, ui_design::to_u32(fill), h * 0.5f);
-    dl->AddRect(pos, b, ui_design::to_u32(foc ? t.focus_ring : active ? accent_col : t.border_subtle),
-                h * 0.5f, 0, foc ? 1.5f : 1.0f);
-    dl->AddText(ImVec2(pos.x + 9.0f, pos.y + (h - tsz.y) * 0.5f),
-                ui_design::to_u32(active ? accent_col : hov ? t.text_primary : t.text_secondary), text.c_str());
+    const ImVec4 bcol = active ? accent_col
+                      : hov    ? ui_design::with_alpha(accent_col, 0.65f)
+                               : ui_design::with_alpha(accent_col, 0.34f);
+    dl->AddRect(pos, b, ui_design::to_u32(bcol), h * 0.5f, 0, active ? 1.4f : 1.0f);
+    if (foc) ui::draw_focus_ring(dl, pos, b, h * 0.5f);
+    dl->AddText(ImVec2(pos.x + 10.0f, pos.y + (h - tsz.y) * 0.5f),
+                ui_design::to_u32(active || count >= 0 ? accent_col : hov ? t.text_primary : t.text_secondary),
+                text.c_str());
     return clicked;
+}
+
+// Restrained Smogon-style base-stat tier color for the subtle mini bar under each Base Stat number.
+ImVec4 pk_base_stat_color(int bs) {
+    const auto &t = ui_design::tokens();
+    if (bs >= 120) return t.status_success;
+    if (bs >= 90) return t.status_info;
+    if (bs >= 65) return t.status_warning;
+    return t.status_danger;
+}
+
+// Native Smogon-inspired EV slider (0..63 units, each unit = 4 EVs, max 127 units = 508 EVs).
+// Preserves keyboard/gamepad nav (ImGui::SliderBehavior), shows exact EV fill, and caps to remaining legal budget.
+bool pk_ev_slider(const char *id, float width, float height, int *step, int max_step,
+                  int exact_ev, bool enabled, ImVec4 accent_col) {
+    const auto &t = ui_design::tokens();
+    ImGuiWindow *window = ImGui::GetCurrentWindow();
+    if (window->SkipItems) return false;
+
+    ImGuiContext &g = *GImGui;
+    const ImGuiID item_id = window->GetID(id);
+    const ImVec2 pos = window->DC.CursorPos;
+    const ImRect bb(pos, ImVec2(pos.x + width, pos.y + height));
+
+    ImGui::ItemSize(bb);
+    if (!ImGui::ItemAdd(bb, item_id, &bb)) return false;
+
+    const bool hovered = enabled && ImGui::ItemHoverable(bb, item_id, g.LastItemData.ItemFlags);
+    const bool focused = enabled && ImGui::IsItemFocused();
+    if (enabled) {
+        const bool clicked = hovered && ImGui::IsMouseClicked(0, ImGuiInputFlags_None, item_id);
+        const bool make_active = (clicked || g.NavActivateId == item_id);
+        if (make_active && clicked) ImGui::SetKeyOwner(ImGuiKey_MouseLeft, item_id);
+        if (make_active) {
+            ImGui::SetActiveID(item_id, window);
+            ImGui::SetFocusID(item_id, window);
+            ImGui::FocusWindow(window);
+            g.ActiveIdUsingNavDirMask |= (1 << ImGuiDir_Left) | (1 << ImGuiDir_Right);
+        }
+    }
+
+    int cur_step = *step;
+    const int min_s = 0;
+    const int max_s = pk::EV_SLIDER_MAX;
+    ImRect grab_bb;
+    bool changed = false;
+    if (enabled) {
+        if (ImGui::SliderBehavior(bb, item_id, ImGuiDataType_S32, &cur_step, &min_s, &max_s, "%d",
+                                  ImGuiSliderFlags_NoInput, &grab_bb)) {
+            const int clamped = std::clamp(cur_step, 0, max_step);
+            if (clamped != *step) {
+                *step = clamped;
+                changed = true;
+                ImGui::MarkItemEdited(item_id);
+            }
+        }
+    }
+
+    const bool active = enabled && (g.ActiveId == item_id);
+    if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+
+    ImDrawList *dl = window->DrawList;
+    const float track_h = 6.0f;
+    const float track_y = pos.y + (height - track_h) * 0.5f;
+    const float pad_x = 6.0f;
+    const float inner_x0 = pos.x + pad_x;
+    const float inner_w = std::max(8.0f, width - pad_x * 2.0f);
+    const float inner_x1 = inner_x0 + inner_w;
+
+    // Dark recessed track background (full 0..252 visual scale)
+    dl->AddRectFilled(ImVec2(inner_x0, track_y), ImVec2(inner_x1, track_y + track_h),
+                      ui_design::to_u32(t.bg_sidebar), track_h * 0.5f);
+    dl->AddRect(ImVec2(inner_x0, track_y), ImVec2(inner_x1, track_y + track_h),
+                ui_design::to_u32(t.border_subtle), track_h * 0.5f, 0, 1.0f);
+
+    // Subtle reachable-budget indicator when budget limits this stat below 252
+    if (enabled && max_step < pk::EV_SLIDER_MAX && max_step > 0) {
+        const float cap_frac = static_cast<float>(max_step) / static_cast<float>(pk::EV_SLIDER_MAX);
+        const float cap_x = inner_x0 + inner_w * cap_frac;
+        dl->AddRectFilled(ImVec2(inner_x0, track_y + 1.0f), ImVec2(cap_x, track_y + track_h - 1.0f),
+                          ui_design::to_u32(ui_design::with_alpha(accent_col, 0.14f)), track_h * 0.5f);
+    }
+
+    // Filled EV bar (reflects exact EV fraction on the 0..252 scale)
+    const float fill_frac = std::clamp(static_cast<float>(exact_ev) / 252.0f, 0.0f, 1.0f);
+    const float thumb_x = inner_x0 + inner_w * fill_frac;
+    if (fill_frac > 0.0f) {
+        const ImVec4 bar_col = !enabled ? ui_design::with_alpha(t.text_muted, 0.45f)
+                             : (active || hovered) ? ui_design::with_alpha(accent_col, 1.0f)
+                                                   : ui_design::with_alpha(accent_col, 0.88f);
+        dl->AddRectFilled(ImVec2(inner_x0, track_y), ImVec2(std::max(inner_x0 + track_h, thumb_x), track_y + track_h),
+                          ui_design::to_u32(bar_col), track_h * 0.5f);
+    }
+
+    // Draggable thumb
+    const float r = active ? 6.5f : hovered ? 6.0f : 5.2f;
+    const ImVec2 tc(thumb_x, pos.y + height * 0.5f);
+    if (enabled && (active || hovered)) {
+        dl->AddCircleFilled(tc, r + 3.0f, ui_design::to_u32(ui_design::with_alpha(accent_col, 0.22f)), 16);
+    }
+    const ImVec4 thumb_fill = !enabled ? t.surface_2 : (exact_ev > 0 || active || hovered) ? t.text_primary : t.text_secondary;
+    dl->AddCircleFilled(tc, r, ui_design::to_u32(thumb_fill), 16);
+    dl->AddCircle(tc, r, ui_design::to_u32(enabled ? accent_col : t.border_subtle), 16, 1.5f);
+
+    if (focused) {
+        ui::draw_focus_ring(dl, ImVec2(pos.x + 1.0f, pos.y + 1.0f), ImVec2(pos.x + width - 1.0f, pos.y + height - 1.0f),
+                            ui_design::RAD_SM);
+    }
+    return changed;
 }
 
 void draw_mon_cell(PokemonWorkflow &wf, const PokemonViewCallbacks &cb, int box, int slot,
                    ImVec2 pos, float w, float h, int &icon_budget) {
     const auto &st = wf.state();
     const auto &t = ui_design::tokens();
+    const bool is_scarlet = (st.slot == GameSlot::Scarlet);
+    const ImVec4 slot_accent = ui_design::game_accent(is_scarlet);
     const pk::Mon *m = st.save.at(box, slot);
     ImDrawList *dl = ImGui::GetWindowDrawList();
     ImVec2 b(pos.x + w, pos.y + h);
 
     if (!m) {
-        dl->AddRectFilled(pos, b, ui_design::to_u32(t.surface_1), ui_design::RAD_SM);
-        dl->AddRect(pos, b, ui_design::to_u32(ImVec4(1.0f, 1.0f, 1.0f, 0.04f)), ui_design::RAD_SM, 0, 1.0f);
+        dl->AddRectFilled(pos, b, ui_design::to_u32(t.bg_sidebar), ui_design::RAD_SM);
+        dl->AddRect(pos, b, ui_design::to_u32(ui_design::with_alpha(t.border_subtle, 0.55f)), ui_design::RAD_SM, 0, 1.0f);
         return;
     }
 
@@ -381,20 +522,24 @@ void draw_mon_cell(PokemonWorkflow &wf, const PokemonViewCallbacks &cb, int box,
     const bool foc = ImGui::IsItemFocused();
     ImGui::PopID();
 
-    const ImVec4 bg = selected ? ImVec4(t.cta_primary.x, t.cta_primary.y, t.cta_primary.z, 0.20f)
+    if (selected) {
+        ui::draw_subtle_glow(dl, pos, b, slot_accent, ui_design::RAD_SM, 0.85f);
+    }
+    const ImVec4 bg = selected ? ui_design::with_alpha(slot_accent, 0.18f)
                                : (hov ? t.surface_hover : t.surface_2);
     dl->AddRectFilled(pos, b, ui_design::to_u32(bg), ui_design::RAD_SM);
-    const ImVec4 border = foc ? t.focus_ring : selected ? t.cta_primary : (hov ? t.border_strong : t.border_subtle);
-    dl->AddRect(pos, b, ui_design::to_u32(border), ui_design::RAD_SM, 0, (selected || foc) ? 1.6f : 1.0f);
+    const ImVec4 border = selected ? slot_accent : (hov ? t.border_strong : t.border_subtle);
+    dl->AddRect(pos, b, ui_design::to_u32(border), ui_design::RAD_SM, 0, selected ? 1.6f : 1.0f);
+    if (foc) ui::draw_focus_ring(dl, pos, b, ui_design::RAD_SM);
 
     const float isz = std::min(w - 4.0f, h + 10.0f);
     dl->PushClipRect(pos, b, true);
     draw_mon_icon(dl, cb, *m, shiny, ImVec2(pos.x + (w - isz) * 0.5f, pos.y + h - isz - 1.0f), isz, icon_budget);
     dl->PopClipRect();
 
-    if (shiny && !m->egg) draw_sparkle(dl, ImVec2(b.x - 10.0f, pos.y + 10.0f), 5.5f, ui_design::to_u32(t.cta_primary));
+    if (shiny && !m->egg) draw_sparkle(dl, ImVec2(b.x - 10.0f, pos.y + 10.0f), 5.5f, ui_design::to_u32(t.status_warning));
     if (!legal && !m->egg) dl->AddCircleFilled(ImVec2(pos.x + 9.0f, pos.y + 9.0f), 3.8f, ui_design::to_u32(t.status_danger));
-    if (e != st.edits.end()) dl->AddCircleFilled(ImVec2(b.x - 9.0f, b.y - 9.0f), 3.8f, ui_design::to_u32(t.cta_primary));
+    if (e != st.edits.end()) dl->AddCircleFilled(ImVec2(b.x - 9.0f, b.y - 9.0f), 3.8f, ui_design::to_u32(slot_accent));
 
     if (hov) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
@@ -452,11 +597,24 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
         // Include active game slot in ID so Violet/Scarlet slots never collide in pk_text_field's cache.
         ImGui::PushID(slot_index(st.slot) * 10000 + st.sel.first * 100 + st.sel.second);
 
-        // ---- Header (icon + name + types + legality badge)
+        // ---- Header (portrait tile + name + types + legality badge)
         ImDrawList *dl = ImGui::GetWindowDrawList();
         const ImVec2 hpos = ImGui::GetCursorScreenPos();
         const float cw = ImGui::GetContentRegionAvail().x;
-        draw_mon_icon(dl, cb, *base, v.shiny, ImVec2(hpos.x, hpos.y), 68.0f, icon_budget);
+        const bool is_scarlet = (st.slot == GameSlot::Scarlet);
+        const ImVec4 slot_accent = ui_design::game_accent(is_scarlet);
+        const bool compact_v = (pane_h < 840.0f);
+        const float port_sz = compact_v ? 56.0f : 66.0f;
+        const ImVec2 port_a(hpos.x, hpos.y);
+        const ImVec2 port_b(hpos.x + port_sz, hpos.y + port_sz);
+        dl->AddRectFilled(port_a, port_b, ui_design::to_u32(t.bg_sidebar), ui_design::RAD_MD);
+        dl->AddRect(port_a, port_b,
+                    ui_design::to_u32(v.shiny ? ui_design::with_alpha(t.status_warning, 0.55f) : t.border_subtle),
+                    ui_design::RAD_MD, 0, 1.0f);
+        draw_mon_icon(dl, cb, *base, v.shiny, ImVec2(hpos.x + 2.0f, hpos.y + 2.0f), port_sz - 4.0f, icon_budget);
+        if (v.shiny && !base->egg) {
+            draw_sparkle(dl, ImVec2(port_b.x - 9.0f, port_a.y + 9.0f), 5.0f, ui_design::to_u32(t.status_warning));
+        }
 
         // Reserve space for the right-aligned legality badge so title/type pills never collide at 960px.
         float badge_reserved = 0.0f;
@@ -472,8 +630,9 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
             badge_reserved = ImGui::CalcTextSize(leg_lbl).x + 28.0f;
         }
         const float hdr_right_limit = hpos.x + cw - badge_reserved;
+        const float hdr_x = hpos.x + port_sz + 12.0f;
 
-        ImGui::SetCursorScreenPos(ImVec2(hpos.x + 78.0f, hpos.y + 4.0f));
+        ImGui::SetCursorScreenPos(ImVec2(hdr_x, hpos.y + 2.0f));
         if (fonts.h2) ImGui::PushFont(fonts.h2);
         const char *shown_nm = pk_shown_name(*base, v.nickname);
         ImGui::TextColored(t.text_primary, "%s", shown_nm);
@@ -481,8 +640,8 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
 
         // Type pills (clipped cleanly before legality badge)
         float tx = ImGui::GetItemRectMax().x + 10.0f;
-        const float ty = hpos.y + 7.0f;
-        dl->PushClipRect(ImVec2(hpos.x + 78.0f, hpos.y), ImVec2(std::max(hpos.x + 120.0f, hdr_right_limit), hpos.y + 34.0f), true);
+        const float ty = hpos.y + 5.0f;
+        dl->PushClipRect(ImVec2(hdr_x, hpos.y), ImVec2(std::max(hdr_x + 42.0f, hdr_right_limit), hpos.y + 32.0f), true);
         for (size_t k = 0; k < now.types.size() && !base->egg; k++) {
             const char *tn = pk::name_of(st.cat.types, now.types[k]);
             if (!tn) continue;
@@ -493,7 +652,7 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
             dl->AddRectFilled(ImVec2(tx, ty), ImVec2(tx + tsz.x + 14.0f, ty + 20.0f),
                               pk_type_color(now.types[k]), 10.0f);
             dl->AddText(cf, cfsz, ImVec2(tx + 7.0f, ty + (20.0f - tsz.y) * 0.5f),
-                        IM_COL32(16, 20, 28, 255), tn);
+                        IM_COL32(14, 17, 24, 255), tn);
             tx += tsz.x + 20.0f;
         }
         dl->PopClipRect();
@@ -501,7 +660,7 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
         // Legality badge right-aligned
         if (!base->egg && leg_lbl) {
             const float bw = ImGui::CalcTextSize(leg_lbl).x + 22.0f;
-            ImGui::SetCursorScreenPos(ImVec2(hpos.x + cw - bw, hpos.y + 6.0f));
+            ImGui::SetCursorScreenPos(ImVec2(hpos.x + cw - bw, hpos.y + 4.0f));
             ui::badge(leg_lbl, leg_tone);
         }
 
@@ -513,7 +672,7 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
             const size_t n = std::strlen(sub);
             std::snprintf(sub + n, sizeof sub - n, " · %s %s", UI_TR("OT", "TO"), base->trainer.c_str());
         }
-        ImGui::SetCursorScreenPos(ImVec2(hpos.x + 78.0f, hpos.y + 36.0f));
+        ImGui::SetCursorScreenPos(ImVec2(hdr_x, hpos.y + (compact_v ? 30.0f : 34.0f)));
         if (fonts.caption) ImGui::PushFont(fonts.caption);
         ImGui::PushTextWrapPos(hpos.x + cw);
         ImGui::PushStyleColor(ImGuiCol_Text, t.text_secondary);
@@ -522,12 +681,13 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
         ImGui::PopTextWrapPos();
         if (fonts.caption) ImGui::PopFont();
 
-        ImGui::SetCursorScreenPos(ImVec2(hpos.x, hpos.y + 74.0f));
-        ui::divider(ui_design::SP_2);
+        ImGui::SetCursorScreenPos(ImVec2(hpos.x, hpos.y + port_sz + 4.0f));
+        ui::divider(compact_v ? ui_design::SP_1 : ui_design::SP_2);
 
-        // ---- Scrollable Form Body (reserves 52px footer for Undo/Save buttons)
-        const float footer_h = 52.0f;
+        // ---- Scrollable Form Body (reserves compact footer for Undo/Save buttons)
+        const float footer_h = compact_v ? 46.0f : 52.0f;
         const float body_h = std::max(220.0f, ImGui::GetContentRegionAvail().y - footer_h);
+        const float dd_h = compact_v ? 26.0f : 28.0f;
         ImGui::BeginChild("##pk_form_scroll", ImVec2(0.0f, body_h), false,
                           ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NavFlattened);
 
@@ -584,12 +744,13 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
         }
         ImGui::PopStyleVar();
 
-        ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
+        const float row_sp = compact_v ? 2.0f : ui_design::SP_2;
+        ImGui::Dummy(ImVec2(0.0f, row_sp));
 
         // Row 2: Nature | Mint Nature
         ImGui::BeginGroup();
         int nature = v.nature;
-        if (pk_dropdown("nature", UI_TR("Nature", "Natureza"), c2, &nature, st.cat.natures, st.cat, nullptr, en, fonts)) {
+        if (pk_dropdown("nature", UI_TR("Nature", "Natureza"), c2, &nature, st.cat.natures, st.cat, nullptr, en, fonts, nullptr, false, dd_h)) {
             if (v.stat_nature == v.nature) v.stat_nature = nature;
             v.nature = nature;
         }
@@ -597,10 +758,10 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
         ImGui::SameLine(0.0f, col_gap);
         ImGui::BeginGroup();
         pk_dropdown("mint", UI_TR("Nature for stats (mint)", "Natureza dos status (mint)"), c2,
-                    &v.stat_nature, st.cat.natures, st.cat, nullptr, en, fonts);
+                    &v.stat_nature, st.cat.natures, st.cat, nullptr, en, fonts, nullptr, false, dd_h);
         ImGui::EndGroup();
 
-        ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
+        ImGui::Dummy(ImVec2(0.0f, row_sp));
 
         // Row 3: Ability | Held Item
         std::vector<pk::Named> abilities;
@@ -610,26 +771,26 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
             abilities.push_back({k, std::string(an ? an : "?") + (k == 2 ? UI_TR(" (hidden)", " (oculta)") : "")});
         }
         ImGui::BeginGroup();
-        pk_dropdown("ability", UI_TR("Ability", "Habilidade"), c2, &v.ability_slot, abilities, st.cat, nullptr, en, fonts);
+        pk_dropdown("ability", UI_TR("Ability", "Habilidade"), c2, &v.ability_slot, abilities, st.cat, nullptr, en, fonts, nullptr, false, dd_h);
         ImGui::EndGroup();
         ImGui::SameLine(0.0f, col_gap);
         ImGui::BeginGroup();
-        pk_dropdown("item", UI_TR("Held item", "Item"), c2, &v.item, st.cat.items, st.cat, UI_TR("None", "Nenhum"), en, fonts);
+        pk_dropdown("item", UI_TR("Held item", "Item"), c2, &v.item, st.cat.items, st.cat, UI_TR("None", "Nenhum"), en, fonts, nullptr, false, dd_h);
         ImGui::EndGroup();
 
-        ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
+        ImGui::Dummy(ImVec2(0.0f, row_sp));
 
         // Row 4: Tera Type | Ball
         ImGui::BeginGroup();
         pk_dropdown("tera", UI_TR("Tera Type", "Tera Type"), c2, &v.tera, st.cat.types, st.cat, nullptr,
-                    en && base->tera_editable, fonts);
+                    en && base->tera_editable, fonts, nullptr, false, dd_h);
         ImGui::EndGroup();
         ImGui::SameLine(0.0f, col_gap);
         ImGui::BeginGroup();
-        pk_dropdown("ball", UI_TR("Ball", "Bola"), c2, &v.ball, st.cat.balls, st.cat, nullptr, en, fonts);
+        pk_dropdown("ball", UI_TR("Ball", "Bola"), c2, &v.ball, st.cat.balls, st.cat, nullptr, en, fonts, nullptr, false, dd_h);
         ImGui::EndGroup();
 
-        ImGui::Dummy(ImVec2(0.0f, ui_design::SP_3));
+        ImGui::Dummy(ImVec2(0.0f, compact_v ? ui_design::SP_1 : ui_design::SP_3));
 
         // Row 5: Moves + "Show illegal moves" toggle
         if (fonts.caption) ImGui::PushFont(fonts.caption);
@@ -660,106 +821,317 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
             const pk::Named *cur_m = pk::entry_of(st.cat.moves, v.moves[k]);
             const bool bad_move = (v.moves[k] != 0 && !waiting && !base->egg && !now.can_learn(v.moves[k]));
             ImGui::BeginGroup();
-            pk_dropdown(mid, nullptr, c2, &v.moves[k], moves, st.cat, "—", en, fonts, cur_m, bad_move);
+            pk_dropdown(mid, nullptr, c2, &v.moves[k], moves, st.cat, "—", en, fonts, cur_m, bad_move, dd_h);
             ImGui::EndGroup();
         }
 
-        ImGui::Dummy(ImVec2(0.0f, ui_design::SP_3));
+        ImGui::Dummy(ImVec2(0.0f, compact_v ? ui_design::SP_1 : ui_design::SP_3));
 
-        // Row 6: IVs / EVs / Stats 6-column grid with clickable Mint nature headers
+        // ---- Row 6: Separate IVs section (0..31 per stat + Max action)
         const bool compact_grid = (fcw < 430.0f);
-        const float lab_w = compact_grid ? 38.0f : 46.0f;
-        const float act_w = compact_grid ? 54.0f : 64.0f;
-        const float stat_w = std::max(36.0f, (fcw - lab_w - act_w - 6.0f) / 6.0f);
-        const ImVec2 grid_p = ImGui::GetCursorScreenPos();
-        ImDrawList *gdl = ImGui::GetWindowDrawList();
-
-        int total_evs = 0;
         const int nat_up = pk::nature_up(v.stat_nature);
         const int nat_down = pk::nature_down(v.stat_nature);
-
-        for (int k = 0; k < 6; k++) {
-            const float sx = grid_p.x + lab_w + k * stat_w;
-            std::string nm = std::string(pk_stat_tr(k)) + (k && k == nat_up ? " +" : k && k == nat_down ? " -" : "");
-            bool hdr_hot = false;
-            if (k > 0 && en) {
-                char hid[12];
-                std::snprintf(hid, sizeof hid, "##st%d", k);
-                ImGui::SetCursorScreenPos(ImVec2(sx, grid_p.y));
-                const bool hit = ui_invisible_button(hid, ImVec2(stat_w - 6.0f, 18.0f),
-                                                     ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
-                hdr_hot = ImGui::IsItemHovered();
-                if (hit) {
-                    v.stat_nature = pk::nature_click(v.stat_nature, k, !ImGui::IsMouseReleased(ImGuiMouseButton_Right));
-                }
-                if (hdr_hot) {
-                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                    ImGui::SetTooltip("%s",
-                                      UI_TR("Left click: raise (+) · right click: lower (-)\nChanges the nature for stats (mint)",
-                                            "Botão esquerdo: aumenta (+) · direito: diminui (-)\nMuda a natureza dos status (mint)"));
-                }
-            }
-            const ImVec4 ncol = (k && k == nat_up) ? t.status_success
-                              : (k && k == nat_down) ? t.status_danger
-                              : hdr_hot ? t.text_primary : t.text_muted;
-            ImFont *cf = fonts.caption ? fonts.caption : ImGui::GetFont();
-            const float cfsz = cf->FontSize * ImGui::GetIO().FontGlobalScale;
-            gdl->AddText(cf, cfsz, ImVec2(sx + 2.0f, grid_p.y + 1.0f), ui_design::to_u32(ncol), nm.c_str());
-
-            char iv_id[12], ev_id[12];
-            std::snprintf(iv_id, sizeof iv_id, "##iv%d", k);
-            ImGui::SetCursorScreenPos(ImVec2(sx, grid_p.y + 20.0f));
-            pk_number_field(iv_id, stat_w - 6.0f, &v.ivs[k], 0, 31, en, "IV");
-
-            std::snprintf(ev_id, sizeof ev_id, "##ev%d", k);
-            ImGui::SetCursorScreenPos(ImVec2(sx, grid_p.y + 52.0f));
-            pk_number_field(ev_id, stat_w - 6.0f, &v.evs[k], 0, pk::ev_cap(v.evs, k), en, "EV");
-            if (en && ImGui::IsItemHovered()) {
-                const int cap = pk::ev_cap(v.evs, k);
-                if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) && v.evs[k] != cap) {
-                    v.evs[k] = cap;
-                    if (ImGuiInputTextState *its = ImGui::GetInputTextState(ImGui::GetID(ev_id))) {
-                        its->ReloadUserBufAndSelectAll();
-                    }
-                }
-                if (v.evs[k] != cap) {
-                    ImGui::SetTooltip(UI_TR("Right click: %d, the most that fits", "Botão direito: %d, o máximo que cabe"), cap);
-                }
-            }
-            total_evs += v.evs[k];
-
-            char sbuf[16];
-            std::snprintf(sbuf, sizeof sbuf, "%d", now.stats[k]);
-            ImFont *bf = fonts.body_bold ? fonts.body_bold : ImGui::GetFont();
-            const float bfsz = bf->FontSize * ImGui::GetIO().FontGlobalScale;
-            gdl->AddText(bf, bfsz, ImVec2(sx + 6.0f, grid_p.y + 86.0f),
-                         ui_design::to_u32(now.stats[k] != base->stats[k] ? t.cta_primary : t.text_primary), sbuf);
-        }
-
-        // Row labels (IVs / EVs / Stats) + Max / Clear / EV total
+        ImDrawList *gdl = ImGui::GetWindowDrawList();
         ImFont *cf = fonts.caption ? fonts.caption : ImGui::GetFont();
         const float cfsz = cf->FontSize * ImGui::GetIO().FontGlobalScale;
-        gdl->AddText(cf, cfsz, ImVec2(grid_p.x, grid_p.y + 25.0f), ui_design::to_u32(t.text_secondary), UI_TR("IVs", "IVs"));
-        gdl->AddText(cf, cfsz, ImVec2(grid_p.x, grid_p.y + 57.0f), ui_design::to_u32(t.text_secondary), UI_TR("EVs", "EVs"));
-        gdl->AddText(cf, cfsz, ImVec2(grid_p.x, grid_p.y + 87.0f), ui_design::to_u32(t.text_secondary), UI_TR("Stats", "Status"));
+        ImFont *bf = fonts.body_bold ? fonts.body_bold : ImGui::GetFont();
+        const float bfsz = bf->FontSize * ImGui::GetIO().FontGlobalScale;
 
-        const float ax = grid_p.x + fcw - act_w;
-        ImGui::SetCursorScreenPos(ImVec2(ax, grid_p.y + 20.0f));
-        if (ui::button("##max_ivs", UI_TR("Max", "Máx"), ui::ButtonVariant::Secondary, en, std::nullopt, act_w, 26.0f)) {
-            for (int &iv : v.ivs) iv = 31;
-        }
-        ImGui::SetCursorScreenPos(ImVec2(ax, grid_p.y + 52.0f));
-        if (ui::button("##clear_evs", UI_TR("Clear", "Zerar"), ui::ButtonVariant::Secondary, en, std::nullopt, act_w, 26.0f)) {
-            for (int &ev : v.evs) ev = 0;
-        }
-        char ev_tot[24];
-        std::snprintf(ev_tot, sizeof ev_tot, "%d/510", total_evs);
-        const ImVec4 tot_col = (total_evs > 510) ? t.status_danger
-                             : (total_evs == 510) ? t.cta_primary : t.text_muted;
-        gdl->AddText(cf, cfsz, ImVec2(ax + 4.0f, grid_p.y + 87.0f), ui_design::to_u32(tot_col), ev_tot);
+        {
+            const float iv_pad_x = 12.0f;
+            const float iv_pad_y = compact_v ? 7.0f : 10.0f;
+            const float iv_lab_w = compact_grid ? 34.0f : 42.0f;
+            const float iv_act_w = compact_grid ? 52.0f : 62.0f;
+            const float iv_inner_w = std::max(180.0f, fcw - iv_pad_x * 2.0f);
+            const float iv_col_w = std::max(34.0f, (iv_inner_w - iv_lab_w - iv_act_w - 6.0f) / 6.0f);
+            const float iv_card_h = iv_pad_y * 2.0f + 44.0f;
+            const ImVec2 iv_p = ImGui::GetCursorScreenPos();
+            const ImVec2 iv_b(iv_p.x + fcw, iv_p.y + iv_card_h);
 
-        ImGui::SetCursorScreenPos(ImVec2(grid_p.x, grid_p.y + 114.0f));
-        ImGui::Dummy(ImVec2(1.0f, 4.0f));
+            gdl->AddRectFilled(iv_p, iv_b, ui_design::to_u32(t.surface_1), ui_design::RAD_MD);
+            gdl->AddRect(iv_p, iv_b, ui_design::to_u32(t.border_subtle), ui_design::RAD_MD, 0, 1.0f);
+
+            gdl->AddText(cf, cfsz, ImVec2(iv_p.x + iv_pad_x, iv_p.y + iv_pad_y + 23.0f),
+                         ui_design::to_u32(t.text_secondary), UI_TR("IVs", "IVs"));
+
+            for (int k = 0; k < 6; k++) {
+                const float sx = iv_p.x + iv_pad_x + iv_lab_w + k * iv_col_w;
+                const ImVec4 ncol = (k && k == nat_up) ? t.status_success
+                                  : (k && k == nat_down) ? t.status_danger
+                                  : t.text_muted;
+                gdl->AddText(cf, cfsz, ImVec2(sx + 2.0f, iv_p.y + iv_pad_y),
+                             ui_design::to_u32(ncol), pk_stat_tr(k));
+
+                char iv_id[12];
+                std::snprintf(iv_id, sizeof iv_id, "##iv%d", k);
+                ImGui::SetCursorScreenPos(ImVec2(sx, iv_p.y + iv_pad_y + 17.0f));
+                pk_number_field(iv_id, iv_col_w - 6.0f, &v.ivs[k], 0, 31, en, "IV");
+            }
+
+            ImGui::SetCursorScreenPos(ImVec2(iv_b.x - iv_pad_x - iv_act_w, iv_p.y + iv_pad_y + 17.0f));
+            if (ui::button("##max_ivs", UI_TR("Max", "Máx"), ui::ButtonVariant::Secondary, en, std::nullopt, iv_act_w, 26.0f)) {
+                for (int &iv : v.ivs) iv = 31;
+            }
+
+            ImGui::SetCursorScreenPos(ImVec2(iv_p.x, iv_b.y));
+            ImGui::Dummy(ImVec2(1.0f, compact_v ? ui_design::SP_2 : ui_design::SP_3));
+        }
+
+        // ---- Row 7: Smogon-inspired Stats & EVs distribution panel
+        // Slider scale: 0..63 units (step 1 = 4 EVs, max effective distributable budget 127 units = 508 EVs).
+        // Non-multiple-of-4 existing EVs are preserved untouched until the user adjusts that stat's slider.
+        {
+            const int total_evs = pk::ev_total(v.evs);
+            const int rem_eff = pk::ev_remaining_effective(v.evs);
+            const bool ev_valid = pk::ev_is_valid(v.evs);
+            const bool has_exact = pk::ev_has_non_multiple_of_4(v.evs);
+
+            const float pad_x = 12.0f;
+            const float pad_y = compact_v ? 7.0f : 10.0f;
+            const float hdr_h = 24.0f;
+            const float bar_h = 4.0f;
+            const float col_hdr_h = 15.0f;
+            const float row_h = compact_v ? 22.0f : 27.0f;
+            const float panel_h = pad_y * 2.0f + hdr_h + 5.0f + bar_h + 6.0f + col_hdr_h + 3.0f + 6.0f * row_h;
+
+            const ImVec2 sp = ImGui::GetCursorScreenPos();
+            const ImVec2 sb(sp.x + fcw, sp.y + panel_h);
+            gdl->AddRectFilled(sp, sb, ui_design::to_u32(t.surface_1), ui_design::RAD_MD);
+            gdl->AddRect(sp, sb, ui_design::to_u32(ev_valid ? t.border_subtle : t.status_danger),
+                         ui_design::RAD_MD, 0, 1.0f);
+
+            const float inner_x = sp.x + pad_x;
+            const float inner_w = std::max(220.0f, fcw - pad_x * 2.0f);
+            const float clear_w = compact_grid ? 54.0f : 62.0f;
+
+            // Header: title left | compact EV budget indicator | Clear right
+            gdl->AddText(bf, bfsz, ImVec2(inner_x, sp.y + pad_y + 4.0f),
+                         ui_design::to_u32(t.text_primary), UI_TR("Stats & EVs", "Status e EVs"));
+
+            char budget_txt[96];
+            if (!ev_valid) {
+                std::snprintf(budget_txt, sizeof budget_txt,
+                              UI_TR("%d / 510 EVs · Over limit", "%d / 510 EVs · Acima do limite"), total_evs);
+            } else if (has_exact) {
+                std::snprintf(budget_txt, sizeof budget_txt,
+                              UI_TR("%d / 510 EVs · %d left (exact)", "%d / 510 EVs · %d rest. (exato)"),
+                              total_evs, rem_eff);
+            } else {
+                std::snprintf(budget_txt, sizeof budget_txt,
+                              UI_TR("%d / 508 EVs · %d left", "%d / 508 EVs · %d rest."),
+                              total_evs, rem_eff);
+            }
+            const ImVec4 budget_col = !ev_valid ? t.status_danger
+                                    : (rem_eff == 0) ? t.status_success
+                                    : (total_evs > 0) ? slot_accent
+                                    : t.text_muted;
+            const ImVec2 btsz = cf->CalcTextSizeA(cfsz, FLT_MAX, 0.0f, budget_txt);
+            const float pill_pad = 8.0f;
+            const float pill_w = btsz.x + pill_pad * 2.0f;
+            const float pill_h = 20.0f;
+            const float pill_x = sp.x + fcw - pad_x - clear_w - 8.0f - pill_w;
+            const float pill_y = sp.y + pad_y + 2.0f;
+            const float title_end = inner_x + bf->CalcTextSizeA(bfsz, FLT_MAX, 0.0f, UI_TR("Stats & EVs", "Status e EVs")).x + 8.0f;
+            if (pill_x > title_end) {
+                gdl->AddRectFilled(ImVec2(pill_x, pill_y), ImVec2(pill_x + pill_w, pill_y + pill_h),
+                                   ui_design::to_u32(ui_design::with_alpha(budget_col, 0.14f)), pill_h * 0.5f);
+                gdl->AddRect(ImVec2(pill_x, pill_y), ImVec2(pill_x + pill_w, pill_y + pill_h),
+                             ui_design::to_u32(ui_design::with_alpha(budget_col, 0.42f)), pill_h * 0.5f, 0, 1.0f);
+                gdl->AddText(cf, cfsz, ImVec2(pill_x + pill_pad, pill_y + (pill_h - btsz.y) * 0.5f),
+                             ui_design::to_u32(budget_col), budget_txt);
+            } else {
+                // Ultra-narrow fallback: compact numeric total right before Clear
+                char short_b[32];
+                std::snprintf(short_b, sizeof short_b, "%d/%d", total_evs, has_exact ? 510 : 508);
+                const ImVec2 sbsz = cf->CalcTextSizeA(cfsz, FLT_MAX, 0.0f, short_b);
+                gdl->AddText(cf, cfsz, ImVec2(sp.x + fcw - pad_x - clear_w - 8.0f - sbsz.x, pill_y + 3.0f),
+                             ui_design::to_u32(budget_col), short_b);
+            }
+
+            ImGui::SetCursorScreenPos(ImVec2(sp.x + fcw - pad_x - clear_w, sp.y + pad_y));
+            if (ui::button("##clear_evs", UI_TR("Clear", "Zerar"), ui::ButtonVariant::Secondary,
+                           en && total_evs > 0, std::nullopt, clear_w, 24.0f)) {
+                for (int &ev : v.evs) ev = 0;
+            }
+
+            // Budget progress bar (0..508 effective slider budget, turns red if > 510)
+            const float bar_y = sp.y + pad_y + hdr_h + 5.0f;
+            gdl->AddRectFilled(ImVec2(inner_x, bar_y), ImVec2(inner_x + inner_w, bar_y + bar_h),
+                               ui_design::to_u32(t.bg_sidebar), bar_h * 0.5f);
+            const float bfrac = std::clamp(static_cast<float>(total_evs) / 508.0f, 0.0f, 1.0f);
+            if (bfrac > 0.0f) {
+                const ImVec4 bcol = !ev_valid ? t.status_danger : (rem_eff == 0) ? t.status_success : slot_accent;
+                gdl->AddRectFilled(ImVec2(inner_x, bar_y),
+                                   ImVec2(inner_x + std::max(bar_h, inner_w * bfrac), bar_y + bar_h),
+                                   ui_design::to_u32(bcol), bar_h * 0.5f);
+            }
+
+            // Column geometry: Stat (+Nature) | Base | EV Slider | EV | Final
+            const float stat_col_w = compact_grid ? 58.0f : 68.0f;
+            const float base_col_w = compact_grid ? 36.0f : 44.0f;
+            const float ev_col_w = compact_grid ? 36.0f : 44.0f;
+            const float final_col_w = compact_grid ? 40.0f : 48.0f;
+            const float cg = compact_grid ? 6.0f : 10.0f;
+            const float slider_col_w = std::max(72.0f, inner_w - stat_col_w - base_col_w - ev_col_w - final_col_w - cg * 4.0f);
+
+            const float x_stat = inner_x;
+            const float x_base = x_stat + stat_col_w + cg;
+            const float x_slider = x_base + base_col_w + cg;
+            const float x_ev = x_slider + slider_col_w + cg;
+            const float x_final = x_ev + ev_col_w + cg;
+
+            const float ch_y = bar_y + bar_h + 6.0f;
+            auto draw_col_hdr_right = [&](float x0, float col_w, const char *txt) {
+                const ImVec2 sz = cf->CalcTextSizeA(cfsz, FLT_MAX, 0.0f, txt);
+                gdl->AddText(cf, cfsz, ImVec2(x0 + std::max(0.0f, col_w - sz.x), ch_y),
+                             ui_design::to_u32(t.text_muted), txt);
+            };
+            gdl->AddText(cf, cfsz, ImVec2(x_stat + 2.0f, ch_y), ui_design::to_u32(t.text_muted), UI_TR("Stat", "Status"));
+            draw_col_hdr_right(x_base, base_col_w, UI_TR("Base", "Base"));
+            gdl->AddText(cf, cfsz, ImVec2(x_slider + 6.0f, ch_y), ui_design::to_u32(t.text_muted),
+                         compact_grid ? UI_TR("EVs", "EVs") : UI_TR("EV Allocation (step 4)", "Alocação de EV (passo 4)"));
+            draw_col_hdr_right(x_ev, ev_col_w, UI_TR("EV", "EV"));
+            draw_col_hdr_right(x_final, final_col_w, UI_TR("Final", "Final"));
+
+            const float rows_y0 = ch_y + col_hdr_h + 3.0f;
+            gdl->AddLine(ImVec2(inner_x, rows_y0 - 2.0f), ImVec2(inner_x + inner_w, rows_y0 - 2.0f),
+                         ui_design::to_u32(t.border_subtle), 1.0f);
+
+            for (int k = 0; k < 6; k++) {
+                const float ry = rows_y0 + k * row_h;
+                if (k > 0) {
+                    gdl->AddLine(ImVec2(inner_x, ry), ImVec2(inner_x + inner_w, ry),
+                                 ui_design::to_u32(ui_design::with_alpha(t.border_subtle, 0.5f)), 1.0f);
+                }
+
+                const bool is_up = (k > 0 && k == nat_up);
+                const bool is_dn = (k > 0 && k == nat_down);
+
+                // 1) Stat name + clickable Mint Nature indicator (stats 1..5; HP unaffected)
+                bool hdr_hot = false;
+                bool hdr_foc = false;
+                const ImVec2 n_a(x_stat, ry + 3.0f);
+                const ImVec2 n_b(x_stat + stat_col_w, ry + row_h - 3.0f);
+                if (k > 0 && en) {
+                    char hid[12];
+                    std::snprintf(hid, sizeof hid, "##st%d", k);
+                    ImGui::SetCursorScreenPos(n_a);
+                    const bool hit = ui_invisible_button(
+                        hid, ImVec2(stat_col_w, row_h - 6.0f),
+                        ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_EnableNav);
+                    hdr_hot = ImGui::IsItemHovered();
+                    hdr_foc = ImGui::IsItemFocused();
+                    if (hit) {
+                        v.stat_nature = pk::nature_click(v.stat_nature, k, !ImGui::IsMouseReleased(ImGuiMouseButton_Right));
+                    }
+                    if (hdr_hot) {
+                        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                        ImGui::SetTooltip("%s",
+                                          UI_TR("Left click: raise (+) · right click: lower (-)\nChanges the nature for stats (mint)",
+                                                "Botão esquerdo: aumenta (+) · direito: diminui (-)\nMuda a natureza dos status (mint)"));
+                    }
+                }
+                if (is_up || is_dn) {
+                    const ImVec4 nat_c = is_up ? t.status_success : t.status_danger;
+                    gdl->AddRectFilled(n_a, n_b, ui_design::to_u32(ui_design::with_alpha(nat_c, 0.16f)), ui_design::RAD_SM);
+                    gdl->AddRect(n_a, n_b, ui_design::to_u32(ui_design::with_alpha(nat_c, 0.55f)), ui_design::RAD_SM, 0, 1.0f);
+                } else if (hdr_hot) {
+                    gdl->AddRectFilled(n_a, n_b, ui_design::to_u32(t.surface_hover), ui_design::RAD_SM);
+                }
+                if (hdr_foc) ui::draw_focus_ring(gdl, n_a, n_b, ui_design::RAD_SM);
+
+                const ImVec4 ncol = is_up ? t.status_success
+                                  : is_dn ? t.status_danger
+                                  : hdr_hot ? t.text_primary
+                                  : t.text_secondary;
+                const char *snm = pk_stat_tr(k);
+                const ImVec2 snsz = cf->CalcTextSizeA(cfsz, FLT_MAX, 0.0f, snm);
+                gdl->AddText(cf, cfsz, ImVec2(x_stat + 7.0f, ry + (row_h - snsz.y) * 0.5f),
+                             ui_design::to_u32(ncol), snm);
+                if (is_up || is_dn) {
+                    const char *sym = is_up ? "+" : "-";
+                    const ImVec2 symsz = bf->CalcTextSizeA(bfsz, FLT_MAX, 0.0f, sym);
+                    gdl->AddText(bf, bfsz, ImVec2(n_b.x - symsz.x - 7.0f, ry + (row_h - symsz.y) * 0.5f),
+                                 ui_design::to_u32(ncol), sym);
+                }
+
+                // 2) Base Stat (authoritative species+form value from PKHeX.Core, with restrained tier mini-bar)
+                char bbuf[16];
+                if (now.has_base_stats && now.base_stats[k] > 0) {
+                    std::snprintf(bbuf, sizeof bbuf, "%d", now.base_stats[k]);
+                } else {
+                    std::snprintf(bbuf, sizeof bbuf, "—");
+                }
+                const ImVec2 bsz = cf->CalcTextSizeA(cfsz, FLT_MAX, 0.0f, bbuf);
+                gdl->AddText(cf, cfsz, ImVec2(x_base + base_col_w - bsz.x, ry + 5.0f),
+                             ui_design::to_u32(t.text_secondary), bbuf);
+                if (now.has_base_stats && now.base_stats[k] > 0) {
+                    const float mb_y = ry + row_h - 5.5f;
+                    const float mb_frac = std::clamp(static_cast<float>(now.base_stats[k]) / 180.0f, 0.06f, 1.0f);
+                    gdl->AddRectFilled(ImVec2(x_base + 4.0f, mb_y), ImVec2(x_base + base_col_w, mb_y + 2.5f),
+                                       ui_design::to_u32(t.bg_sidebar), 1.25f);
+                    gdl->AddRectFilled(ImVec2(x_base + 4.0f, mb_y),
+                                       ImVec2(x_base + 4.0f + (base_col_w - 4.0f) * mb_frac, mb_y + 2.5f),
+                                       ui_design::to_u32(ui_design::with_alpha(pk_base_stat_color(now.base_stats[k]), 0.78f)),
+                                       1.25f);
+                }
+
+                // 3) Smogon-style EV Slider (0..63 step = 4 EVs, clamped to remaining budget)
+                char ev_id[12];
+                std::snprintf(ev_id, sizeof ev_id, "##ev%d", k);
+                int step = pk::ev_to_slider(v.evs[k]);
+                const int max_step = pk::ev_slider_max_step(v.evs, k);
+                const ImVec4 bar_accent = is_up ? t.status_success : is_dn ? t.status_danger : slot_accent;
+                ImGui::SetCursorScreenPos(ImVec2(x_slider, ry + 3.0f));
+                if (pk_ev_slider(ev_id, slider_col_w, row_h - 6.0f, &step, max_step, v.evs[k], en, bar_accent)) {
+                    pk::ev_apply_slider_step(v.evs, k, step);
+                }
+                if (en && ImGui::IsItemHovered()) {
+                    const int max_ev = pk::slider_to_ev(max_step);
+                    if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) && step != max_step) {
+                        pk::ev_apply_slider_step(v.evs, k, max_step);
+                    }
+                    if ((v.evs[k] % 4) != 0) {
+                        ImGui::SetTooltip(
+                            UI_TR("%s EV: %d (exact saved value preserved until moved)\nStep %d/63 · Right click: max (%d)",
+                                  "%s EV: %d (valor exato salvo preservado até mover)\nPasso %d/63 · Botão direito: máx (%d)"),
+                            snm, v.evs[k], step, max_ev);
+                    } else {
+                        ImGui::SetTooltip(
+                            UI_TR("%s EV: %d (step %d/63 · 4 EVs per step)\nRight click: max (%d)",
+                                  "%s EV: %d (passo %d/63 · 4 EVs por passo)\nBotão direito: máx (%d)"),
+                            snm, v.evs[k], step, max_ev);
+                    }
+                }
+
+                // 4) Effective EV readout (exact saved value, with * marker if non-multiple-of-4)
+                char evbuf[16];
+                if ((v.evs[k] % 4) != 0) std::snprintf(evbuf, sizeof evbuf, "%d*", v.evs[k]);
+                else std::snprintf(evbuf, sizeof evbuf, "%d", v.evs[k]);
+                const ImVec2 evsz = cf->CalcTextSizeA(cfsz, FLT_MAX, 0.0f, evbuf);
+                const ImVec4 ev_txt_col = (v.evs[k] > 0) ? bar_accent : t.text_muted;
+                gdl->AddText(cf, cfsz, ImVec2(x_ev + ev_col_w - evsz.x, ry + (row_h - evsz.y) * 0.5f),
+                             ui_design::to_u32(ev_txt_col), evbuf);
+
+                // 5) Final Calculated Stat (authoritative PKHeX.Core LoadStats result)
+                char sbuf[16];
+                std::snprintf(sbuf, sizeof sbuf, "%d", now.stats[k]);
+                const ImVec2 fsz = bf->CalcTextSizeA(bfsz, FLT_MAX, 0.0f, sbuf);
+                const bool stat_changed = (now.stats[k] != base->stats[k]);
+                const ImVec4 fcol = is_up ? t.status_success
+                                  : is_dn ? t.status_danger
+                                  : stat_changed ? slot_accent
+                                  : t.text_primary;
+                gdl->AddText(bf, bfsz, ImVec2(x_final + final_col_w - fsz.x, ry + (row_h - fsz.y) * 0.5f),
+                             ui_design::to_u32(fcol), sbuf);
+                if (stat_changed) {
+                    gdl->AddCircleFilled(ImVec2(x_final + 4.0f, ry + row_h * 0.5f), 2.5f, ui_design::to_u32(slot_accent));
+                }
+            }
+
+            ImGui::SetCursorScreenPos(ImVec2(sp.x, sb.y));
+            ImGui::Dummy(ImVec2(1.0f, 6.0f));
+        }
 
         // Legality issues / Egg / Locked / Refusal diagnostics
         std::string why;
@@ -971,7 +1343,7 @@ void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fon
                 if (!m.egg && m.v.shiny) shinies++;
                 if (!m.egg && !m.legal) illegals++;
             }
-            if (filter_chip("##pk_f_shiny", UI_TR("Shiny", "Shiny"), shinies, find_shiny, t.cta_primary)) {
+            if (filter_chip("##pk_f_shiny", UI_TR("Shiny", "Shiny"), shinies, find_shiny, t.status_warning)) {
                 find_shiny = !find_shiny;
                 find_page = 0;
             }
@@ -1001,25 +1373,26 @@ void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fon
             ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
 
             // PARTY 6-slot strip
-            if (fonts.caption) ImGui::PushFont(fonts.caption);
-            ImGui::TextColored(t.cta_primary, "%s", UI_TR("PARTY", "TIME"));
-            if (fonts.caption) ImGui::PopFont();
+            if (fonts.kicker) ImGui::PushFont(fonts.kicker);
+            else if (fonts.caption) ImGui::PushFont(fonts.caption);
+            ImGui::TextColored(ui_design::game_accent(is_scarlet), "%s", UI_TR("PARTY", "TIME"));
+            if (fonts.kicker || fonts.caption) ImGui::PopFont();
 
             const float cell_gap = 6.0f;
             const float cell_w = (cw - cell_gap * 5.0f) / 6.0f;
-            const float party_h = 62.0f;
+            const float party_h = (total_h < 680.0f) ? 46.0f : 60.0f;
             const ImVec2 party_p = ImGui::GetCursorScreenPos();
             for (int i = 0; i < 6; i++) {
                 draw_mon_cell(wf, cb, -1, i, ImVec2(party_p.x + i * (cell_w + cell_gap), party_p.y),
                               cell_w, party_h, icon_budget);
             }
-            ImGui::SetCursorScreenPos(ImVec2(party_p.x, party_p.y + party_h + ui_design::SP_3));
+            ImGui::SetCursorScreenPos(ImVec2(party_p.x, party_p.y + party_h + (total_h < 680.0f ? ui_design::SP_2 : ui_design::SP_3)));
 
-            // Compute remaining height for 6x5 Box / Search Grid (leaving 34px bottom status line)
-            const float status_bar_h = 34.0f;
+            // Compute remaining height for 6x5 Box / Search Grid (leaving 28px bottom status line)
+            const float status_bar_h = 28.0f;
             const float nav_h = 34.0f;
-            const float grid_avail_h = std::max(210.0f, ImGui::GetContentRegionAvail().y - nav_h - status_bar_h - 10.0f);
-            const float cell_h = std::clamp((grid_avail_h - cell_gap * 4.0f) / 5.0f, 44.0f, 76.0f);
+            const float grid_avail_h = std::max(160.0f, ImGui::GetContentRegionAvail().y - nav_h - status_bar_h - 8.0f);
+            const float cell_h = std::clamp((grid_avail_h - cell_gap * 4.0f) / 5.0f, 30.0f, 76.0f);
 
             if (find.on()) {
                 std::vector<PkSlot> hits;

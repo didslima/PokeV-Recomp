@@ -35,7 +35,8 @@ void progress_bar(float fraction, const char *right_label, float height) {
     ImDrawList *dl = ImGui::GetWindowDrawList();
     ImVec2 b(pos.x + avail, pos.y + height);
 
-    dl->AddRectFilled(pos, b, ui_design::to_u32(t.surface_2), ui_design::RAD_SM);
+    dl->AddRectFilled(pos, b, ui_design::to_u32(t.bg_canvas), ui_design::RAD_SM);
+    dl->AddRect(pos, b, ui_design::to_u32(t.border_subtle), ui_design::RAD_SM, 0, 1.0f);
 
     if (fraction < 0.0f) {
         // Indeterminate smooth sliding bar
@@ -46,13 +47,17 @@ void progress_bar(float fraction, const char *right_label, float height) {
         float x1 = std::min(b.x, sx + seg_w);
         if (x1 > x0) {
             dl->AddRectFilled(ImVec2(x0, pos.y), ImVec2(x1, b.y),
-                              ui_design::to_u32(t.status_info), ui_design::RAD_SM);
+                              ui_design::to_u32(t.cta_primary), ui_design::RAD_SM);
         }
     } else {
         float clamped = std::clamp(fraction, 0.0f, 1.0f);
         if (clamped > 0.0f) {
-            dl->AddRectFilled(pos, ImVec2(pos.x + avail * clamped, b.y),
-                              ui_design::to_u32(t.status_info), ui_design::RAD_SM);
+            const ImVec2 fb(pos.x + avail * clamped, b.y);
+            dl->AddRectFilled(pos, fb, ui_design::to_u32(t.cta_primary), ui_design::RAD_SM);
+            if (fb.x - pos.x > 6.0f && height >= 4.0f) {
+                dl->AddLine(ImVec2(pos.x + 2.0f, pos.y + 1.0f), ImVec2(fb.x - 2.0f, pos.y + 1.0f),
+                            ui_design::to_u32(t.surface_sheen), 1.0f);
+            }
         }
     }
 }
