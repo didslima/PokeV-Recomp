@@ -562,6 +562,9 @@ static std::string find_keys(const std::string &src, std::string *bad) {
         dirs.push_back(std::string(a) + "/Ryujinx/system");
         dirs.push_back(std::string(a) + "/yuzu/keys");
     }
+#ifndef _WIN32
+    if (const char *h = getenv("HOME")) dirs.push_back(std::string(h) + "/.config/Ryujinx/system");
+#endif
     if (const char *h = getenv("USERPROFILE")) dirs.push_back(std::string(h) + "/.switch");
     if (const char *h = getenv("HOME")) dirs.push_back(std::string(h) + "/.switch");
     for (auto &d : dirs) {
@@ -635,6 +638,18 @@ static bool import_packages(const std::vector<std::string> &pkgs, const std::str
         SDL_Delay(100);
     }
     log_err("[launcher] zaimport: exit %d, %s\n", r, last);
+    if (aoc_only) {  // (what it read and how it ended stays in aoc/.import.txt: the game's log repeats it, services/misc.c)
+        FILE *in = fopen(log.c_str(), "rb"), *out = fopen((root + "/aoc/.import.txt").c_str(), "ab");
+        char line[512];
+        while (in && fgets(line, sizeof line, in)) {
+            if (!strncmp(line, "progress ", 9)) continue;
+            line[strcspn(line, "\r\n")] = 0;
+            log_err("[launcher] zaimport: %s\n", line);
+            if (out) fprintf(out, "%s\n", line);
+        }
+        if (in) fclose(in);
+        if (out) fclose(out);
+    }
     if (r != 0) {
         err = !strncmp(last, "error: ", 7) ? last + 7 : last;
         return false;
@@ -930,6 +945,55 @@ static bool build_game_code(void) {
 static std::string g_dlc_root, g_dlc_msg;  // (g_lock) the game folder it goes to; how it went, for the Files page
 static std::vector<std::string> g_dlc_pick;  // (g_lock)
 static bool g_dlc_failed;
+static std::string g_dlc_keys;                    // (g_lock) the prod.keys the player picked for it ("": looked for)
+static std::atomic<bool> g_dlc_need_keys{false};  // the last import found none: the button asks for that file next
+
+// The DLC packages Ryujinx has for this game, still there (games/<title id>/dlc.json in
+// its data folder, a list of {"path": <package>, "dlc_nca_list": [...]}): most players with the DLC in an emulator
+// expect it here too, and don't remember where its file is (issue #202)
+static std::vector<std::string> ryujinx_dlc(const char *slot) {
+    std::vector<std::string> out, dirs;
+#ifdef _WIN32
+    if (const char *a = getenv("APPDATA")) dirs.push_back(std::string(a) + "/Ryujinx");
+#else
+    if (const char *h = getenv("HOME")) {
+        dirs.push_back(std::string(h) + "/.config/Ryujinx");
+        dirs.push_back(std::string(h) + "/Library/Application Support/Ryujinx");
+    }
+#endif
+    for (auto &d : dirs) {
+        FILE *f = fopen((d + "/games/" + (!strcmp(slot, "scarlet") ? "0100a3d008c5c000" : "01008f6008c5e000") + "/dlc.json").c_str(), "rb");
+        if (!f) continue;
+        std::string s(1 << 20, 0);
+        s.resize(fread(&s[0], 1, s.size(), f));
+        fclose(f);
+        // every JSON string that names a package file which is there (the NCAs' own paths end in .nca)
+        for (size_t i = 0; i < s.size(); i++) {
+            if (s[i] != '"') continue;
+            std::string v;
+            for (i++; i < s.size() && s[i] != '"'; i++) {
+                if (s[i] != '\\' || i + 1 >= s.size()) { v += s[i]; continue; }
+                char c = s[++i];
+                if (c != 'u') { v += c == 'n' ? '\n' : c == 't' ? '\t' : c; continue; }
+                unsigned u = (unsigned)strtoul(s.substr(i + 1, 4).c_str(), NULL, 16);
+                i += 4;
+                if (u >= 0xD800 && u < 0xDC00 && s.compare(i + 1, 2, "\\u") == 0) {  // (a surrogate pair)
+                    u = 0x10000 + ((u - 0xD800) << 10) + ((unsigned)strtoul(s.substr(i + 3, 4).c_str(), NULL, 16) - 0xDC00);
+                    i += 6;
+                }
+                if (u < 0x80) v += (char)u;
+                else if (u < 0x800) v += (char)(0xC0 | u >> 6), v += (char)(0x80 | (u & 63));
+                else if (u < 0x10000) v += (char)(0xE0 | u >> 12), v += (char)(0x80 | (u >> 6 & 63)), v += (char)(0x80 | (u & 63));
+                else v += (char)(0xF0 | u >> 18), v += (char)(0x80 | (u >> 12 & 63)), v += (char)(0x80 | (u >> 6 & 63)), v += (char)(0x80 | (u & 63));
+            }
+            std::string ext = v.size() > 4 ? v.substr(v.size() - 4) : "";
+            for (auto &ch : ext) ch = (char)tolower((unsigned char)ch);
+            if ((ext == ".nsp" || ext == ".xci") && file_exists(v) && std::find(out.begin(), out.end(), v) == out.end())
+                out.push_back(v);
+        }
+    }
+    return out;
+}
 
 static int dlc_count(const std::string &root) {
     int n = 0;
@@ -944,16 +1008,35 @@ static int dlc_count(const std::string &root) {
 }
 // The DLC in these packages into <root>/aoc (the game's own files stay as they are). .nup ones need no keys; the
 // others' are looked for in dir, then where find_keys looks
-static bool dlc_import(const std::string &root, const std::vector<std::string> &pkgs, const std::string &dir, std::string &err) {
+static bool dlc_import(const std::string &root, const std::vector<std::string> &pkgs, const std::string &dir, std::string &err,
+                       const std::string &keys_file = "") {
     std::vector<std::string> nups = only_nups(pkgs), rest = only_nups(pkgs, false);
     std::string keys, title_keys, bad;
+    mkdir((root + "/aoc").c_str(), 0755);
+    auto note = [&](const std::string &s) {  // (aoc/.import.txt: this import's, no paths)
+        log_err("[launcher] DLC import: %s\n", s.c_str());
+        if (FILE *f = fopen((root + "/aoc/.import.txt").c_str(), "ab")) fprintf(f, "%s\n", s.c_str()), fclose(f);
+    };
+    remove((root + "/aoc/.import.txt").c_str());
+    note("PokeV-Recomp " LARECOMP_VERSION);
+    for (auto &p : pkgs) {
+        std::error_code ec;
+        auto size = std::filesystem::file_size(std::filesystem::u8path(p), ec);
+        size_t dot = p.find_last_of("./\\");
+        note("package " + (dot != std::string::npos && p[dot] == '.' ? p.substr(dot) : "?") + ", " +
+             (ec ? "can't be read: " + ec.message() : std::to_string((unsigned long long)size) + " bytes"));
+    }
     if (!rest.empty()) {
-        keys = find_keys(dir, &bad);
+        keys = keys_file.empty() ? find_keys(dir, &bad) : keys_kind(keys_file) == KEYS_PROD ? keys_file : "";
+        note(keys.empty() ? (bad.empty() ? "prod.keys: not found" : "prod.keys: not found (a keys file without header_key was)")
+                          : "prod.keys: found");
+        g_dlc_need_keys = keys.empty();
         if (keys.empty()) {
             err = std::string(fail_head(FAIL_KEYS, true)) + ". " + fail_hint(FAIL_KEYS, true);
             return false;
         }
         title_keys = find_title_keys(dir, keys);
+        note(title_keys.empty() ? "title.keys: none" : "title.keys: found");
     }
     bool ok = false;  // (one kind having the DLC is enough: the other may be the base game's or the update's package)
     for (auto *set : {&nups, &rest}) {
@@ -974,8 +1057,9 @@ static void *dlc_thread(void *) {
     pthread_mutex_lock(&g_lock);
     std::string root = g_dlc_root, err;
     std::vector<std::string> pkgs = g_dlc_pick;
+    std::string keys = g_dlc_keys;
     pthread_mutex_unlock(&g_lock);
-    bool ok = dlc_import(root, pkgs, pkgs[0].substr(0, pkgs[0].find_last_of("/\\")), err);
+    bool ok = dlc_import(root, pkgs, pkgs[0].substr(0, pkgs[0].find_last_of("/\\")), err, keys);
     dlc_result(ok ? TR("DLC added.", "DLC adicionada.") : err, !ok);
     pthread_mutex_lock(&g_lock);
     g_busy = false;
@@ -983,13 +1067,14 @@ static void *dlc_thread(void *) {
     pthread_mutex_unlock(&g_lock);
     return NULL;
 }
-static void SDLCALL picked_dlc(void *, const char *const *files, int) {
-    if (!files || !files[0]) return;
+// keys: the player's prod.keys file for it ("": looked for)
+static void dlc_start(const std::vector<std::string> &pkgs, const std::string &keys) {
+    if (pkgs.empty()) return;
     pthread_mutex_lock(&g_lock);
     bool start = !g_busy;  // (a setup started while the dialog was open)
     if (start) {
-        g_dlc_pick.clear();
-        for (int i = 0; files[i]; i++) g_dlc_pick.push_back(files[i]);
+        g_dlc_pick = pkgs, g_dlc_keys = keys;
+        g_dlc_need_keys = false;
         g_dlc_msg.clear();
         g_done = 0, g_total = 0;
         g_busy = true, g_dlc_busy = true;
@@ -1001,6 +1086,18 @@ static void SDLCALL picked_dlc(void *, const char *const *files, int) {
     pthread_mutex_lock(&g_lock);
     g_busy = false, g_dlc_busy = false;
     pthread_mutex_unlock(&g_lock);
+}
+static void SDLCALL picked_dlc(void *, const char *const *files, int) {
+    std::vector<std::string> pkgs;
+    for (int i = 0; files && files[i]; i++) pkgs.push_back(files[i]);
+    dlc_start(pkgs, "");
+}
+static void SDLCALL picked_dlc_keys(void *, const char *const *files, int) {  // (for the packages picked before)
+    if (!files || !files[0]) return;
+    pthread_mutex_lock(&g_lock);
+    std::vector<std::string> pkgs = g_dlc_pick;
+    pthread_mutex_unlock(&g_lock);
+    dlc_start(pkgs, files[0]);
 }
 
 static void *extract_thread(void *) {
@@ -3010,6 +3107,41 @@ static uint64_t party_icon(const PartyMon &m) {  // 0: none (yet)
 }
 
 // the panel: up to six cards (icon, name, level) - or an empty state when the active game's save has no party
+// (looked for again every few seconds: the Play page asks every frame)
+static const std::vector<std::string> &ryujinx_dlc_cached(const char *slot) {
+    static std::vector<std::string> found;
+    static std::string for_slot;
+    static Uint64 at;
+    if (for_slot != slot || SDL_GetTicks() - at > 5000) {
+        size_t had = for_slot == slot ? found.size() : (size_t)-1;
+        found = ryujinx_dlc(slot), for_slot = slot, at = SDL_GetTicks();
+        if (found.size() != had) log_err("[launcher] Ryujinx's DLC packages for %s: %zu\n", slot, found.size());
+    }
+    return found;
+}
+// "Add DLC" (the Play and Files pages): Ryujinx's packages at once when it has them, else the player picks the file. No
+// prod.keys found for them: the same button asks for that file next. True: pressed
+static bool dlc_button(const char *id, float x, float y, bool enabled, const std::string &root, const char *slot, SDL_Window *win) {
+    static const SDL_DialogFileFilter dlc_f[] = {{"DLC (.nsp, .xci, .nup)", "nsp;xci;nup"}},
+                                      keys_f[] = {{"prod.keys", "keys;key;txt"}};
+    pthread_mutex_lock(&g_lock);
+    bool keys = g_dlc_need_keys && g_dlc_root == root && !g_dlc_pick.empty();
+    pthread_mutex_unlock(&g_lock);
+    if (!button(id, keys ? TR("Choose prod.keys", "Escolher prod.keys") : TR("Add DLC", "Adicionar DLC"), x, y, 0, 44,
+                BTN_SECONDARY, enabled, IC_UP_ARROW))
+        return false;
+    pthread_mutex_lock(&g_lock);
+    bool failed = g_dlc_failed && g_dlc_root == root && !g_dlc_msg.empty();
+    g_dlc_root = root;
+    if (!keys) g_dlc_msg.clear();
+    pthread_mutex_unlock(&g_lock);
+    std::vector<std::string> ry = ryujinx_dlc(slot);
+    log_err("[launcher] Add DLC pressed (%s): %s\n", slot, keys ? "choosing prod.keys" : !ry.empty() && !failed ? "Ryujinx's" : "choosing the file");
+    if (keys) SDL_ShowOpenFileDialog(picked_dlc_keys, NULL, win, keys_f, 1, NULL, false);
+    else if (!ry.empty() && !failed && !dlc_count(root)) dlc_start(ry, "");  // (failed with those, or adding another: picked by hand)
+    else SDL_ShowOpenFileDialog(picked_dlc, NULL, win, dlc_f, 1, NULL, true);
+    return true;
+}
 static float party_panel(ImDrawList *dl, float x, float y, float w) {
     std::string main_path = save_slot0_dir() + "/main";
     time_t mtime = file_mtime(main_path);
@@ -3239,7 +3371,10 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         exit(0);
     }
     if (const char *t = getenv("LARECOMP_LAUNCHER_DLC")) {  // (test) <package>: Files > Add DLC with it, log, exit
-        std::string err, pkg = t;
+        std::string err, pkg = t;                           // ("ryujinx": the ones found there)
+        std::vector<std::string> ry = ryujinx_dlc(active_slot_name());
+        log_err("[launcher] Ryujinx's DLC: %zu\n", ry.size());
+        if (pkg == "ryujinx" && !ry.empty()) pkg = ry[0];
         bool ok = dlc_import(g_root, {pkg}, pkg.substr(0, pkg.find_last_of("/\\")), err);
         log_err("[launcher] add DLC: %s %s\n", ok ? "OK" : "FAILED", err.c_str());
         exit(ok ? 0 : 1);
@@ -3768,7 +3903,24 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     raid_tables_kick();
                     zukan_units_kick();
                     battle_tower_kick();
-                    party_panel(dl, x, ty + 68 + 34, w);
+                    float py = ty + 68 + 34;
+                    if (!dlc_count(g_root)) {  // the DLC isn't in this copy: offered here, where a save made with it is
+                                               // about to be played without (issue #202)
+                        dlc_button("##playdlc", x, ty + 68 + 18, !busy, g_root, active_slot_name(), win);
+                        float dx = x + ImGui::GetItemRectSize().x / g_s + 14;
+                        pthread_mutex_lock(&g_lock);
+                        std::string msg = g_dlc_root == g_root && g_dlc_failed ? g_dlc_msg : "";
+                        pthread_mutex_unlock(&g_lock);
+                        const char *t = !msg.empty() ? msg.c_str()
+                            : !ryujinx_dlc_cached(active_slot_name()).empty()
+                                ? TR("Your DLC was found in Ryujinx: one click adds it here too.",
+                                     "A sua DLC foi encontrada no Ryujinx: um clique a adiciona aqui também.")
+                                : TR("Do you have the DLC? Choose its file (.nsp) to play The Teal Mask and The Indigo Disk.",
+                                     "Você tem a DLC? Escolha o arquivo dela (.nsp) para jogar The Teal Mask e The Indigo Disk.");
+                        text(dl, F_BODY, 13, dx, ty + 68 + 22, msg.empty() ? C_SOFT : C_RED, t, x + w - dx);
+                        py += 60;
+                    }
+                    party_panel(dl, x, py, w);
                     if (launch_blocked) {
                         pressed = false;
                         g_play_pending = false;
@@ -4557,15 +4709,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     ImGui::EndPopup();
                 }
                 ly += 54;
-                static const SDL_DialogFileFilter dlc_f[] = {{"DLC (.nsp, .xci, .nup)", "nsp;xci;nup"}};
-                if (button("##adddlc", TR("Add DLC", "Adicionar DLC"), x + 26, ly, 0, 44, BTN_SECONDARY,
-                           !busy && fgid && check_copied_files(f_dir).empty(), IC_UP_ARROW)) {
-                    pthread_mutex_lock(&g_lock);
-                    g_dlc_root = f_dir, g_dlc_msg.clear();
-                    pthread_mutex_unlock(&g_lock);
+                if (dlc_button("##adddlc", x + 26, ly, !busy && fgid && check_copied_files(f_dir).empty(), f_dir, cur_f_slot, win))
                     f_msg.clear();
-                    SDL_ShowOpenFileDialog(picked_dlc, NULL, win, dlc_f, 1, NULL, true);
-                }
                 float dtx = x + 26 + ImGui::GetItemRectSize().x / g_s + 14;
                 text(dl, F_BODY, 13, dtx, ly + 4, C_MUTED,
                      TR("Your own DLC: .nsp or .xci with your prod.keys next to it, or .nup (no keys).",
