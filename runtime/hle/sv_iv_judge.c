@@ -18,8 +18,7 @@
 // the number into the message's first slot, then the pane's text from a message that is only that number. So it is the
 // game's own font and place, in every language, and the game code stays as it is (nothing for players to compile again).
 //
-// The two ends stand out: 31 is gold with a triangle up, 0 light blue with one down (mark(); a sign as well as a colour, for
-// who can't tell the colours apart).
+// The two ends stand out by their colour (mark()): 31 is gold, 0 light blue.
 //
 // A stat raised by Hyper Training keeps the game's "Hyper trained!": the number alone would hide that it counts as 31.
 // The code is Scarlet's and Violet's alike; it is looked at before anything is hooked (PANEL_HASH).
@@ -75,12 +74,12 @@ static uint32_t ask(const Cpu *c, Cpu *mine, uint64_t f, const uint64_t *args, i
 #define PTR(p) ((uint64_t)(uintptr_t)(p))
 
 // The best and the worst: the word set's first slot (+0x60: its slots; of a slot's string +0x30 the text, UTF-16, +0x50 its room,
-// +0x52 its length), where NUMBER_FN has just written the number, gets a colour around it and a sign after it. The colour is a
+// +0x52 its length), where NUMBER_FN has just written the number, gets a colour around it. The colour is a
 // code of the game's messages, which it reads in the slot's text too: 0x10, words that follow, 0xff00, colour (0: the pane's own).
 static void mark(uint64_t words, uint32_t iv) {
     if (iv != 31 && iv != 0) return;
-    static const uint16_t best[] = {0x10, 2, 0xff00, 5, '3', '1', ' ', 0x25b2, 0x10, 2, 0xff00, 0, 0},
-                          worst[] = {0x10, 2, 0xff00, 8, '0', ' ', 0x25bc, 0x10, 2, 0xff00, 0, 0};
+    static const uint16_t best[] = {0x10, 2, 0xff00, 5, '3', '1', 0x10, 2, 0xff00, 0, 0},
+                          worst[] = {0x10, 2, 0xff00, 8, '0', 0x10, 2, 0xff00, 0, 0};
     const uint16_t *text = iv ? best : worst;
     uint16_t n = (uint16_t)((iv ? sizeof best : sizeof worst) / 2 - 1);
     uint64_t slots = LD64(words + 0x60), s = slots ? LD64(slots) : 0, to = s ? LD64(s + 0x30) : 0;

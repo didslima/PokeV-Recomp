@@ -11,7 +11,7 @@ static uint64_t mon[16], word_owner;
 static uint16_t slot_text[64];  // the word set: +0x60 its slots, the first one's string (+0x30 text, +0x50 room, +0x52 length)
 static uint64_t slot_string[12], slot[3] = {0}, word_set[16], words;
 static int room = 64;
-static char shown[6][24];  // what each text ends up as: colours as {n}, ^ and v for the triangles
+static char shown[6][24];  // what each text ends up as: colours as {n}
 static uint32_t ivs[6], trained_bits, last_number;
 static int texts, methods;
 static char wrote[6][40];
@@ -42,7 +42,7 @@ void guest_call(Cpu *c, uint64_t f) {
         int n = LD16(PTR(slot_string) + 0x52);
         for (int i = 0; i < n; i++) {
             if (slot_text[i] == 0x10) { assert(slot_text[i + 1] == 2 && slot_text[i + 2] == 0xff00); o += sprintf(o, "{%d}", slot_text[i + 3]), i += 3; }
-            else *o++ = slot_text[i] == 0x25b2 ? '^' : slot_text[i] == 0x25bc ? 'v' : (char)slot_text[i];
+            else *o++ = (char)slot_text[i];
         }
         *o = 0;
         assert(!slot_text[n]);
@@ -119,9 +119,9 @@ int main(void) {
     point(JUDGE_LR);
     assert(texts == 6);
     for (int i = 0; i < 6; i++) assert(!strcmp(wrote[i], PANES[i]) && wrote_iv[i] == v[i]);
-    static const char *const looks[6] = {"{5}31 ^{0}", "{8}0 v{0}", "15", "30", "7", "26"};
+    static const char *const looks[6] = {"{5}31{0}", "{8}0{0}", "15", "30", "7", "26"};
     for (int i = 0; i < 6; i++) assert(!strcmp(shown[i], looks[i]));
-    room = 12;  // (31 needs 12 and the end: one too few, the plain number; 0 has just enough)
+    room = 10;  // (31 needs 10 and the end: one too few, the plain number; 0 has just enough)
     point(JUDGE_LR);
     assert(!strcmp(shown[0], "31") && !strcmp(shown[1], looks[1]));
     room = 64;
