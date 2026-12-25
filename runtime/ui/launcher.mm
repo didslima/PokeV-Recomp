@@ -52,6 +52,7 @@
 #include "launcher/infra/render_host.h"
 #include "launcher/infra/texture_store.h"
 #include "launcher/infra/updater_adapter.h"
+#include "launcher/infra/utf8_path.h"
 #include "launcher/infra/zaimport_client.h"
 #include "launcher/views/app_shell.h"
 extern "C" {
