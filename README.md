@@ -51,8 +51,10 @@ Run the game at 2x or 3x. Hold **Tab**, or press both sticks together on a contr
 
 - **Better graphics:** higher resolution, DLAA, FSR, XeSS, water reflections, ambient occlusion, HDR and HD textures.
 - **Pokémon editor:** change moves, IVs, EVs, nature, Tera Type and more, with a legality check and automatic backups.
-- **Optional cheats:** items, a higher shiny rate, and trade evolutions by level-up.
-- **Mods:** drop them in a folder, then turn each one on or off per game.
+- **Optional cheats:** items, shiny odds from 1/2048 to 1/64, trade evolutions by level-up, and exact IVs in the Boxes from
+  the start of the game.
+- **Mods:** install them from the start screen, then turn each one on or off per game.
+  [Pokémon Compass](#pokemon-compass) works too.
 - **Both games in one place:** Scarlet and Violet side by side, with separate saves.
 - **Your controller:** Xbox, PlayStation, Switch Pro and Steam Deck, or keyboard and mouse with keys you choose.
 - **Four languages** for the start screen and settings: English, Portuguese, Spanish and Simplified Chinese.
@@ -75,7 +77,7 @@ during a run. [Read all the rules](docs/NUZLOCKE.md).
 |---|---|
 | **Windows** 10 / 11, 64-bit | [PokeV-Recomp-windows-x64.zip](../../releases/latest/download/PokeV-Recomp-windows-x64.zip) |
 | **Linux**, x86-64 | [PokeV-Recomp-linux-x86_64.AppImage](../../releases/latest/download/PokeV-Recomp-linux-x86_64.AppImage) |
-| **macOS**, Apple Silicon | [PokeV-Recomp-macos-arm64.dmg](../../releases/download/v0.25.0/PokeV-Recomp-macos-arm64.dmg) (experimental, v0.25.0: [read this first](#macos)) |
+| **macOS**, Apple Silicon | [PokeV-Recomp-macos-arm64.dmg](../../releases/download/v0.25.2/PokeV-Recomp-macos-arm64.dmg) (experimental, v0.25.2: [read this first](#macos)) |
 
 See [what's new](../../releases/latest), [all releases](../../releases) or the
 [checksums](../../releases/latest/download/SHA256SUMS).
@@ -156,7 +158,8 @@ on in **F1 > Link Play** and starts the game again.
 - **Mobile internet:** players behind carrier-grade NAT can join, but can't host.
 - **Privacy:** the invite contains the host's address, so send it only to friends. Game traffic is not encrypted.
   **New invite** cancels the ones you sent before, once the game restarts.
-- **Compatibility:** it doesn't connect to a Switch or to emulators. Scarlet with Violet hasn't been tested yet.
+- **Compatibility:** it doesn't connect to a Switch or to emulators. Scarlet and Violet can play
+  together, if everyone has v0.26.0 or later.
 - **Reports:** if something fails, [open an issue](../../issues) with `logs/play.log` from both players.
 - **Advanced settings** are in `linkplay.ini`, explained in [linkplay.h](runtime/services/linkplay.h).
 
@@ -185,6 +188,20 @@ backups.
 
 No, but you need to have unlocked the Academy Ace Tournament and to bring a level 100 team. Turn it on in
 **F1 > Battle Tower**, then start the game again. Other trainers don't change.
+
+</details>
+
+<a name="pokemon-compass"></a>
+<details>
+<summary><strong>Can I play Pokémon Compass?</strong></summary>
+
+Yes, from v0.26.0. Download the **Standalone 2.1.1.1** file from
+[the mod's page](https://www.nexusmods.com/pokemonscarletandviolet/mods/21), add it on the start screen's **Mods** page and
+click Play. Compass needs a **new save**: back up yours first and move it away. With a save made without Compass, the game
+says "Unable to load save", but the save is not damaged. It has been tested in Violet on Linux only.
+[More about Compass](docs/COMPASS.md).
+
+Other mods that change the game's code (`exefs`) don't run yet.
 
 </details>
 
@@ -229,6 +246,8 @@ Setup checks the build ID and refuses other versions and other games.
 ## Known issues
 
 - The frame rate can drop in the open world, and the game can hitch the first time an effect appears.
+- On an RX 9070 XT with Linux, some spots on rocks and the ground are far too bright
+  ([#191](../../issues/191)).
 - The profile photograph in the academy enrollment screen looks squashed.
 - Most testing so far was done with Pokémon Violet. Reports from Scarlet players are especially useful.
 
@@ -243,6 +262,7 @@ The [release notes](docs/releases) say what was and wasn't tested in each versio
 | [Building on macOS](tools/za/dist-macos.sh) | The script that builds the app and its `.dmg`; what it needs is at the top |
 | [Linux](docs/linux.md) | Running the AppImage and building from source |
 | [Crash diagnostics](docs/CRASH-DIAGNOSTICS.md) | Reading a crash report |
+| [Pokémon Compass](docs/COMPASS.md) | Installing the mod, and how its code runs here |
 | [HD textures](docs/HD-TEXTURES.md) | How the texture pack is made on your PC |
 | [Contributing](CONTRIBUTING.md) | Rules, project layout and testing |
 

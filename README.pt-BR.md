@@ -52,8 +52,10 @@ Rode o jogo a 2x ou 3x. Segure **Tab** ou pressione os dois analógicos do contr
 
 - **Gráficos melhores:** resolução maior, DLAA, FSR, XeSS, reflexos na água, oclusão de ambiente, HDR e texturas HD.
 - **Editor de Pokémon:** mude golpes, IVs, EVs, natureza, Tera Type e mais, com checagem de legalidade e backups automáticos.
-- **Cheats opcionais:** itens, mais chance de shiny e evoluções por troca ao subir de nível.
-- **Mods:** coloque em uma pasta e ligue ou desligue cada um por jogo.
+- **Cheats opcionais:** itens, chance de shiny de 1/2048 a 1/64, evoluções por troca ao subir de nível e IVs exatos nas
+  Caixas desde o começo do jogo.
+- **Mods:** instale pela tela inicial e ligue ou desligue cada um por jogo. O [Pokémon Compass](#pokemon-compass) também
+  funciona.
 - **Os dois jogos em um lugar só:** Scarlet e Violet lado a lado, com saves separados.
 - **Seu controle:** Xbox, PlayStation, Switch Pro e Steam Deck, ou teclado e mouse com as teclas que você escolher.
 - **Quatro idiomas** na tela inicial e nas configurações: inglês, português, espanhol e chinês simplificado.
@@ -76,7 +78,7 @@ fica bloqueado durante a jornada. [Veja todas as regras (em inglês)](docs/NUZLO
 |---|---|
 | **Windows** 10 / 11, 64 bits | [PokeV-Recomp-windows-x64.zip](../../releases/latest/download/PokeV-Recomp-windows-x64.zip) |
 | **Linux**, x86-64 | [PokeV-Recomp-linux-x86_64.AppImage](../../releases/latest/download/PokeV-Recomp-linux-x86_64.AppImage) |
-| **macOS**, Apple Silicon | [PokeV-Recomp-macos-arm64.dmg](../../releases/download/v0.25.0/PokeV-Recomp-macos-arm64.dmg) (experimental, v0.25.0: [leia isto antes](#macos)) |
+| **macOS**, Apple Silicon | [PokeV-Recomp-macos-arm64.dmg](../../releases/download/v0.25.2/PokeV-Recomp-macos-arm64.dmg) (experimental, v0.25.2: [leia isto antes](#macos)) |
 
 Veja as [novidades](../../releases/latest), [todas as versões](../../releases) ou os
 [checksums](../../releases/latest/download/SHA256SUMS).
@@ -158,7 +160,8 @@ pessoa liga a opção em **F1 > Link Play** e inicia o jogo de novo.
 - **Internet móvel:** quem está atrás de CGNAT consegue entrar, mas não hospedar.
 - **Privacidade:** o convite contém o endereço de quem hospeda, então envie só para amigos. O tráfego do jogo não é
   criptografado. **Novo convite** cancela os que você enviou antes, depois que o jogo reinicia.
-- **Compatibilidade:** não conecta com um Switch nem com emuladores. Scarlet com Violet ainda não foi testado.
+- **Compatibilidade:** não conecta com um Switch nem com emuladores. Scarlet e Violet podem jogar
+  juntos, se todos tiverem a v0.26.0 ou mais nova.
 - **Relatos:** se algo falhar, [abra uma issue](../../issues) com o `logs/play.log` dos dois jogadores.
 - **Configurações avançadas** ficam no `linkplay.ini`, explicadas em [linkplay.h](runtime/services/linkplay.h) (em inglês).
 
@@ -186,6 +189,20 @@ Sim, se você o exportou do seu console. Importe na aba **Saves** da tela inicia
 
 Não, mas você precisa ter liberado o Torneio da Academia (Academy Ace Tournament) e levar um time de nível 100. Ligue em
 **F1 > Battle Tower** e inicie o jogo de novo. Os outros treinadores não mudam.
+
+</details>
+
+<a name="pokemon-compass"></a>
+<details>
+<summary><strong>Posso jogar o Pokémon Compass?</strong></summary>
+
+Sim, a partir da v0.26.0. Baixe o arquivo **Standalone 2.1.1.1** na
+[página do mod](https://www.nexusmods.com/pokemonscarletandviolet/mods/21), adicione na aba **Mods** da tela inicial e
+clique em Jogar. O Compass precisa de um **save novo**: antes, faça backup do seu e tire-o do lugar. Com um save criado sem
+o Compass, o jogo mostra "Unable to load save", mas o save não está danificado. Ele só foi testado no Violet, no Linux.
+[Mais sobre o Compass (em inglês)](docs/COMPASS.md).
+
+Outros mods que alteram o código do jogo (`exefs`) ainda não funcionam.
 
 </details>
 
@@ -231,6 +248,8 @@ A preparação confere o build ID e recusa outras versões e outros jogos.
 ## Problemas conhecidos
 
 - A taxa de quadros pode cair no mundo aberto, e o jogo pode engasgar na primeira vez que um efeito aparece.
+- Em uma RX 9070 XT com Linux, alguns pontos nas rochas e no chão ficam claros demais
+  ([#191](../../issues/191)).
 - A foto de perfil na tela de matrícula da academia aparece achatada.
 - A maior parte dos testes até agora foi feita com Pokémon Violet. Relatos de quem joga Scarlet ajudam muito.
 
@@ -247,6 +266,7 @@ Os guias estão em inglês.
 | [Compilar no macOS](tools/za/dist-macos.sh) | O script que gera o app e o `.dmg`; o que ele precisa está no começo |
 | [Linux](docs/linux.md) | Rodar o AppImage e compilar do código-fonte |
 | [Diagnóstico de travamentos](docs/CRASH-DIAGNOSTICS.md) | Como ler um relatório de travamento |
+| [Pokémon Compass](docs/COMPASS.md) | Como instalar o mod e como o código dele roda aqui |
 | [Texturas HD](docs/HD-TEXTURES.md) | Como o pacote de texturas é feito no seu PC |
 | [Como contribuir](CONTRIBUTING.md) | Regras, organização do projeto e testes |
 
