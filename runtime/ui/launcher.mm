@@ -1140,7 +1140,7 @@ static void find_save(const std::string &dir, int depth, std::string &best, time
     for (auto &s : sub) find_save(s, depth + 1, best, best_t);
 }
 
-// plain copies (never links: the game writes its save in place, the backup it came from stays as it was)
+// plain copies (never links or symlinks: the game writes its save in place, the backup it came from stays as it was)
 static bool copy_save_tree(const std::string &src, const std::string &dst) {
     mkdir(dst.c_str(), 0755);
     DIR *d = opendir(src.c_str());
@@ -1150,6 +1150,8 @@ static bool copy_save_tree(const std::string &src, const std::string &dst) {
         std::string n = e->d_name;
         if (n == "." || n == "..") continue;
         std::string a = src + "/" + n, b = dst + "/" + n;
+        std::error_code sym_ec;
+        if (std::filesystem::is_symlink(launcher::utf8_path(a), sym_ec) || sym_ec) continue;
         if (is_dir(a)) { ok &= copy_save_tree(a, b); continue; }
         FILE *in = fopen(a.c_str(), "rb"), *out = in ? fopen(b.c_str(), "wb") : NULL;
         if (in && out) {
@@ -1165,6 +1167,8 @@ static bool copy_save_tree(const std::string &src, const std::string &dst) {
     closedir(d);
     return ok;
 }
+
+static bool run_tar_extract(const std::string &archive_path, const std::string &dest_dir, const char *log_path);
 
 static std::string system_tar(void);
 static bool run_tool(const std::vector<const char *> &args, const char *log);
@@ -1232,9 +1236,10 @@ static void import_save() {
         tmp = sr + "/.import";
         plat_remove_tree(tmp.c_str());
         mkdir(tmp.c_str(), 0755);
-        std::string tar = system_tar(), log = std::string(rt_data_root()) + "/" + sr + "/.import.log";
-        if (!run_tool({tar.c_str(), "-x", "-f", pick.c_str(), "-C", tmp.c_str()}, log.c_str())) {
+        std::string log = std::string(rt_data_root()) + "/" + sr + "/.import.log";
+        if (!run_tar_extract(pick, tmp, log.c_str())) {
             plat_remove_tree(tmp.c_str());
+            remove(log.c_str());
             g_save_msg = TR("That file couldn't be opened: choose the save's folder, or a .zip of it.",
                             "Não deu para abrir esse arquivo: escolha a pasta do save, ou um .zip dela.");
             return;
@@ -1341,6 +1346,21 @@ static bool run_tool(const std::vector<const char *> &args, const char *log) {
     av.push_back(NULL);
     PlatProc p = plat_spawn(av.data(), log, false);
     return p && plat_proc_wait(p, true) == 0;
+}
+static bool run_tar_extract(const std::string &archive_path, const std::string &dest_dir, const char *log_path) {
+    if (archive_path.empty() || archive_path == "-") return false;
+    std::string tar = system_tar();
+    std::vector<const char *> args = {tar.c_str()};
+#if defined(__linux__)
+    // GNU tar interprets colons in -f as remote host:path unless --force-local is passed.
+    if (tar == "/usr/bin/tar") args.push_back("--force-local");
+#endif
+    args.push_back("-x");
+    args.push_back("-f");
+    args.push_back(archive_path.c_str());
+    args.push_back("-C");
+    args.push_back(dest_dir.c_str());
+    return run_tool(args, log_path);
 }
 static std::string lower(std::string s) {
     for (auto &c : s) c = (char)tolower((unsigned char)c);
@@ -1514,16 +1534,26 @@ static void mods_store(void) {
 // exefs: a folder named exefs was seen (a code mod).
 static std::string find_mod_romfs(const std::string &dir, int depth, bool &exefs) {
     if (depth > 5) return "";
-    if (is_dir(dir + "/arc")) return dir;
+    {
+        std::error_code sym_ec;
+        if (std::filesystem::is_symlink(launcher::utf8_path(dir), sym_ec) || sym_ec) return "";
+    }
+    if (is_dir(dir + "/arc")) {
+        std::error_code arc_sym_ec;
+        if (!std::filesystem::is_symlink(launcher::utf8_path(dir + "/arc"), arc_sym_ec) && !arc_sym_ec) return dir;
+    }
     DIR *d = opendir(dir.c_str());
     if (!d) return "";
     std::vector<std::string> sub;
     while (struct dirent *e = readdir(d)) {
         std::string n = e->d_name;
-        if (n == "." || n == ".." || !is_dir(dir + "/" + n)) continue;
-        if (lower(n) == "romfs") { closedir(d); return dir + "/" + n; }
+        std::string child = dir + "/" + n;
+        if (n == "." || n == ".." || !is_dir(child)) continue;
+        std::error_code sym_ec;
+        if (std::filesystem::is_symlink(launcher::utf8_path(child), sym_ec) || sym_ec) continue;
+        if (lower(n) == "romfs") { closedir(d); return child; }
         if (lower(n) == "exefs") exefs = true;
-        sub.push_back(dir + "/" + n);
+        sub.push_back(child);
     }
     closedir(d);
     std::sort(sub.begin(), sub.end());
@@ -1603,8 +1633,9 @@ static void *mod_install_thread(void *) {
     bool archive = !is_dir(pick);
     if (archive) {
         mkdir(tmp.c_str(), 0755);
-        std::string tar = system_tar(), log = std::string(rt_data_root()) + "/mods/.install.log";
-        if (!run_tool({tar.c_str(), "-x", "-f", pick.c_str(), "-C", tmp.c_str()}, log.c_str())) {
+        std::string log = std::string(rt_data_root()) + "/mods/.install.log";
+        if (!run_tar_extract(pick, tmp, log.c_str())) {
+            remove(log.c_str());
             msg = TR("That file couldn't be opened (a .zip, .rar or .7z is expected).",
                      "Não deu para abrir esse arquivo (precisa ser .zip, .rar ou .7z).");
             goto done;
@@ -1630,10 +1661,11 @@ static void *mod_install_thread(void *) {
         for (int i = 2; file_exists(dst); i++) dst = "mods/" + name + " (" + std::to_string(i) + ")";
         name = dst.substr(5);
         mkdir(dst.c_str(), 0755);
-        ok = archive ? plat_rename(romfs.c_str(), (dst + "/romfs").c_str()) == 0 : copy_save_tree(romfs, dst + "/romfs");
+        // Copy regular file bytes only (never rename untrusted archive trees that may contain symlinks).
+        ok = copy_save_tree(romfs, dst + "/romfs");
         if (ok && !code.empty()) {
             has_code = !sv_plugin_known((code + "/subsdk9").c_str());  // (Pokémon Compass's runs: runtime/sv_plugin.c)
-            ok = archive ? plat_rename(code.c_str(), (dst + "/exefs").c_str()) == 0 : copy_save_tree(code, dst + "/exefs");
+            ok = copy_save_tree(code, dst + "/exefs");
         }
         if (!ok) {
             plat_remove_tree(dst.c_str());
@@ -1746,11 +1778,18 @@ static void save_export(void) {
     if (out.empty()) return;
     if (lower(out).size() < 4 || lower(out).compare(lower(out).size() - 4, 4, ".zip")) out += ".zip";
     std::string sr = save_root_for_slot(saves_slot_name());
-    std::string tar = system_tar(), log = std::string(rt_data_root()) + "/" + sr + "/.export.log";
-    remove(out.c_str());
-    // -a: the archive type from the name (.zip)
-    bool ok = run_tool({tar.c_str(), "-a", "-c", "-f", out.c_str(), "-C", sr.c_str(), "save_0"}, log.c_str());
-    if (ok) remove(log.c_str());
+    std::string tmp_zip = out + ".tmp.zip";
+    remove(tmp_zip.c_str());
+    bool ok = launcher::save_write_zip_archive(sr, tmp_zip);
+    if (ok) {
+        remove(out.c_str());
+        if (plat_rename(tmp_zip.c_str(), out.c_str()) != 0) {
+            remove(tmp_zip.c_str());
+            ok = false;
+        }
+    } else {
+        remove(tmp_zip.c_str());
+    }
     g_save_failed = !ok;
     g_save_msg = ok ? std::string(TR("Save exported to ", "Save exportado para ")) + out
                     : TR("The save couldn't be exported (save/.export.log says why).",
@@ -1865,7 +1904,12 @@ static bool cheat_backup_save(const std::string &slot, std::string &backup_dir) 
         return file_exists(cand);
     });
     if (backup_dir.empty()) return false;
-    return copy_save_tree(s0, backup_dir);
+    if (!copy_save_tree(s0, backup_dir)) {
+        plat_remove_tree(backup_dir.c_str());
+        backup_dir.clear();
+        return false;
+    }
+    return true;
 }
 
 // The Shiny Charm toggle's state, read from the save itself (zaimport --cheat --query shiny_charm: read-only) whenever
@@ -3365,14 +3409,11 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     };
     ctrl_hooks.save_hooks.extract_zip = [](const std::string &zip_path, const std::string &dest_dir,
                                            const std::string &log_path) {
-        std::string tar = system_tar();
-        return run_tool({tar.c_str(), "-x", "-f", zip_path.c_str(), "-C", dest_dir.c_str()}, log_path.c_str());
+        return run_tar_extract(zip_path, dest_dir, log_path.c_str());
     };
     ctrl_hooks.save_hooks.create_zip = [](const std::string &save_root, const std::string &out_zip,
-                                          const std::string &log_path) {
-        std::string tar = system_tar();
-        return run_tool({tar.c_str(), "-a", "-c", "-f", out_zip.c_str(), "-C", save_root.c_str(), "save_0"},
-                        log_path.c_str());
+                                          const std::string &) {
+        return launcher::save_write_zip_archive(save_root, out_zip);
     };
     ctrl_hooks.save_hooks.on_finished = [](const launcher::SaveOpResult &res) {
         if (res.ok && res.kind != launcher::SaveOpKind::Export) {
@@ -3479,6 +3520,10 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         return SDL_SetClipboardText(text.c_str());
     };
     ctrl_hooks.open_url = [](const std::string &url) {
+        if (url.rfind("https://", 0) != 0 && url.rfind("http://", 0) != 0) {
+            log_err("[launcher] refused non-http(s) URL launch\n");
+            return false;
+        }
         return SDL_OpenURL(url.c_str());
     };
 
@@ -4041,11 +4086,12 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     }
                     controller.jobs().start("mod_delete", [&controller, name](const launcher::JobContext &) -> launcher::JobResult {
                         namespace fs = std::filesystem;
-                        std::error_code ec;
-                        fs::path mods_root = fs::weakly_canonical(fs::u8path("mods"), ec);
-                        fs::path target = fs::u8path("mods/" + name);
-                        fs::path target_can = fs::weakly_canonical(target, ec);
-                        if (ec || fs::is_symlink(target, ec) || target_can.parent_path() != mods_root) {
+                        std::error_code ec_root, ec_tgt, ec_sym;
+                        fs::path mods_root = fs::weakly_canonical(launcher::utf8_path("mods"), ec_root);
+                        fs::path target = launcher::utf8_path("mods/" + name);
+                        fs::path target_can = fs::weakly_canonical(target, ec_tgt);
+                        const bool is_sym = fs::is_symlink(target, ec_sym);
+                        if (ec_root || ec_tgt || ec_sym || is_sym || target_can.parent_path() != mods_root) {
                             controller.notifications().push(launcher::ToastKind::Error, "Could not delete mod",
                                                             "Refused to delete path outside mods/.");
                             return {false, false, "invalid mod target"};

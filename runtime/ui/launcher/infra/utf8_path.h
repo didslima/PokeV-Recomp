@@ -13,7 +13,20 @@
 namespace launcher {
 
 static inline std::filesystem::path utf8_path(const std::string &p) {
+#if defined(__cpp_char8_t)
+    return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t *>(p.data()), p.size()));
+#else
     return std::filesystem::u8path(p);
+#endif
+}
+
+static inline std::string utf8_from_path(const std::filesystem::path &p) {
+#if defined(__cpp_char8_t)
+    auto u8 = p.u8string();
+    return std::string(reinterpret_cast<const char *>(u8.data()), u8.size());
+#else
+    return p.u8string();
+#endif
 }
 
 static inline FILE *utf8_fopen(const std::string &path, const char *mode) {

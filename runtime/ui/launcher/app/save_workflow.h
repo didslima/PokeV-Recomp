@@ -52,6 +52,11 @@ struct SaveBackendHooks {
 // Read-only: never modifies or creates any files on disk.
 SaveSummary scan_save_summary(GameSlot slot, const std::string &save_root);
 
+// Cross-platform in-process PKZIP 2.0 writer (Store + CRC-32 + UTF-8 flag) that archives
+// `save_root/save_0` into `out_zip` with forward-slash `save_0/...` entries, skipping symlinks.
+// Independent of external `tar` tools and filename extension inference.
+bool save_write_zip_archive(const std::string &save_root, const std::string &out_zip);
+
 class SaveWorkflow {
 public:
     static constexpr const char *kJobKey = "save_op";

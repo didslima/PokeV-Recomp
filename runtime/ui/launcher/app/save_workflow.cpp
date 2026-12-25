@@ -1,11 +1,15 @@
 #include "save_workflow.h"
+#include "../infra/utf8_path.h"
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <utility>
+#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -14,11 +18,11 @@ namespace launcher {
 namespace {
 
 fs::path path_from_utf8(const std::string &s) {
-    return fs::u8path(s);
+    return utf8_path(s);
 }
 
 std::string path_to_utf8(const fs::path &p) {
-    return p.u8string();
+    return utf8_from_path(p);
 }
 
 std::time_t file_time_to_time_t(fs::file_time_type ft) {
@@ -110,6 +114,93 @@ bool has_zip_suffix(const std::string &p) {
     return tail == ".zip";
 }
 
+uint32_t zip_crc32_update(uint32_t crc, const uint8_t *data, size_t len) {
+    uint32_t c = ~crc;
+    for (size_t i = 0; i < len; i++) {
+        c ^= data[i];
+        for (int b = 0; b < 8; b++) {
+            c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+        }
+    }
+    return ~c;
+}
+
+bool write_u16_le(std::ofstream &f, uint16_t v) {
+    char b[2] = {static_cast<char>(v & 0xFFu), static_cast<char>((v >> 8) & 0xFFu)};
+    f.write(b, 2);
+    return f.good();
+}
+
+bool write_u32_le(std::ofstream &f, uint32_t v) {
+    char b[4] = {
+        static_cast<char>(v & 0xFFu),
+        static_cast<char>((v >> 8) & 0xFFu),
+        static_cast<char>((v >> 16) & 0xFFu),
+        static_cast<char>((v >> 24) & 0xFFu),
+    };
+    f.write(b, 4);
+    return f.good();
+}
+
+void dos_time_date(std::time_t t, uint16_t &dos_time, uint16_t &dos_date) {
+    std::tm tm_val{};
+#ifdef _WIN32
+    if (localtime_s(&tm_val, &t) != 0) tm_val = {};
+#else
+    if (!localtime_r(&t, &tm_val)) tm_val = {};
+#endif
+    int year = tm_val.tm_year + 1900;
+    if (year < 1980) {
+        dos_time = 0;
+        dos_date = static_cast<uint16_t>(((2026 - 1980) << 9) | (1 << 5) | 1);
+        return;
+    }
+    dos_time = static_cast<uint16_t>(((tm_val.tm_hour & 0x1F) << 11) |
+                                     ((tm_val.tm_min & 0x3F) << 5) |
+                                     ((tm_val.tm_sec / 2) & 0x1F));
+    dos_date = static_cast<uint16_t>((((year - 1980) & 0x7F) << 9) |
+                                     (((tm_val.tm_mon + 1) & 0x0F) << 5) |
+                                     (tm_val.tm_mday & 0x1F));
+}
+
+bool collect_zip_entries(const fs::path &dir, const std::string &prefix, int depth,
+                         std::vector<std::pair<std::string, fs::path>> &out) {
+    if (depth > 8) return true;
+    std::error_code ec;
+    fs::directory_iterator it(dir, ec);
+    if (ec) return false;
+    std::vector<fs::path> entries;
+    for (const auto &ent : it) {
+        entries.push_back(ent.path());
+    }
+    std::sort(entries.begin(), entries.end());
+    for (const auto &p : entries) {
+        std::error_code sym_ec;
+        if (fs::is_symlink(p, sym_ec) || sym_ec) continue;
+        std::string name = path_to_utf8(p.filename());
+        if (name.empty() || name == "." || name == "..") continue;
+        std::string rel = prefix + "/" + name;
+        std::error_code dir_ec;
+        if (fs::is_directory(p, dir_ec) && !dir_ec) {
+            if (!collect_zip_entries(p, rel, depth + 1, out)) return false;
+            continue;
+        }
+        std::error_code reg_ec;
+        if (fs::is_regular_file(p, reg_ec) && !reg_ec) {
+            out.emplace_back(std::move(rel), p);
+        }
+    }
+    return true;
+}
+
+std::string make_staging_zip_path(const std::string &final_zip) {
+    fs::path fin_p = path_from_utf8(final_zip);
+    std::string stem = path_to_utf8(fin_p.stem());
+    if (stem.empty()) stem = "save_export";
+    fs::path tmp_p = fin_p.parent_path() / ("." + stem + ".tmp.zip");
+    return path_to_utf8(tmp_p);
+}
+
 struct ScopedEditLock {
     const SaveBackendHooks &hooks;
     void *handle = nullptr;
@@ -135,6 +226,178 @@ struct ScopedEditLock {
 };
 
 }  // namespace
+
+bool save_write_zip_archive(const std::string &save_root, const std::string &out_zip) {
+    if (save_root.empty() || out_zip.empty()) return false;
+    fs::path s0_p = path_from_utf8(save_root) / "save_0";
+    std::error_code dir_ec, sym_ec;
+    if (!fs::is_directory(s0_p, dir_ec) || dir_ec || fs::is_symlink(s0_p, sym_ec) || sym_ec) return false;
+
+    std::vector<std::pair<std::string, fs::path>> files;
+    if (!collect_zip_entries(s0_p, "save_0", 0, files) || files.empty()) return false;
+
+    fs::path out_p = path_from_utf8(out_zip);
+    if (!out_p.parent_path().empty()) {
+        std::error_code mk_ec;
+        fs::create_directories(out_p.parent_path(), mk_ec);
+    }
+
+    std::ofstream zf(out_p, std::ios::binary | std::ios::trunc);
+    if (!zf.is_open()) return false;
+
+    struct CentralEntry {
+        std::string name;
+        uint32_t crc = 0;
+        uint32_t size = 0;
+        uint32_t offset = 0;
+        uint16_t dos_time = 0;
+        uint16_t dos_date = 0;
+    };
+    std::vector<CentralEntry> central;
+    central.reserve(files.size());
+
+    bool ok = true;
+    uint64_t cursor = 0;
+    std::vector<uint8_t> buf(65536);
+
+    for (const auto &item : files) {
+        const std::string &rel = item.first;
+        const fs::path &src_p = item.second;
+        if (rel.size() > 0xFFFFu || cursor > 0xFFFFFFFFull) {
+            ok = false;
+            break;
+        }
+        std::ifstream in(src_p, std::ios::binary);
+        if (!in.is_open()) {
+            ok = false;
+            break;
+        }
+
+        uint32_t crc = 0;
+        uint64_t read_total = 0;
+        while (in.good()) {
+            in.read(reinterpret_cast<char *>(buf.data()), static_cast<std::streamsize>(buf.size()));
+            std::streamsize got = in.gcount();
+            if (got > 0) {
+                crc = zip_crc32_update(crc, buf.data(), static_cast<size_t>(got));
+                read_total += static_cast<uint64_t>(got);
+            }
+        }
+        if (in.bad() || read_total > 0xFFFFFFFFull) {
+            ok = false;
+            break;
+        }
+
+        std::error_code wt_ec;
+        auto wt = fs::last_write_time(src_p, wt_ec);
+        std::time_t mt = wt_ec ? std::time(nullptr) : file_time_to_time_t(wt);
+        uint16_t dt = 0, dd = 0;
+        dos_time_date(mt, dt, dd);
+
+        CentralEntry ce;
+        ce.name = rel;
+        ce.crc = crc;
+        ce.size = static_cast<uint32_t>(read_total);
+        ce.offset = static_cast<uint32_t>(cursor);
+        ce.dos_time = dt;
+        ce.dos_date = dd;
+
+        // Local File Header (PK\x03\x04, version 2.0, UTF-8 GP flag 0x0800, Store method 0)
+        ok = ok && write_u32_le(zf, 0x04034B50u);
+        ok = ok && write_u16_le(zf, 20u);
+        ok = ok && write_u16_le(zf, 0x0800u);
+        ok = ok && write_u16_le(zf, 0u);
+        ok = ok && write_u16_le(zf, ce.dos_time);
+        ok = ok && write_u16_le(zf, ce.dos_date);
+        ok = ok && write_u32_le(zf, ce.crc);
+        ok = ok && write_u32_le(zf, ce.size);
+        ok = ok && write_u32_le(zf, ce.size);
+        ok = ok && write_u16_le(zf, static_cast<uint16_t>(rel.size()));
+        ok = ok && write_u16_le(zf, 0u);
+        if (ok) {
+            zf.write(rel.data(), static_cast<std::streamsize>(rel.size()));
+            ok = zf.good();
+        }
+        cursor += 30u + rel.size();
+
+        in.clear();
+        in.seekg(0, std::ios::beg);
+        uint64_t written = 0;
+        while (ok && written < read_total) {
+            const size_t want = static_cast<size_t>(std::min<uint64_t>(buf.size(), read_total - written));
+            in.read(reinterpret_cast<char *>(buf.data()), static_cast<std::streamsize>(want));
+            std::streamsize got = in.gcount();
+            if (got <= 0) {
+                ok = false;
+                break;
+            }
+            zf.write(reinterpret_cast<const char *>(buf.data()), got);
+            if (!zf.good()) {
+                ok = false;
+                break;
+            }
+            written += static_cast<uint64_t>(got);
+        }
+        if (written != read_total) ok = false;
+        cursor += written;
+        if (!ok) break;
+        central.push_back(std::move(ce));
+    }
+
+    if (ok && cursor <= 0xFFFFFFFFull && central.size() <= 0xFFFFu) {
+        const uint32_t cd_offset = static_cast<uint32_t>(cursor);
+        uint64_t cd_size = 0;
+        for (const auto &ce : central) {
+            // Central Directory File Header (PK\x01\x02)
+            ok = ok && write_u32_le(zf, 0x02014B50u);
+            ok = ok && write_u16_le(zf, 20u);
+            ok = ok && write_u16_le(zf, 20u);
+            ok = ok && write_u16_le(zf, 0x0800u);
+            ok = ok && write_u16_le(zf, 0u);
+            ok = ok && write_u16_le(zf, ce.dos_time);
+            ok = ok && write_u16_le(zf, ce.dos_date);
+            ok = ok && write_u32_le(zf, ce.crc);
+            ok = ok && write_u32_le(zf, ce.size);
+            ok = ok && write_u32_le(zf, ce.size);
+            ok = ok && write_u16_le(zf, static_cast<uint16_t>(ce.name.size()));
+            ok = ok && write_u16_le(zf, 0u);
+            ok = ok && write_u16_le(zf, 0u);
+            ok = ok && write_u16_le(zf, 0u);
+            ok = ok && write_u16_le(zf, 0u);
+            ok = ok && write_u32_le(zf, 0u);
+            ok = ok && write_u32_le(zf, ce.offset);
+            if (ok) {
+                zf.write(ce.name.data(), static_cast<std::streamsize>(ce.name.size()));
+                ok = zf.good();
+            }
+            cd_size += 46u + ce.name.size();
+        }
+        if (ok && cd_size <= 0xFFFFFFFFull) {
+            // End of Central Directory Record (PK\x05\x06)
+            ok = ok && write_u32_le(zf, 0x06054B50u);
+            ok = ok && write_u16_le(zf, 0u);
+            ok = ok && write_u16_le(zf, 0u);
+            ok = ok && write_u16_le(zf, static_cast<uint16_t>(central.size()));
+            ok = ok && write_u16_le(zf, static_cast<uint16_t>(central.size()));
+            ok = ok && write_u32_le(zf, static_cast<uint32_t>(cd_size));
+            ok = ok && write_u32_le(zf, cd_offset);
+            ok = ok && write_u16_le(zf, 0u);
+        } else {
+            ok = false;
+        }
+    } else {
+        ok = false;
+    }
+
+    zf.flush();
+    if (!zf.good()) ok = false;
+    zf.close();
+    if (!ok) {
+        std::error_code rm_ec;
+        fs::remove(out_p, rm_ec);
+    }
+    return ok;
+}
 
 SaveSummary scan_save_summary(GameSlot slot, const std::string &save_root) {
     SaveSummary sum;
@@ -246,7 +509,9 @@ bool SaveWorkflow::start_import(GameSlot slot, const std::string &source_path) {
             fs::create_directories(tmp_p, ec);
             std::string log_path = path_to_utf8(sr_p / ".import.log");
             if (!hooks_.extract_zip(source_path, path_to_utf8(tmp_p), log_path)) {
-                fs::remove_all(tmp_p, ec);
+                std::error_code rm_ec;
+                fs::remove_all(tmp_p, rm_ec);
+                fs::remove(path_from_utf8(log_path), rm_ec);
                 res.message = "That file couldn't be opened: choose the save's folder, or a .zip of it.";
                 finish_result(res);
                 return {false, false, res.message};
@@ -364,31 +629,38 @@ bool SaveWorkflow::start_restore(GameSlot slot, const std::string &backup_dir) {
         fs::path sr_p = path_from_utf8(sr);
         fs::path bak_p = path_from_utf8(backup_dir);
         fs::path s0_p = sr_p / "save_0";
-        if (!fs::is_directory(bak_p, ec) || fs::is_symlink(bak_p, ec)) {
+        fs::create_directories(sr_p, ec);
+
+        // Acquire exclusive edit lock BEFORE containment checks so backup/save_0 cannot race with another process.
+        ScopedEditLock lock(hooks_, sr);
+        if (!lock.acquired) {
+            res.lock_busy = lock.busy;
+            res.message = "The game is open on this save: close it first. Nothing was changed.";
+            finish_result(res);
+            return {false, false, res.message};
+        }
+
+        std::error_code bak_dir_ec, bak_sym_ec;
+        if (!fs::is_directory(bak_p, bak_dir_ec) || bak_dir_ec ||
+            fs::is_symlink(bak_p, bak_sym_ec) || bak_sym_ec) {
             res.message = "Selected backup folder no longer exists.";
             finish_result(res);
             return {false, false, res.message};
         }
         // Validate backup containment inside save_root, not equal to save_0, and contains a regular "main" file.
-        std::error_code can_ec;
-        fs::path sr_can = fs::weakly_canonical(sr_p, can_ec);
-        fs::path bak_can = fs::weakly_canonical(bak_p, can_ec);
-        if (can_ec || bak_can.parent_path() != sr_can || bak_can == fs::weakly_canonical(s0_p, can_ec)) {
+        std::error_code sr_can_ec, bak_can_ec, s0_can_ec;
+        fs::path sr_can = fs::weakly_canonical(sr_p, sr_can_ec);
+        fs::path bak_can = fs::weakly_canonical(bak_p, bak_can_ec);
+        fs::path s0_can = fs::weakly_canonical(s0_p, s0_can_ec);
+        if (sr_can_ec || bak_can_ec || s0_can_ec || bak_can.parent_path() != sr_can || bak_can == s0_can) {
             res.message = "Selected backup path is outside this game's save folder.";
             finish_result(res);
             return {false, false, res.message};
         }
-        if (!fs::is_regular_file(bak_p / "main", ec) || fs::is_symlink(bak_p / "main", ec)) {
+        std::error_code main_reg_ec, main_sym_ec;
+        if (!fs::is_regular_file(bak_p / "main", main_reg_ec) || main_reg_ec ||
+            fs::is_symlink(bak_p / "main", main_sym_ec) || main_sym_ec) {
             res.message = "Selected backup does not contain a valid save file (\"main\").";
-            finish_result(res);
-            return {false, false, res.message};
-        }
-
-        fs::create_directories(sr_p, ec);
-        ScopedEditLock lock(hooks_, sr);
-        if (!lock.acquired) {
-            res.lock_busy = lock.busy;
-            res.message = "The game is open on this save: close it first. Nothing was changed.";
             finish_result(res);
             return {false, false, res.message};
         }
@@ -457,7 +729,7 @@ bool SaveWorkflow::start_restore(GameSlot slot, const std::string &backup_dir) {
 }
 
 bool SaveWorkflow::start_export(GameSlot slot, const std::string &out_zip_path) {
-    if (out_zip_path.empty() || !hooks_.resolve_save_root || !hooks_.create_zip) return false;
+    if (out_zip_path.empty() || !hooks_.resolve_save_root) return false;
     {
         std::lock_guard<std::mutex> lk(mu_);
         if (busy_) return false;
@@ -472,8 +744,8 @@ bool SaveWorkflow::start_export(GameSlot slot, const std::string &out_zip_path) 
 
         const std::string sr = hooks_.resolve_save_root(slot);
         fs::path sr_p = path_from_utf8(sr);
-        std::error_code ec;
-        if (sr.empty() || !fs::is_directory(sr_p / "save_0", ec)) {
+        std::error_code dir_ec;
+        if (sr.empty() || !fs::is_directory(sr_p / "save_0", dir_ec) || dir_ec) {
             res.message = "No save file found to export.";
             finish_result(res);
             return {false, false, res.message};
@@ -488,11 +760,16 @@ bool SaveWorkflow::start_export(GameSlot slot, const std::string &out_zip_path) 
         }
 
         std::string final_zip = has_zip_suffix(out_zip_path) ? out_zip_path : (out_zip_path + ".zip");
-        std::string tmp_zip = final_zip + ".tmp";
-        fs::remove(path_from_utf8(tmp_zip), ec);
+        // Stage with a .zip extension so neither in-process nor custom tar hooks ever infer a non-ZIP format.
+        std::string tmp_zip = make_staging_zip_path(final_zip);
+        {
+            std::error_code rm_ec;
+            fs::remove(path_from_utf8(tmp_zip), rm_ec);
+        }
 
         std::string log_path = path_to_utf8(sr_p / ".export.log");
-        bool ok = hooks_.create_zip(sr, tmp_zip, log_path);
+        bool ok = hooks_.create_zip ? hooks_.create_zip(sr, tmp_zip, log_path)
+                                    : save_write_zip_archive(sr, tmp_zip);
         if (ok) {
             // Atomically replace any pre-existing archive only AFTER zip creation succeeded.
             fs::path tmp_p = path_from_utf8(tmp_zip);
@@ -511,9 +788,13 @@ bool SaveWorkflow::start_export(GameSlot slot, const std::string &out_zip_path) 
                 }
             }
         } else {
-            fs::remove(path_from_utf8(tmp_zip), ec);
+            std::error_code rm_ec;
+            fs::remove(path_from_utf8(tmp_zip), rm_ec);
         }
-        if (ok) fs::remove(path_from_utf8(log_path), ec);
+        if (ok) {
+            std::error_code rm_ec;
+            fs::remove(path_from_utf8(log_path), rm_ec);
+        }
 
         res.ok = ok;
         res.output_path = final_zip;

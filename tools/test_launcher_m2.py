@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -650,6 +651,73 @@ static void test_stage3a_save_workflow_and_isolation(const fs::path &tmp) {
     assert(read_bytes(s_root / "save_0" / "main") == "SCARLET_UNTOUCHED_V1");
     SaveSummary sum2 = scan_save_summary(GameSlot::Violet, v_root.u8string());
     assert(sum2.backups.size() == 2);
+
+    // 4. Genuine ZIP export (in-process PKZIP 2.0): PK\x03\x04 magic, nested files, symlink excluded, atomic cleanup
+    write_bytes(v_root / "save_0" / "sub" / "extra.bin", "EXTRA_SAVE_BYTES_123456");
+#ifndef _WIN32
+    {
+        std::error_code sym_ec;
+        fs::create_symlink(tmp / "nonexistent_secret", v_root / "save_0" / "bad_link", sym_ec);
+    }
+#endif
+    const fs::path export_zip = tmp / "s3a_exported.zip";
+    assert(wf.start_export(GameSlot::Violet, export_zip.u8string()));
+    jobs.wait(SaveWorkflow::kJobKey);
+    assert(wf.last_result().ok);
+    assert(wf.last_result().output_path == export_zip.u8string());
+    const std::string zip_bytes = read_bytes(export_zip);
+    assert(zip_bytes.size() > 64);
+    assert(zip_bytes[0] == 'P' && zip_bytes[1] == 'K' && zip_bytes[2] == 0x03 && zip_bytes[3] == 0x04);
+    // Staging .tmp.zip must be cleaned up
+    assert(!fs::exists(tmp / ".s3a_exported.tmp.zip"));
+
+    // 5. Failed export leaves no corrupt final archive and no leftover staging file
+    {
+        SaveBackendHooks fail_hooks;
+        fail_hooks.resolve_save_root = [&](GameSlot) { return v_root.u8string(); };
+        fail_hooks.create_zip = [](const std::string &, const std::string &out_zip, const std::string &) {
+            // Verify staging path ends in .zip (never .tmp) even for custom hooks!
+            assert(out_zip.size() >= 4 && out_zip.substr(out_zip.size() - 4) == ".zip");
+            write_bytes(fs::u8path(out_zip), "PARTIAL_CORRUPT");
+            return false;
+        };
+        SaveWorkflow fail_wf(jobs, std::move(fail_hooks));
+        const fs::path bad_zip = tmp / "s3a_failed_export.zip";
+        assert(fail_wf.start_export(GameSlot::Violet, bad_zip.u8string()));
+        jobs.wait(SaveWorkflow::kJobKey);
+        assert(!fail_wf.last_result().ok);
+        assert(!fs::exists(bad_zip));
+        assert(!fs::exists(tmp / ".s3a_failed_export.tmp.zip"));
+    }
+
+    // 6. Failed archive import cleans up .import.log and temporary .import directory
+    {
+        SaveBackendHooks bad_imp;
+        bad_imp.resolve_save_root = [&](GameSlot) { return v_root.u8string(); };
+        bad_imp.extract_zip = [](const std::string &, const std::string &, const std::string &log_path) {
+            write_bytes(fs::u8path(log_path), "simulated tar error\n");
+            return false;
+        };
+        SaveWorkflow imp_wf(jobs, std::move(bad_imp));
+        const fs::path dummy_arc = tmp / "bad_archive.zip";
+        write_bytes(dummy_arc, "not-a-zip");
+        assert(imp_wf.start_import(GameSlot::Violet, dummy_arc.u8string()));
+        jobs.wait(SaveWorkflow::kJobKey);
+        assert(!imp_wf.last_result().ok);
+        assert(!fs::exists(v_root / ".import"));
+        assert(!fs::exists(v_root / ".import.log"));
+    }
+
+    // 7. Restore rejects out-of-root backup path while holding lock (no corruption of save_0)
+    {
+        fs::path outside_bak = tmp / "outside_backup";
+        write_bytes(outside_bak / "main", "MALICIOUS_SAVE");
+        assert(wf.start_restore(GameSlot::Violet, outside_bak.u8string()));
+        jobs.wait(SaveWorkflow::kJobKey);
+        assert(!wf.last_result().ok);
+        assert(read_bytes(v_root / "save_0" / "main") == "VIOLET_ORIG_V1");
+    }
+
     jobs.shutdown();
 }
 
@@ -1781,6 +1849,17 @@ def build_and_run_controller_suite(cxx, extra_flags, label, td):
     if run.returncode != 0:
         print(f"FAIL run ({label}):\n{run.stdout}\n{run.stderr}", file=sys.stderr)
         sys.exit(1)
+    # Independently verify exported save ZIP using Python's zipfile module (PKZIP header, CRC-32, layout, no symlinks)
+    exported_zip = scratch / "s3a_exported.zip"
+    assert exported_zip.is_file(), f"missing exported zip: {exported_zip}"
+    raw_head = exported_zip.read_bytes()[:4]
+    assert raw_head == b"PK\x03\x04", f"bad ZIP magic: {raw_head!r}"
+    with zipfile.ZipFile(exported_zip, "r") as zf:
+        assert zf.testzip() is None, "ZIP CRC check failed"
+        names = sorted(zf.namelist())
+        assert names == ["save_0/main", "save_0/sub/extra.bin"], f"unexpected ZIP entries: {names}"
+        assert zf.read("save_0/main") == b"VIOLET_ORIG_V1"
+        assert zf.read("save_0/sub/extra.bin") == b"EXTRA_SAVE_BYTES_123456"
     print(f"PASS [{label}] ({Path(cxx[0]).name}): {run.stdout.strip()}")
 
 
