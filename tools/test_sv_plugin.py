@@ -215,7 +215,7 @@ def main():
         d = Path(d)
         (d / 't.c').write_text(C)
         flags = ['-mavx2', '-mfma'] if platform.machine() in ('x86_64', 'AMD64') else []
-        cc = os.environ.get('CC', 'cc')
+        cc = os.environ.get('CC', 'clang')
         subprocess.run([cc, '-std=gnu11', '-g', '-D_GNU_SOURCE', *flags, '-I', str(ROOT / 'runtime'), str(d / 't.c'), str(ROOT / 'runtime/sv_plugin.c'),
                         '-o', str(d / 't')], check=True)
         for name, build in (('A', '3933a374b51f6581'), ('B', '6e1f84dfc647a464'), ('Unknown', '0011223344556677'),
