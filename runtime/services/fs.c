@@ -899,7 +899,13 @@ const char *romfs_file_at(uint64_t off) { return romfs_file_base(off, NULL); }
 void romfs_file_read_hook(const char *path);
 
 // ------------------------------------------------------------------ IStorage (raw RomFS image)
-typedef struct { uint64_t size; int fd; } Storage;  // (fd: add-on content, plain_storage - the RomFS image reads through base_pread)
+typedef struct Storage {
+    uint64_t size;
+    int fd;
+    struct Storage *prev, *next;
+    Service *svc;
+    bool tracked;
+} Storage;  // (fd: add-on content, plain_storage - the RomFS image reads through base_pread)
 
 static void storage(Service *s, IpcReq *req, IpcResp *resp) {
     Storage *st = s->state;
@@ -962,6 +968,7 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
 // a plain storage: a host file's bytes (add-on content)
 static void plain_storage(Service *s, IpcReq *req, IpcResp *resp) {
     Storage *st = s->state;
+    if (!st || st->fd < 0) { resp->result = MAKE_RESULT(2, 6001); return; }
     switch (req->cmd) {
     case 0: {  // Read(offset, size) -> B buffer
         uint64_t off, size;
@@ -1385,6 +1392,7 @@ typedef struct HostDir {
 static pthread_mutex_t g_host_handles_lock = PTHREAD_MUTEX_INITIALIZER;
 static HostFile *g_live_files;
 static HostDir *g_live_dirs;
+static Storage *g_live_storages;
 
 static void host_file_track(HostFile *f, Service *svc) {
     if (!f) return;
@@ -1410,12 +1418,49 @@ static void host_dir_track(HostDir *d, Service *svc) {
     pthread_mutex_unlock(&g_host_handles_lock);
 }
 
+static void plain_storage_track(Storage *st, Service *svc) {
+    if (!st) return;
+    pthread_mutex_lock(&g_host_handles_lock);
+    st->svc = svc;
+    st->prev = NULL;
+    st->next = g_live_storages;
+    if (g_live_storages) g_live_storages->prev = st;
+    g_live_storages = st;
+    st->tracked = true;
+    pthread_mutex_unlock(&g_host_handles_lock);
+}
+
+static void plain_storage_close(Service *s) {
+    if (!s) return;
+    pthread_mutex_lock(&g_host_handles_lock);
+    Storage *st = s->state;
+    s->state = NULL;
+    int fd = -1;
+    if (st) {
+        if (st->tracked) {
+            if (st->prev) st->prev->next = st->next;
+            else g_live_storages = st->next;
+            if (st->next) st->next->prev = st->prev;
+            st->prev = st->next = NULL;
+            st->tracked = false;
+        }
+        st->svc = NULL;
+        fd = st->fd;
+        st->fd = -1;
+    }
+    pthread_mutex_unlock(&g_host_handles_lock);
+    if (fd >= 0) close(fd);
+    free(st);
+}
+
 static void host_handles_reset(void) {
     pthread_mutex_lock(&g_host_handles_lock);
     HostFile *fl = g_live_files;
     HostDir *dl = g_live_dirs;
+    Storage *sl = g_live_storages;
     g_live_files = NULL;
     g_live_dirs = NULL;
+    g_live_storages = NULL;
     for (HostFile *f = fl; f; f = f->next) {
         f->tracked = false;
         f->prev = NULL;
@@ -1425,6 +1470,11 @@ static void host_handles_reset(void) {
         d->tracked = false;
         d->prev = NULL;
         if (d->svc) { d->svc->state = NULL; d->svc = NULL; }
+    }
+    for (Storage *st = sl; st; st = st->next) {
+        st->tracked = false;
+        st->prev = NULL;
+        if (st->svc) { st->svc->state = NULL; st->svc = NULL; }
     }
     pthread_mutex_unlock(&g_host_handles_lock);
 
@@ -1439,6 +1489,12 @@ static void host_handles_reset(void) {
         if (dl->d) { closedir(dl->d); dl->d = NULL; }
         free(dl);
         dl = next;
+    }
+    while (sl) {
+        Storage *next = sl->next;
+        if (sl->fd >= 0) { close(sl->fd); sl->fd = -1; }
+        free(sl);
+        sl = next;
     }
 }
 
@@ -1837,7 +1893,10 @@ SERVICE("fsp-srv", fsp_srv) {
             LOG("[fs] %s %016llx (storage_id=%u): %s\n",
                 storage_id == NCM_STORAGE_BUILTIN_SYSTEM ? "system data" : "add-on content",
                 (unsigned long long)id, storage_id, path);
-            ipc_return_object(resp, service_new("IStorage(aoc)", plain_storage, st));
+            Service *svc = service_new("IStorage(aoc)", plain_storage, st);
+            svc->on_close = plain_storage_close;
+            plain_storage_track(st, svc);
+            ipc_return_object(resp, svc);
             break;
         }
         if (storage_id == NCM_STORAGE_BUILTIN_SYSTEM && id == NGWORD2_DATA_ID) {

@@ -467,6 +467,9 @@ int main() {
         assert(!updater_validate_zip_entry_path("PokeV-Recomp/larecomp.ini", "PokeV-Recomp/", rel, is_dir, err));
         assert(!updater_validate_zip_entry_path("PokeV-Recomp/save/slot.bin", "PokeV-Recomp/", rel, is_dir, err));
         assert(!updater_validate_zip_entry_path("PokeV-Recomp/extracted/exefs/main", "PokeV-Recomp/", rel, is_dir, err));
+        assert(!updater_validate_zip_entry_path("PokeV-Recomp/games/scarlet/exefs/main", "PokeV-Recomp/", rel, is_dir, err));
+        assert(!updater_validate_zip_entry_path("PokeV-Recomp/fonts/nintendo.bfttf", "PokeV-Recomp/", rel, is_dir, err));
+        assert(!updater_validate_zip_entry_path("PokeV-Recomp/gameplay_profiles.ini", "PokeV-Recomp/", rel, is_dir, err));
         assert(!updater_validate_zip_entry_path("PokeV-Recomp/mods/m.txt", "PokeV-Recomp/", rel, is_dir, err));
 
         const char *zip_good = getenv("LARECOMP_TEST_ZIP_GOOD");

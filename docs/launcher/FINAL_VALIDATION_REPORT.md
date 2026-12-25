@@ -97,7 +97,7 @@ Visual inspection of live Vulkan renders directly caught and resolved real defec
 
 ## 6. Visual Evidence — Live Vulkan Screenshots (All 7 Sections)
 
-All screenshots below were captured natively via Vulkan (`LARECOMP_HIDDEN=1 LARECOMP_DATA_ROOT=/tmp/m4_visual_audit/data`) using **disposable PKHeX.Core `SAV9SV` fixtures** (Sprigatito, Pikachu, Lechonk, Ogerpon, Pawmi + Egg) and a disposable 32-bit FNV-1a Nuzlocke fixture, stored in the conversation artifacts directory (`/home/dlima/.gemini/antigravity/brain/9f872b9d-7c6e-4d47-8e7f-ba244eaa1b96/`):
+All screenshots below were captured natively via Vulkan (`LARECOMP_HIDDEN=1 LARECOMP_DATA_ROOT=/tmp/m4_visual_audit/data`) using **disposable PKHeX.Core `SAV9SV` fixtures** (Sprigatito, Pikachu, Lechonk, Ogerpon, Pawmi + Egg) and a disposable 32-bit FNV-1a Nuzlocke fixture, stored in the local validation artifacts directory:
 
 | Section | Screenshot Artifact | Resolution & Context | Key Verification |
 |---|---|---|---|

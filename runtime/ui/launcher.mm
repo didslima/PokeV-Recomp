@@ -5238,10 +5238,12 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     ImGui::PushID(idx);
                     float rx = rw - 126;
                     if (c.runtime && !strcmp(c.id, "higher_shiny_rate")) {
-                        // The base odds, one tier a press (issue #183): 1/4096 is the option off. A multiplier typed in
-                        // larecomp.ini that is no tier shows as "16x" and stays until a button is pressed.
-                        bool *flag = cheat_runtime_flag(c);
-                        uint32_t rate = rt_sv_shiny_rate_effective(*flag, g_settings.sv_shiny_rate);
+                        // The base odds, one tier a press (issue #183), isolated per game slot (Violet vs Scarlet):
+                        // 1/4096 is the option off. A multiplier typed in larecomp.ini that is no tier shows as "16x"
+                        // and stays until a button is pressed.
+                        uint32_t rate = rt_sv_shiny_rate_effective(
+                            settings_sv_higher_shiny_rate_for(&g_settings, cur_cheat_slot),
+                            settings_sv_shiny_rate_for(&g_settings, cur_cheat_slot));
                         uint32_t less = rt_sv_shiny_tier_step(rate, -1), more = rt_sv_shiny_tier_step(rate, 1), want = rate;
                         float bw = 32, lw = 84, sx = rx + 112 - (bw * 2 + lw + 12);
                         if (button("##odds_less", "-", sx, 16, bw, 36, BTN_SECONDARY, less != rate, IC_NONE, F_LABEL, 15, false)) want = less;
@@ -5252,10 +5254,9 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                         ImVec2 ots = text_size(F_LABEL, 14, odds);
                         text(cl, F_LABEL, 14, sx + bw + 6 + (lw - ots.x) / 2, 16 + (36 - ots.y) / 2, rate > 1 ? C_GREEN : C_SOFT, odds);
                         if (want != rate) {
-                            *flag = want > 1;
-                            g_settings.sv_shiny_rate = (int)want;
+                            settings_set_sv_shiny_rate_for(&g_settings, cur_cheat_slot, (int)want);
                             settings_save();
-                            log_err("[launcher] %s: %ux\n", c.id, want);
+                            log_err("[launcher] %s (%s): %ux\n", c.id, cur_cheat_slot, want);
                         }
                     } else if (c.runtime) {
                         // A setting (larecomp.ini), not a save edit: no save needed; read by the game at each (wild /

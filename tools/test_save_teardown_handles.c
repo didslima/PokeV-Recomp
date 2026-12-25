@@ -26,6 +26,7 @@ static size_t count_live_tracked(void) {
     pthread_mutex_lock(&g_host_handles_lock);
     for (HostFile *f = g_live_files; f; f = f->next) n++;
     for (HostDir *d = g_live_dirs; d; d = d->next) n++;
+    for (Storage *st = g_live_storages; st; st = st->next) n++;
     pthread_mutex_unlock(&g_host_handles_lock);
     return n;
 }
@@ -152,6 +153,38 @@ int main(int argc, char **argv) {
 #endif
     }
 
-    puts("HostFile / HostDir teardown handle cleanup: normal close, reset drain, repeated reset, rename, re-boot - passed");
+    // 7. plain_storage (AOC / DLC IStorage) lifecycle: normal close + repeated boot/reset cycles leak 0 fds.
+    for (int cycle = 0; cycle < 3; cycle++) {
+        int sfd = open(extra_p, O_RDONLY | O_BINARY);
+        assert(sfd >= 0);
+        Storage *st = calloc(1, sizeof *st);
+        st->fd = sfd;
+        st->size = 32;
+        Service *ssvc = service_new("IStorage(aoc)", plain_storage, st);
+        ssvc->on_close = plain_storage_close;
+        plain_storage_track(st, ssvc);
+        assert(count_live_tracked() == 1);
+
+        if (cycle == 0) {
+            // Normal close releases fd and untrack cleanly.
+            close_file(ssvc);
+            assert(count_live_tracked() == 0);
+#ifndef _WIN32
+            assert(count_open_fds() == base_fds);
+#endif
+        } else {
+            // Unclosed across fs_reset(): drained cleanly with zero leaked fds and safe post-reset on_close.
+            fs_reset();
+            assert(count_live_tracked() == 0);
+            assert(ssvc->state == NULL);
+#ifndef _WIN32
+            assert(count_open_fds() == base_fds);
+#endif
+            ssvc->on_close(ssvc);
+            free(ssvc);
+        }
+    }
+
+    puts("HostFile / HostDir / Storage teardown handle cleanup: normal close, reset drain, repeated reset, rename, re-boot - passed");
     return 0;
 }

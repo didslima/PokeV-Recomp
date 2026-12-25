@@ -681,8 +681,13 @@ bool settings_sv_higher_shiny_rate_for(const Settings *s, const char *slot) {
 
 void settings_set_sv_higher_shiny_rate_for(Settings *s, const char *slot, bool on) {
     if (!s) return;
-    if (slot && !strcmp(slot, "scarlet")) s->sv_higher_shiny_rate_scarlet = on;
-    else s->sv_higher_shiny_rate_violet = on;
+    if (slot && !strcmp(slot, "scarlet")) {
+        s->sv_higher_shiny_rate_scarlet = on;
+        if (on && s->sv_shiny_rate_scarlet <= 1) s->sv_shiny_rate_scarlet = 64;
+    } else {
+        s->sv_higher_shiny_rate_violet = on;
+        if (on && s->sv_shiny_rate_violet <= 1) s->sv_shiny_rate_violet = 64;
+    }
     // Keep legacy global key deterministically synchronized for backward compatibility
     // (authoritative runtime per-slot state stays in sv_higher_shiny_rate_violet / _scarlet).
     s->sv_higher_shiny_rate = s->sv_higher_shiny_rate_violet || s->sv_higher_shiny_rate_scarlet;

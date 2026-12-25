@@ -63,9 +63,13 @@ def test_launcher_cheats_wiring():
     assert 'g_cheats[idx].runtime)\n            continue;' in launcher, 'a runtime option must never reach zaimport'
     row = launcher[launcher.index('if (c.runtime) {'):launcher.index('} else if (c.toggle) {')]
     assert 'bool *flag = cheat_runtime_flag(c);' in row and '*flag = !on;' in row and 'settings_save();' in row
-    # issue #183: Higher Shiny Rate's row picks the base odds; 1/4096 is the option off, and both keys are saved
+    # issue #183 + per-game isolation: Higher Shiny Rate's row picks the base odds per active slot; 1/4096 is off
     odds = launcher[launcher.index('if (c.runtime && !strcmp(c.id, "higher_shiny_rate")) {'):launcher.index('} else if (c.runtime) {')]
-    for needle in ('"##odds_less"', '"##odds_more"', '*flag = want > 1;', 'g_settings.sv_shiny_rate = (int)want;', 'settings_save();'):
+    for needle in ('"##odds_less"', '"##odds_more"',
+                   'settings_sv_higher_shiny_rate_for(&g_settings, cur_cheat_slot)',
+                   'settings_sv_shiny_rate_for(&g_settings, cur_cheat_slot)',
+                   'settings_set_sv_shiny_rate_for(&g_settings, cur_cheat_slot, (int)want);',
+                   'settings_save();'):
         assert needle in odds, needle
     # each runtime entry has its own setting: Higher Shiny Rate and the Tera Raid Shiny Cheat are independent
     flag_fn = launcher[launcher.index('static bool *cheat_runtime_flag('):]
