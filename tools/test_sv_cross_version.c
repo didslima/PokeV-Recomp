@@ -96,7 +96,7 @@ int main(void) {
     static const Fn OTHERS[] = {
         {140876, 175, 17}, {140876, 177, 17}, {140875, 176, 17}, {140877, 176, 17},  // the exchange of another version, or a mod's
         {140876, 176, 16}, {140876, 176, 18}, {140876, 176, 0},                      // not where it asks
-        {140598, 600, 5}, {140718, 21, 2}, {144946, 17, 3}, {30329, 240, 10}, {1, 1, 0},  // sub_018's functions, others that ask
+        {140598, 589, 5}, {140718, 21, 2}, {144946, 17, 3}, {30329, 240, 10}, {1, 1, 0},  // sub_018's functions, others that ask
     };
     for (size_t i = 0; i < sizeof OTHERS / sizeof *OTHERS; i++)
         for (u64 own = 0; own < 2; own++) assert(asks(OTHERS[i], man, own) == own && asks(OTHERS[i], woman, own) == own);
@@ -120,6 +120,14 @@ int main(void) {
         // a C function in between
         u64 c = called(ex, ASK1, 0);
         *B(c + 0x3e) = 2;
+        c_call(called(c, ASK2, 0), own, 3), rt_sv_move_arrival(L, VERSION, cci, 1);
+        assert(r64(result) == own);
+        // a frame without a function, or with one that is no Lua closure (0x16: a light C function)
+        c = called(ex, ASK1, 0);
+        *B(r64(c) + 8) = 0x16;
+        c_call(called(c, ASK2, 0), own, 3), rt_sv_move_arrival(L, VERSION, cci, 1);
+        assert(r64(result) == own);
+        w64(c, 0);
         c_call(called(c, ASK2, 0), own, 3), rt_sv_move_arrival(L, VERSION, cci, 1);
         assert(r64(result) == own);
         // another C function, another number of results
@@ -150,6 +158,10 @@ int main(void) {
     u64 h = table(1), by = table(0);
     set(by, "ownerName", str(WOMAN), S), hashed(h, 2, str("sub_025"), S), hashed(h, 18, by, T);
     assert(asks(EXCHANGE, h, 0) == 1 && asks(EXCHANGE, h, 1) == 1);
+    u64 keys = table(1);  // (keys 2 and 18 that are floats' bits, not integers)
+    hashed(keys, 2, str("sub_025"), S), hashed(keys, 18, by, T);
+    for (u64 n = r64(keys + 0x18), i = 0; i < 2; i++, n += 24) *B(n + 9) = 0x13;
+    assert(asks(EXCHANGE, keys, 0) == 0);
     u64 hint = event("sub_025", WOMAN);
     w32(hint + 0xc, 17), *B(hint + 0xa) = 0x80;
     assert(asks(EXCHANGE, hint, 0) == 1);

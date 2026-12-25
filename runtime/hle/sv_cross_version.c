@@ -76,6 +76,9 @@ static uint64_t reg(uint64_t ci, int r) { return rd64(ci) + 16 * (uint64_t)(r + 
 // this is once, first, and takes the person, what they say, the material and the armor by the answer; all that follows is
 // one for both. So whoever is being talked to is the answer. The event's object, the function's first register: [2] its
 // name, [18] who it was started by, whose .ownerName is the person's own name.
+// This alone opens nothing: whether the person is there, and whether the event starts for them, is asked by another
+// function (CA744D1E8C276D578.S32FCD63E7D2F7A0D, main line 258218: "is this object the old man in Scarlet, the old woman
+// in Violet").
 #define OLD_MAN "event_npc_sub_025_oldman"
 #define OLD_WOMAN "event_npc_sub_025_oldwoman"
 static int exchange(uint64_t ci, int own) {
