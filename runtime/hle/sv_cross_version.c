@@ -15,7 +15,8 @@
 // Lua stack, before the scripts see it. So the game code stays as it is (nothing for players to compile again).
 // c93450143 has a function of the same name (0x70024e50b0, the ROM's version): not this one.
 //
-// Nothing is written to the save, the settings or a file.
+// Nothing here writes to the save, the settings or a file: what the game saves is what it did itself (items, places).
+#include "../hle.h"
 #include "../rt.h"
 #include <stdlib.h>
 #include <string.h>
@@ -76,9 +77,6 @@ static uint64_t reg(uint64_t ci, int r) { return rd64(ci) + 16 * (uint64_t)(r + 
 // this is once, first, and takes the person, what they say, the material and the armor by the answer; all that follows is
 // one for both. So whoever is being talked to is the answer. The event's object, the function's first register: [2] its
 // name, [18] who it was started by, whose .ownerName is the person's own name.
-// This alone opens nothing: whether the person is there, and whether the event starts for them, is asked by another
-// function (CA744D1E8C276D578.S32FCD63E7D2F7A0D, main line 258218: "is this object the old man in Scarlet, the old woman
-// in Violet").
 #define OLD_MAN "event_npc_sub_025_oldman"
 #define OLD_WOMAN "event_npc_sub_025_oldwoman"
 static int exchange(uint64_t ci, int own) {
@@ -87,6 +85,77 @@ static int exchange(uint64_t ci, int own) {
     if (!is(at(self, 2), "sub_025") || !by || by[8] != LUA_TABLE) return own;
     const uint8_t *who = rt_lua_find(rd64((uint64_t)(uintptr_t)by), "ownerName");
     return is(who, OLD_MAN) ? SCARLET : is(who, OLD_WOMAN) ? VIOLET : own;
+}
+
+// ---- the other game's person, beside this one's
+// The map has both people, at one spot. Whether an object is there, and whether the event starts for it, is asked by
+// CA744D1E8C276D578.S32FCD63E7D2F7A0D (main): register 3 = the name of this game's person, then object:name() (NAME_FN)
+// == register 3. For the other game's person, and only in that comparison, the object says the name that is looked for.
+// It is then placed a few steps aside, by the game's own function for that. Nothing of the map's files is changed.
+// The save has a record of every person of the world (block 0x01FD031F, 512 bytes each, both of these people's in both
+// games): the game writes there where this one stands now, as it does for any. So the next load may find them aside
+// already. With the option off again they are hidden as before, and the record means nothing (seen in both games).
+#define NAME_FN 0x7001939740ull    // c016374C1.fE9C29DA1
+#define PERSON_LINE 258218
+#define PERSON_SIZE 15
+#define PERSON_PC 8
+static const double SPOT[4] = {3155.6, 150.297, -2824.2, 0.36};  // x, y, z, and the way they face (radians)
+static const double BOTH[2] = {3154.663, -2821.8};  // x, z where the map has both
+#define LOOK_FRAMES 600  // (the object is asked about before it is loaded)
+static int g_look;   // frames left to look for the person let in last (the scripts' thread only, as all below)
+static int g_other;  // who that is: SCARLET's or VIOLET's
+RT_ON_RESET(sv_cross_version_reset) { g_look = 0; }
+
+static int person(const uint8_t *name) { return is(name, OLD_MAN) ? SCARLET : is(name, OLD_WOMAN) ? VIOLET : -1; }
+static void name_told(uint64_t L, uint64_t ci) {
+    uint64_t by = caller(ci, PERSON_LINE, PERSON_SIZE);
+    if (!by || pc_of(by) != PERSON_PC || !on("LARECOMP_SV_CROSS_VERSION_ARMOR")) return;
+    uint64_t res = rd64(L + 0x10) - 16, wanted = reg(by, 3);
+    int who = person((const uint8_t *)(uintptr_t)res), own = person((const uint8_t *)(uintptr_t)wanted);
+    if (who < 0 || own < 0 || who == own) return;
+    *(uint64_t *)(uintptr_t)res = rd64(wanted);  // (a string for a string: the tag stays)
+    if (g_look <= 0) LOG("[crossver] the armor exchange: %s too\n", who == SCARLET ? "Scarlet's old man" : "Violet's old woman");
+    g_other = who, g_look = LOOK_FRAMES;
+}
+
+typedef struct { uint64_t v, tag; } LuaValue;
+bool rt_lua_ask(uint64_t L, const uint8_t *f, const LuaValue *args, int n, LuaValue *res, int nres);  // sv_event_wait.c
+static const uint8_t *in(uint64_t globals, const char *table, const char *name) {
+    const uint8_t *t = rt_lua_find(globals, table);
+    return t && t[8] == LUA_TABLE ? rt_lua_find(rd64((uint64_t)(uintptr_t)t), name) : NULL;
+}
+static LuaValue number(double d) { LuaValue v = {0, 0x13}; memcpy(&v.v, &d, 8); return v; }
+
+// From rt_sv_lua_call (framepace.c), on the scripts' thread, once a game frame: the other person off the shared spot, for as
+// long as the place may still be loading. Someone who stands elsewhere (moved already, or by an event) is left alone.
+bool rt_sv_cross_version_wants_scripts(void) { return g_look > 0; }
+void rt_sv_cross_version_script(uint64_t L, uint64_t globals) {
+    if (g_look <= 0) return;
+    g_look--;
+    // {owner = the object} of the one with this name, or nil (CDCBFD50A277E546D.S85408C520C8BD28D: no wait in it)
+    const uint8_t *name = in(globals, "C2B2312516D5F0A2E", g_other == SCARLET ? "SC8A832BA93BDE809" : "S6B0EE382CBAD6777");
+    if (person(name) != g_other) return;
+    LuaValue arg = {rd64((uint64_t)(uintptr_t)name), name[8]}, npc, pos[3];
+    if (!rt_lua_ask(L, in(globals, "CDCBFD50A277E546D", "S85408C520C8BD28D"), &arg, 1, &npc, 1) || (npc.tag & 0xff) != LUA_TABLE) return;
+    uint64_t top = rd64(L + 0x10), off = top - rd64(L + 0x30);
+    if (rd64(L + 0x28) < top + 16) return;
+    memcpy((void *)(uintptr_t)top, &npc, 9);  // (kept on the stack: nothing else holds it, and the calls below may collect)
+    *(uint64_t *)(uintptr_t)(L + 0x10) = top + 16;
+    const uint8_t *owner = rt_lua_find(npc.v, "owner");
+    if (owner && (owner[8] & 0x7f) == 0x47) {  // (a full userdata: its methods are in its metatable, 0x18)
+        LuaValue me = {rd64((uint64_t)(uintptr_t)owner), owner[8]};
+        uint64_t methods = rd64(me.v + 0x18);
+        double at_[3];
+        if (methods && rt_lua_ask(L, rt_lua_find(methods, "f750133BA"), &me, 1, pos, 3) && (pos[0].tag & 0xff) == 0x13 && (pos[2].tag & 0xff) == 0x13) {
+            for (int i = 0; i < 3; i++) memcpy(&at_[i], &pos[i].v, 8);
+            double dx = at_[0] - BOTH[0], dz = at_[2] - BOTH[1];
+            LuaValue to[5] = {npc}, none;
+            for (int i = 0; i < 4; i++) to[i + 1] = number(SPOT[i]);
+            if (dx * dx + dz * dz < 0.25 && rt_lua_ask(L, in(globals, "CDCBFD50A277E546D", "S4355CF1BEE6A6A36"), to, 5, &none, 0))
+                LOG("[crossver] the armor exchange: %s moved aside, from %.2f %.2f %.2f\n", g_other == SCARLET ? "the old man" : "the old woman", at_[0], at_[1], at_[2]);
+        }
+    }
+    *(uint64_t *)(uintptr_t)(L + 0x10) = rd64(L + 0x30) + off;  // (the stack may have been moved)
 }
 
 // ---- who may be told otherwise. answer(ci, own): the version to say to the function of this CallInfo; own: the game's
@@ -123,4 +192,5 @@ static void version_asked(uint64_t L, uint64_t ci) {
 void sv_cross_version_call(uint64_t L, uint64_t f, uint64_t ci, uint64_t n) {
     if ((uint32_t)n != 1) return;
     if (f == VERSION_FN) version_asked(L, ci);
+    else if (f == NAME_FN) name_told(L, ci);
 }

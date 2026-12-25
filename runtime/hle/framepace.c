@@ -252,7 +252,9 @@ void rt_sv_lua_call(uint64_t L) {
     if (wait) looked = (uint32_t)g_game_frame;  // (sv_event_wait.c)
     extern bool rt_sv_iv_judge_wants_scripts(void);
     bool judge = wait && rt_sv_iv_judge_wants_scripts();
-    if (!prologue && !nuzlocke && !mark && !wait) return;
+    extern bool rt_sv_cross_version_wants_scripts(void);
+    bool crossver = rt_sv_cross_version_wants_scripts();
+    if (!prologue && !nuzlocke && !mark && !wait && !crossver) return;
     const uint8_t *reg = (const uint8_t *)(uintptr_t)(*(const uint64_t *)(uintptr_t)(L + 0x18) + 0x40);  // (as below)
     if ((reg[8] & 0x0f) != 5) return;
     uint64_t r = *(const uint64_t *)reg;
@@ -268,6 +270,8 @@ void rt_sv_lua_call(uint64_t L) {
     if (wait) rt_sv_event_wait(L, *(const uint64_t *)gl);
     extern void rt_sv_iv_judge_script(uint64_t globals);
     if (judge) rt_sv_iv_judge_script(*(const uint64_t *)gl);
+    extern void rt_sv_cross_version_script(uint64_t L, uint64_t globals);
+    if (crossver) rt_sv_cross_version_script(L, *(const uint64_t *)gl);
 }
 void rt_sv_lua_frame_time(uint64_t L) {
     static int on = -1;

@@ -81,7 +81,7 @@ static u64 list(u64 item) { u64 l = table(), h = table(); set(h, "item", item, T
 int main(int argc, char **argv) {
     (void)argv;
     now = 1000000000000ull;
-    L = mem(0x60); u64 stack = mem(16 * 64); w64(L + 0x30, stack), w64(L + 0x10, stack + 16);
+    L = mem(0x60); u64 stack = mem(16 * 64); w64(L + 0x30, stack), w64(L + 0x10, stack + 16); w64(L + 0x28, stack + 16 * 59);
     G = table();
     u64 cls = table(), mgr = table(), ev = table(), run_co = table(), scene = table(), scene_co = table(), ci_r, ci_s;
     set(G, "C4B092ECAC3E586CC", cls, T), set(cls, "SC8223E31D3163519", mgr, T);

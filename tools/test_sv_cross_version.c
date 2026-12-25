@@ -73,7 +73,122 @@ static u64 event(const char *id, const char *who) {  // the exchange's object
     return self;
 }
 
+// ---- the other game's person: the object's name as the filter hears it, and the move aside
+#define NAME 0x7001939740ull
+bool rt_sv_cross_version_wants_scripts(void);
+void rt_sv_cross_version_script(u64 L, u64 globals);
+void sv_cross_version_reset(void);
+static u64 heard_in(u64 fn, Fn f, const char *wanted, const char *name, int tag) {  // what the function gets for object:name()
+    u64 ci = called(base(), f, 0), r3 = r64(ci) + 16 * 4;
+    w64(r3, str(wanted)), *B(r3 + 8) = S;
+    c_call(ci, name ? str(name) : 5, tag);
+    rt_sv_move_arrival(L, fn, cci, 1);
+    assert(*B(result + 8) == tag && r64(L + 0x10) == result + 16 && !strcmp((char *)B(r64(r3) + 0x18), wanted));
+    return r64(result);
+}
+static bool heard(Fn f, const char *wanted, const char *name, const char *want) { return !strcmp((char *)B(heard_in(NAME, f, wanted, name, S) + 0x18), want); }
+
+// the game's functions, called by rt_lua_ask: the lookup, the object's position, the placement
+typedef struct { u64 v, tag; } Value;
+bool rt_lua_ask(u64 L, const uint8_t *f, const Value *args, int n, Value *res, int nres);
+enum { FIND = 1, WHERE, PLACE };
+static struct { const char *there; double x, y, z; u64 object; int finds, places, move_stack; bool fails; } world;
+static u64 stack;
+static double num(Value v) { double d; assert(v.tag == 0x13); memcpy(&d, &v.v, 8); return d; }
+static Value val(double d) { Value v = {0, 0x13}; memcpy(&v.v, &d, 8); return v; }
+bool rt_lua_ask(u64 th, const uint8_t *f, const Value *args, int n, Value *res, int nres) {
+    if (!f) return false;
+    assert(f[8] == 0x46);
+    u64 what = r64(P(f));
+    if (what == FIND) {
+        assert(n == 1 && nres == 1 && args[0].tag == S);
+        world.finds++, res[0] = (Value){0, 0};
+        if (!world.there || strcmp(world.there, (char *)B(r64(P(args)) + 0x18))) return true;
+        u64 npc = table(0);
+        set(npc, "owner", world.object, 0x47), res[0] = (Value){npc, T};
+        return true;
+    }
+    u64 kept = r64(th + 0x10) - 16;  // (the npc, where a collection sees it)
+    assert(*B(kept + 8) == T);
+    if (world.move_stack) { u64 to = mem(16 * 64); memcpy(B(to), B(stack), 16 * 64); w64(th + 0x10, r64(th + 0x10) - stack + to), w64(th + 0x28, to + 16 * 59), w64(th + 0x30, to), stack = to; }
+    if (world.fails) return false;
+    if (what == WHERE) { assert(n == 1 && nres == 3 && args[0].v == world.object); res[0] = val(world.x), res[1] = val(world.y), res[2] = val(world.z); return true; }
+    assert(what == PLACE && n == 5 && args[0].tag == T && args[0].v == r64(r64(th + 0x10) - 16));
+    world.places++, world.x = num(args[1]), world.y = num(args[2]), world.z = num(args[3]), (void)num(args[4]);
+    return true;
+}
+static u64 scripts(void) {  // the globals, and a thread
+    u64 g = table(0), names = table(0), npcs = table(0), methods = table(0);
+    set(names, "SC8A832BA93BDE809", str(MAN), S), set(names, "S6B0EE382CBAD6777", str(WOMAN), S);
+    set(npcs, "S85408C520C8BD28D", FIND, 0x46), set(npcs, "S4355CF1BEE6A6A36", PLACE, 0x46), set(methods, "f750133BA", WHERE, 0x46);
+    set(g, "C2B2312516D5F0A2E", names, T), set(g, "CDCBFD50A277E546D", npcs, T);
+    world.object = mem(0x28), w64(world.object + 0x18, methods);
+    L = mem(0x60), stack = mem(16 * 64), w64(L + 0x30, stack), w64(L + 0x10, stack + 32), w64(L + 0x28, stack + 16 * 59);
+    return g;
+}
+static void frame(u64 g, u64 th) {
+    u64 off = r64(th + 0x10) - r64(th + 0x30);
+    rt_sv_cross_version_script(th, g);
+    assert(r64(th + 0x10) - r64(th + 0x30) == off);  // (nothing left on the stack)
+}
+static bool at_spot(double x, double z) { return world.x > x - .01 && world.x < x + .01 && world.z > z - .01 && world.z < z + .01; }
+
+static void test_person(void) {
+    static const Fn AT = {258218, 15, 8};
+    // off: each object says its own name, and there is nobody to look for
+    unsetenv(FLAG), logs = 0;
+    assert(heard(AT, MAN, WOMAN, WOMAN) && heard(AT, WOMAN, MAN, MAN) && heard(AT, MAN, MAN, MAN) && !rt_sv_cross_version_wants_scripts());
+    setenv(FLAG, "1", 1);
+    // on: this game's own person changes nothing; anybody else, anywhere else, another function: their own name
+    assert(heard(AT, MAN, MAN, MAN) && heard(AT, WOMAN, WOMAN, WOMAN));
+    assert(heard(AT, MAN, "event_npc_sub_018", "event_npc_sub_018") && heard(AT, "event_npc_sub_018", MAN, MAN) && heard(AT, MAN, WOMAN "2", WOMAN "2"));
+    static const Fn OTHERS[] = {{258218, 15, 7}, {258218, 15, 9}, {258218, 14, 8}, {258217, 15, 8}, {140876, 176, 17}, {143111, 81, 1}};
+    for (size_t i = 0; i < sizeof OTHERS / sizeof *OTHERS; i++) assert(heard(OTHERS[i], MAN, WOMAN, WOMAN));
+    assert(heard_in(NAME, AT, MAN, NULL, 3) == 5 && !strcmp((char *)B(heard_in(NAME + 4, AT, MAN, WOMAN, S) + 0x18), WOMAN));
+    assert(!logs && !rt_sv_cross_version_wants_scripts());
+
+    for (int violet = 0; violet < 2; violet++) {
+        const char *own = violet ? WOMAN : MAN, *other = violet ? MAN : WOMAN;
+        u64 g = scripts(), th = L;
+        world.there = NULL, world.x = 3154.663, world.y = 150.297, world.z = -2821.8, world.finds = world.places = 0, logs = 0;
+        assert(heard(AT, own, other, own) && rt_sv_cross_version_wants_scripts() && logs == 1);
+        assert(heard(AT, own, other, own) && logs == 1);  // (said once)
+        for (int i = 0; i < 100; i++) frame(g, th);        // (not loaded yet)
+        assert(world.finds == 100 && !world.places);
+        world.there = own, frame(g, th);                   // (only the other one is looked for)
+        assert(!world.places);
+        world.there = other, world.move_stack = violet, frame(g, th), world.move_stack = 0;
+        assert(world.places == 1 && !at_spot(3154.663, -2821.8) && logs == 2);
+        double x = world.x, z = world.z;
+        assert((x - 3154.663) * (x - 3154.663) + (z + 2821.8) * (z + 2821.8) > 1.5 * 1.5);    // (clear of the first)
+        assert((x - 3153.89) * (x - 3153.89) + (z + 2823.3) * (z + 2823.3) > 1.5 * 1.5);      // (and of the fountain)
+        for (int i = 0; i < 20; i++) frame(g, th);
+        assert(world.places == 1);                        // (there already)
+        world.x = 3154.663, world.z = -2821.8, frame(g, th);
+        assert(world.places == 2 && at_spot(x, z));       // (put back by the load: again)
+        world.x = 3160, world.z = -2830, frame(g, th);
+        assert(world.places == 2);                        // (an event's place: left alone)
+        world.x = 3154.663, world.z = -2821.8, world.fails = true, frame(g, th), world.fails = false;
+        assert(world.places == 2);
+        w64(th + 0x28, r64(th + 0x10)), frame(g, th), w64(th + 0x28, r64(th + 0x30) + 16 * 59);
+        assert(world.places == 2);                        // (no room on the stack: not now)
+        frame(table(0), th);                               // (the scripts aren't loaded)
+        assert(world.places == 2);
+        for (int i = 0; i < 700; i++) world.there = NULL, frame(g, th);
+        assert(!rt_sv_cross_version_wants_scripts() && world.finds < 700);  // (not for ever)
+        world.there = other, frame(g, th);
+        assert(world.places == 2);
+        assert(heard(AT, own, other, own)), frame(g, th);  // (the place loaded again)
+        assert(world.places == 3 && at_spot(x, z));
+        sv_cross_version_reset();
+        assert(!rt_sv_cross_version_wants_scripts());
+    }
+    logs = 0;
+}
+
 int main(void) {
+    test_person();
+    unsetenv(FLAG);
     u64 man = event("sub_025", MAN), woman = event("sub_025", WOMAN);
     // off, however it is said: the game's own answer, in both games
     static const char *const OFF[] = {NULL, "", "0", "2", "true", "1 ", "01"};
