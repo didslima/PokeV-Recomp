@@ -85,8 +85,14 @@ bool CheatWorkflow::refresh_shiny_charm(GameSlot slot, bool force) {
         state_.shiny_charm = state_.shiny_charm_by_slot[sidx];
     }
 
-    auto task = [this, slot, sidx, main_path, slot_name, sr, key, start_gen, token](const JobContext &) -> JobResult {
-        ZaImportCallResult r = client_.query_cheat(main_path, slot_name, "shiny_charm", sr);
+    auto task = [this, slot, sidx, main_path, slot_name, sr, key, start_gen, token](const JobContext &ctx) -> JobResult {
+        ZaImportCallResult r = client_.query_cheat_cancellable(
+            main_path, slot_name, "shiny_charm", sr, [&ctx]() { return ctx.is_cancelled(); });
+        if (r.exit_code == -2) {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (query_token_ == token) state_.query_running = false;
+            return {false, true, "cancelled"};
+        }
         CheatToggleState st{};
         st.key = key;
         if (r.exit_code == 0 && cheat_parse_state(r.last_line.c_str(), st)) {

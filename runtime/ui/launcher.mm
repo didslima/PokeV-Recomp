@@ -759,7 +759,7 @@ static bool make_prompts(bool wait, const std::string &target_root = g_root) {
 // Real-ESRGAN / texconv made nothing, 5 disk space, 6 a pack of another texture hash, 1 any other error): the pack is
 // only shown ready on a 0. An error isn't resumed by itself (it would fail again): Continue, once its cause is fixed.
 static PlatProc g_hd_proc;
-static int g_hd_exit = -2;  // (the last run's exit code this session; -2: none)
+static std::atomic<int> g_hd_exit{-2};  // (the last run's exit code this session; -2: none)
 static bool hd_tool(char *tool, size_t n) {
     return rt_resource("zahd/zahd" PLAT_EXE_SUFFIX, "build/helper/zahd/zahd" PLAT_EXE_SUFFIX, tool, n);
 }
@@ -1727,7 +1727,7 @@ struct SaveBackup { std::string dir; time_t when; };
 static std::vector<SaveBackup> g_backups;
 static time_t g_save_time;
 static unsigned long long g_save_bytes;
-static bool g_save_scanned;
+static std::atomic<bool> g_save_scanned{false};
 static std::string g_export_pick;
 
 static void saves_scan(void) {
@@ -2611,11 +2611,21 @@ struct PartyMon { int species, form, level; bool egg, shiny; std::string name; }
 static std::vector<PartyMon> g_party;
 static std::string g_party_path;
 static time_t g_party_time = -1;  // (path + mtime of the active save/main it was read for)
+static std::atomic<bool> g_party_dirty{false};  // worker-safe invalidation flag drained on UI thread
 static void party_invalidate(void) {
     g_party.clear();
     g_party_path.clear();
     g_party_time = -1;
     g_controller_refresh_needed.store(true, std::memory_order_release);
+}
+static void party_mark_dirty(void) {
+    g_party_dirty.store(true, std::memory_order_release);
+    g_controller_refresh_needed.store(true, std::memory_order_release);
+}
+static void party_drain_dirty(void) {
+    if (g_party_dirty.exchange(false, std::memory_order_acq_rel)) {
+        party_invalidate();
+    }
 }
 
 struct SaveXs {  // the blocks' xorshift32 stream: bytes LSB first, the state advanced popcount(key) times first
@@ -2997,6 +3007,7 @@ static uint64_t party_icon(const PartyMon &m) {  // 0: none (yet)
 
 // the panel: up to six cards (icon, name, level) - or an empty state when the active game's save has no party
 static float party_panel(ImDrawList *dl, float x, float y, float w) {
+    party_drain_dirty();
     std::string main_path = save_slot0_dir() + "/main";
     time_t mtime = file_mtime(main_path);
     if (g_party_path != main_path || g_party_time != mtime) party_load(main_path, mtime);
@@ -3264,7 +3275,19 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     std::string status = check_game_files(g_root);
     if (status.empty() && prompts_wanted()) make_prompts(false);  // (set up before the icons existed: made now, aside)
     g_tab = TAB_PLAY, g_focus_play = true, g_changing_folder = false;
-    g_mods_changed = true, g_save_scanned = false;
+    g_mods_changed.store(true, std::memory_order_release);
+    g_save_scanned.store(false, std::memory_order_release);
+    g_party_dirty.store(false, std::memory_order_release);
+    // Discard any stale OS file-picker results left over from a previous launcher session.
+    pthread_mutex_lock(&g_lock);
+    g_picked_dir.clear();
+    g_save_pick.clear();
+    g_export_pick.clear();
+    g_font_picks.clear();
+    g_shell_save_import_pick.clear();
+    g_shell_save_export_pick.clear();
+    g_shell_font_picks.clear();
+    pthread_mutex_unlock(&g_lock);
     bool play = false;
 
     static int runs;  // (test: =once - only the first time, so a "Title screen" reboot lands on the start screen)
@@ -3435,8 +3458,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     };
     ctrl_hooks.save_hooks.on_finished = [](const launcher::SaveOpResult &res) {
         if (res.ok && res.kind != launcher::SaveOpKind::Export) {
-            g_save_scanned = false;
-            party_invalidate();
+            g_save_scanned.store(false, std::memory_order_release);
+            party_mark_dirty();
         }
     };
     ctrl_hooks.reveal_folder = [](const std::string &dir) {
@@ -3568,7 +3591,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
             pthread_mutex_lock(&g_lock);
             bool leg_busy = g_busy;
             pthread_mutex_unlock(&g_lock);
-            return leg_busy || controller.state().build.busy;
+            return leg_busy || controller.is_globally_busy();
         };
         cdeps.resolve_save_root = [](launcher::GameSlot s) {
             return save_root_for_slot(launcher::slot_key(s));
@@ -3596,9 +3619,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
             return cheat_backup_save(launcher::slot_key(s), out_dir);
         };
         cdeps.on_save_mutated = [](launcher::GameSlot) {
-            g_save_scanned = false;
-            party_invalidate();
-            g_controller_refresh_needed.store(true, std::memory_order_release);
+            g_save_scanned.store(false, std::memory_order_release);
+            party_mark_dirty();
         };
         cheat_workflow = std::make_unique<launcher::CheatWorkflow>(
             controller.jobs(), zaimport_client, controller.notifications(), std::move(cdeps));
@@ -3817,6 +3839,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
             controller.mark_refresh_needed();
             if (!status.empty()) { bind_capture_cancel(); settings_save(); g_tab = TAB_PLAY; }
         }
+        party_drain_dirty();
         if (g_controller_refresh_needed.exchange(false, std::memory_order_acq_rel)) {
             controller.mark_refresh_needed();
         }
@@ -4202,11 +4225,12 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     s.usable = !s.dir_exists ||
                                hd_pack_check("textures/hd", "tex_hash_full", TEX_HASH_PACK_VERSION, why, sizeof why);
                     if (s.status_code == 6) s.usable = false;
-                    s.hd_exit_code = g_hd_exit;
-                    if (s.status_code == 0 && g_hd_exit != -2 && g_hd_exit != 0) {
+                    const int hd_rc = g_hd_exit.load(std::memory_order_acquire);
+                    s.hd_exit_code = hd_rc;
+                    if (s.status_code == 0 && hd_rc != -2 && hd_rc != 0) {
                         s.status_code = 1;
                         char ebuf[128];
-                        std::snprintf(ebuf, sizeof ebuf, "zahd ended with exit code %d (textures/hd.log)", g_hd_exit);
+                        std::snprintf(ebuf, sizeof ebuf, "zahd ended with exit code %d (textures/hd.log)", hd_rc);
                         s.status_text = ebuf;
                     }
                     s.alpha_old = !s.running && s.has_progress && s.usable && hd_alpha_old();
@@ -5577,8 +5601,9 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                                   hd_pack_check("textures/hd", "tex_hash_full", TEX_HASH_PACK_VERSION, why, sizeof why);
                     if (scode == 6) usable = false;  // (zahd found a pack of another hash: Continue would only stop again)
                     // (zahd's exit code this session, when it ended: a failure is one whatever the status file says)
-                    if (scode == 0 && g_hd_exit != -2 && g_hd_exit != 0)
-                        scode = 1, snprintf(stext, sizeof stext, "zahd ended with exit code %d (textures/hd.log)", g_hd_exit);
+                    const int hd_rc = g_hd_exit.load(std::memory_order_acquire);
+                    if (scode == 0 && hd_rc != -2 && hd_rc != 0)
+                        scode = 1, snprintf(stext, sizeof stext, "zahd ended with exit code %d (textures/hd.log)", hd_rc);
                     bool alpha_old = !run && prog && usable && hd_alpha_old();
                     bool ready = prog && done >= total && scode == 0 && usable && !alpha_old;
                     // (this run's rate, for the time left: from its first finished batch - not from its start, which

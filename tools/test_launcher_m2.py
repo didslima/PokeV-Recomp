@@ -1740,6 +1740,138 @@ static void test_plugin_prep_coordinator_and_busy_gating(const fs::path &tmp) {
     }
 }
 
+static void test_worker_sync_and_poll_window(const fs::path &tmp) {
+    // 1. Back-to-back PokemonWorkflow::poll() -> immediate apply_edits() loop (zero jobs.wait() in caller!).
+    //    Before the fix, poll() cleared st_.busy before JobRunner finished deregistering kJobKey,
+    //    causing an immediate apply_edits() in the same frame to fail silently under TSan.
+    {
+        JobRunner jobs;
+        NotificationCenter toasts;
+        MockM4Client client;
+        std::atomic<int> save_ver{1};
+        std::atomic<int> mutated_events{0};
+        std::atomic<uint64_t> fake_clock{5000};
+        fs::path sr = tmp / "pk_poll_window";
+        fs::create_directories(sr / "save_0");
+
+        PokemonWorkflowDeps deps;
+        deps.resolve_save_root = [&](GameSlot) { return sr.string(); };
+        deps.save_key = [&](GameSlot) { return "violet|100|" + std::to_string(save_ver.load()); };
+        deps.ui_lang_code = []() { return std::string("en"); };
+        deps.now_ms = [&]() -> uint64_t { return fake_clock.load(); };
+        deps.create_backup = [](GameSlot, std::string &out) {
+            out = "save/backup-poll";
+            return true;
+        };
+        deps.on_save_mutated = [&](GameSlot) {
+            save_ver.fetch_add(1);
+            mutated_events.fetch_add(1);
+        };
+
+        PokemonWorkflow wf(jobs, client, toasts, std::move(deps));
+        wf.select_slot(GameSlot::Violet);
+        wf.poll();  // kicks List
+        for (int spin = 0; spin < 5000 && wf.state().busy; spin++) {
+            wf.poll();
+            if (wf.state().busy) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        assert(!wf.state().busy && wf.state().loaded);
+
+        // Repeat 15 back-to-back edit -> Check -> poll -> immediate Apply cycles without jobs.wait()!
+        for (int iter = 0; iter < 15; iter++) {
+            pk::Values ed = wf.state().save.at(-1, 0)->v;
+            ed.level = 50 + iter;
+            wf.set_edit({-1, 0}, ed);
+            fake_clock.fetch_add(1000);
+            wf.poll();  // kicks Check
+            assert(wf.state().busy);
+            for (int spin = 0; spin < 5000 && wf.state().busy; spin++) {
+                wf.poll();
+                if (wf.state().busy) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            assert(!wf.state().busy);
+            assert(wf.state().checked_rev == wf.state().rev);
+            // Immediately invoke apply_edits() on the very next instruction after poll() observed !busy!
+            assert(wf.apply_edits());
+            for (int spin = 0; spin < 5000 && wf.state().busy; spin++) {
+                wf.poll();
+                if (wf.state().busy) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            assert(!wf.state().busy);
+            assert(!wf.state().status_error);
+        }
+        assert(mutated_events.load() == 15);
+        jobs.shutdown();
+    }
+
+    // 2. Read-only cancellation hook in CheatWorkflow (exit_code == -2 does not poison state).
+    {
+        class CancelAwareClient final : public IZaImportClient {
+        public:
+            std::atomic<int> cancel_hooks_seen{0};
+            bool available() const override { return true; }
+            ZaImportCallResult query_cheat(const std::string &, const std::string &,
+                                           const std::string &, const std::string &) override {
+                return {0, "state: owned=1 pokedex_known=1 pokedex_complete=1 can_remove=1 caught=400/400", ""};
+            }
+            ZaImportCallResult query_cheat_cancellable(const std::string &, const std::string &,
+                                                       const std::string &, const std::string &,
+                                                       const std::function<bool()> &is_cancelled) override {
+                if (is_cancelled) cancel_hooks_seen.fetch_add(1);
+                return {-2, "error: cancelled", ""};
+            }
+            ZaImportCallResult mutate_cheats(const std::string &, const std::string &,
+                                             const std::vector<std::pair<std::string, int>> &,
+                                             const std::string &, const std::string &) override {
+                return {0, "ok: applied", ""};
+            }
+            ZaImportCallResult run_pokemon(const std::vector<std::string> &, const std::string &) override {
+                return {0, "", "{}"};
+            }
+        };
+
+        JobRunner jobs;
+        NotificationCenter toasts;
+        CancelAwareClient client;
+        CheatWorkflowDeps deps;
+        deps.resolve_save_root = [&](GameSlot) { return (tmp / "cheat_cancel").string(); };
+        deps.file_exists = [](const std::string &) { return true; };
+        deps.save_fingerprint = [](const std::string &s, const std::string &) { return s + "|1"; };
+
+        CheatWorkflow wf(jobs, client, toasts, std::move(deps));
+        assert(wf.refresh_shiny_charm(GameSlot::Violet, true));
+        jobs.wait(CheatWorkflow::kQueryJobKey);
+        auto snap = wf.snapshot();
+        assert(client.cancel_hooks_seen.load() == 1);
+        assert(!snap.query_running);
+        assert(!snap.shiny_charm.valid);
+        assert(snap.shiny_charm.err.empty());  // Cancelled query must not leave an error banner
+        jobs.shutdown();
+    }
+
+    // 3. FileSizeCache skips unreadable/transient child directory without aborting the whole scan.
+    {
+        fs::path dir = tmp / "fsc_resilient";
+        fs::path readable = dir / "readable.bin";
+        fs::path locked = dir / "locked_child";
+        fs::create_directories(locked);
+        write_bytes(readable, std::string(4096, 'Z'));
+#ifndef _WIN32
+        std::error_code ec;
+        fs::permissions(locked, fs::perms::none, fs::perm_options::replace, ec);
+        uint64_t bytes = 0;
+        bool ok = FileSizeCache::scan_directory_bytes(dir.string(), nullptr, bytes);
+        fs::permissions(locked, fs::perms::owner_all, fs::perm_options::replace, ec);
+        assert(ok);
+        assert(bytes == 4096);
+#else
+        uint64_t bytes = 0;
+        assert(FileSizeCache::scan_directory_bytes(dir.string(), nullptr, bytes));
+        assert(bytes == 4096);
+#endif
+    }
+}
+
 int main(int argc, char **argv) {
     assert(argc >= 2);
     fs::path tmp = fs::u8path(argv[1]);
@@ -1753,8 +1885,9 @@ int main(int argc, char **argv) {
     test_stage3c_pokemon_workflow_isolation_and_guards(tmp);
     test_m4_save_cheat_pokemon_hardening(tmp);
     test_plugin_prep_coordinator_and_busy_gating(tmp);
+    test_worker_sync_and_poll_window(tmp);
 
-    std::printf("ok: milestone 2.5 + 3A + 3C + 3E + M4 hardening + plugin_prep & busy-gating tests passed\n");
+    std::printf("ok: milestone 2.5 + 3A + 3C + 3E + M4 hardening + plugin_prep & worker-sync tests passed\n");
     return 0;
 }
 '''
@@ -2229,6 +2362,14 @@ def build_and_run_party_icons_latch_suite(cxx, extra_flags, label, td):
     assert "set_plugin_preparing(" in play_block, "native AppShell PLAY path must update controller.set_plugin_preparing()"
     assert "g_play_pending = false;" in play_block, "native AppShell PLAY path must clear g_play_pending when launch_blocked"
     assert "g_plugin_prep.shutdown();" in launcher_src, "launcher_run must join plugin prep worker on shutdown"
+    # Verify worker-thread callbacks use atomic flags + party_mark_dirty() (never direct party_invalidate() from workers).
+    assert "static std::atomic<int> g_hd_exit{" in launcher_src, "g_hd_exit must be std::atomic<int>"
+    assert "static std::atomic<bool> g_save_scanned{" in launcher_src, "g_save_scanned must be std::atomic<bool>"
+    assert "static std::atomic<bool> g_party_dirty{" in launcher_src, "g_party_dirty must be std::atomic<bool>"
+    save_fin = launcher_src[launcher_src.index("ctrl_hooks.save_hooks.on_finished ="):launcher_src.index("ctrl_hooks.reveal_folder =")]
+    assert "party_mark_dirty();" in save_fin and "party_invalidate();" not in save_fin, "save_hooks.on_finished must not call party_invalidate() from worker"
+    cheat_mut = launcher_src[launcher_src.index("cdeps.on_save_mutated ="):launcher_src.index("cheat_workflow = std::make_unique")]
+    assert "party_mark_dirty();" in cheat_mut and "party_invalidate();" not in cheat_mut, "cdeps.on_save_mutated must not call party_invalidate() from worker"
 
     harness = f'''
 #include "log_private.h"

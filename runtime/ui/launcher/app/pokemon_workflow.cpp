@@ -136,7 +136,7 @@ bool PokemonWorkflow::start_job(PokemonJobKind kind) {
     st_.active_job = kind;
 
     auto task = [this, kind, target_slot, slot_str, sr, main_path, cur_key, lang, want_catalog, rev,
-                 edits_json](const JobContext &) -> JobResult {
+                 edits_json](const JobContext &ctx) -> JobResult {
         PendingResult res;
         res.ready = true;
         res.kind = kind;
@@ -157,7 +157,15 @@ bool PokemonWorkflow::start_job(PokemonJobKind kind) {
                       "Install a full release package or stage zaimport next to the launcher.";
                 return false;
             }
-            ZaImportCallResult r = client_.run_pokemon(args, sr);
+            // Allow cooperative cancellation for read-only List/Check; never kill Apply mid-save-write.
+            ZaImportCallResult r = (kind == PokemonJobKind::Apply)
+                                       ? client_.run_pokemon(args, sr)
+                                       : client_.run_pokemon_cancellable(args, sr, [&ctx]() { return ctx.is_cancelled(); });
+            if (r.exit_code == -2) {
+                err_kind = PokemonLoadErrorKind::None;
+                err = "Cancelled.";
+                return false;
+            }
             bool parsed = pk::json_parse(r.full_output, out);
             if (!parsed) {
                 // If .NET/dyld prepended or appended stderr warnings around the JSON line, try parsing
@@ -315,6 +323,9 @@ void PokemonWorkflow::poll() {
     }
 
     if (done.ready) {
+        // Ensure JobRunner has finished tearing down the completed worker slot before clearing st_.busy,
+        // so an immediate back-to-back apply_edits()/start_job() in this frame is never rejected.
+        jobs_.wait(kJobKey);
         st_.busy = false;
         st_.active_job = PokemonJobKind::None;
         const bool mine = (done.slot == st_.slot);

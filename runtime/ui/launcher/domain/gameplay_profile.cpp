@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstdio>
 #include <sstream>
 
@@ -311,11 +312,7 @@ ProfileLoadStatus load_gameplay_profile_file_status(const std::string &path, Gam
     if (wpath.empty()) return ProfileLoadStatus::NotFound;
     f = _wfopen(wpath.c_str(), L"rb");
     if (!f) {
-        DWORD err = GetLastError();
-        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
-            return ProfileLoadStatus::NotFound;
-        }
-        return ProfileLoadStatus::CorruptFallback;
+        return (errno == ENOENT) ? ProfileLoadStatus::NotFound : ProfileLoadStatus::CorruptFallback;
     }
 #else
     f = std::fopen(path.c_str(), "rb");

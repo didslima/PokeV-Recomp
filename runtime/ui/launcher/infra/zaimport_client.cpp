@@ -2,11 +2,13 @@
 #include "utf8_path.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <thread>
 
 extern "C" {
 #include "log_private.h"
@@ -52,8 +54,14 @@ bool ProcessZaImportClient::available() const {
 
 ZaImportCallResult ProcessZaImportClient::exec_args(const std::vector<std::string> &args,
                                                     const std::string &log_path,
-                                                    bool keep_full_output) {
+                                                    bool keep_full_output,
+                                                    const std::function<bool()> &is_cancelled) {
     ZaImportCallResult res;
+    if (is_cancelled && is_cancelled()) {
+        res.exit_code = -2;
+        res.last_line = "error: cancelled";
+        return res;
+    }
     std::string tool;
     if (!resolve_tool(tool)) {
         log_err("[launcher] zaimport: helper binary not found (expected zaimport/zaimport%s or build/zaimport/zaimport%s)\n",
@@ -77,7 +85,26 @@ ZaImportCallResult ProcessZaImportClient::exec_args(const std::vector<std::strin
         res.last_line = "error: failed to start the save editor helper";
         return res;
     }
-    res.exit_code = plat_proc_wait(p, true);
+    if (is_cancelled) {
+        for (;;) {
+            const int rc = plat_proc_wait(p, false);
+            if (rc >= 0) {
+                res.exit_code = rc;
+                break;
+            }
+            if (is_cancelled()) {
+                // plat_proc_kill terminates, waits, and frees the process handle on all platforms.
+                plat_proc_kill(p);
+                utf8_remove_file(log_path);
+                res.exit_code = -2;
+                res.last_line = "error: cancelled";
+                return res;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+    } else {
+        res.exit_code = plat_proc_wait(p, true);
+    }
 
     {
         std::ifstream f(utf8_path(log_path), std::ios::binary);
@@ -97,9 +124,17 @@ ZaImportCallResult ProcessZaImportClient::query_cheat(const std::string &save_ma
                                                       const std::string &slot_name,
                                                       const std::string &cheat_id,
                                                       const std::string &log_dir) {
+    return query_cheat_cancellable(save_main_path, slot_name, cheat_id, log_dir, nullptr);
+}
+
+ZaImportCallResult ProcessZaImportClient::query_cheat_cancellable(const std::string &save_main_path,
+                                                                  const std::string &slot_name,
+                                                                  const std::string &cheat_id,
+                                                                  const std::string &log_dir,
+                                                                  const std::function<bool()> &is_cancelled) {
     std::string log = log_dir + "/.cheat-query-" + std::to_string(g_log_seq.fetch_add(1)) + ".log";
     return exec_args({"--cheat", "--save", save_main_path, "--game", slot_name, "--query", cheat_id},
-                     log, false);
+                     log, false, is_cancelled);
 }
 
 ZaImportCallResult ProcessZaImportClient::mutate_cheats(const std::string &save_main_path,
@@ -118,17 +153,23 @@ ZaImportCallResult ProcessZaImportClient::mutate_cheats(const std::string &save_
             args.push_back(item.first + ":" + std::to_string(item.second));
         }
     }
-    return exec_args(args, log, false);
+    return exec_args(args, log, false, nullptr);
 }
 
 ZaImportCallResult ProcessZaImportClient::run_pokemon(const std::vector<std::string> &args,
                                                       const std::string &log_dir) {
+    return run_pokemon_cancellable(args, log_dir, nullptr);
+}
+
+ZaImportCallResult ProcessZaImportClient::run_pokemon_cancellable(const std::vector<std::string> &args,
+                                                                  const std::string &log_dir,
+                                                                  const std::function<bool()> &is_cancelled) {
     std::string log = log_dir + "/.pokemon-" + std::to_string(g_log_seq.fetch_add(1)) + ".log";
     std::vector<std::string> full;
     full.reserve(args.size() + 1);
     full.push_back("--pokemon");
     full.insert(full.end(), args.begin(), args.end());
-    return exec_args(full, log, true);
+    return exec_args(full, log, true, is_cancelled);
 }
 
 }  // namespace launcher

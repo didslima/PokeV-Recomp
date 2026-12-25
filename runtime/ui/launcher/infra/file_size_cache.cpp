@@ -13,6 +13,7 @@
 #include <windows.h>
 #include <winioctl.h>
 #else
+#include <cerrno>
 #include <dirent.h>
 #include <sys/stat.h>
 #endif
@@ -203,6 +204,7 @@ bool FileSizeCache::scan_directory_bytes(const std::string &root,
         return true;
     }
 
+    const std::wstring top_root = wroot;
     std::vector<std::wstring> stack;
     stack.push_back(std::move(wroot));
     while (!stack.empty()) {
@@ -219,6 +221,10 @@ bool FileSizeCache::scan_directory_bytes(const std::string &root,
         if (h == INVALID_HANDLE_VALUE) {
             DWORD err = GetLastError();
             if (err == ERROR_FILE_NOT_FOUND) continue;
+            if (dir != top_root &&
+                (err == ERROR_PATH_NOT_FOUND || err == ERROR_ACCESS_DENIED)) {
+                continue;
+            }
             return false;
         }
         do {
@@ -263,7 +269,12 @@ bool FileSizeCache::scan_directory_bytes(const std::string &root,
         stack.pop_back();
 
         DIR *d = opendir(dir.c_str());
-        if (!d) return false;
+        if (!d) {
+            if (dir != root && (errno == ENOENT || errno == EACCES || errno == EPERM)) {
+                continue;
+            }
+            return false;
+        }
         while (struct dirent *e = readdir(d)) {
             if (is_cancelled && is_cancelled()) {
                 closedir(d);
@@ -278,6 +289,8 @@ bool FileSizeCache::scan_directory_bytes(const std::string &root,
 
             struct stat st{};
             if (lstat(child.c_str(), &st) != 0) {
+                // Skip transient vanished or permission-denied child entries instead of aborting the whole scan.
+                if (errno == ENOENT || errno == EACCES || errno == EPERM) continue;
                 closedir(d);
                 return false;
             }

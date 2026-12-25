@@ -2,6 +2,7 @@
 // Keeps subprocess execution, log tailing, and error sanitization cleanly inside Infrastructure.
 #pragma once
 
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -37,6 +38,23 @@ public:
     // Runs `zaimport --pokemon ...` with arbitrary subcommand args (`--catalog`, `--list`, `--check`, `--apply`).
     virtual ZaImportCallResult run_pokemon(const std::vector<std::string> &args,
                                            const std::string &log_dir) = 0;
+
+    // Optional cooperative-cancellation entrypoints for read-only queries (`--query`, `--list`, `--catalog`, `--check`).
+    // Mutating operations (`--apply`, `--remove`) intentionally never kill the helper mid-write.
+    virtual ZaImportCallResult query_cheat_cancellable(const std::string &save_main_path,
+                                                       const std::string &slot_name,
+                                                       const std::string &cheat_id,
+                                                       const std::string &log_dir,
+                                                       const std::function<bool()> &is_cancelled) {
+        (void)is_cancelled;
+        return query_cheat(save_main_path, slot_name, cheat_id, log_dir);
+    }
+    virtual ZaImportCallResult run_pokemon_cancellable(const std::vector<std::string> &args,
+                                                       const std::string &log_dir,
+                                                       const std::function<bool()> &is_cancelled) {
+        (void)is_cancelled;
+        return run_pokemon(args, log_dir);
+    }
 };
 
 // Production implementation backed by `rt_resource("zaimport/zaimport" PLAT_EXE_SUFFIX, ...)` and `plat_spawn`.
@@ -54,12 +72,21 @@ public:
                                      const std::string &log_dir) override;
     ZaImportCallResult run_pokemon(const std::vector<std::string> &args,
                                    const std::string &log_dir) override;
+    ZaImportCallResult query_cheat_cancellable(const std::string &save_main_path,
+                                               const std::string &slot_name,
+                                               const std::string &cheat_id,
+                                               const std::string &log_dir,
+                                               const std::function<bool()> &is_cancelled) override;
+    ZaImportCallResult run_pokemon_cancellable(const std::vector<std::string> &args,
+                                               const std::string &log_dir,
+                                               const std::function<bool()> &is_cancelled) override;
 
 private:
     bool resolve_tool(std::string &out_path) const;
     ZaImportCallResult exec_args(const std::vector<std::string> &args,
                                  const std::string &log_path,
-                                 bool keep_full_output);
+                                 bool keep_full_output,
+                                 const std::function<bool()> &is_cancelled = nullptr);
 };
 
 // Strips leading "error: " prefix when displaying sanitized helper error lines.

@@ -617,6 +617,12 @@ static void test_app_build_workflow() {
     std::atomic<int> compile_calls{0};
     std::atomic<int> remove_calls{0};
 
+    std::mutex cancel_mu;
+    std::condition_variable cancel_cv;
+    bool hold_compile = false;
+    bool compile_entered = false;
+    bool cancel_issued = false;
+
     BuildBackendHooks hooks;
     hooks.import_files = [&](const std::string &, const std::string &, const JobContext &, SetupFailure &, std::string &) {
         import_calls.fetch_add(1);
@@ -624,11 +630,12 @@ static void test_app_build_workflow() {
     };
     hooks.compile_code = [&](const std::string &, const JobContext &ctx, SetupFailure &, std::string &) {
         compile_calls.fetch_add(1);
-        for (int i = 0; i < 40; i++) {
-            if (ctx.is_cancelled()) return false;
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        }
-        return true;
+        std::unique_lock<std::mutex> lk(cancel_mu);
+        if (!hold_compile) return true;
+        compile_entered = true;
+        cancel_cv.notify_all();
+        cancel_cv.wait(lk, [&] { return cancel_issued || ctx.is_cancelled(); });
+        return !ctx.is_cancelled();
     };
     hooks.remove_gamelib = [&](const std::string &, std::string &) {
         remove_calls.fetch_add(1);
@@ -645,10 +652,21 @@ static void test_app_build_workflow() {
     assert(!snap.busy && !snap.failed && !snap.cancelled);
     assert(remove_calls == 1 && import_calls == 0 && compile_calls == 1);
 
-    // 2. Cooperative cancellation during compile
+    // 2. Deterministic cooperative cancellation during compile (synchronized via CV, no sleep race)
+    {
+        std::lock_guard<std::mutex> lk(cancel_mu);
+        hold_compile = true;
+        compile_entered = false;
+        cancel_issued = false;
+    }
     assert(wf.start_compile_only(GameSlot::Violet, "extracted"));
-    std::this_thread::sleep_for(std::chrono::milliseconds(15));
-    wf.request_cancel();
+    {
+        std::unique_lock<std::mutex> lk(cancel_mu);
+        cancel_cv.wait(lk, [&] { return compile_entered; });
+        wf.request_cancel();
+        cancel_issued = true;
+    }
+    cancel_cv.notify_all();
     jobs.wait(BuildWorkflow::kJobKey);
     snap = wf.snapshot();
     assert(!snap.busy && snap.cancelled && !snap.failed);
