@@ -152,6 +152,43 @@ int main(void) {
     assert(rt_sv_shiny_rolls_scale(255, 4096) == 65535);
     assert(rt_sv_shiny_rolls_scale(3, 1) == 3);
 
+    // Per-game slot isolation (Violet vs Scarlet): enabling Higher Shiny Rate for one game never leaks into the other
+    // EVEN when legacy global sv_higher_shiny_rate is true (as kept synchronized by settings_set_sv_higher_shiny_rate_for),
+    // and switching active slots mid-process (F1 -> Quit to Start Screen -> switch game) updates rolls immediately.
+    g_settings.sv_shiny_rate = 64;
+    g_settings.sv_higher_shiny_rate = true;  // Legacy global ON must NEVER leak into an explicitly disabled slot!
+    g_settings.sv_higher_shiny_rate_violet = true;
+    g_settings.sv_higher_shiny_rate_scarlet = false;
+    rt_sv_shiny_rate_set_slot("violet");
+    assert(rt_sv_shiny_rate_setting() == 64);
+    wild(B, 1); assert(rolls_used(B, MODE3, 1) == 64);    // Violet without Shiny Charm: 1 * 64
+    wild(B, 3); assert(rolls_used(B, MODE3, 3) == 192);   // Violet with Shiny Charm: 3 * 64
+    rt_sv_shiny_rate_set_slot("scarlet");
+    assert(rt_sv_shiny_rate_setting() == 1);
+    wild(B, 1); assert(rolls_used(B, MODE3, 1) == 1);     // Scarlet off without Shiny Charm: 1 (even with legacy global ON)
+    wild(B, 3); assert(rolls_used(B, MODE3, 3) == 3);     // Scarlet off with Shiny Charm: 3
+
+    g_settings.sv_higher_shiny_rate = true;
+    g_settings.sv_higher_shiny_rate_violet = false;
+    g_settings.sv_higher_shiny_rate_scarlet = true;
+    rt_sv_shiny_rate_set_slot("scarlet");
+    assert(rt_sv_shiny_rate_setting() == 64);
+    wild(B, 1); assert(rolls_used(B, MODE3, 1) == 64);
+    wild(B, 3); assert(rolls_used(B, MODE3, 3) == 192);
+    rt_sv_shiny_rate_set_slot("violet");
+    assert(rt_sv_shiny_rate_setting() == 1);
+    wild(B, 3); assert(rolls_used(B, MODE3, 3) == 3);
+    // Unknown slot name defaults cleanly to violet
+    rt_sv_shiny_rate_set_slot("unknown");
+    assert(rt_sv_shiny_rate_setting() == 1);
+    // NULL and empty string revert cleanly to legacy global fallback
+    g_settings.sv_higher_shiny_rate = true;
+    rt_sv_shiny_rate_set_slot(NULL);
+    assert(rt_sv_shiny_rate_setting() == 64);
+    g_settings.sv_higher_shiny_rate = false;
+    rt_sv_shiny_rate_set_slot("");
+    assert(rt_sv_shiny_rate_setting() == 1);
+
     // the odds this gives (per Pokémon: 1 - (1 - 1/4096)^(rolls * rate))
     struct { int rc, rate; double one_in; } t[] = {
         {1, 1, 4096.0}, {3, 1, 1365.67}, {1, 2, 2048.25}, {3, 2, 683.08}, {1, 16, 256.5}, {3, 16, 85.83}, {8, 16, 32.5},

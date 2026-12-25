@@ -238,7 +238,7 @@ static void reboot_idle(void) {  // (main thread, while guest threads stop) keep
         if (e.type == SDL_EVENT_QUIT) { LOG("window closed\n"); backend_quit(); exit(0); }
 }
 
-static void teardown(void) {
+static void teardown(bool release_save_lock) {
     uint64_t t0 = plat_now_ns();
     kernel_stop_threads(reboot_idle);
     backend_clear_window();
@@ -252,6 +252,11 @@ static void teardown(void) {
     __atomic_store_n(&g_am_terminate_result, 0xFFFFFFFFu, __ATOMIC_RELAXED);  // (the next boot is a new process image for a report)
     if (!plat_reset_guest(GUEST_LO, GUEST_HI)) FATAL("cannot reset guest memory\n");
     backend_guest_memory_reset();
+    if (release_save_lock) {
+        // F1 -> Quit to Start Screen: guest threads and leaked host file/dir handles are closed, so release shared lock.
+        // In-place RT_REBOOT_GAME keeps the shared lock continuously held across reboot (no TOCTOU gap before boot()).
+        save_lock_game_release();
+    }
     g_nmodules = 0;
     g_reboot = RT_REBOOT_NONE;
     LOG("[reboot] game torn down in %llums (%d reset hooks)\n", (unsigned long long)((plat_now_ns() - t0) / 1000000), n);
@@ -283,8 +288,9 @@ static void boot(const char *root) {
         fs_set_save_root(game_identity_save_root(gid, save_root, sizeof save_root));
         fs_set_game_slot(gid && gid->slot ? gid->slot : "violet");
         if (gid) LOG("[main] game: %s %s (save root: %s)\n", gid->game, gid->version, save_root);
-        // the save folder is in use from here to the end of the process: the start screen of another copy won't edit,
-        // import or restore over it meanwhile (save_lock.h). Never a reason not to play: only logged.
+        // the save folder is in use from here until teardown() returns to the start screen (F1) or the process ends; an
+        // in-place game restart keeps it. The start screen of another copy won't edit, import or restore over it
+        // meanwhile (save_lock.h). Never a reason not to play: only logged.
         const char *sd = getenv("LARECOMP_SAVE_DIR");  // (as services/fs.c)
         if (!sd || !*sd) { mkdir("save", 0755); sd = save_root; }
         mkdir(sd, 0755);
@@ -302,6 +308,11 @@ static void boot(const char *root) {
     loader_load(exefs);
     rando_boot();  // the chosen seed's data patches go into the freshly loaded module
     { extern void settings_load(void); settings_load(); }
+    {
+        extern const char *fs_game_slot(void);
+        extern void rt_sv_shiny_rate_set_slot(const char *slot);
+        rt_sv_shiny_rate_set_slot(fs_game_slot());
+    }
     {
         const char *rl_mode = getenv("RECOMPLAUNCHER_MODE");
         if (rl_mode && !strcmp(rl_mode, "bigpicture")) g_settings.fullscreen = true;
@@ -535,7 +546,7 @@ int main(int argc, char **argv) {
         }
         boot(active_root);
         int kind = ui_run();  // window and input on the main thread; returns when a reboot is requested
-        teardown();
+        teardown(kind == RT_REBOOT_TITLE);
         title = kind == RT_REBOOT_TITLE;
     }
 }

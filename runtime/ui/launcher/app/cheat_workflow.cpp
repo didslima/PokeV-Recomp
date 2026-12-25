@@ -7,6 +7,7 @@ CheatWorkflow::CheatWorkflow(JobRunner &jobs, IZaImportClient &client, Notificat
     : jobs_(jobs), client_(client), toasts_(toasts), deps_(std::move(deps)) {}
 
 bool CheatWorkflow::refresh_shiny_charm(GameSlot slot, bool force) {
+    const int sidx = slot_index(slot);
     const std::string slot_name = slot_key(slot);
     const std::string sr = deps_.resolve_save_root ? deps_.resolve_save_root(slot) : slot_default_save_root(slot);
     const std::string main_path = sr + "/save_0/main";
@@ -14,19 +15,42 @@ bool CheatWorkflow::refresh_shiny_charm(GameSlot slot, bool force) {
 
     {
         std::lock_guard<std::mutex> lk(mu_);
-        // M4-H5: Never fall through to jobs_.start() while a query is already in flight
-        // (avoids single-flight rejection flickering state_.query_running back to false!).
-        if (state_.query_running) return false;
-        if (!force && state_.shiny_slot == slot && key == state_.shiny_charm.key) return false;
+        // Never start a query while another query or an apply operation is active.
+        // If the user switched slots or requested a forced refresh while busy, remember it so
+        // the next poll after completion runs it rather than silently dropping the request.
+        if (state_.query_running || state_.apply_running) {
+            if (force || state_.shiny_slot != slot) {
+                if (pending_query_ && pending_query_slot_ == slot) {
+                    pending_query_force_ = pending_query_force_ || force;
+                } else {
+                    pending_query_ = true;
+                    pending_query_slot_ = slot;
+                    pending_query_force_ = force;
+                }
+            }
+            return false;
+        }
+        if (pending_query_ && pending_query_slot_ == slot) {
+            force = force || pending_query_force_;
+            pending_query_ = false;
+            pending_query_force_ = false;
+        }
+        if (!force && !key.empty() && key == state_.shiny_charm_by_slot[sidx].key) {
+            state_.shiny_slot = slot;
+            state_.shiny_charm = state_.shiny_charm_by_slot[sidx];
+            return false;
+        }
     }
 
     const bool has_save = deps_.file_exists ? deps_.file_exists(main_path) : false;
     if (!has_save) {
         std::lock_guard<std::mutex> lk(mu_);
+        if (state_.query_running || state_.apply_running) return false;
         CheatToggleState st{};
         st.key = key;
         st.err = "No save file found for this game yet.";
         state_.shiny_slot = slot;
+        state_.shiny_charm_by_slot[sidx] = st;
         state_.shiny_charm = std::move(st);
         return false;
     }
@@ -35,27 +59,33 @@ bool CheatWorkflow::refresh_shiny_charm(GameSlot slot, bool force) {
     const bool build_busy = deps_.is_build_busy && deps_.is_build_busy();
     if (game_open || build_busy) {
         std::lock_guard<std::mutex> lk(mu_);
+        if (state_.query_running || state_.apply_running) return false;
         CheatToggleState st{};
         st.key.clear();  // Retry automatically once game closes / build finishes
         st.err = "Close the game to read the save.";
         state_.shiny_slot = slot;
+        state_.shiny_charm_by_slot[sidx] = st;
         state_.shiny_charm = std::move(st);
         return false;
     }
 
+    uint64_t start_gen = 0, token = 0;
     {
         std::lock_guard<std::mutex> lk(mu_);
-        if (state_.query_running) return false;
+        if (state_.query_running || state_.apply_running) return false;
         state_.query_running = true;
-        // Invalidate previous slot's cached state immediately so Scarlet never shows Violet's
-        // interactive Shiny Charm toggle while the async query runs.
-        if (state_.shiny_slot != slot || state_.shiny_charm.key != key) {
-            state_.shiny_slot = slot;
-            state_.shiny_charm = CheatToggleState{};
+        token = ++query_token_;
+        start_gen = mutation_gen_;
+        state_.shiny_slot = slot;
+        // Invalidate only this slot's stale cached state when fingerprint changed, leaving
+        // the other game's cached Shiny Charm state completely isolated.
+        if (state_.shiny_charm_by_slot[sidx].key != key) {
+            state_.shiny_charm_by_slot[sidx] = CheatToggleState{};
         }
+        state_.shiny_charm = state_.shiny_charm_by_slot[sidx];
     }
 
-    auto task = [this, slot, main_path, slot_name, sr, key](const JobContext &) -> JobResult {
+    auto task = [this, slot, sidx, main_path, slot_name, sr, key, start_gen, token](const JobContext &) -> JobResult {
         ZaImportCallResult r = client_.query_cheat(main_path, slot_name, "shiny_charm", sr);
         CheatToggleState st{};
         st.key = key;
@@ -68,16 +98,29 @@ bool CheatWorkflow::refresh_shiny_charm(GameSlot slot, bool force) {
         }
         {
             std::lock_guard<std::mutex> lk(mu_);
-            state_.shiny_slot = slot;
-            state_.shiny_charm = st;
-            state_.query_running = false;
+            if (query_token_ == token) state_.query_running = false;
+            // Discard stale query result if an apply or explicit invalidation occurred while in flight.
+            if (mutation_gen_ == start_gen) {
+                state_.shiny_slot = slot;
+                state_.shiny_charm_by_slot[sidx] = st;
+                state_.shiny_charm = st;
+            }
         }
         return {st.valid, false, st.err};
     };
 
     if (!jobs_.start(kQueryJobKey, std::move(task))) {
         std::lock_guard<std::mutex> lk(mu_);
-        if (!jobs_.is_running(kQueryJobKey)) state_.query_running = false;
+        // The previous job clears query_running from inside its task, a moment before JobRunner marks that job finished:
+        // a poll in between is refused here. No task will run for this token, so release it now, whatever is_running()
+        // says (the job it sees is the previous one, which has already let go of the flag). The next poll tries again.
+        if (query_token_ == token) state_.query_running = false;
+        // A forced refresh stays queued: its slot's key may be unchanged, and an ordinary poll would skip it.
+        if (force && (!pending_query_ || pending_query_slot_ == slot)) {
+            pending_query_ = true;
+            pending_query_slot_ = slot;
+            pending_query_force_ = true;
+        }
         return false;
     }
     return true;
@@ -136,6 +179,7 @@ bool CheatWorkflow::apply_cheats(GameSlot slot,
         std::lock_guard<std::mutex> lk(mu_);
         if (state_.apply_running) return false;
         state_.apply_running = true;
+        ++mutation_gen_;
         state_.last_failed[sidx] = false;
         state_.last_message[sidx].clear();
     }
@@ -174,10 +218,12 @@ bool CheatWorkflow::apply_cheats(GameSlot slot,
         {
             std::lock_guard<std::mutex> lk(mu_);
             state_.apply_running = false;
+            ++mutation_gen_;
             state_.last_failed[sidx] = !ok;
             state_.last_message[sidx] = msg;
             if (ok) {
-                state_.shiny_charm.key.clear();
+                state_.shiny_charm_by_slot[sidx].key.clear();
+                if (state_.shiny_slot == slot) state_.shiny_charm.key.clear();
                 for (const auto &it : filtered) state_.applied_ids[sidx].push_back(it.first);
             }
         }
@@ -201,7 +247,11 @@ bool CheatWorkflow::apply_cheats(GameSlot slot,
 
 void CheatWorkflow::invalidate_shiny_cache() {
     std::lock_guard<std::mutex> lk(mu_);
+    ++mutation_gen_;
+    pending_query_ = false;
+    pending_query_force_ = false;
     state_.shiny_charm.key.clear();
+    for (int i = 0; i < kGameSlotCount; i++) state_.shiny_charm_by_slot[i].key.clear();
 }
 
 CheatWorkflowSnapshot CheatWorkflow::snapshot() const {

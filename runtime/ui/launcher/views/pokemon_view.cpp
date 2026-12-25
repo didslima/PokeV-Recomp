@@ -535,40 +535,54 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
         const float col_gap = 12.0f;
         const float c2 = std::max(120.0f, (fcw - col_gap) * 0.5f);
 
-        // Row 1: Nickname | Level + Shiny (adapts cleanly down to 960px viewport)
-        const float lvl_w = (fcw < 420.0f) ? 68.0f : 84.0f;
-        const float shiny_w = 50.0f;
-        const float nick_w = std::max(110.0f, fcw - lvl_w - shiny_w - col_gap * 2.0f);
-        ImGui::BeginGroup();
+        // Row 1: Nickname | Level | Shiny (aligned label baseline + matched control midline at every resolution)
+        const float lvl_w = (fcw < 420.0f) ? 72.0f : 88.0f;
+        const char *shiny_lbl = UI_TR("Shiny", "Shiny");
+        float shiny_lbl_w = 0.0f;
         if (fonts.caption) ImGui::PushFont(fonts.caption);
-        ImGui::TextColored(t.text_muted, "%s", UI_TR("Nickname", "Apelido"));
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("%s", UI_TR("Nickname (empty: the species' name)", "Apelido (vazio: nome da espécie)"));
-        }
+        shiny_lbl_w = ImGui::CalcTextSize(shiny_lbl).x;
         if (fonts.caption) ImGui::PopFont();
-        char nick[64];
-        std::snprintf(nick, sizeof nick, "%s", v.nickname.c_str());
-        if (pk_text_field("##nick", nick_w, nick, sizeof nick, false, en, UI_TR("Nickname", "Apelido"))) {
-            v.nickname = nick;
-        }
-        ImGui::EndGroup();
+        const float shiny_w = std::max(52.0f, std::ceil(shiny_lbl_w) + 6.0f);
+        const float ctrl_h = ImGui::GetTextLineHeight() + 10.0f;  // Matches pk_text_field (FramePadding.y = 5.0f)
+        const float toggle_off_y = std::max(0.0f, std::floor((ctrl_h - 20.0f) * 0.5f));
 
-        ImGui::SameLine(0.0f, col_gap);
-        ImGui::BeginGroup();
-        if (fonts.caption) ImGui::PushFont(fonts.caption);
-        ImGui::TextColored(t.text_muted, "%s", UI_TR("Level", "Nível"));
-        if (fonts.caption) ImGui::PopFont();
-        pk_number_field("##level", lvl_w, &v.level, 1, 100, en, UI_TR("Level", "Nível"));
-        ImGui::EndGroup();
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(col_gap * 0.5f, 2.0f));
+        if (ImGui::BeginTable("##pk_row1", 3, ImGuiTableFlags_NoPadOuterX | ImGuiTableFlags_SizingFixedFit)) {
+            ImGui::TableSetupColumn("##pk_c_nick", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn("##pk_c_lvl", ImGuiTableColumnFlags_WidthFixed, lvl_w);
+            ImGui::TableSetupColumn("##pk_c_shiny", ImGuiTableColumnFlags_WidthFixed, shiny_w);
 
-        ImGui::SameLine(0.0f, col_gap);
-        ImGui::BeginGroup();
-        if (fonts.caption) ImGui::PushFont(fonts.caption);
-        ImGui::TextColored(t.text_muted, "%s", UI_TR("Shiny", "Shiny"));
-        if (fonts.caption) ImGui::PopFont();
-        ImGui::Dummy(ImVec2(0.0f, 3.0f));
-        ui::toggle_switch("##shiny", &v.shiny, en);
-        ImGui::EndGroup();
+            // Label row
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            if (fonts.caption) ImGui::PushFont(fonts.caption);
+            ImGui::TextColored(t.text_muted, "%s", UI_TR("Nickname", "Apelido"));
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("%s", UI_TR("Nickname (empty: the species' name)", "Apelido (vazio: nome da espécie)"));
+            }
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextColored(t.text_muted, "%s", UI_TR("Level", "Nível"));
+            ImGui::TableSetColumnIndex(2);
+            ImGui::TextColored(t.text_muted, "%s", shiny_lbl);
+            if (fonts.caption) ImGui::PopFont();
+
+            // Control row
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            char nick[64];
+            std::snprintf(nick, sizeof nick, "%s", v.nickname.c_str());
+            if (pk_text_field("##nick", -FLT_MIN, nick, sizeof nick, false, en, UI_TR("Nickname", "Apelido"))) {
+                v.nickname = nick;
+            }
+            ImGui::TableSetColumnIndex(1);
+            pk_number_field("##level", -FLT_MIN, &v.level, 1, 100, en, UI_TR("Level", "Nível"));
+            ImGui::TableSetColumnIndex(2);
+            if (toggle_off_y > 0.0f) ImGui::SetCursorPosY(ImGui::GetCursorPosY() + toggle_off_y);
+            ui::toggle_switch("##shiny", &v.shiny, en);
+
+            ImGui::EndTable();
+        }
+        ImGui::PopStyleVar();
 
         ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
 

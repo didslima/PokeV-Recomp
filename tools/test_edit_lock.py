@@ -61,6 +61,27 @@ def test_lock():
         assert m.said() == 'ok'
         assert once('edit', a) == 'ok' and once('edit', b) == 'busy'
         m.end()
+        # F1 -> Quit to Start Screen -> Play again: save_lock_game_release() unlocks the save while the launcher stays
+        # alive, and a subsequent boot genuinely re-acquires the OS lock (both same-process and cross-process).
+        rel = Proc(exe, 'release', a, b)
+        assert rel.said() == 'ok busy', 'game lock must block editor before teardown'
+        assert once('edit', a) == 'busy'
+        rel.p.stdin.write('\n')
+        rel.p.stdin.flush()
+        assert rel.said() == 'ok', 'same-process editor must unlock immediately after save_lock_game_release()'
+        assert once('edit', a) == 'ok', 'cross-process editor must also unlock after save_lock_game_release()'
+        # Second boot on same root (a) must genuinely re-acquire the OS lock
+        rel.p.stdin.write('\n')
+        rel.p.stdin.flush()
+        assert rel.said() == 'ok busy', 're-acquired game lock must block same-process editor again'
+        assert once('edit', a) == 'busy', 're-acquired game lock must block cross-process editor again'
+        # Release and boot second slot (b) -> a is free, b is locked
+        rel.p.stdin.write('\n')
+        rel.p.stdin.flush()
+        assert rel.said() == 'ok'
+        assert once('edit', a) == 'ok' and once('edit', b) == 'busy'
+        rel.end()
+        assert once('edit', b) == 'ok'
         assert once('edit', td / 'missing') == 'none'
     print('ok   save_lock between processes')
 
@@ -79,6 +100,11 @@ def test_wiring():
         assert b.index('guard.busy()') < b.index(first_change), f'{fn}: changes the save before asking for the lock'
     main = (ROOT / 'runtime/main.c').read_text(encoding='utf-8')
     assert main.index('fs_set_save_root(game_identity_save_root') < main.index('save_lock_game(') < main.index('loader_load(exefs)')
+    td_start = main.index('static void teardown(')
+    td_body = main[td_start:main.index('\n}\n', td_start)]
+    assert 'save_lock_game_release();' in td_body, 'teardown() must release the game save lock on F1 -> Quit to Start Screen'
+    assert td_body.index('kernel_stop_threads(') < td_body.index('__start_resets') < td_body.index('save_lock_game_release();')
+    assert 'teardown(kind == RT_REBOOT_TITLE);' in main, 'only RT_REBOOT_TITLE should release the game save lock'
     print('ok   every save rewrite of the start screen asks for the lock')
 
 

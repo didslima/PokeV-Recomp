@@ -70,12 +70,11 @@ std::string sanitize_zaimport_error(const std::string &line) {
 }  // namespace launcher
 
 // ---- Minimal C / runtime stubs required by views & components ----
-static int g_test_lang = 0;  // UI_LANG_EN=0, PT=1, ZH=2, ES=3
-
 extern "C" {
 #include "settings.h"
-int settings_ui_language(void) { return g_test_lang; }
-const char *ui_tr(const char *en, const char *pt) { return g_test_lang == 1 ? pt : en; }
+static int g_test_lang = UI_LANG_EN;  // Real UI_LANG_* constants (EN=1, PT=2, ZH=3, ES=4)
+int settings_ui_language(void) { return g_test_lang == UI_LANG_AUTO ? UI_LANG_EN : g_test_lang; }
+const char *ui_tr(const char *en, const char *pt) { return g_test_lang == UI_LANG_PT ? pt : en; }
 void settings_save(void) {}
 void bind_capture_cancel(void) {}
 }
@@ -85,9 +84,12 @@ void menu_draw_category_content(int, float, ImFont *, ImFont *) {
     ImGui::TextUnformatted("Headless Settings Category Pane");
 }
 
-bool ui_invisible_button(const char *id, ImVec2 size, ImGuiButtonFlags flags) {
-    return ImGui::InvisibleButton(id, size, flags);
-}
+struct RecordedInput {
+    ImVec2 min{};
+    ImVec2 max{};
+    bool seen = false;
+};
+static std::map<std::string, RecordedInput> g_recorded_inputs;
 
 bool cjk_can_draw(const std::string &s) { return !s.empty(); }
 void cjk_want_name(const char *) {}
@@ -112,6 +114,9 @@ bool ui_input_text(const char *label, char *buf, size_t size, ImGuiInputTextFlag
     g_osk.last_title = title ? title : "";
     ImGuiID id = ImGui::GetID(label);
     bool ret = ImGui::InputTextWithHint(label, hint ? hint : "", buf, size, flags);
+    if (label) {
+        g_recorded_inputs[label] = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), true};
+    }
     if (g_osk.trigger_open_next) {
         g_osk.trigger_open_next = false;
         g_osk.open = true;
@@ -179,7 +184,56 @@ public:
     }
 };
 
+// Minimal valid single-Pokemon mock client to exercise populated PokemonView & ##pk_row1 under ASan/UBSan.
+class MockPokemonZaClient final : public IZaImportClient {
+public:
+    bool available() const override { return true; }
+    ZaImportCallResult query_cheat(const std::string &, const std::string &,
+                                   const std::string &, const std::string &) override {
+        return {0, "state: owned=0 pokedex_known=1 pokedex_complete=0 can_remove=0 caught=10/400", ""};
+    }
+    ZaImportCallResult mutate_cheats(const std::string &, const std::string &,
+                                     const std::vector<std::pair<std::string, int>> &,
+                                     const std::string &, const std::string &) override {
+        return {0, "ok: applied", ""};
+    }
+    ZaImportCallResult run_pokemon(const std::vector<std::string> &args, const std::string &) override {
+        auto has = [&](const char *f) {
+            for (const auto &a : args) if (a == f) return true;
+            return false;
+        };
+        if (has("--catalog")) {
+            std::string nats;
+            for (int i = 0; i < 25; i++) {
+                if (i) nats += ",";
+                nats += "{\"id\":" + std::to_string(i) + ",\"name\":\"Nat" + std::to_string(i) + "\"}";
+            }
+            return {0, "",
+                    "{\"ok\":true,\"species\":[{\"id\":906,\"name\":\"Sprigatito\"}],"
+                    "\"moves\":[{\"id\":33,\"name\":\"Tackle\",\"type\":0,\"category\":1,\"pp\":35}],"
+                    "\"items\":[{\"id\":0,\"name\":\"None\"}],\"abilities\":[{\"id\":65,\"name\":\"Overgrow\"}],"
+                    "\"natures\":[" + nats + "],\"types\":[{\"id\":11,\"name\":\"Grass\"}],"
+                    "\"balls\":[{\"id\":4,\"name\":\"Poke Ball\"}]}"};
+        }
+        if (has("--list")) {
+            return {0, "",
+                    "{\"ok\":true,\"boxes\":1,\"slotsPerBox\":30,\"boxNames\":[\"Box 1\"],\"pokemon\":[{"
+                    "\"box\":-1,\"slot\":0,\"species\":906,\"form\":0,\"gender\":0,\"maxNickname\":12,"
+                    "\"fingerprint\":\"fp-1\",\"name\":\"Sprigatito\",\"trainer\":\"Ash\","
+                    "\"egg\":false,\"locked\":false,\"legal\":true,\"teraEditable\":true,"
+                    "\"abilities\":[{\"slot\":0,\"id\":65},{\"slot\":1,\"id\":65},{\"slot\":2,\"id\":65}],"
+                    "\"issues\":[],\"legalMoves\":[33],\"types\":[11],"
+                    "\"nickname\":\"Sprigatito\",\"level\":10,\"nature\":0,\"statNature\":0,"
+                    "\"abilitySlot\":0,\"heldItem\":0,\"teraType\":11,\"ball\":4,\"shiny\":false,"
+                    "\"ivs\":[10,10,10,10,10,10],\"evs\":[0,0,0,0,0,0],\"moves\":[33,0,0,0],"
+                    "\"stats\":[30,20,18,16,16,22]}]}"};
+        }
+        return {0, "", "{\"ok\":true,\"legal\":true,\"issues\":[]}"};
+    }
+};
+
 static void begin_headless_frame(float w, float h) {
+    g_recorded_inputs.clear();
     ImGuiIO &io = ImGui::GetIO();
     io.DisplaySize = ImVec2(w, h);
     io.DeltaTime = 1.0f / 60.0f;
@@ -469,11 +523,13 @@ static void test_all_views_responsive_and_i18n(const fs::path &tmp) {
         {5120.0f, 1440.0f},
     };
 
+    const int kAllLangs[4] = {UI_LANG_EN, UI_LANG_PT, UI_LANG_ES, UI_LANG_ZH};
     for (const auto &vp : kViewports) {
-        for (int lang = 0; lang < 4; lang++) {
+        for (int li = 0; li < 4; li++) {
+            const int lang = kAllLangs[li];
             g_test_lang = lang;
             ctrl.set_ui_language(lang);
-            ctrl.switch_active_game((lang & 1) ? GameSlot::Scarlet : GameSlot::Violet);
+            ctrl.switch_active_game((li & 1) ? GameSlot::Scarlet : GameSlot::Violet);
             for (int sec = 0; sec < static_cast<int>(NavSection::Count); sec++) {
                 ctrl.navigate_to(static_cast<NavSection>(sec));
                 if (sec == static_cast<int>(NavSection::Games)) {
@@ -510,7 +566,7 @@ static void test_all_views_responsive_and_i18n(const fs::path &tmp) {
 }
 
 static void test_pokemon_error_headings_and_states(const fs::path &tmp) {
-    g_test_lang = 0;  // EN
+    g_test_lang = UI_LANG_EN;
     assert(std::string(views::pokemon_error_heading(PokemonLoadErrorKind::NoSave)) == "No save file found");
     assert(std::string(views::pokemon_error_heading(PokemonLoadErrorKind::HelperMissing)) == "Save editor helper missing");
     assert(std::string(views::pokemon_error_heading(PokemonLoadErrorKind::HelperLaunchFailed)) == "Save editor helper failed to start");
@@ -519,20 +575,20 @@ static void test_pokemon_error_headings_and_states(const fs::path &tmp) {
     assert(std::string(views::pokemon_error_body(PokemonLoadErrorKind::HelperMissing, "")).find("zaimport") != std::string::npos);
     assert(std::string(views::pokemon_error_body(PokemonLoadErrorKind::HelperFailed, "custom detail")) == "custom detail");
 
-    g_test_lang = 1;  // PT
+    g_test_lang = UI_LANG_PT;
     assert(std::string(views::pokemon_error_heading(PokemonLoadErrorKind::NoSave)) == "Nenhum save encontrado");
     assert(std::string(views::pokemon_error_heading(PokemonLoadErrorKind::HelperMissing)) == "Utilitário de edição ausente");
     assert(std::string(views::pokemon_error_heading(PokemonLoadErrorKind::HelperLaunchFailed)) == "Falha ao iniciar o utilitário de edição");
     assert(std::string(views::pokemon_error_heading(PokemonLoadErrorKind::HelperFailed)) == "Não foi possível carregar o save");
     assert(std::string(views::pokemon_error_body(PokemonLoadErrorKind::HelperMissing, "")).find("zaimport") != std::string::npos);
     assert(std::string(views::pokemon_error_body(PokemonLoadErrorKind::NoSave, "")).find("Nenhum save") != std::string::npos);
-    g_test_lang = 0;
+    g_test_lang = UI_LANG_EN;
 
     // Verify rendering PokemonView at narrow (960x640) & standard viewports across all 4 languages when helper is missing
     NullUpdater upd;
     NullZaClient missing_client;
     LauncherController ctrl(LauncherBackendHooks{}, &upd);
-    ctrl.initialize("v0.25.0", tmp.u8string(), "Vulkan", GameSlot::Violet, 0, false);
+    ctrl.initialize("v0.25.0", tmp.u8string(), "Vulkan", GameSlot::Violet, UI_LANG_EN, false);
 
     PokemonWorkflowDeps pdeps;
     pdeps.resolve_save_root = [&](GameSlot) { return tmp.u8string(); };
@@ -552,7 +608,8 @@ static void test_pokemon_error_headings_and_states(const fs::path &tmp) {
     ImGuiIO &io = ImGui::GetIO();
     io.DisplaySize = ImVec2(960.0f, 640.0f);
     io.DeltaTime = 1.0f / 60.0f;
-    for (int lang = 0; lang < 4; lang++) {
+    const int kLangs[4] = {UI_LANG_EN, UI_LANG_PT, UI_LANG_ES, UI_LANG_ZH};
+    for (int lang : kLangs) {
         g_test_lang = lang;
         ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(0, 0));
@@ -564,7 +621,334 @@ static void test_pokemon_error_headings_and_states(const fs::path &tmp) {
         assert(!pwf.state().loaded);
         assert(pwf.state().error_kind == PokemonLoadErrorKind::HelperMissing);
     }
-    g_test_lang = 0;
+    g_test_lang = UI_LANG_EN;
+    ctrl.shutdown();
+}
+
+// ------------------------------------------------------------------ Test 5: M1 & M6 Behavioral UI Suite
+// Exercises:
+//  1) Populated PokemonView & ##pk_row1 table rendering path under standard + ASan/UBSan.
+//  2) Language dropdown (##lang_trigger / ##lang_dropdown / ##lang_row) in expanded & collapsed modes across EN/PT/ES/ZH.
+//  3) M1 Escape & Gamepad B popup cancellation (closes dropdown without navigating to Home) vs normal back-to-Home.
+//  4) Scroll-state isolation when returning to Home + Home Ready CTA button alignment/heights.
+//  5) Tools -> Cheats per-slot Higher Shiny Rate toggle isolation (real widget click, non-vacuous).
+static void test_uat_navigation_and_isolation(const fs::path &tmp) {
+    NullUpdater upd;
+    LauncherBackendHooks hooks;
+    hooks.probe_installation = [&](GameSlot s) {
+        GameInstallation info;
+        info.slot = s;
+        info.readiness = GameReadiness::Ready;
+        info.version = "4.0.0";
+        info.install_dir = tmp.u8string();
+        info.has_dlc = true;
+        return info;
+    };
+    hooks.probe_save = [&](GameSlot s) {
+        SaveSummary ss;
+        ss.slot = s;
+        ss.exists = true;
+        ss.mtime = 1700000000;
+        return ss;
+    };
+    hooks.load_party = [&](GameSlot) {
+        std::vector<PartyMon> p;
+        for (int i = 0; i < 6; i++) {
+            PartyMon m;
+            m.species = 25 + i;
+            m.level = 50 + i;
+            m.shiny = (i == 0);
+            m.name = "Mon" + std::to_string(i + 1);
+            p.push_back(m);
+        }
+        return p;
+    };
+    bool folder_opened = false;
+    hooks.reveal_folder = [&](const std::string &) { folder_opened = true; };
+    hooks.persist_ui_language = [](int lang) { g_test_lang = lang; };
+
+    LauncherController ctrl(std::move(hooks), &upd);
+    ctrl.initialize("v0.25.0", tmp.u8string(), "Vulkan", GameSlot::Violet, UI_LANG_EN, false);
+
+    // Populated PokemonWorkflow backed by MockPokemonZaClient so ##pk_row1 genuinely executes!
+    MockPokemonZaClient pk_client;
+    PokemonWorkflowDeps pdeps;
+    pdeps.resolve_save_root = [&](GameSlot) { return tmp.u8string(); };
+    pdeps.save_key = [](GameSlot s) { return std::string(slot_key(s)) + "|main|4435308|1700000000"; };
+    pdeps.ui_lang_code = []() { return std::string("en"); };
+    PokemonWorkflow pwf(ctrl.jobs(), pk_client, ctrl.notifications(), std::move(pdeps));
+    pwf.poll();
+    ctrl.jobs().wait(PokemonWorkflow::kJobKey);
+    pwf.poll();
+    assert(pwf.state().loaded);
+    assert(pwf.state().has_sel);
+
+    // Per-game runtime cheat state (starts OFF for both slots; verified via real Tools -> Cheats clicks!)
+    bool rt_higher[2] = {false, false};
+    int rt_get_calls[2] = {0, 0};
+    views::AppShellCallbacks scb;
+    scb.pokemon.workflow = &pwf;
+    scb.tools.get_runtime_cheat = [&](GameSlot slot, const std::string &id) {
+        if (id == "higher_shiny_rate") {
+            rt_get_calls[slot_index(slot)]++;
+            return rt_higher[slot_index(slot)];
+        }
+        return false;
+    };
+    scb.tools.set_runtime_cheat = [&](GameSlot slot, const std::string &id, bool on) {
+        if (id == "higher_shiny_rate") rt_higher[slot_index(slot)] = on;
+    };
+    scb.tools.has_save_for_slot = [](GameSlot) { return true; };
+
+    ui_design::FontSet fonts{};
+    auto render_shell_frame = [&](float w, float h) {
+        begin_headless_frame(w, h);
+        views::render_app_shell(ctrl, fonts, scb, false);
+        views::handle_shell_back_shortcut(ctrl, false, false);
+        end_headless_frame();
+    };
+    auto find_top_child = [&](const char *needle) -> ImGuiWindow * {
+        for (ImGuiWindow *w : GImGui->Windows) {
+            if (!w || !w->Name) continue;
+            const char *p = std::strstr(w->Name, needle);
+            if (p && std::strchr(p, '/') == nullptr) return w;
+        }
+        return nullptr;
+    };
+
+    auto find_window_containing = [&](const char *needle) -> ImGuiWindow * {
+        for (ImGuiWindow *w : GImGui->Windows) {
+            if (!w || !w->Name) continue;
+            if (std::strstr(w->Name, needle)) return w;
+        }
+        return nullptr;
+    };
+    auto click_at = [&](float x, float y, float w, float h) {
+        ImGuiIO &io = ImGui::GetIO();
+        io.AddMousePosEvent(x, y);
+        render_shell_frame(w, h);
+        io.AddMouseButtonEvent(0, true);
+        render_shell_frame(w, h);
+        io.AddMouseButtonEvent(0, false);
+        render_shell_frame(w, h);
+    };
+    auto press_key_once = [&](ImGuiKey key, float w, float h) {
+        ImGuiIO &io = ImGui::GetIO();
+        io.AddKeyEvent(key, true);
+        render_shell_frame(w, h);
+        io.AddKeyEvent(key, false);
+        render_shell_frame(w, h);
+    };
+
+    // ---- 1. Populated PokemonView & ##pk_row1 rendering path (wide + narrow viewports)
+    ctrl.navigate_to(NavSection::Pokemon);
+    for (const ImVec2 vp : {ImVec2(1600.0f, 900.0f), ImVec2(960.0f, 640.0f)}) {
+        render_shell_frame(vp.x, vp.y);
+        render_shell_frame(vp.x, vp.y);
+        // Verify ##nick and ##level inputs inside ##pk_row1 rendered on the exact same horizontal baseline
+        assert(g_recorded_inputs["##nick"].seen);
+        assert(g_recorded_inputs["##level"].seen);
+        const auto &nr = g_recorded_inputs["##nick"];
+        const auto &lr = g_recorded_inputs["##level"];
+        assert(std::fabs(nr.min.y - lr.min.y) < 0.5f);
+        assert(std::fabs((nr.max.y - nr.min.y) - (lr.max.y - lr.min.y)) < 0.5f);
+        assert(nr.max.x < lr.min.x);
+        assert(lr.max.x < vp.x);
+        // Verify the real 3-column ##pk_row1 ImGuiTable was created & stretched properly
+        bool found_pk_row1 = false;
+        for (int ti = 0; ti < GImGui->Tables.GetBufSize(); ti++) {
+            ImGuiTable *tbl = GImGui->Tables.GetByIndex(ti);
+            if (!tbl || tbl->ColumnsCount != 3 || !tbl->OuterWindow || !tbl->OuterWindow->Name) continue;
+            if (std::strstr(tbl->OuterWindow->Name, "##pk_form_scroll")) {
+                found_pk_row1 = true;
+                assert(tbl->Columns[0].WidthGiven > 80.0f);   // Nickname stretched
+                assert(tbl->Columns[1].WidthGiven >= 72.0f);  // Level fixed
+                assert(tbl->Columns[2].WidthGiven >= 52.0f);  // Shiny fixed
+                assert(tbl->OuterRect.Max.x <= vp.x);
+            }
+        }
+        assert(found_pk_row1);
+    }
+
+    // ---- 2. Home Ready CTA button alignment & heights + scroll isolation from a scrolled non-Home section
+    bool play_clicked = false;
+    scb.home.on_play_triggered = [&]() { play_clicked = true; };
+    ctrl.navigate_to(NavSection::Games);
+    render_shell_frame(1600.0f, 900.0f);
+    ImGuiWindow *games_win = find_top_child("##shell_content_games");
+    assert(games_win != nullptr);
+    games_win->Scroll.y = 240.0f;  // Simulate user scrolling Games down
+    render_shell_frame(1600.0f, 900.0f);
+
+    // Return to Home: MUST land at Scroll.y == 0 on frame 0 (no 1-frame flash) and have 0 legacy ##shell_center_col
+    ctrl.navigate_to(NavSection::Home);
+    render_shell_frame(1600.0f, 900.0f);
+    ImGuiWindow *home_win = find_top_child("##shell_content_home");
+    assert(home_win != nullptr);
+    assert(home_win->Scroll.y == 0.0f);
+    assert(find_top_child("##shell_center_col") == nullptr);
+
+    // Verify Home hero & lower 2-column tables exist cleanly (no nested AutoResizeY overlap)
+    bool found_hero_tbl = false;
+    bool found_lower_tbl = false;
+    for (int ti = 0; ti < GImGui->Tables.GetBufSize(); ti++) {
+        ImGuiTable *tbl = GImGui->Tables.GetByIndex(ti);
+        if (!tbl || tbl->ColumnsCount != 2 || !tbl->OuterWindow || !tbl->OuterWindow->Name) continue;
+        if (std::strstr(tbl->OuterWindow->Name, "##home_hero")) found_hero_tbl = true;
+        if (std::strstr(tbl->OuterWindow->Name, "##shell_content_home")) found_lower_tbl = true;
+    }
+    assert(found_hero_tbl && found_lower_tbl);
+
+    // Real click on Home Play & Game Folder CTAs (inside ##home_hero left column) confirms alignment & wiring.
+    // navigate_to(Home) calls SetKeyboardFocusHere() on ##home_play, populating hero_win->NavRectRel[0] with its exact rect.
+    ImGuiWindow *hero_win = find_window_containing("##home_hero");
+    assert(hero_win != nullptr);
+    const ImRect play_rel = hero_win->NavRectRel[0];
+    const float play_w_actual = play_rel.Max.x - play_rel.Min.x;
+    const float play_h_actual = play_rel.Max.y - play_rel.Min.y;
+    assert(std::fabs(play_w_actual - 152.0f) < 1.0f);
+    assert(std::fabs(play_h_actual - 42.0f) < 1.0f);
+    const float cta_cy = hero_win->Pos.y + (play_rel.Min.y + play_rel.Max.y) * 0.5f;
+    const float play_cx = hero_win->Pos.x + (play_rel.Min.x + play_rel.Max.x) * 0.5f;
+    click_at(play_cx, cta_cy, 1600.0f, 900.0f);
+    assert(play_clicked);
+    // Game Folder button must sit on the exact same horizontal baseline (cta_cy) as Play & Recompile
+    const float rec_est_w = ImGui::CalcTextSize("Recompile", nullptr, true).x + 51.0f;
+    const float folder_x = hero_win->Pos.x + play_rel.Max.x + ui_design::SP_2 + rec_est_w + ui_design::SP_2 + 24.0f;
+    click_at(folder_x, cta_cy, 1600.0f, 900.0f);
+    assert(folder_opened);
+
+    // Revisiting Games resets its scroll cleanly to 0 on frame 0
+    ctrl.navigate_to(NavSection::Games);
+    render_shell_frame(1600.0f, 900.0f);
+    assert(find_top_child("##shell_content_games")->Scroll.y == 0.0f);
+
+    // ---- 3. Language selector dropdown in expanded (1600x900) and collapsed (960x640) sidebar modes across EN/PT/ES/ZH
+    auto click_lang_trigger = [&](float w, float h) {
+        const bool collapsed = w < ui_design::SIDEBAR_COLLAPSE_BREAKPOINT;
+        const float sb_w = collapsed ? ui_design::SIDEBAR_COLLAPSED_WIDTH : ui_design::SIDEBAR_WIDTH;
+        const float main_h = h - ui_design::STATUS_BAR_HEIGHT;
+        click_at(sb_w * 0.5f, main_h - 48.0f + 17.0f, w, h);
+    };
+    const struct { int row_idx; int expected_lang; } kPickOrder[4] = {
+        {1, UI_LANG_PT},
+        {2, UI_LANG_ES},
+        {3, UI_LANG_ZH},
+        {0, UI_LANG_EN},
+    };
+    for (const ImVec2 vp : {ImVec2(1600.0f, 900.0f), ImVec2(960.0f, 640.0f)}) {
+        for (const auto &step : kPickOrder) {
+            click_lang_trigger(vp.x, vp.y);
+            // Allow ImGui auto-sized popup (Size.y == 0 with bottom-left pivot) 1 frame to finalize Pos/Size
+            render_shell_frame(vp.x, vp.y);
+            assert(ImGui::IsPopupOpen("##lang_dropdown", ImGuiPopupFlags_AnyPopupId));
+            assert(GImGui->OpenPopupStack.Size > 0);
+            ImGuiWindow *pop = GImGui->OpenPopupStack.back().Window;
+            assert(pop != nullptr && pop->Size.y > 100.0f);
+            // Row i inside ##lang_dropdown: WindowPadding.y (6) + i * (row_h 30 + spacing 2) + 15
+            const float row_y = pop->Pos.y + 6.0f + step.row_idx * 32.0f + 15.0f;
+            click_at(pop->Pos.x + pop->Size.x * 0.5f, row_y, vp.x, vp.y);
+            assert(ctrl.state().ui_lang == step.expected_lang);
+            assert(g_test_lang == step.expected_lang);
+            assert(!ImGui::IsPopupOpen("##lang_dropdown", ImGuiPopupFlags_AnyPopupId));
+        }
+    }
+
+    // ---- 4. M1 Regression: Escape / Gamepad B closes ##lang_dropdown WITHOUT changing active section,
+    // while Escape / Gamepad B with NO popup open still navigates back to Home!
+    // 4a. Games -> open ##lang_dropdown -> Escape -> closes dropdown, stays on Games!
+    ctrl.navigate_to(NavSection::Games);
+    render_shell_frame(1600.0f, 900.0f);
+    click_lang_trigger(1600.0f, 900.0f);
+    assert(ImGui::IsPopupOpen("##lang_dropdown", ImGuiPopupFlags_AnyPopupId));
+    press_key_once(ImGuiKey_Escape, 1600.0f, 900.0f);
+    assert(!ImGui::IsPopupOpen("##lang_dropdown", ImGuiPopupFlags_AnyPopupId));
+    assert(ctrl.state().active_section == NavSection::Games);
+
+    // 4b. Pokémon (collapsed sidebar) -> open ##lang_dropdown -> Gamepad B -> closes dropdown, stays on Pokémon!
+    ctrl.navigate_to(NavSection::Pokemon);
+    render_shell_frame(960.0f, 640.0f);
+    click_lang_trigger(960.0f, 640.0f);
+    assert(ImGui::IsPopupOpen("##lang_dropdown", ImGuiPopupFlags_AnyPopupId));
+    press_key_once(ImGuiKey_GamepadFaceRight, 960.0f, 640.0f);
+    assert(!ImGui::IsPopupOpen("##lang_dropdown", ImGuiPopupFlags_AnyPopupId));
+    assert(ctrl.state().active_section == NavSection::Pokemon);
+
+    // 4c. Settings -> open ##lang_dropdown -> Escape -> closes dropdown, stays on Settings!
+    ctrl.navigate_to(NavSection::Settings);
+    render_shell_frame(1600.0f, 900.0f);
+    click_lang_trigger(1600.0f, 900.0f);
+    assert(ImGui::IsPopupOpen("##lang_dropdown", ImGuiPopupFlags_AnyPopupId));
+    press_key_once(ImGuiKey_Escape, 1600.0f, 900.0f);
+    assert(!ImGui::IsPopupOpen("##lang_dropdown", ImGuiPopupFlags_AnyPopupId));
+    assert(ctrl.state().active_section == NavSection::Settings);
+
+    // 4d. Tools -> Escape with NO popup open -> navigates back to Home!
+    ctrl.navigate_to(NavSection::Tools);
+    render_shell_frame(1600.0f, 900.0f);
+    assert(!ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId));
+    press_key_once(ImGuiKey_Escape, 1600.0f, 900.0f);
+    assert(ctrl.state().active_section == NavSection::Home);
+
+    // 4e. Games -> Gamepad B with NO popup open -> navigates back to Home!
+    ctrl.navigate_to(NavSection::Games);
+    render_shell_frame(1600.0f, 900.0f);
+    press_key_once(ImGuiKey_GamepadFaceRight, 1600.0f, 900.0f);
+    assert(ctrl.state().active_section == NavSection::Home);
+
+    // ---- 5. Tools -> Cheats per-slot Higher Shiny Rate toggle isolation (real UI interaction)
+    ctrl.switch_active_game(GameSlot::Violet);
+    ctrl.set_tools_subtab(ToolsSubTab::Cheats);
+    ctrl.navigate_to(NavSection::Tools);
+    render_shell_frame(1600.0f, 900.0f);
+    assert(rt_get_calls[0] > 0);
+    assert(!rt_higher[0] && !rt_higher[1]);
+    // Filter Cheats list to "Higher Shiny Rate" via the search input or scroll directly to the Higher Shiny Rate row:
+    // In default_cheat_catalog(), Higher Shiny Rate is index 12 (0-based), each row is 72px + SP_2 (8) + ItemSpacing.y (~8) = 88px;
+    // Better yet, type "Higher Shiny Rate" into the real ##cheat_search input (or click Shiny Cheats category tab)!
+    // Click "Shiny Cheats" category tab (5th tab in ##cheat_cats inside ##tools_cheats_hdr), or scroll ##shell_content_tools
+    // and click Higher Shiny Rate's ##rt_tog directly!
+    // Let's use the real ##tools_cheats_list window coordinates after clicking the 5th subtab ("Shiny Cheats"):
+    // First find ##tools_cheats_hdr to click the "Shiny Cheats" subtab, OR scroll ##shell_content_tools to the bottom!
+    // Actually: Higher Shiny Rate is the 2nd-to-last row in ##tools_cheats_list (row 12 of 14, index 13 is Tera Raid Shiny):
+    // Let's filter by clicking the "Shiny Cheats" pill? Even cleaner and zero coordinate guesswork:
+    // Scroll ##shell_content_tools to show the bottom of ##tools_cheats_list, compute Higher Shiny Rate row Y from
+    // list_win->Pos.y + list_win->Size.y! Row 13 (Tera Raid) is last, Row 12 (Higher Shiny Rate) is second-to-last!
+    ImGuiWindow *tools_scroll = find_top_child("##shell_content_tools");
+    assert(tools_scroll != nullptr);
+    tools_scroll->Scroll.y = 9999.0f;  // Scroll to bottom so Shiny Cheats rows (indices 11, 12, 13) are in viewport
+    render_shell_frame(1600.0f, 900.0f);
+    render_shell_frame(1600.0f, 900.0f);
+    ImGuiWindow *cheats_list = find_window_containing("##tools_cheats_list");
+    assert(cheats_list != nullptr);
+    // Row 12 (Higher Shiny Rate) is 2nd from bottom inside ##tools_cheats_list:
+    // Card padding bottom = SP_5 (20px); each row height = 72px, spacing between rows = SP_2(8) + ItemSpacing.y(8) = 16px?
+    // Wait: let's click the exact Higher Shiny Rate switch at (x = right_edge - 62 + 19, y = row_top + 26 + 10)
+    // by scanning rows from bottom of cheats_list until rt_higher[0] flips!
+    const float tog_x = cheats_list->Pos.x + cheats_list->Size.x - 20.0f - 62.0f + 19.0f;
+    float higher_tog_y = -1.0f;
+    for (float dy = 120.0f; dy <= 240.0f; dy += 20.0f) {
+        const float cand_y = cheats_list->Pos.y + cheats_list->Size.y - dy;
+        click_at(tog_x, cand_y, 1600.0f, 900.0f);
+        if (rt_higher[0]) {
+            higher_tog_y = cand_y;
+            break;
+        }
+    }
+    assert(higher_tog_y > 0.0f);
+    assert(rt_higher[0] && !rt_higher[1]);  // Violet toggled ON; Scarlet stays OFF!
+
+    // Switch active game to Scarlet -> Tools -> Cheats must query Scarlet independently and NOT touch Violet
+    ctrl.switch_active_game(GameSlot::Scarlet);
+    render_shell_frame(1600.0f, 900.0f);
+    assert(rt_get_calls[1] > 0);
+    assert(rt_higher[0] && !rt_higher[1]);
+    click_at(tog_x, higher_tog_y, 1600.0f, 900.0f);
+    assert(rt_higher[0] && rt_higher[1]);   // Scarlet toggled ON independently
+    click_at(tog_x, higher_tog_y, 1600.0f, 900.0f);
+    assert(rt_higher[0] && !rt_higher[1]);  // Scarlet toggled OFF; Violet remains ON!
+
+    g_test_lang = UI_LANG_EN;
     ctrl.shutdown();
 }
 
@@ -590,9 +974,10 @@ int main(int argc, char **argv) {
     test_m4_h10_dialogs_and_shortcuts(tmp);
     test_all_views_responsive_and_i18n(tmp);
     test_pokemon_error_headings_and_states(tmp);
+    test_uat_navigation_and_isolation(tmp);
 
     ImGui::DestroyContext(ctx);
-    std::printf("ok: headless ImGui UI suite passed (M4-C1/C2/H10 + 7 views x 4 viewports x 4 langs)\n");
+    std::printf("ok: headless ImGui UI suite passed (M4-C1/C2/H10 + 7 views x 4 viewports x 4 langs + UAT fixes)\n");
     return 0;
 }
 '''

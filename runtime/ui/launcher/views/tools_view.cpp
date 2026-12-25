@@ -460,8 +460,8 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
             // Description / Shiny Charm live status
             std::string sub = UI_TR(c.desc_en, c.desc_pt);
             if (c.toggle) {
-                const auto &sc = wf_snap.shiny_charm;
-                if (wf_snap.query_running) {
+                const auto &sc = wf_snap.shiny_charm_for(cheat_slot);
+                if (wf_snap.query_running_for(cheat_slot) || (wf_snap.query_running && !sc.valid)) {
                     sub = UI_TR("Reading save Pokédex & Shiny Charm status...",
                                 "Lendo status da Pokédex e do Amuleto Brilhante...");
                 } else if (!has_save) {
@@ -491,18 +491,19 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
                 ImGui::SetCursorScreenPos(ImVec2(b.x - 166.0f, pos.y + 24.0f));
                 ui::badge(UI_TR("Runtime", "Runtime"), ui::SemanticTone::Info);
                 ImGui::SetCursorScreenPos(ImVec2(b.x - 62.0f, pos.y + 26.0f));
-                bool on = cb.get_runtime_cheat ? cb.get_runtime_cheat(c.id) : false;
+                bool on = cb.get_runtime_cheat ? cb.get_runtime_cheat(cheat_slot, c.id) : false;
                 if (ui::toggle_switch("##rt_tog", &on, true)) {
-                    if (cb.set_runtime_cheat) cb.set_runtime_cheat(c.id, on);
+                    if (cb.set_runtime_cheat) cb.set_runtime_cheat(cheat_slot, c.id, on);
                 }
             } else if (c.toggle) {
+                const auto &sc = wf_snap.shiny_charm_for(cheat_slot);
                 const bool en = !busy && cb.cheat_workflow != nullptr &&
-                                cheat_shiny_charm_enabled(has_save, c.supported, wf_snap.shiny_charm);
+                                cheat_shiny_charm_enabled(has_save, c.supported, sc);
                 ImGui::SetCursorScreenPos(ImVec2(b.x - 196.0f, pos.y + 24.0f));
-                ui::badge(wf_snap.shiny_charm.owned ? UI_TR("Owned", "Possui") : UI_TR("Save toggle", "Save"),
-                          wf_snap.shiny_charm.owned ? ui::SemanticTone::Success : ui::SemanticTone::Neutral);
+                ui::badge(sc.owned ? UI_TR("Owned", "Possui") : UI_TR("Save toggle", "Save"),
+                          sc.owned ? ui::SemanticTone::Success : ui::SemanticTone::Neutral);
                 ImGui::SetCursorScreenPos(ImVec2(b.x - 62.0f, pos.y + 26.0f));
-                bool on = wf_snap.shiny_charm.valid && wf_snap.shiny_charm.owned;
+                bool on = sc.valid && sc.owned;
                 if (ui::toggle_switch("##sc_tog", &on, en)) {
                     if (on) {
                         cb.cheat_workflow->apply_cheats(cheat_slot, {{c.id, 1}}, "");

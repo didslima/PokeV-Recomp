@@ -184,27 +184,22 @@ bool FileSizeCache::scan_directory_bytes(const std::string &root,
     if (is_cancelled && is_cancelled()) return false;
 
 #ifdef _WIN32
-    // Mirror runtime/paths.c:518-526: OneDrive Known Folder Move sets
-    // FILE_ATTRIBUTE_REPARSE_POINT with IO_REPARSE_TAG_CLOUD*, which is NOT a
-    // symlink/junction. Only reject/skip name-surrogate reparse points.
-    auto is_win_symlink_or_junction = [](const std::wstring &p, DWORD attr) -> bool {
-        if ((attr & FILE_ATTRIBUTE_REPARSE_POINT) == 0) return false;
-        WIN32_FIND_DATAW rfd{};
-        HANDLE rh = FindFirstFileExW(p.c_str(), FindExInfoBasic, &rfd, FindExSearchNameMatch, nullptr, 0);
-        if (rh == INVALID_HANDLE_VALUE) return true;
-        FindClose(rh);
-        return IsReparseTagNameSurrogate(rfd.dwReserved0) != FALSE;
-    };
-
     std::wstring wroot = normalize_win_extended(utf8_to_wide(root));
     if (wroot.empty()) return false;
-    DWORD root_attr = GetFileAttributesW(wroot.c_str());
-    if (root_attr == INVALID_FILE_ATTRIBUTES) return false;
-    if (is_win_symlink_or_junction(wroot, root_attr)) return false;
-    if ((root_attr & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-        WIN32_FILE_ATTRIBUTE_DATA fad{};
-        if (!GetFileAttributesExW(wroot.c_str(), GetFileExInfoStandard, &fad)) return false;
-        out_bytes = ((uint64_t)fad.nFileSizeHigh << 32) | (uint64_t)fad.nFileSizeLow;
+    // Dereference a top-level file/directory symlink or junction via CreateFileW without
+    // FILE_FLAG_OPEN_REPARSE_POINT (matching POSIX stat(): broken symlinks fail cleanly,
+    // valid file symlinks report target size, and valid dir symlinks/junctions are traversed
+    // while all descendant name-surrogate reparse points are still skipped below).
+    HANDLE rh = CreateFileW(wroot.c_str(), FILE_READ_ATTRIBUTES,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (rh == INVALID_HANDLE_VALUE) return false;
+    BY_HANDLE_FILE_INFORMATION info{};
+    const BOOL got_info = GetFileInformationByHandle(rh, &info);
+    CloseHandle(rh);
+    if (!got_info) return false;
+    if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        out_bytes = ((uint64_t)info.nFileSizeHigh << 32) | (uint64_t)info.nFileSizeLow;
         return true;
     }
 
@@ -251,9 +246,10 @@ bool FileSizeCache::scan_directory_bytes(const std::string &root,
     }
     return true;
 #else
+    // Resolve a top-level symlinked root (e.g. Violet's extracted/ symlinked to a shared folder),
+    // while keeping lstat() + S_ISLNK() skip on every descendant entry to prevent symlink loops.
     struct stat root_st{};
-    if (lstat(root.c_str(), &root_st) != 0) return false;
-    if (S_ISLNK(root_st.st_mode)) return false;
+    if (stat(root.c_str(), &root_st) != 0) return false;
     if (!S_ISDIR(root_st.st_mode)) {
         if (S_ISREG(root_st.st_mode)) out_bytes = (uint64_t)root_st.st_size;
         return true;

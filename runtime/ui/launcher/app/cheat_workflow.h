@@ -42,10 +42,18 @@ struct CheatWorkflowSnapshot {
     bool query_running = false;
     bool apply_running = false;
     GameSlot shiny_slot = GameSlot::Violet;
-    CheatToggleState shiny_charm;
+    CheatToggleState shiny_charm;  // Mirrors most recently updated slot (legacy test compat)
+    CheatToggleState shiny_charm_by_slot[kGameSlotCount];
     bool last_failed[kGameSlotCount] = {false, false};
     std::string last_message[kGameSlotCount];
     std::vector<std::string> applied_ids[kGameSlotCount];
+
+    const CheatToggleState &shiny_charm_for(GameSlot slot) const {
+        return shiny_charm_by_slot[slot_index(slot)];
+    }
+    bool query_running_for(GameSlot slot) const {
+        return query_running && shiny_slot == slot;
+    }
 };
 
 class CheatWorkflow {
@@ -74,6 +82,11 @@ private:
     CheatWorkflowDeps deps_;
     mutable std::mutex mu_;
     CheatWorkflowSnapshot state_;
+    uint64_t mutation_gen_ = 0;
+    uint64_t query_token_ = 0;  // identifies the refresh that set state_.query_running: only that one may clear it
+    bool pending_query_ = false;
+    GameSlot pending_query_slot_ = GameSlot::Violet;
+    bool pending_query_force_ = false;
 };
 
 }  // namespace launcher

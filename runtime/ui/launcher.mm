@@ -3633,6 +3633,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         fprintf(stderr, "[launcher] delete %.1f GB: %s -> %s\n", gb, ok ? "ok" : "refused", status.c_str());
     }
     static bool typed_before;
+    bool popup_before = false;
     while (!play) {
 #ifdef __APPLE__
         @autoreleasepool {
@@ -3829,7 +3830,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
             ImVec2 ds = io.DisplaySize;
             float s = ds.y / 720.0f;
             bool typing = typed_before || ui_text_busy();
-            bool popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+            bool popup = popup_before || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
 
             bool shell_input_captured = typing;
             if (!use_legacy_shell) {
@@ -3991,15 +3992,17 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 shell_cb.tools.has_save_for_slot = [](launcher::GameSlot s) {
                     return file_exists(save_root_for_slot(launcher::slot_key(s)) + "/save_0/main");
                 };
-                shell_cb.tools.get_runtime_cheat = [](const std::string &id) {
-                    if (id == "higher_shiny_rate") return g_settings.sv_higher_shiny_rate;
+                shell_cb.tools.get_runtime_cheat = [](launcher::GameSlot slot, const std::string &id) {
+                    if (id == "higher_shiny_rate")
+                        return settings_sv_higher_shiny_rate_for(&g_settings, launcher::slot_key(slot));
                     if (id == "tera_raid_shiny") return g_settings.sv_tera_raid_shiny;
                     return false;
                 };
-                shell_cb.tools.set_runtime_cheat = [](const std::string &id, bool on) {
+                shell_cb.tools.set_runtime_cheat = [](launcher::GameSlot slot, const std::string &id, bool on) {
                     if (id == "higher_shiny_rate") {
-                        g_settings.sv_higher_shiny_rate = on;
+                        settings_set_sv_higher_shiny_rate_for(&g_settings, launcher::slot_key(slot), on);
                         settings_save();
+                        fprintf(stderr, "[launcher] %s (%s): %s\n", id.c_str(), launcher::slot_key(slot), on ? "on" : "off");
                     } else if (id == "tera_raid_shiny") {
                         const bool prev = g_settings.sv_tera_raid_shiny;
                         g_settings.sv_tera_raid_shiny = on;
@@ -4974,7 +4977,9 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                         // A setting (larecomp.ini), not a save edit: no save needed; read by the game at each (wild /
                         // raid) generation, so it applies from the next encounter.
                         bool *flag = cheat_runtime_flag(c);
-                        bool on = *flag;
+                        bool on = (flag == &g_settings.sv_higher_shiny_rate)
+                                      ? settings_sv_higher_shiny_rate_for(&g_settings, cur_cheat_slot)
+                                      : *flag;
                         float sww = 52, swh = 26, swx = rx + 112 - sww, swy = 21;  // (right-aligned where the Turn on/off button was)
                         ImGui::SetCursorScreenPos(P(swx, swy));
                         bool sw_pressed = ui_invisible_button("##runtime_switch", S(sww, swh), ImGuiButtonFlags_EnableNav);
@@ -4991,6 +4996,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                         // (the switch is the only control: the Turn on / Turn off button beside it did the same thing)
                         if (sw_pressed) {
                             *flag = !on;
+                            if (flag == &g_settings.sv_higher_shiny_rate)
+                                settings_set_sv_higher_shiny_rate_for(&g_settings, cur_cheat_slot, !on);
                             settings_save();
                             fprintf(stderr, "[launcher] %s: %s\n", c.id, on ? "off" : "on");
                             if (!on && flag == &g_settings.sv_tera_raid_shiny) raid_tables_kick();
@@ -5965,6 +5972,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     controller, shell_input_captured || typed_before || controls_ui_took_back(), popup);
                 launcher::views::render_app_shell_toasts(controller);
             }
+            popup_before = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
             // Final launch gate: no indirect path (popups, g_play_pending, autoplay) can exit launcher_run() in an
             // update recovery.
             if (play && updater_is_recovery_blocked())

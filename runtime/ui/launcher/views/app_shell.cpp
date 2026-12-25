@@ -98,95 +98,167 @@ bool nav_item_row(const NavSpec &spec, bool active, bool enabled, bool collapsed
     return enabled && clicked;
 }
 
-void render_language_switcher(LauncherController &ctrl, bool collapsed, const ui_design::FontSet &fonts) {
+struct ShellFrameState {
+    ImGuiContext *ctx = nullptr;
+    bool popup_open_prev_frame = false;
+    bool popup_closed_this_frame = false;
+    NavSection prev_section = NavSection::Home;
+    bool has_prev_section = false;
+};
+
+ShellFrameState &shell_frame_state() {
+    static ShellFrameState s_state;
+    ImGuiContext *cur = ImGui::GetCurrentContext();
+    if (s_state.ctx != cur) {
+        s_state = ShellFrameState{};
+        s_state.ctx = cur;
+    }
+    return s_state;
+}
+
+const char *section_content_id(NavSection sec) {
+    switch (sec) {
+        case NavSection::Home:                 return "##shell_content_home";
+        case NavSection::Games:                return "##shell_content_games";
+        case NavSection::Pokemon:              return "##shell_content_pokemon";
+        case NavSection::GameplayEnhancements: return "##shell_content_enhancements";
+        case NavSection::Tools:                return "##shell_content_tools";
+        case NavSection::Settings:             return "##shell_content_settings";
+        case NavSection::UpdatesDiagnostics:   return "##shell_content_updates";
+        case NavSection::Count:
+        default:                               return "##shell_content_home";
+    }
+}
+
+void render_language_switcher(LauncherController &ctrl, bool collapsed, bool is_scarlet,
+                              const ui_design::FontSet &fonts) {
     const auto &t = ui_design::tokens();
-    const int cur = ctrl.state().ui_lang;
-    static const struct { const char *code; int lang; } kLangs[4] = {
-        {"EN", UI_LANG_EN},
-        {"PT", UI_LANG_PT},
-        {"ES", UI_LANG_ES},
+    int cur = ctrl.state().ui_lang;
+    if (cur == UI_LANG_AUTO) cur = settings_ui_language();
+
+    static const struct { const char *name; int lang; } kLangs[4] = {
+        {"English", UI_LANG_EN},
+        {"Portugu\xc3\xaas", UI_LANG_PT},
+        {"Espa\xc3\xb1ol", UI_LANG_ES},
         {"\xe4\xb8\xad\xe6\x96\x87", UI_LANG_ZH},
     };
 
-    const char *cur_code = "EN";
     int cur_idx = 0;
     for (int i = 0; i < 4; i++) {
         if (kLangs[i].lang == cur) {
-            cur_code = kLangs[i].code;
             cur_idx = i;
             break;
         }
     }
 
     const float w = ImGui::GetContentRegionAvail().x;
-    const float h = 32.0f;
+    const float h = 34.0f;
     ImVec2 pos = ImGui::GetCursorScreenPos();
     ImDrawList *dl = ImGui::GetWindowDrawList();
+    ImVec2 b(pos.x + w, pos.y + h);
 
+    const bool popup_open = ImGui::IsPopupOpen("##lang_dropdown");
+    const bool clicked = ui_invisible_button("##lang_trigger", ImVec2(w, h), ImGuiButtonFlags_EnableNav);
+    const bool hovered = ImGui::IsItemHovered();
+    const bool focused = ImGui::IsItemFocused();
+
+    const ImVec4 bg = popup_open ? t.surface_active : (hovered ? t.surface_hover : t.surface_2);
+    const ImVec4 border = popup_open ? t.border_strong : t.border_subtle;
+    dl->AddRectFilled(pos, b, ui_design::to_u32(bg), ui_design::RAD_MD);
+    dl->AddRect(pos, b, ui_design::to_u32(border), ui_design::RAD_MD, 0, 1.0f);
+    if (focused) {
+        dl->AddRect(ImVec2(pos.x - 1.0f, pos.y - 1.0f), ImVec2(b.x + 1.0f, b.y + 1.0f),
+                    ui_design::to_u32(t.focus_ring), ui_design::RAD_MD + 1.0f, 0, 2.0f);
+    }
+
+    const float cy = pos.y + h * 0.5f;
+    const ImU32 ic_col = ui_design::to_u32((hovered || popup_open) ? t.text_primary : t.text_secondary);
     if (collapsed) {
-        bool clicked = ui_invisible_button("##lang_cycle", ImVec2(w, h), ImGuiButtonFlags_EnableNav);
-        bool hovered = ImGui::IsItemHovered();
-        bool focused = ImGui::IsItemFocused();
-        ImVec2 b(pos.x + w, pos.y + h);
-        dl->AddRectFilled(pos, b, ui_design::to_u32(hovered ? t.surface_hover : t.surface_2), ui_design::RAD_MD);
-        dl->AddRect(pos, b, ui_design::to_u32(t.border_subtle), ui_design::RAD_MD, 0, 1.0f);
-        if (focused) {
-            dl->AddRect(ImVec2(pos.x - 1.0f, pos.y - 1.0f), ImVec2(b.x + 1.0f, b.y + 1.0f),
-                        ui_design::to_u32(t.focus_ring), ui_design::RAD_MD + 1.0f, 0, 2.0f);
+        ui_design::draw_icon(dl, ui_design::Icon::Globe, ImVec2(pos.x + w * 0.5f, cy), 17.0f, ic_col);
+        if (hovered) {
+            ImGui::SetTooltip("%s: %s", UI_TR("Switch language", "Trocar idioma"), kLangs[cur_idx].name);
         }
+    } else {
+        ui_design::draw_icon(dl, ui_design::Icon::Globe, ImVec2(pos.x + 18.0f, cy), 16.0f, ic_col);
         ImFont *f = fonts.caption ? fonts.caption : ImGui::GetFont();
         const float fsz = f->FontSize * ImGui::GetIO().FontGlobalScale;
-        ImVec2 tsz = f->CalcTextSizeA(fsz, FLT_MAX, 0.0f, cur_code);
-        dl->AddText(f, fsz, ImVec2(pos.x + (w - tsz.x) * 0.5f, pos.y + (h - tsz.y) * 0.5f),
-                    ui_design::to_u32(t.text_primary), cur_code);
-        if (hovered) ImGui::SetTooltip("%s", UI_TR("Switch language", "Trocar idioma"));
-        if (clicked) ctrl.set_ui_language(kLangs[(cur_idx + 1) % 4].lang);
-        return;
-    }
-
-    // Expanded segmented pill (EN | PT | ES | 中文)
-    dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + h), ui_design::to_u32(t.surface_2), ui_design::RAD_MD);
-    dl->AddRect(pos, ImVec2(pos.x + w, pos.y + h), ui_design::to_u32(t.border_subtle), ui_design::RAD_MD, 0, 1.0f);
-
-    const float pad = 3.0f;
-    const float seg_w = (w - pad * 2.0f) * 0.25f;
-    ImFont *f = fonts.caption ? fonts.caption : ImGui::GetFont();
-    const float fsz = f->FontSize * ImGui::GetIO().FontGlobalScale;
-
-    for (int i = 0; i < 4; i++) {
-        ImVec2 a(pos.x + pad + i * seg_w, pos.y + pad);
-        ImVec2 b(a.x + seg_w, pos.y + h - pad);
-        const bool on = (kLangs[i].lang == cur);
-        ImGui::SetCursorScreenPos(a);
-        ImGui::PushID(400 + i);
-        bool clicked = ui_invisible_button("##lang_opt", ImVec2(seg_w, h - pad * 2.0f), ImGuiButtonFlags_EnableNav);
-        bool hovered = ImGui::IsItemHovered();
-        bool focused = ImGui::IsItemFocused();
-        ImGui::PopID();
-
-        if (on) {
-            dl->AddRectFilled(a, b, ui_design::to_u32(t.surface_active), ui_design::RAD_SM);
-            dl->AddRect(a, b, ui_design::to_u32(t.border_strong), ui_design::RAD_SM, 0, 1.0f);
-        } else if (hovered) {
-            dl->AddRectFilled(a, b, ui_design::to_u32(t.surface_hover), ui_design::RAD_SM);
-        }
-        if (focused) {
-            dl->AddRect(ImVec2(a.x - 1.0f, a.y - 1.0f), ImVec2(b.x + 1.0f, b.y + 1.0f),
-                        ui_design::to_u32(t.focus_ring), ui_design::RAD_SM + 1.0f, 0, 2.0f);
-        }
-
-        ImVec2 tsz = f->CalcTextSizeA(fsz, FLT_MAX, 0.0f, kLangs[i].code);
-        dl->AddText(f, fsz, ImVec2(a.x + (seg_w - tsz.x) * 0.5f, a.y + (b.y - a.y - tsz.y) * 0.5f),
-                    ui_design::to_u32(on ? t.text_primary : t.text_muted), kLangs[i].code);
-        if (clicked && !on) {
-            ctrl.set_ui_language(kLangs[i].lang);
+        const char *label = kLangs[cur_idx].name;
+        const ImVec2 tsz = f->CalcTextSizeA(fsz, FLT_MAX, 0.0f, label);
+        const float tx = pos.x + 34.0f;
+        const float max_x = b.x - 24.0f;
+        dl->PushClipRect(ImVec2(tx, pos.y), ImVec2(std::max(tx + 24.0f, max_x), b.y), true);
+        dl->AddText(f, fsz, ImVec2(tx, cy - tsz.y * 0.5f), ui_design::to_u32(t.text_primary), label);
+        dl->PopClipRect();
+        ui_design::draw_icon(dl, popup_open ? ui_design::Icon::ChevUp : ui_design::Icon::ChevDown,
+                             ImVec2(b.x - 14.0f, cy), 12.0f, ui_design::to_u32(t.text_muted));
+        if (hovered) {
+            ImGui::SetTooltip("%s", UI_TR("Switch language", "Trocar idioma"));
         }
     }
-    ImGui::SetCursorScreenPos(pos);
-    ImGui::Dummy(ImVec2(w, h));
+
+    if (clicked) {
+        ImGui::OpenPopup("##lang_dropdown");
+    }
+
+    const float popup_w = std::max(w, 168.0f);
+    ImGui::SetNextWindowPos(ImVec2(pos.x, std::max(148.0f, pos.y - 4.0f)), ImGuiCond_Always, ImVec2(0.0f, 1.0f));
+    ImGui::SetNextWindowSize(ImVec2(popup_w, 0.0f), ImGuiCond_Always);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, t.surface_modal);
+    ImGui::PushStyleColor(ImGuiCol_Border, t.border_strong);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, ui_design::RAD_MD);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 6.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 2.0f));
+    if (ImGui::BeginPopup("##lang_dropdown", ImGuiWindowFlags_NoMove)) {
+        ImDrawList *pdl = ImGui::GetWindowDrawList();
+        const float rw = ImGui::GetContentRegionAvail().x;
+        const float rh = 30.0f;
+        for (int i = 0; i < 4; i++) {
+            const bool selected = (i == cur_idx);
+            ImGui::PushID(400 + i);
+            ImVec2 rp = ImGui::GetCursorScreenPos();
+            ImVec2 rb(rp.x + rw, rp.y + rh);
+            const bool pick = ui_invisible_button("##lang_row", ImVec2(rw, rh), ImGuiButtonFlags_EnableNav);
+            if (selected && ImGui::IsWindowAppearing()) {
+                ImGui::SetItemDefaultFocus();
+            }
+            const bool rhov = ImGui::IsItemHovered();
+            const bool rfoc = ImGui::IsItemFocused();
+            ImGui::PopID();
+
+            if (selected) {
+                pdl->AddRectFilled(rp, rb, ui_design::to_u32(t.surface_active), ui_design::RAD_SM);
+                pdl->AddRectFilled(ImVec2(rp.x, rp.y + 4.0f), ImVec2(rp.x + 3.0f, rb.y - 4.0f),
+                                   ui_design::game_accent_u32(is_scarlet), 1.5f);
+            } else if (rhov) {
+                pdl->AddRectFilled(rp, rb, ui_design::to_u32(t.surface_hover), ui_design::RAD_SM);
+            }
+            if (rfoc) {
+                pdl->AddRect(ImVec2(rp.x - 1.0f, rp.y - 1.0f), ImVec2(rb.x + 1.0f, rb.y + 1.0f),
+                             ui_design::to_u32(t.focus_ring), ui_design::RAD_SM + 1.0f, 0, 2.0f);
+            }
+
+            ImFont *rf = (selected && fonts.body_bold) ? fonts.body_bold : (fonts.caption ? fonts.caption : ImGui::GetFont());
+            const float rfsz = rf->FontSize * ImGui::GetIO().FontGlobalScale;
+            const ImVec2 lsz = rf->CalcTextSizeA(rfsz, FLT_MAX, 0.0f, kLangs[i].name);
+            const float rcy = rp.y + rh * 0.5f;
+            pdl->AddText(rf, rfsz, ImVec2(rp.x + 12.0f, rcy - lsz.y * 0.5f),
+                         ui_design::to_u32(selected ? t.text_primary : t.text_secondary), kLangs[i].name);
+            if (selected) {
+                ui_design::draw_icon(pdl, ui_design::Icon::Check, ImVec2(rb.x - 14.0f, rcy), 13.0f,
+                                     ui_design::game_accent_u32(is_scarlet));
+            }
+            if (pick) {
+                if (!selected) ctrl.set_ui_language(kLangs[i].lang);
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar(3);
+    ImGui::PopStyleColor(2);
 }
 
-void handle_shell_shortcuts(LauncherController &ctrl, bool input_captured) {
+void handle_shell_shortcuts(LauncherController &ctrl, bool input_captured, bool popup_closed_this_frame) {
     const bool popup_open = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
     const ImGuiIO &io = ImGui::GetIO();
     if (input_captured || popup_open || ui_text_busy() || io.WantTextInput) return;
@@ -226,6 +298,8 @@ void handle_shell_shortcuts(LauncherController &ctrl, bool input_captured) {
 
     // Esc / Gamepad B returns to Home from native sections (except Settings, which may consume
     // Back inside Controls -> Configure inputs; handle_shell_back_shortcut() runs after rendering).
+    // Never treat the same Esc/B press that just closed a popup during NewFrame() as Back-to-Home.
+    if (popup_closed_this_frame) return;
     const bool immediate_back_section =
         st.active_section == NavSection::Games ||
         st.active_section == NavSection::Pokemon ||
@@ -334,8 +408,12 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
     const bool shell_busy = st.build.busy || st.maintenance_busy || st.save_op_busy;
     const ImVec2 ds = ImGui::GetIO().DisplaySize;
 
+    auto &fs = shell_frame_state();
+    const bool popup_now = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+    fs.popup_closed_this_frame = fs.popup_open_prev_frame && !popup_now;
+
     const bool input_captured = cb.is_input_captured ? cb.is_input_captured() : false;
-    handle_shell_shortcuts(ctrl, input_captured);
+    handle_shell_shortcuts(ctrl, input_captured, fs.popup_closed_this_frame);
 
     const bool collapsed = ds.x < ui_design::SIDEBAR_COLLAPSE_BREAKPOINT;
     const float sidebar_w = collapsed ? ui_design::SIDEBAR_COLLAPSED_WIDTH : ui_design::SIDEBAR_WIDTH;
@@ -436,6 +514,8 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
                  "Atualizações", "##nav_updates"},
             };
 
+            // Compact vertical spacing keeps the footer language dropdown unclipped on short viewports.
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 4.0f));
             for (const auto &spec : kNav) {
                 const bool active = (st.active_section == spec.section);
                 const bool enabled =
@@ -444,15 +524,15 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
                 if (nav_item_row(spec, active, enabled, collapsed, is_scarlet, dot, fonts)) {
                     ctrl.navigate_to(spec.section);
                 }
-                ImGui::Dummy(ImVec2(0.0f, 2.0f));
             }
+            ImGui::PopStyleVar();
 
-            // Bottom-left Language Switcher (Concept A signature)
+            // Bottom-left Language Switcher (Globe icon + compact dropdown)
             const float footer_y = main_h - 48.0f;
             if (ImGui::GetCursorPosY() < footer_y) {
                 ImGui::SetCursorPosY(footer_y);
             }
-            render_language_switcher(ctrl, collapsed, fonts);
+            render_language_switcher(ctrl, collapsed, is_scarlet, fonts);
         }
         ImGui::EndChild();
         ImGui::PopStyleVar();
@@ -463,50 +543,47 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
                          ui_design::to_u32(t.border_subtle), 1.0f);
 
         // ---------------------------------------------------------- 2. Main Content Workspace
-        // All 7 navigation sections are now 100% native AppShell views.
+        // Each section uses its own child ID and centers content via WindowPadding (eliminating
+        // the shared ##shell_center_col AutoResizeY wrapper that caused stale height/clipping when
+        // navigating back to Home from another section).
+        const bool section_changed = !fs.has_prev_section || (fs.prev_section != st.active_section);
+        fs.prev_section = st.active_section;
+        fs.has_prev_section = true;
+
         const float content_w = std::max(200.0f, ds.x - sidebar_w);
         const bool fill_height_view =
             (st.active_section == NavSection::Settings || st.active_section == NavSection::Pokemon);
+        const float max_w = (st.active_section == NavSection::Pokemon) ? 1320.0f : ui_design::CONTENT_MAX_WIDTH;
+        const float base_pad = ui_design::SP_6;
+        const float inner_avail = std::max(200.0f, content_w - base_pad * 2.0f);
+        const float clamped_w = std::min(inner_avail, max_w);
+        const float side_pad = std::max(0.0f, std::floor((inner_avail - clamped_w) * 0.5f));
 
         ImGui::SetCursorPos(ImVec2(sidebar_w, 0.0f));
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::SP_6, ui_design::SP_6));
-        if (ImGui::BeginChild("##shell_content", ImVec2(content_w, main_h), false,
-                              ImGuiWindowFlags_AlwaysUseWindowPadding |
-                                  (fill_height_view ? (ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse) : 0))) {
-            const float inner_w = ImGui::GetContentRegionAvail().x;
-            const float inner_h = ImGui::GetContentRegionAvail().y;
-            const float max_w = (st.active_section == NavSection::Pokemon) ? 1320.0f : ui_design::CONTENT_MAX_WIDTH;
-            const float clamped_w = std::min(inner_w, max_w);
-            const float side_pad = std::max(0.0f, std::floor((inner_w - clamped_w) * 0.5f));
-            if (side_pad > 0.0f) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + side_pad);
-
-            if (fill_height_view) {
-                ImGui::BeginChild("##shell_fill_col", ImVec2(clamped_w, std::max(360.0f, inner_h)),
-                                  false,
-                                  ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar |
-                                      ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NavFlattened);
-                if (st.active_section == NavSection::Settings) {
-                    render_settings_view(ctrl, fonts, input_captured);
-                } else if (st.active_section == NavSection::Pokemon) {
-                    render_pokemon_view(ctrl, fonts, cb.pokemon);
-                }
-                ImGui::EndChild();
-            } else {
-                ImGui::BeginChild("##shell_center_col", ImVec2(clamped_w, 0.0f),
-                                  ImGuiChildFlags_AutoResizeY,
-                                  ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
-                if (st.active_section == NavSection::Home) {
-                    render_home_view(ctrl, fonts, cb.home);
-                } else if (st.active_section == NavSection::Games) {
-                    render_games_view(ctrl, fonts, cb.games);
-                } else if (st.active_section == NavSection::GameplayEnhancements) {
-                    render_enhancements_view(ctrl, fonts);
-                } else if (st.active_section == NavSection::Tools) {
-                    render_tools_view(ctrl, fonts, cb.tools);
-                } else if (st.active_section == NavSection::UpdatesDiagnostics) {
-                    render_updates_view(ctrl, fonts);
-                }
-                ImGui::EndChild();
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(base_pad + side_pad, base_pad));
+        ImGuiWindowFlags content_flags = ImGuiWindowFlags_AlwaysUseWindowPadding;
+        if (fill_height_view) {
+            content_flags |= ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
+                             ImGuiWindowFlags_NavFlattened;
+        }
+        if (section_changed) {
+            ImGui::SetNextWindowScroll(ImVec2(0.0f, 0.0f));
+        }
+        if (ImGui::BeginChild(section_content_id(st.active_section), ImVec2(content_w, main_h), false, content_flags)) {
+            if (st.active_section == NavSection::Home) {
+                render_home_view(ctrl, fonts, cb.home);
+            } else if (st.active_section == NavSection::Games) {
+                render_games_view(ctrl, fonts, cb.games);
+            } else if (st.active_section == NavSection::Pokemon) {
+                render_pokemon_view(ctrl, fonts, cb.pokemon);
+            } else if (st.active_section == NavSection::GameplayEnhancements) {
+                render_enhancements_view(ctrl, fonts);
+            } else if (st.active_section == NavSection::Tools) {
+                render_tools_view(ctrl, fonts, cb.tools);
+            } else if (st.active_section == NavSection::Settings) {
+                render_settings_view(ctrl, fonts, input_captured);
+            } else if (st.active_section == NavSection::UpdatesDiagnostics) {
+                render_updates_view(ctrl, fonts);
             }
         }
         ImGui::EndChild();
@@ -604,6 +681,10 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
     ImGui::PopStyleVar(3);
     ImGui::PopStyleColor();
 
+    // Record end-of-frame popup state so the next frame detects when ImGui::NewFrame()
+    // dismissed a non-modal popup (e.g. ##lang_dropdown) via Esc / Gamepad B.
+    fs.popup_open_prev_frame = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+
     // Non-blocking toast overlay above bottom status bar
     if (draw_toasts) {
         render_app_shell_toasts(ctrl);
@@ -615,8 +696,12 @@ void render_app_shell_toasts(LauncherController &ctrl) {
 }
 
 void handle_shell_back_shortcut(LauncherController &ctrl, bool input_captured, bool popup_was_open) {
+    const auto &fs = shell_frame_state();
     const bool popup_open = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
-    if (input_captured || popup_open || popup_was_open || ui_text_busy() || ImGui::GetIO().WantTextInput) return;
+    if (input_captured || popup_open || popup_was_open || fs.popup_closed_this_frame ||
+        ui_text_busy() || ImGui::GetIO().WantTextInput) {
+        return;
+    }
 
     const auto &st = ctrl.state();
     const bool immediate_back_section =

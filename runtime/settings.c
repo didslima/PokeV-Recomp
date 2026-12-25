@@ -282,6 +282,7 @@ void settings_load(void) {
     if (!f) { settings_world_sync(); return; }
     char line[1200];
     bool tip_key = false, aspect_key = false, video_key = false;
+    bool saw_sv_higher_violet = false, saw_sv_higher_scarlet = false;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
         char key[64];
@@ -323,6 +324,8 @@ void settings_load(void) {
         else if (!strcmp(key, "ff_pad_toggle")) g_settings.ff_toggle[0] = atoi(val) != 0;
         else if (!strcmp(key, "ff_key_toggle")) g_settings.ff_toggle[1] = atoi(val) != 0;
         else if (!strcmp(key, "sv_higher_shiny_rate")) g_settings.sv_higher_shiny_rate = atoi(val) != 0;
+        else if (!strcmp(key, "sv_higher_shiny_rate_violet")) { g_settings.sv_higher_shiny_rate_violet = atoi(val) != 0; saw_sv_higher_violet = true; }
+        else if (!strcmp(key, "sv_higher_shiny_rate_scarlet")) { g_settings.sv_higher_shiny_rate_scarlet = atoi(val) != 0; saw_sv_higher_scarlet = true; }
         else if (!strcmp(key, "sv_tera_raid_shiny")) g_settings.sv_tera_raid_shiny = atoi(val) != 0;
         else if (!strcmp(key, "battle_tower")) g_settings.battle_tower = atoi(val) != 0;
         else if (!strcmp(key, "nuzlocke_watermark")) g_settings.nuzlocke_watermark = atoi(val) != 0;
@@ -459,6 +462,9 @@ void settings_load(void) {
         else bind_settings_load(key, val);  // bind_pad_* / bind_key_*: runtime/hle/bindings.c
     }
     fclose(f);
+    // Migrate older larecomp.ini files that only stored the global sv_higher_shiny_rate key.
+    if (!saw_sv_higher_violet) g_settings.sv_higher_shiny_rate_violet = g_settings.sv_higher_shiny_rate;
+    if (!saw_sv_higher_scarlet) g_settings.sv_higher_shiny_rate_scarlet = g_settings.sv_higher_shiny_rate;
     settings_world_sync();  // (a file from before the parts: world_detail is every part's level)
     if (!tip_key) g_settings.menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
     if (!aspect_key) g_settings.aspect_asked = true;  // (likewise: the aspect ratio was chosen already)
@@ -487,6 +493,8 @@ void settings_save(void) {
     fprintf(f, "ff_pad_toggle = %d\n", g_settings.ff_toggle[0]);
     fprintf(f, "ff_key_toggle = %d\n", g_settings.ff_toggle[1]);
     fprintf(f, "sv_higher_shiny_rate = %d\n", g_settings.sv_higher_shiny_rate);
+    fprintf(f, "sv_higher_shiny_rate_violet = %d\n", g_settings.sv_higher_shiny_rate_violet);
+    fprintf(f, "sv_higher_shiny_rate_scarlet = %d\n", g_settings.sv_higher_shiny_rate_scarlet);
     fprintf(f, "sv_shiny_rate = %d\n", g_settings.sv_shiny_rate);
     fprintf(f, "battle_tower = %d\n", g_settings.battle_tower);
     fprintf(f, "nuzlocke_watermark = %d\n", g_settings.nuzlocke_watermark);
@@ -653,6 +661,20 @@ static int system_ui_language(void) {
 
 int settings_ui_language(void) {
     return g_settings.ui_lang == UI_LANG_AUTO ? system_ui_language() : g_settings.ui_lang;
+}
+
+bool settings_sv_higher_shiny_rate_for(const Settings *s, const char *slot) {
+    if (!s) return false;
+    return (slot && !strcmp(slot, "scarlet")) ? s->sv_higher_shiny_rate_scarlet : s->sv_higher_shiny_rate_violet;
+}
+
+void settings_set_sv_higher_shiny_rate_for(Settings *s, const char *slot, bool on) {
+    if (!s) return;
+    if (slot && !strcmp(slot, "scarlet")) s->sv_higher_shiny_rate_scarlet = on;
+    else s->sv_higher_shiny_rate_violet = on;
+    // Keep legacy global key deterministically synchronized for backward compatibility
+    // (authoritative runtime per-slot state stays in sv_higher_shiny_rate_violet / _scarlet).
+    s->sv_higher_shiny_rate = s->sv_higher_shiny_rate_violet || s->sv_higher_shiny_rate_scarlet;
 }
 
 bool settings_list_has(const char *list, const char *name) {

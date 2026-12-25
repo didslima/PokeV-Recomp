@@ -326,20 +326,140 @@ static void test_infra_file_size_cache(const fs::path &tmp) {
     fs::path dir = tmp / "size_tree";
     write_file(dir / "a.bin", std::string(1000, 'a'));
     write_file(dir / "sub" / fs::u8path("b_\xc3\xa9.bin"), std::string(2345, 'b'));
-    // Create a symlink loop to verify scanner skips symlinks cleanly
+    auto wait_size = [](FileSizeCache &c) {
+        FileSizeCache::Value r{};
+        for (int i = 0; i < 200; i++) {
+            r = c.get();
+            if (r.state == FileSizeCache::State::Ready || r.state == FileSizeCache::State::Unavailable) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return r;
+    };
+
+    // 1. Regular directory (with descendant symlink loop skipped)
     std::error_code ec;
     fs::create_directory_symlink(dir, dir / "loop", ec);
+    const bool can_create_symlinks = !ec;
+#ifdef _WIN32
+    if (!can_create_symlinks) {
+        std::printf("[SKIP] Windows symlink privilege unavailable (%d): falling back to junction + regular file/dir checks\n",
+                    ec.value());
+    }
+#else
+    assert(can_create_symlinks);
+#endif
 
     FileSizeCache cache;
     cache.reset(dir.u8string());
-    FileSizeCache::Value v{};
-    for (int i = 0; i < 200; i++) {
-        v = cache.get();
-        if (v.state == FileSizeCache::State::Ready) break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
+    FileSizeCache::Value v = wait_size(cache);
     assert(v.state == FileSizeCache::State::Ready);
     assert(v.bytes == 3345);
+
+    // 2. Regular file
+    {
+        fs::path reg_file = tmp / "regular_single.bin";
+        write_file(reg_file, std::string(1234, 'r'));
+        FileSizeCache fc;
+        fc.reset(reg_file.u8string());
+        FileSizeCache::Value fv = wait_size(fc);
+        assert(fv.state == FileSizeCache::State::Ready && fv.bytes == 1234);
+
+        // 3. Valid top-level file symlink (MUST return target size 1234, never 0!)
+        fs::path file_link = tmp / "file_symlink.bin";
+        std::error_code fec;
+        fs::create_symlink(reg_file, file_link, fec);
+        if (!fec) {
+            FileSizeCache flc;
+            flc.reset(file_link.u8string());
+            FileSizeCache::Value flv = wait_size(flc);
+            assert(flv.state == FileSizeCache::State::Ready && flv.bytes == 1234);
+        } else {
+            std::printf("[SKIP] top-level file symlink creation unavailable (%d)\n", fec.value());
+#ifndef _WIN32
+            assert(false);
+#endif
+        }
+
+        // 4. Broken top-level file symlink (MUST return Unavailable, never Ready 0 B!)
+        fs::path broken_file_link = tmp / "broken_file_symlink.bin";
+        std::error_code bfec;
+        fs::create_symlink(tmp / "missing_file_target.bin", broken_file_link, bfec);
+        if (!bfec) {
+            FileSizeCache bflc;
+            bflc.reset(broken_file_link.u8string());
+            FileSizeCache::Value bflv = wait_size(bflc);
+            assert(bflv.state == FileSizeCache::State::Unavailable);
+        } else {
+            std::printf("[SKIP] broken file symlink creation unavailable (%d)\n", bfec.value());
+#ifndef _WIN32
+            assert(false);
+#endif
+        }
+    }
+
+    // 5. Top-level symlinked directory (e.g. Violet's extracted -> external folder) MUST resolve size
+    // while still skipping internal symlink loops inside the target directory.
+    fs::path link_dir = tmp / "extracted_symlink";
+    fs::create_directory_symlink(dir, link_dir, ec);
+    if (!ec) {
+        FileSizeCache sym_cache;
+        sym_cache.reset(link_dir.u8string());
+        FileSizeCache::Value sv = wait_size(sym_cache);
+        assert(sv.state == FileSizeCache::State::Ready);
+        assert(sv.bytes == 3345);
+    } else {
+        std::printf("[SKIP] top-level directory symlink creation unavailable (%d)\n", ec.value());
+#ifndef _WIN32
+        assert(false);
+#endif
+    }
+
+    // 6. Broken top-level directory symlink must fail cleanly as Unavailable
+    fs::path broken_link = tmp / "broken_symlink";
+    fs::create_directory_symlink(tmp / "does_not_exist_target", broken_link, ec);
+    if (!ec) {
+        FileSizeCache broken_cache;
+        broken_cache.reset(broken_link.u8string());
+        FileSizeCache::Value bv = wait_size(broken_cache);
+        assert(bv.state == FileSizeCache::State::Unavailable);
+    } else {
+        std::printf("[SKIP] broken directory symlink creation unavailable (%d)\n", ec.value());
+#ifndef _WIN32
+        assert(false);
+#endif
+    }
+
+#ifdef _WIN32
+    // 7. Windows NTFS directory junction (works without admin/Developer Mode privileges!)
+    // Tests both top-level junction traversal and descendant junction loop skipping.
+    {
+        fs::path junc_dir = tmp / "extracted_junction";
+        fs::path loop_junc = dir / "junc_loop";
+        std::string cmd1 = "cmd /c mklink /J \"" + junc_dir.string() + "\" \"" + dir.string() + "\" >nul 2>&1";
+        std::string cmd2 = "cmd /c mklink /J \"" + loop_junc.string() + "\" \"" + dir.string() + "\" >nul 2>&1";
+        assert(std::system(cmd1.c_str()) == 0);
+        assert(std::system(cmd2.c_str()) == 0);
+        FileSizeCache jc;
+        jc.reset(junc_dir.u8string());
+        FileSizeCache::Value jv = wait_size(jc);
+        assert(jv.state == FileSizeCache::State::Ready && jv.bytes == 3345);
+        // Broken junction (target removed) must return Unavailable
+        fs::path dead_target = tmp / "dead_junc_target";
+        fs::create_directories(dead_target);
+        fs::path dead_junc = tmp / "dead_junction";
+        std::string cmd3 = "cmd /c mklink /J \"" + dead_junc.string() + "\" \"" + dead_target.string() + "\" >nul 2>&1";
+        assert(std::system(cmd3.c_str()) == 0);
+        fs::remove_all(dead_target);
+        FileSizeCache djc;
+        djc.reset(dead_junc.u8string());
+        FileSizeCache::Value djv = wait_size(djc);
+        assert(djv.state == FileSizeCache::State::Unavailable);
+        std::error_code rme;
+        fs::remove(loop_junc, rme);
+        fs::remove(junc_dir, rme);
+        fs::remove(dead_junc, rme);
+    }
+#endif
 
     // Suspension clears & withholds results until resumed
     cache.set_suspended(true);
@@ -653,6 +773,237 @@ static void test_app_cheat_workflow() {
     assert(mock.last_slot == "scarlet" && mock.last_main == "save/scarlet/save_0/main");
     assert(mock.last_items.size() == 1 && mock.last_items[0].first == "master_ball" && mock.last_items[0].second == 999);
     assert(!toasts.snapshot().empty() && toasts.snapshot().back().kind == ToastKind::Success);
+
+    // 8. Per-slot Shiny Charm isolation: Violet owned=1 vs Scarlet owned=0 stay independent on switch
+    mock.query_line = "state: owned=1 pokedex_known=1 pokedex_complete=1 can_remove=0 caught=400/400";
+    assert(wf.refresh_shiny_charm(GameSlot::Violet, true));
+    jobs.wait(CheatWorkflow::kQueryJobKey);
+    mock.query_line = "state: owned=0 pokedex_known=1 pokedex_complete=0 can_remove=0 caught=12/400";
+    assert(wf.refresh_shiny_charm(GameSlot::Scarlet, true));
+    jobs.wait(CheatWorkflow::kQueryJobKey);
+    {
+        auto snap = wf.snapshot();
+        assert(snap.shiny_charm_for(GameSlot::Violet).valid && snap.shiny_charm_for(GameSlot::Violet).owned);
+        assert(snap.shiny_charm_for(GameSlot::Scarlet).valid && !snap.shiny_charm_for(GameSlot::Scarlet).owned);
+    }
+    // Switching back to Violet uses cached per-slot state without clobbering Scarlet
+    assert(!wf.refresh_shiny_charm(GameSlot::Violet, false));
+    assert(wf.snapshot().shiny_charm_for(GameSlot::Violet).owned);
+    assert(!wf.snapshot().shiny_charm_for(GameSlot::Scarlet).owned);
+
+    // 9. Slot-specific invalidation: applying cheats to Violet clears ONLY Violet's key, keeping Scarlet cached!
+    assert(wf.apply_cheats(GameSlot::Violet, {{"rare_candy", 10}}));
+    jobs.wait(CheatWorkflow::kApplyJobKey);
+    assert(wf.snapshot().shiny_charm_for(GameSlot::Violet).key.empty());
+    assert(!wf.snapshot().shiny_charm_for(GameSlot::Scarlet).key.empty());
+    assert(!wf.refresh_shiny_charm(GameSlot::Scarlet, false));  // Scarlet still cached
+
+    // 10. invalidate_shiny_cache() clears BOTH slots
+    wf.invalidate_shiny_cache();
+    assert(wf.snapshot().shiny_charm_for(GameSlot::Violet).key.empty());
+    assert(wf.snapshot().shiny_charm_for(GameSlot::Scarlet).key.empty());
+
+    // 11. M3 Concurrency & Race Guard:
+    //  a) Query starts -> blocked at barrier; query_running_for(Violet) is true, query_running_for(Scarlet) is false.
+    //  b) Apply starts while query is in flight -> bumps mutation_gen_; refresh_shiny_charm() MUST NOT launch a second query while apply runs.
+    //  c) Stale query unblocks and completes after apply invalidation -> stale result MUST be discarded (not committed).
+    //  d) Apply finishes -> fresh query runs cleanly.
+    //  e) Slot switches + forced refresh while another query is in flight -> NOT permanently lost; runs on next poll.
+    {
+        class BarrierZaClient final : public IZaImportClient {
+        public:
+            std::mutex m;
+            std::condition_variable cv;
+            bool block_query = false;
+            bool query_entered = false;
+            bool release_query = false;
+            bool block_apply = false;
+            bool apply_entered = false;
+            bool release_apply = false;
+            std::atomic<int> query_calls{0};
+            std::string query_line = "state: owned=0 pokedex_known=1 pokedex_complete=0 can_remove=0 caught=1/400";
+
+            bool available() const override { return true; }
+            ZaImportCallResult query_cheat(const std::string &, const std::string &,
+                                           const std::string &, const std::string &) override {
+                query_calls++;
+                std::string line;
+                {
+                    std::unique_lock<std::mutex> lk(m);
+                    if (block_query) {
+                        query_entered = true;
+                        cv.notify_all();
+                        cv.wait(lk, [&] { return release_query; });
+                    }
+                    line = query_line;
+                }
+                return {0, line, ""};
+            }
+            ZaImportCallResult mutate_cheats(const std::string &, const std::string &,
+                                             const std::vector<std::pair<std::string, int>> &,
+                                             const std::string &, const std::string &) override {
+                std::unique_lock<std::mutex> lk(m);
+                if (block_apply) {
+                    apply_entered = true;
+                    cv.notify_all();
+                    cv.wait(lk, [&] { return release_apply; });
+                }
+                return {0, "ok: applied", ""};
+            }
+            ZaImportCallResult run_pokemon(const std::vector<std::string> &, const std::string &) override {
+                return {0, "", "{}"};
+            }
+        };
+
+        BarrierZaClient bm;
+        bm.block_query = true;
+        bm.block_apply = true;
+        std::atomic<int> fp_ver{1};
+        CheatWorkflowDeps bdeps = deps;
+        bdeps.save_fingerprint = [&](const std::string &s, const std::string &p) {
+            return s + "|" + p + "|v" + std::to_string(fp_ver.load());
+        };
+        CheatWorkflow bwf(jobs, bm, toasts, bdeps);
+
+        // Start Violet query and wait until inside query_cheat()
+        assert(bwf.refresh_shiny_charm(GameSlot::Violet, true));
+        {
+            std::unique_lock<std::mutex> lk(bm.m);
+            bm.cv.wait(lk, [&] { return bm.query_entered; });
+        }
+        assert(bwf.snapshot().query_running_for(GameSlot::Violet));
+        assert(!bwf.snapshot().query_running_for(GameSlot::Scarlet));
+
+        // Start apply on Violet while query is still in flight
+        assert(bwf.apply_cheats(GameSlot::Violet, {{"shiny_charm", 1}}));
+        {
+            std::unique_lock<std::mutex> lk(bm.m);
+            bm.cv.wait(lk, [&] { return bm.apply_entered; });
+        }
+
+        // Release stale query while apply is still running: stale owned=0 result MUST be discarded!
+        {
+            std::lock_guard<std::mutex> lk(bm.m);
+            bm.release_query = true;
+        }
+        bm.cv.notify_all();
+        jobs.wait(CheatWorkflow::kQueryJobKey);
+        assert(!bwf.snapshot().query_running);
+        assert(!bwf.snapshot().shiny_charm_for(GameSlot::Violet).valid);
+
+        // While apply_running == true, polling refresh_shiny_charm() MUST NOT launch a query (even if fingerprint changed!)
+        fp_ver = 2;
+        const int calls_before = bm.query_calls.load();
+        assert(!bwf.refresh_shiny_charm(GameSlot::Violet, false));
+        assert(!bwf.refresh_shiny_charm(GameSlot::Violet, true));
+        assert(bm.query_calls.load() == calls_before);
+
+        // Finish apply -> fresh query now runs and commits owned=1
+        {
+            std::lock_guard<std::mutex> lk(bm.m);
+            bm.block_query = false;
+            bm.query_line = "state: owned=1 pokedex_known=1 pokedex_complete=0 can_remove=1 caught=10/400";
+            bm.release_apply = true;
+        }
+        bm.cv.notify_all();
+        jobs.wait(CheatWorkflow::kApplyJobKey);
+        assert(bwf.refresh_shiny_charm(GameSlot::Violet, false));
+        jobs.wait(CheatWorkflow::kQueryJobKey);
+        assert(bwf.snapshot().shiny_charm_for(GameSlot::Violet).valid);
+        assert(bwf.snapshot().shiny_charm_for(GameSlot::Violet).owned);
+
+        // Cache Scarlet first, then start a blocked Violet query and request a forced Scarlet refresh mid-flight
+        {
+            std::lock_guard<std::mutex> lk(bm.m);
+            bm.query_line = "state: owned=0 pokedex_known=1 pokedex_complete=0 can_remove=0 caught=5/400";
+        }
+        assert(bwf.refresh_shiny_charm(GameSlot::Scarlet, true));
+        jobs.wait(CheatWorkflow::kQueryJobKey);
+        assert(bwf.snapshot().shiny_charm_for(GameSlot::Scarlet).valid);
+        assert(!bwf.snapshot().shiny_charm_for(GameSlot::Scarlet).owned);
+
+        {
+            std::lock_guard<std::mutex> lk(bm.m);
+            bm.block_query = true;
+            bm.query_entered = false;
+            bm.release_query = false;
+        }
+        assert(bwf.refresh_shiny_charm(GameSlot::Violet, true));
+        {
+            std::unique_lock<std::mutex> lk(bm.m);
+            bm.cv.wait(lk, [&] { return bm.query_entered; });
+        }
+        // Switch to Scarlet & request forced refresh while Violet is in flight -> queued, not lost!
+        assert(!bwf.refresh_shiny_charm(GameSlot::Scarlet, true));
+        {
+            std::lock_guard<std::mutex> lk(bm.m);
+            bm.block_query = false;
+            bm.release_query = true;
+            bm.query_line = "state: owned=1 pokedex_known=1 pokedex_complete=0 can_remove=1 caught=5/400";
+        }
+        bm.cv.notify_all();
+        jobs.wait(CheatWorkflow::kQueryJobKey);
+        // Next normal (force=false) poll for Scarlet MUST execute the queued forced refresh even though key didn't change!
+        assert(bwf.refresh_shiny_charm(GameSlot::Scarlet, false));
+        jobs.wait(CheatWorkflow::kQueryJobKey);
+        assert(bwf.snapshot().shiny_charm_for(GameSlot::Scarlet).valid);
+        assert(bwf.snapshot().shiny_charm_for(GameSlot::Scarlet).owned);
+    }
+
+    // 12. A poll between "the query task cleared query_running" and "JobRunner marked its job finished" is refused by
+    // start(): the workflow must not stay busy forever. A stand-in job held on a barrier under the query's key keeps
+    // that exact state (query_running == false, is_running(key) == true) for as long as the test needs it.
+    {
+        CheatWorkflow rwf(jobs, mock, toasts, deps);
+        mock.query_line = "state: owned=0 pokedex_known=1 pokedex_complete=0 can_remove=0 caught=1/400";
+        assert(rwf.refresh_shiny_charm(GameSlot::Violet, false));
+        jobs.wait(CheatWorkflow::kQueryJobKey);
+        assert(rwf.snapshot().shiny_charm_for(GameSlot::Violet).valid);
+
+        std::mutex m;
+        std::condition_variable cv;
+        bool release = false;
+        auto hold_query_key = [&]() {
+            release = false;
+            assert(jobs.start(CheatWorkflow::kQueryJobKey, [&](const JobContext &) -> JobResult {
+                std::unique_lock<std::mutex> lk(m);
+                cv.wait(lk, [&] { return release; });
+                return {true, false, ""};
+            }));
+            assert(!rwf.snapshot().query_running && jobs.is_running(CheatWorkflow::kQueryJobKey));
+        };
+        auto finish_previous_job = [&]() {
+            {
+                std::lock_guard<std::mutex> lk(m);
+                release = true;
+            }
+            cv.notify_all();
+            jobs.wait(CheatWorkflow::kQueryJobKey);
+        };
+
+        // a) Ordinary poll after switching to a slot not read yet: refused, not wedged, then runs on the next poll
+        hold_query_key();
+        assert(!rwf.refresh_shiny_charm(GameSlot::Scarlet, false));
+        const bool wedged = rwf.snapshot().query_running;
+        finish_previous_job();  // (before the assert: a failure must not leave the held job behind)
+        assert(!wedged && "a refused start() left query_running set");
+        assert(rwf.refresh_shiny_charm(GameSlot::Scarlet, false));
+        jobs.wait(CheatWorkflow::kQueryJobKey);
+        assert(!rwf.snapshot().query_running);
+        assert(rwf.snapshot().shiny_charm_for(GameSlot::Scarlet).valid);
+
+        // b) Forced refresh of a cached slot: refused, but still owed - the next ordinary poll runs it, once
+        mock.query_line = "state: owned=1 pokedex_known=1 pokedex_complete=0 can_remove=1 caught=2/400";
+        hold_query_key();
+        assert(!rwf.refresh_shiny_charm(GameSlot::Scarlet, true));
+        assert(!rwf.snapshot().query_running);
+        finish_previous_job();
+        assert(rwf.refresh_shiny_charm(GameSlot::Scarlet, false));
+        jobs.wait(CheatWorkflow::kQueryJobKey);
+        assert(rwf.snapshot().shiny_charm_for(GameSlot::Scarlet).owned);
+        assert(!rwf.snapshot().shiny_charm_for(GameSlot::Violet).owned);  // (the other slot's cache is untouched)
+        assert(!rwf.refresh_shiny_charm(GameSlot::Scarlet, false));
+    }
 
     jobs.shutdown();
 }

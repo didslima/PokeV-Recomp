@@ -153,7 +153,9 @@ typedef struct {
     bool fps60_lock;  // with fps60: stays at 60 even when this PC can't hold it (slow motion below; runtime/hle/framepace.c)
     int ff_speed;     // fast forward while its key / button is held: 0 off, 2, 3 times (runtime/hle/fast_forward.c)
     bool ff_toggle[2];  // by BIND_DEV_* (controller, keyboard): pressed once on, again off, instead of held
-    bool sv_higher_shiny_rate;  // Scarlet/Violet Higher Shiny Rate (launcher: Cheats > Shiny): wild encounters only, off
+    bool sv_higher_shiny_rate;  // Scarlet/Violet Higher Shiny Rate legacy/global fallback (launcher: Cheats > Shiny): wild encounters only, off
+    bool sv_higher_shiny_rate_violet;   // Per-game Higher Shiny Rate for Pokémon Violet (off by default)
+    bool sv_higher_shiny_rate_scarlet;  // Per-game Higher Shiny Rate for Pokémon Scarlet (off by default)
     bool sv_tera_raid_shiny;  // Scarlet/Violet Tera Raid Shiny Cheat (launcher: Cheats > Shiny): normal offline Paldea raids,
                               // a legal shiny seed in place of the den's at generation (runtime/hle/sv_tera_raid_shiny.c); off
     bool battle_tower;      // Scarlet/Violet Battle Tower (runtime/hle/sv_battle_tower.c): the academy's tournament, from the next start
@@ -191,6 +193,10 @@ const char *ui_text_zh(int i);  // the table's Chinese lines, NULL after the las
 #define UI_TR(en, pt) ui_tr(en, pt)
 // name is one of list's '|'-separated entries
 bool settings_list_has(const char *list, const char *name);
+
+// Per-game Higher Shiny Rate helpers (slot: "violet" or "scarlet"; unknown/NULL defaults to violet).
+bool settings_sv_higher_shiny_rate_for(const Settings *s, const char *slot);
+void settings_set_sv_higher_shiny_rate_for(Settings *s, const char *slot, bool on);
 
 // Whether mod `name` is enabled globally AND for `slot` ("violet" or "scarlet").
 static inline bool settings_mod_enabled_for(const Settings *s, const char *name, const char *slot) {

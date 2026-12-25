@@ -47,11 +47,11 @@ struct ToolsViewCallbacks {
     std::function<std::string()> ptbr_download_url;
     std::function<std::string()> ptbr_site_url;
 
-    // Cheats (async CheatWorkflow + runtime toggles)
+    // Cheats (async CheatWorkflow + per-game runtime toggles)
     CheatWorkflow *cheat_workflow = nullptr;
     std::function<bool(GameSlot)> has_save_for_slot;
-    std::function<bool(const std::string &id)> get_runtime_cheat;
-    std::function<void(const std::string &id, bool enabled)> set_runtime_cheat;
+    std::function<bool(GameSlot slot, const std::string &id)> get_runtime_cheat;
+    std::function<void(GameSlot slot, const std::string &id, bool enabled)> set_runtime_cheat;
 
     // HD Textures
     std::function<HdTexturesSnapshot()> probe_hd_textures;
