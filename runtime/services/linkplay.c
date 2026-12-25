@@ -157,8 +157,14 @@ static uint64_t lcid_pick(void) {
     }
     uint8_t id[8];
     const GameIdentity *g = game_identity_read("extracted/exefs/main", id) ? game_identity_find(id) : NULL;
-    if (g && g->slot && !strcmp(g->slot, "scarlet")) return 0x0100A3D008C5C000ull;
-    return 0x01008F6008C5E000ull;  // Violet (and anything unknown)
+    if (g && g->slot && !strcmp(g->slot, "scarlet")) return LCID_SCARLET;
+    return LCID_VIOLET;  // Violet (and anything unknown)
+}
+
+// Scarlet and Violet play together on a Switch, but each version's network has its own ID here: a search from one also
+// takes the other's rooms (issue #180: the link was up, and the Scarlet player's search left the Violet room out)
+uint64_t linkplay_lcid_alt(uint64_t lcid) {
+    return lcid == LCID_SCARLET ? LCID_VIOLET : lcid == LCID_VIOLET ? LCID_SCARLET : 0;
 }
 
 static void hook_log(void *u, const char *line) {
@@ -310,6 +316,7 @@ coop_node *linkplay_node(void) {
         return NULL;
     }
     c.lcid = lcid_pick();
+    c.lcid_alt = linkplay_lcid_alt(c.lcid);
     // NodeInfo.Platform: the module comes from a Switch 2 game and says 1 (Switch 2); Scarlet / Violet are Switch 1 games,
     // whose SDK has a reserved byte there that a Switch leaves 0
     c.platform = 0;

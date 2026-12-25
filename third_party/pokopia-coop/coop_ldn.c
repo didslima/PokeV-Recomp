@@ -447,17 +447,22 @@ uint32_t coop_ldn_close_station(coop_node *n) {
     if (n->ls == COOP_LS_STATION_CONNECTED) { cmp_station_leave(n); n->have_info = 0; n->subnet = 0; }
     return move(n, S(STATION) | S(STATION_CONNECTED), COOP_LS_INITIALIZED);
 }
-static int filter_match(coop_node *n, const uint8_t *info, const uint8_t *f) {
+// pokev extension: paired versions (coop.h lcid_alt): the two IDs count as one
+static int lcid_same(const coop_cfg *c, uint64_t a, uint64_t b) {
+    return a == b || (c->lcid && c->lcid_alt && (a == c->lcid || a == c->lcid_alt) && (b == c->lcid || b == c->lcid_alt));
+}
+// NULL: listed; else the field that keeps the network out (pokev extension: named in the log)
+static const char *filter_miss(coop_node *n, const uint8_t *info, const uint8_t *f) {
     uint32_t fl = get32(f + 0x5C);
     uint64_t want = get64(f);
     if (n->cfg.lcid && want == ~0ull) want = n->cfg.lcid;
-    if ((fl & 0x01) && get64(info) != want) return 0;                                    // LocalCommunicationId
-    if ((fl & 0x02) && memcmp(info + 0x10, f + 0x10, 16)) return 0;                      // SessionId
-    if ((fl & 0x04) && !(get32(f + 0x20) & info[0x4B])) return 0;                        // NetworkType (bit mask: 3 is any)
-    if ((fl & 0x08) && memcmp(info + 0x20, f + 0x24, 6)) return 0;                       // Bssid
-    if ((fl & 0x10) && (info[0x26] != f[0x2A] || memcmp(info + 0x27, f + 0x2B, info[0x26] < 33 ? info[0x26] : 33))) return 0;   // Ssid
-    if ((fl & 0x20) && get16(info + 0xA) != get16(f + 0xA)) return 0;                     // SceneId
-    return 1;
+    if ((fl & 0x01) && !lcid_same(&n->cfg, get64(info), want)) return "LocalCommunicationId";   // LocalCommunicationId
+    if ((fl & 0x02) && memcmp(info + 0x10, f + 0x10, 16)) return "SessionId";   // SessionId
+    if ((fl & 0x04) && !(get32(f + 0x20) & info[0x4B])) return "NetworkType";   // NetworkType (bit mask: 3 is any)
+    if ((fl & 0x08) && memcmp(info + 0x20, f + 0x24, 6)) return "Bssid";   // Bssid
+    if ((fl & 0x10) && (info[0x26] != f[0x2A] || memcmp(info + 0x27, f + 0x2B, info[0x26] < 33 ? info[0x26] : 33))) return "Ssid";   // Ssid
+    if ((fl & 0x20) && get16(info + 0xA) != get16(f + 0xA)) return "SceneId";   // SceneId
+    return NULL;
 }
 // Every host the station knows is asked for its NetworkInfo: the configured one (join), or the ones DNS-SD found (auto). A host whose build or
 // mods differ, or that speaks another coop protocol, is not listed (coop_mpnet.c logs why once)
@@ -505,27 +510,28 @@ uint32_t coop_ldn_scan(coop_node *n, void *out, int *count, int max, const void 
         cldn_wait(n, 1000000);
     }
     int found = 0, hidden = 0, filtered = 0;
+    const char *miss = NULL, *m;
     for (int i = 0; i < PEERS; i++) {
         peer *p = &n->pr[i];
         if (!p->used || !p->scan_wait) continue;
         p->scan_wait = 0;
         if (!p->scan_done || !p->scan_has) continue;
         if (p->compat < 0) { hidden++; continue; }
-        if (filter && !filter_match(n, p->scan_info, filter)) { filtered++; continue; }
+        if (filter && (m = filter_miss(n, p->scan_info, filter))) { filtered++; miss = m; continue; }
         if (found < max) memcpy((uint8_t *)out + (size_t)found * LDN_NETINFO, p->scan_info, LDN_NETINFO), found++;
     }
     for (int i = 0; i < n->nxl; i++) {   // pokopia-recomp extension: room list: the listed rooms not already listed above (a joined or dialled one)
         int dup = 0;
         for (int k = 0; k < found && !dup; k++) dup = !memcmp((uint8_t *)out + (size_t)k * LDN_NETINFO, n->xl[i].info, 0x20);
         if (dup) continue;
-        if (filter && !filter_match(n, n->xl[i].info, filter)) { filtered++; continue; }
+        if (filter && (m = filter_miss(n, n->xl[i].info, filter))) { filtered++; miss = m; continue; }
         if (found < max) memcpy((uint8_t *)out + (size_t)found * LDN_NETINFO, n->xl[i].info, LDN_NETINFO), found++;
     }
     if (count) *count = found;
     int code = found | hidden << 8 | filtered << 16;
     if (code != n->scan_logged) {
-        coop_logf(n, "ldn: Scan: %d network(s) found, %d host(s) asked%s%s", found, asked, hidden ? ", some hidden (another build or other mods)" : "",
-                  filtered ? ", some not matching the game's filter" : "");
+        coop_logf(n, "ldn: Scan: %d network(s) found, %d host(s) asked%s%s%s%s", found, asked, hidden ? ", some hidden (another build or other mods)" : "",
+                  filtered ? ", some not matching the game's filter (" : "", filtered ? miss : "", filtered ? ")" : "");
         n->scan_logged = code;
     }
     n->scan_busy = 0;
