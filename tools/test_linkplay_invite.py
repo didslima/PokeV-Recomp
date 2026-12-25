@@ -1,6 +1,6 @@
 """Link Play's invites (runtime/services/linkplay.c, tools/test_linkplay_invite.c): which typed public addresses are taken, an
-invite made from one (issue #180: a router without UPnP) and read back, linkplay.ini, and a new room code waiting for a
-restart. No network, SDL or game files needed."""
+invite made from one (issue #180: a router without UPnP) and read back, linkplay.ini, a new room code waiting for a
+restart, and Scarlet and Violet finding, joining and sending to each other (over 127.0.0.1). No outside network, SDL or game files needed."""
 import os
 from pathlib import Path
 import shlex

@@ -30,6 +30,10 @@ coop_node *linkplay_node(void);
 // The node when ldn:u already made it and the game's LDN is initialized (bsd.c: the game's UDP sockets go to the virtual
 // network then), else NULL. Never makes it.
 coop_node *linkplay_node_active(void);
+// The other version's LocalCommunicationId (Scarlet's for Violet's and back), 0 for any other ID
+#define LCID_SCARLET 0x0100A3D008C5C000ull
+#define LCID_VIOLET 0x01008F6008C5E000ull
+uint64_t linkplay_lcid_alt(uint64_t lcid);
 // A room open or joined: other players' games follow this one (fast_forward.c)
 bool linkplay_in_room(void);
 // The state-change hook's target: ldn.c's AttachStateChangeEvent event (NULL: none attached yet).
