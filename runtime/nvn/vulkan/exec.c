@@ -8759,8 +8759,8 @@ static void draw(CmdRec *r, bool indexed) {
     }
     NvnProgram *bound = st.program;  // (issue #22: draw_ may draw E with a substitute program - i22fix_apply - the game's
     draw_(r, indexed);               // program back after every draw, whatever draw_ did)
-    if (bf_state) bf_draw_end();  // (F9: bright_finder.h)
     st.program = bound;
+    if (bf_state) bf_draw_end();  // (F9: bright_finder.h)
     if (g_vk.hdr && st.rt.color[0] && !st.color_state[0] && st.rt.color[0]->backend &&
         ((TexBackend *)st.rt.color[0]->backend)->presented)
         hdr_snapshot(st.rt.color[0]);  // (the game's picture in the image it shows, before the HUD over it)
