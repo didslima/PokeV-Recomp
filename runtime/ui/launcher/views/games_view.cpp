@@ -36,6 +36,24 @@ std::string format_bytes_gb(uint64_t bytes) {
     return buf;
 }
 
+void draw_header_wash(ImDrawList *dl, ImVec2 wp, ImVec2 ws, const ImVec4 &accent, bool strong) {
+    const float inset = 1.5f;
+    const float wash_h = std::min(ws.y - inset * 2.0f, strong ? 92.0f : 64.0f);
+    if (wash_h <= 4.0f) return;
+    const ImVec2 a(wp.x + inset, wp.y + inset);
+    const ImVec2 b(wp.x + ws.x - inset, wp.y + inset + wash_h);
+    const ImU32 top_col = ui_design::to_u32(ui_design::with_alpha(accent, strong ? 0.14f : 0.06f));
+    const ImU32 bot_col = ui_design::to_u32(ui_design::with_alpha(accent, 0.0f));
+    dl->PushClipRect(a, b, true);
+    dl->AddRectFilledMultiColor(a, b, top_col, top_col, bot_col, bot_col);
+    if (strong) {
+        dl->AddLine(ImVec2(wp.x + ui_design::RAD_LG, wp.y + 1.0f),
+                    ImVec2(wp.x + ws.x - ui_design::RAD_LG, wp.y + 1.0f),
+                    ui_design::to_u32(ui_design::with_alpha(accent, 0.50f)), 1.0f);
+    }
+    dl->PopClipRect();
+}
+
 void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
                       GameSlot slot, float card_w, const GamesViewCallbacks &cb) {
     const auto &st = ctrl.state();
@@ -47,24 +65,18 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
     const bool is_active = (st.active_game == slot);
     const bool this_busy = st.build.busy && st.build.target_slot == slot;
     const bool any_busy = st.build.busy || st.maintenance_busy || st.plugin_preparing;
+    const ImVec4 gacc = ui_design::game_accent(is_scarlet);
 
     char card_id[32];
     std::snprintf(card_id, sizeof card_id, "##game_card_%s", slot_key(slot));
 
-    if (ui::card_begin(card_id, ImVec2(card_w, 0.0f), ui_design::game_accent(is_scarlet),
-                       ImGuiWindowFlags_NoScrollbar)) {
-        // Header: Game title + Active badge + Status pill
-        if (fonts.h2) ImGui::PushFont(fonts.h2);
-        ImGui::TextColored(t.text_primary, "%s", slot_display_name(slot));
-        if (fonts.h2) ImGui::PopFont();
+    if (ui::card_begin(card_id, ImVec2(card_w, 0.0f), gacc, ImGuiWindowFlags_NoScrollbar)) {
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        const ImVec2 wp = ImGui::GetWindowPos();
+        const ImVec2 ws = ImGui::GetWindowSize();
+        draw_header_wash(dl, wp, ws, gacc, is_active);
 
-        if (is_active) {
-            ImGui::SameLine(0.0f, ui_design::SP_2);
-            ui::badge(UI_TR("Active", "Ativo"),
-                      is_scarlet ? ui::SemanticTone::Scarlet : ui::SemanticTone::Violet);
-        }
-
-        // Right-aligned status badge
+        // Uppercase slot kicker + right-aligned Status pill
         std::string status_lbl;
         ui::SemanticTone status_tone = ui::SemanticTone::Neutral;
         std::optional<ui_design::Icon> status_icon = std::nullopt;
@@ -81,110 +93,168 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
         } else if (game.readiness == GameReadiness::NeedsRebuild) {
             status_lbl = UI_TR("Rebuild needed", "Recompilar");
             status_tone = ui::SemanticTone::Warning;
+            status_icon = ui_design::Icon::Warning;
         } else if (game.readiness == GameReadiness::ResumableBuild) {
             status_lbl = UI_TR("Resumable", "Retomável");
             status_tone = ui::SemanticTone::Warning;
+            status_icon = ui_design::Icon::Warning;
         } else if (game.readiness == GameReadiness::ForeignFiles) {
             status_lbl = UI_TR("Incompatible", "Incompatível");
             status_tone = ui::SemanticTone::Danger;
+            status_icon = ui_design::Icon::Error;
         } else {
             status_lbl = UI_TR("Not set up", "Não configurado");
             status_tone = ui::SemanticTone::Neutral;
         }
 
+        if (fonts.kicker) ImGui::PushFont(fonts.kicker);
+        ImGui::TextColored(is_active ? gacc : t.text_muted, "%s",
+                           is_active ? UI_TR("ACTIVE GAME", "JOGO ATIVO")
+                                     : UI_TR("GAME SLOT", "SLOT DE JOGO"));
+        if (fonts.kicker) ImGui::PopFont();
+
         ImGui::SameLine();
-        const float badge_est = ImGui::CalcTextSize(status_lbl.c_str()).x + (status_icon ? 34.0f : 18.0f);
-        const float avail = ImGui::GetContentRegionAvail().x;
-        if (avail > badge_est) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - badge_est));
+        const float badge_est = ImGui::CalcTextSize(status_lbl.c_str()).x + (status_icon ? 36.0f : 20.0f);
+        const float avail_hdr = ImGui::GetContentRegionAvail().x;
+        if (avail_hdr > badge_est) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail_hdr - badge_est));
         ui::badge(status_lbl.c_str(), status_tone, status_icon);
+
+        // Game title + Active pill (keep identical row height on active & inactive cards)
+        const float title_y = ImGui::GetCursorPosY();
+        if (fonts.h1) ImGui::PushFont(fonts.h1);
+        else if (fonts.h2) ImGui::PushFont(fonts.h2);
+        ImGui::TextColored(t.text_primary, "%s", slot_display_name(slot));
+        const float after_title_y = ImGui::GetCursorPosY();
+        if (fonts.h1 || fonts.h2) ImGui::PopFont();
+
+        if (is_active) {
+            ImGui::SameLine(0.0f, ui_design::SP_2);
+            ImGui::SetCursorPosY(title_y + 2.0f);
+            ui::badge(UI_TR("Active", "Ativo"),
+                      is_scarlet ? ui::SemanticTone::Scarlet : ui::SemanticTone::Violet);
+        }
+        ImGui::SetCursorPosY(after_title_y);
 
         ui::divider(ui_design::SP_3);
 
         if (this_busy) {
-            // Active compilation card (Concept D right card)
-            char pct_txt[48];
-            int pct = static_cast<int>(std::clamp(st.build.progress, 0.0f, 1.0f) * 100.0f + 0.5f);
-            std::snprintf(pct_txt, sizeof pct_txt, "%d%%", pct);
-            ui::progress_bar(st.build.progress, pct_txt, 8.0f);
+            // Recessed compilation progress well
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bg_sidebar);
+            ImGui::PushStyleColor(ImGuiCol_Border, t.border_subtle);
+            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::RAD_MD);
+            ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::SP_4, ui_design::SP_3));
+            char well_id[48];
+            std::snprintf(well_id, sizeof well_id, "##gc_prog_well_%s", slot_key(slot));
+            if (ImGui::BeginChild(well_id, ImVec2(0.0f, 0.0f),
+                                  ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY,
+                                  ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+                char pct_txt[48];
+                int pct = static_cast<int>(std::clamp(st.build.progress, 0.0f, 1.0f) * 100.0f + 0.5f);
+                std::snprintf(pct_txt, sizeof pct_txt, "%d%%", pct);
+                ui::progress_bar(st.build.progress, pct_txt, 8.0f);
 
-            ImGui::Spacing();
-            const char *step_lbl =
-                st.build.step == BuildStep::PreparingPrompts
-                    ? UI_TR("Preparing controller button icons...", "Preparando os ícones dos botões...")
-                : st.build.step == BuildStep::CompilingCode
-                    ? UI_TR("Compiling native game code...", "Compilando o código nativo do jogo...")
-                    : UI_TR("Reading and verifying game files...", "Lendo e verificando os arquivos do jogo...");
-            if (fonts.caption) ImGui::PushFont(fonts.caption);
-            ImGui::TextColored(t.text_secondary, "%s", step_lbl);
-            if (fonts.caption) ImGui::PopFont();
+                ImGui::Spacing();
+                const char *step_lbl =
+                    st.build.step == BuildStep::PreparingPrompts
+                        ? UI_TR("Preparing controller button icons...", "Preparando os ícones dos botões...")
+                    : st.build.step == BuildStep::CompilingCode
+                        ? UI_TR("Compiling native game code...", "Compilando o código nativo do jogo...")
+                        : UI_TR("Reading and verifying game files...", "Lendo e verificando os arquivos do jogo...");
+                if (fonts.caption) ImGui::PushFont(fonts.caption);
+                ImGui::TextColored(t.text_secondary, "%s", step_lbl);
+                if (fonts.caption) ImGui::PopFont();
 
-            ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
-            auto step_state = [&](BuildStep target) -> ui::StepState {
-                if (static_cast<int>(st.build.step) > static_cast<int>(target)) return ui::StepState::Done;
-                if (st.build.step == target) return ui::StepState::Active;
-                return ui::StepState::Pending;
-            };
-            const ui::ChecklistStep steps[3] = {
-                {UI_TR("Read & verify game files", "Ler e verificar arquivos do jogo"),
-                 step_state(BuildStep::ReadingFiles)},
-                {UI_TR("Compile native game code", "Compilar código nativo do jogo"),
-                 step_state(BuildStep::CompilingCode)},
-                {UI_TR("Prepare controller button prompts", "Preparar ícones dos botões"),
-                 step_state(BuildStep::PreparingPrompts)},
-            };
-            ui::step_checklist(steps, 3);
-            ui::divider(ui_design::SP_3);
+                ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
+                auto step_state = [&](BuildStep target) -> ui::StepState {
+                    if (static_cast<int>(st.build.step) > static_cast<int>(target)) return ui::StepState::Done;
+                    if (st.build.step == target) return ui::StepState::Active;
+                    return ui::StepState::Pending;
+                };
+                const ui::ChecklistStep steps[3] = {
+                    {UI_TR("Read & verify game files", "Ler e verificar arquivos do jogo"),
+                     step_state(BuildStep::ReadingFiles)},
+                    {UI_TR("Compile native game code", "Compilar código nativo do jogo"),
+                     step_state(BuildStep::CompilingCode)},
+                    {UI_TR("Prepare controller button prompts", "Preparar ícones dos botões"),
+                     step_state(BuildStep::PreparingPrompts)},
+                };
+                ui::step_checklist(steps, 3);
+            }
+            ImGui::EndChild();
+            ImGui::PopStyleVar(3);
+            ImGui::PopStyleColor(2);
 
+            ImGui::Dummy(ImVec2(0.0f, ui_design::SP_3));
             if (ui::button("##gc_cancel",
                            st.build.cancel_requested ? UI_TR("Cancelling...", "Cancelando...")
                                                      : UI_TR("Cancel Build", "Cancelar compilação"),
-                           ui::ButtonVariant::Secondary, !st.build.cancel_requested)) {
+                           ui::ButtonVariant::Secondary, !st.build.cancel_requested,
+                           ui_design::Icon::Close, 0.0f, 36.0f)) {
                 ctrl.request_cancel_build();
             }
             ImGui::Spacing();
             if (fonts.caption) ImGui::PushFont(fonts.caption);
+            ImGui::PushStyleColor(ImGuiCol_Text, t.text_muted);
             ImGui::TextWrapped("%s",
                                UI_TR("Completed objects are kept so you can resume anytime.",
                                      "Os objetos prontos são mantidos para retomar depois."));
+            ImGui::PopStyleColor();
             if (fonts.caption) ImGui::PopFont();
         } else {
-            // Installation metadata key-value rows
-            ui::kv_row(UI_TR("Version", "Versão"),
-                       !game.version.empty() ? game.version.c_str() : "—");
+            // Recessed metadata well (layered dark-graphite surface depth)
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bg_sidebar);
+            ImGui::PushStyleColor(ImGuiCol_Border, t.border_subtle);
+            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::RAD_MD);
+            ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::SP_3, ui_design::SP_2));
+            char meta_id[48];
+            std::snprintf(meta_id, sizeof meta_id, "##gc_meta_%s", slot_key(slot));
+            if (ImGui::BeginChild(meta_id, ImVec2(0.0f, 0.0f),
+                                  ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY,
+                                  ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+                ui::kv_row(UI_TR("Version", "Versão"),
+                           !game.version.empty() ? game.version.c_str() : "—");
 
-            char dlc_buf[64];
-            if (game.has_dlc && game.dlc_count > 0) {
-                std::snprintf(dlc_buf, sizeof dlc_buf,
-                              game.dlc_count == 1 ? UI_TR("1 package installed", "1 pacote instalado")
-                                                  : UI_TR("%d packages installed", "%d pacotes instalados"),
-                              game.dlc_count);
-            } else if (game.has_dlc) {
-                std::snprintf(dlc_buf, sizeof dlc_buf, "%s", UI_TR("Installed", "Instalada"));
-            } else {
-                std::snprintf(dlc_buf, sizeof dlc_buf, "%s", UI_TR("None", "Nenhuma"));
-            }
-            ui::kv_row("DLC", dlc_buf);
-
-            ui::kv_row(UI_TR("Folder", "Pasta"),
-                       !game.install_dir.empty() ? game.install_dir.c_str() : "—");
-
-            std::string size_str = "—";
-            if (game.readiness != GameReadiness::NotInstalled) {
-                if (sz.state == FileSizeCache::State::Ready) {
-                    size_str = format_bytes_gb(sz.bytes);
-                } else if (sz.state == FileSizeCache::State::Pending) {
-                    size_str = UI_TR("Calculating...", "Calculando...");
+                char dlc_buf[64];
+                if (game.has_dlc && game.dlc_count > 0) {
+                    std::snprintf(dlc_buf, sizeof dlc_buf,
+                                  game.dlc_count == 1 ? UI_TR("1 package installed", "1 pacote instalado")
+                                                      : UI_TR("%d packages installed", "%d pacotes instalados"),
+                                  game.dlc_count);
+                } else if (game.has_dlc) {
+                    std::snprintf(dlc_buf, sizeof dlc_buf, "%s", UI_TR("Installed", "Instalada"));
+                } else {
+                    std::snprintf(dlc_buf, sizeof dlc_buf, "%s", UI_TR("None", "Nenhuma"));
                 }
+                ui::kv_row("DLC", dlc_buf,
+                           game.has_dlc ? std::optional<ImVec4>(gacc) : std::nullopt);
+
+                ui::kv_row(UI_TR("Folder", "Pasta"),
+                           !game.install_dir.empty() ? game.install_dir.c_str() : "—");
+
+                std::string size_str = "—";
+                if (game.readiness != GameReadiness::NotInstalled) {
+                    if (sz.state == FileSizeCache::State::Ready) {
+                        size_str = format_bytes_gb(sz.bytes);
+                    } else if (sz.state == FileSizeCache::State::Pending) {
+                        size_str = UI_TR("Calculating...", "Calculando...");
+                    }
+                }
+                ui::kv_row(UI_TR("Size", "Tamanho"), size_str.c_str());
+                ui::kv_row(UI_TR("Cache", "Cache"),
+                           game.build_cache_present ? UI_TR("cache/objects (shared)", "cache/objects (compartilhado)")
+                                                    : UI_TR("Not built yet", "Ainda não compilado"),
+                           game.build_cache_present ? std::optional<ImVec4>(t.status_success) : std::nullopt,
+                           false);
             }
-            ui::kv_row(UI_TR("Size", "Tamanho"), size_str.c_str());
-            ui::kv_row(UI_TR("Cache", "Cache"),
-                       game.build_cache_present ? UI_TR("cache/objects (shared)", "cache/objects (compartilhado)")
-                                                : UI_TR("Not built yet", "Ainda não compilado"),
-                       std::nullopt, false);
+            ImGui::EndChild();
+            ImGui::PopStyleVar(3);
+            ImGui::PopStyleColor(2);
 
             // Inline error details if this slot failed setup/compile or holds foreign files
             if (game.readiness == GameReadiness::ForeignFiles) {
-                ImGui::Spacing();
+                ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
                 ui::banner("##gc_foreign", ui::SemanticTone::Danger,
                            UI_TR("Foreign game files refused", "Arquivos de outro jogo recusados"),
                            !game.foreign_description.empty()
@@ -192,7 +262,7 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
                                : UI_TR("This folder belongs to another game and was not touched.",
                                        "Esta pasta pertence a outro jogo e não foi alterada."));
             } else if (st.build.failed && st.build.target_slot == slot) {
-                ImGui::Spacing();
+                ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
                 ui::banner("##gc_err", ui::SemanticTone::Danger,
                            UI_TR("Setup failed", "Falha na preparação"),
                            !st.build.failure_detail.empty()
@@ -203,23 +273,25 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
 
             ui::divider(ui_design::SP_3);
 
+            const float btn_h = 36.0f;
             // Action row 1
             if (game.readiness == GameReadiness::Ready) {
-                if (ui::button("##gc_play", UI_TR("Play", "Jogar"), ui::ButtonVariant::Primary,
-                               ctrl.can_play(slot), ui_design::Icon::Play)) {
+                if (ui::button("##gc_play", UI_TR("Play", "Jogar"),
+                               is_active ? ui::ButtonVariant::HeroPlay : ui::ButtonVariant::Primary,
+                               ctrl.can_play(slot), ui_design::Icon::Play, 0.0f, btn_h)) {
                     if (ctrl.switch_active_game(slot) && !ctrl.state().restart_requested && cb.on_play_slot) {
                         cb.on_play_slot(slot);
                     }
                 }
                 ImGui::SameLine(0.0f, ui_design::SP_2);
                 if (ui::button("##gc_recompile", UI_TR("Recompile", "Recompilar"),
-                               ui::ButtonVariant::Secondary, !any_busy, ui_design::Icon::Refresh)) {
+                               ui::ButtonVariant::Secondary, !any_busy, ui_design::Icon::Refresh, 0.0f, btn_h)) {
                     ctrl.request_recompile(slot);
                 }
                 if (!is_active) {
                     ImGui::SameLine(0.0f, ui_design::SP_2);
                     if (ui::button("##gc_activate", UI_TR("Set Active", "Definir ativo"),
-                                   ui::ButtonVariant::Ghost, !any_busy)) {
+                                   ui::ButtonVariant::Ghost, !any_busy, std::nullopt, 0.0f, btn_h)) {
                         ctrl.switch_active_game(slot);
                     }
                 }
@@ -228,13 +300,15 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
                 const char *cta = (game.readiness == GameReadiness::ResumableBuild)
                                       ? UI_TR("Resume build", "Retomar compilação")
                                       : UI_TR("Compile now", "Compilar agora");
-                if (ui::button("##gc_compile", cta, ui::ButtonVariant::Primary, !any_busy, ui_design::Icon::Play)) {
+                if (ui::button("##gc_compile", cta,
+                               is_active ? ui::ButtonVariant::HeroPlay : ui::ButtonVariant::Primary,
+                               !any_busy, ui_design::Icon::Play, 0.0f, btn_h)) {
                     ctrl.request_compile_only(slot);
                 }
                 if (!is_active) {
                     ImGui::SameLine(0.0f, ui_design::SP_2);
                     if (ui::button("##gc_activate_r", UI_TR("Set Active", "Definir ativo"),
-                                   ui::ButtonVariant::Secondary, !any_busy)) {
+                                   ui::ButtonVariant::Secondary, !any_busy, std::nullopt, 0.0f, btn_h)) {
                         ctrl.switch_active_game(slot);
                     }
                 }
@@ -246,7 +320,7 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
                     ImGui::Spacing();
                 }
                 if (ui::button("##gc_choose", UI_TR("Choose...", "Escolher..."),
-                               ui::ButtonVariant::Secondary, !any_busy, ui_design::Icon::Folder)) {
+                               ui::ButtonVariant::Secondary, !any_busy, ui_design::Icon::Folder, 0.0f, btn_h)) {
                     if (ctrl.switch_active_game(slot) && !ctrl.state().restart_requested) {
                         ctrl.request_choose_folder();
                     }
@@ -255,7 +329,7 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
                 if (ui::button("##gc_setup", UI_TR("Set up the game", "Preparar o jogo"),
                                ui::ButtonVariant::Primary,
                                !any_busy && is_active && !st.setup_source_dir.empty(),
-                               ui_design::Icon::Play)) {
+                               ui_design::Icon::Play, 0.0f, btn_h)) {
                     ctrl.request_setup(slot);
                 }
             }
@@ -264,21 +338,20 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
             if (game.readiness != GameReadiness::NotInstalled) {
                 ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
                 if (ui::button("##gc_clear_cache", UI_TR("Clear Cache", "Limpar cache"),
-                               ui::ButtonVariant::Secondary, !any_busy && game.build_cache_present)) {
+                               ui::ButtonVariant::Secondary, !any_busy && game.build_cache_present,
+                               std::nullopt, 0.0f, btn_h)) {
                     ctrl.open_confirm_clear_cache(slot);
                 }
                 ImGui::SameLine(0.0f, ui_design::SP_2);
                 if (ui::button("##gc_open_dir", UI_TR("Open Folder", "Abrir pasta"),
                                ui::ButtonVariant::Secondary, !game.install_dir.empty(),
-                               ui_design::Icon::Folder)) {
+                               ui_design::Icon::Folder, 0.0f, btn_h)) {
                     ctrl.request_open_game_folder(slot);
                 }
 
                 // Right-aligned destructive Delete Files (wraps onto next line on narrow cards)
                 const char *del_lbl = UI_TR("Delete Files", "Apagar arquivos");
-                const float del_w = ImGui::CalcTextSize(del_lbl).x + 28.0f;
-                const float rem_after = ImGui::GetContentRegionAvail().x - (ImGui::GetCursorPosX() + ImGui::GetItemRectSize().x);
-                (void)rem_after;
+                const float del_w = ImGui::CalcTextSize(del_lbl).x + 48.0f;
                 ImGui::SameLine(0.0f, ui_design::SP_2);
                 const float rem = ImGui::GetContentRegionAvail().x;
                 if (rem >= del_w) {
@@ -287,7 +360,8 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
                     ImGui::NewLine();
                 }
                 if (ui::button("##gc_delete", del_lbl, ui::ButtonVariant::Danger,
-                               !any_busy && game.readiness != GameReadiness::ForeignFiles)) {
+                               !any_busy && game.readiness != GameReadiness::ForeignFiles,
+                               ui_design::Icon::Trash, 0.0f, btn_h)) {
                     ctrl.open_confirm_delete_files(slot);
                 }
             }
@@ -314,8 +388,13 @@ void render_games_view(LauncherController &ctrl, const ui_design::FontSet &fonts
         UI_TR("Saves & Backups", "Saves e Backups"),
         UI_TR("Shared Assets", "Recursos compartilhados"),
     };
+    const ui_design::Icon subtab_icons[3] = {
+        ui_design::Icon::Games,
+        ui_design::Icon::Restore,
+        ui_design::Icon::Layers,
+    };
     int cur_tab = static_cast<int>(st.games_tab);
-    if (ui::subtab_bar("##games_subtabs", subtabs, 3, &cur_tab, is_scarlet)) {
+    if (ui::subtab_bar("##games_subtabs", subtabs, 3, &cur_tab, is_scarlet, subtab_icons)) {
         ctrl.set_games_subtab(static_cast<GamesSubTab>(cur_tab));
     }
     ImGui::Dummy(ImVec2(0.0f, ui_design::SP_4));
@@ -329,7 +408,7 @@ void render_games_view(LauncherController &ctrl, const ui_design::FontSet &fonts
         return;
     }
 
-    // ---- Installations Sub-tab (Concept D)
+    // ---- Installations Sub-tab
     const float avail_w = ImGui::GetContentRegionAvail().x;
     const bool side_by_side = avail_w >= 860.0f;
     const float card_w = side_by_side ? std::floor((avail_w - ui_design::SP_4) * 0.5f) : avail_w;
@@ -344,21 +423,24 @@ void render_games_view(LauncherController &ctrl, const ui_design::FontSet &fonts
 
     ImGui::Dummy(ImVec2(0.0f, ui_design::SP_4));
 
-    // Shared Compilation Cache footer strip (Concept D)
+    // Shared Compilation Cache footer strip
     if (ui::card_begin("##shared_cache_strip", ImVec2(0.0f, 0.0f), std::nullopt, ImGuiWindowFlags_NoScrollbar)) {
         const float strip_w = ImGui::GetContentRegionAvail().x;
         const char *open_lbl = UI_TR("Open Data Folder", "Abrir pasta de dados");
-        const float btn_w = ImGui::CalcTextSize(open_lbl).x + 28.0f;
+        const float btn_w = ImGui::CalcTextSize(open_lbl).x + 52.0f;
         const char *cache_title = UI_TR("Shared Compilation Cache", "Cache de compilação compartilhado");
         const char *cache_sub = UI_TR("· cache/objects · Reused automatically across Violet and Scarlet",
                                       "· cache/objects · Reutilizado automaticamente entre Violet e Scarlet");
 
+        ImDrawList *dl = ImGui::GetWindowDrawList();
         ImVec2 p = ImGui::GetCursorScreenPos();
-        const float row_h = 34.0f;
-        ui_design::draw_icon(ImGui::GetWindowDrawList(), ui_design::Icon::Layers,
-                             ImVec2(p.x + 10.0f, p.y + row_h * 0.5f), 16.0f,
-                             ui_design::to_u32(t.text_secondary));
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 28.0f);
+        const float med = 32.0f;
+        dl->AddRectFilled(p, ImVec2(p.x + med, p.y + med), ui_design::to_u32(t.surface_2), ui_design::RAD_MD);
+        dl->AddRect(p, ImVec2(p.x + med, p.y + med), ui_design::to_u32(t.border_subtle), ui_design::RAD_MD, 0, 1.0f);
+        ui_design::draw_icon(dl, ui_design::Icon::Layers,
+                             ImVec2(p.x + med * 0.5f, p.y + med * 0.5f), 16.0f,
+                             ui_design::to_u32(t.cta_primary));
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + med + ui_design::SP_3);
         ImGui::AlignTextToFramePadding();
         if (fonts.body_bold) ImGui::PushFont(fonts.body_bold);
         ImGui::TextColored(t.text_primary, "%s", cache_title);
@@ -369,7 +451,7 @@ void render_games_view(LauncherController &ctrl, const ui_design::FontSet &fonts
         const float sub_w = ImGui::CalcTextSize(cache_sub).x;
         if (fonts.caption) ImGui::PopFont();
 
-        const bool inline_all = (strip_w >= 28.0f + title_w + ui_design::SP_2 + sub_w + ui_design::SP_4 + btn_w);
+        const bool inline_all = (strip_w >= med + ui_design::SP_3 + title_w + ui_design::SP_2 + sub_w + ui_design::SP_4 + btn_w);
         if (inline_all) {
             ImGui::SameLine(0.0f, ui_design::SP_2);
             if (fonts.caption) ImGui::PushFont(fonts.caption);
@@ -378,14 +460,16 @@ void render_games_view(LauncherController &ctrl, const ui_design::FontSet &fonts
             ImGui::SameLine();
             const float rem = ImGui::GetContentRegionAvail().x;
             if (rem > btn_w) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (rem - btn_w));
-            if (ui::button("##open_data_root", open_lbl, ui::ButtonVariant::Secondary)) {
+            if (ui::button("##open_data_root", open_lbl, ui::ButtonVariant::Secondary, true,
+                           ui_design::Icon::Folder, 0.0f, 34.0f)) {
                 ctrl.request_open_data_folder();
             }
         } else {
             ImGui::SameLine();
             const float rem = ImGui::GetContentRegionAvail().x;
             if (rem >= btn_w) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (rem - btn_w));
-            if (ui::button("##open_data_root", open_lbl, ui::ButtonVariant::Secondary)) {
+            if (ui::button("##open_data_root", open_lbl, ui::ButtonVariant::Secondary, true,
+                           ui_design::Icon::Folder, 0.0f, 34.0f)) {
                 ctrl.request_open_data_folder();
             }
             if (fonts.caption) ImGui::PushFont(fonts.caption);

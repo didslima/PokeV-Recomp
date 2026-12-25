@@ -1299,7 +1299,7 @@ static const struct { const char *en, *zh, *es; } T[] = {
     {"Choose individual modular enhancements with explicit Violet/Scarlet compatibility.",
      "自由选择单项模块化增强，并清楚标明朱／紫兼容性。",
      "Elige mejoras modulares individuales con compatibilidad explícita para Escarlata y Púrpura."},
-    {"MODULAR ENHANCEMENTS", "模块化增强", "MEJORAS MODULARES"},
+    {"Modular Enhancements", "模块化增强", "Mejoras modulares"},
     {"No gameplay enhancements registered in this build",
      "当前版本尚未注册玩法增强",
      "No hay mejoras de juego registradas en esta versión"},
@@ -1617,9 +1617,16 @@ static const struct { const char *en, *zh, *es; } T[] = {
      "%s 努力值：%d（步进 %d/63 · 每步 4 点）\n右键：设为最大（%d）",
      "%s EV: %d (paso %d/63 · 4 EVs por paso)\nClic derecho: máx. (%d)"},
     {"F1 menu sync", "与 F1 菜单同步", "Sinc. menú F1"},
-    // ---- Phase 4: Upstream v0.26.0 Compass integration
+    // ---- Phase 4: Upstream v0.26.0 Compass integration & Visual Redesign
     {"Preparing...", "正在准备...", "Preparando..."},
     {"Mod code could not be prepared", "无法准备模组代码", "No se pudo preparar el código del mod"},
+    {"GAME SLOT", "游戏槽位", "RANURA DE JUEGO"},
+    {"ORIGINAL", "原版", "ORIGINAL"},
+    {"CURATED", "精选", "SELECCIÓN"},
+    {"MODULAR", "模块化", "MODULAR"},
+    {"Imported", "已导入", "Importada"},
+    {"Partial", "部分导入", "Parcial"},
+    {"Substitute", "替代字体", "Sustituta"},
 };
 enum { N_T = sizeof T / sizeof T[0], N_SLOTS = 4096 };  // (a power of two, well over N_T)
 _Static_assert(N_T * 2 <= N_SLOTS, "ui_text: grow N_SLOTS");

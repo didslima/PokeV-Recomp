@@ -1,5 +1,6 @@
 #include "settings_view.h"
 
+#include "../../design/icons.h"
 #include "../../design/theme.h"
 #include "../../design/tokens.h"
 #include "../../osk.h"
@@ -24,17 +25,18 @@ namespace {
 struct SettingsTabDef {
     SettingsCategory cat;
     int menu_tab_id;
+    ui_design::Icon icon;
     const char *label_en;
     const char *label_pt;
 };
 
 constexpr SettingsTabDef kSettingsTabs[] = {
-    {SettingsCategory::Controls, 8,  "Controls",     "Controles"},
-    {SettingsCategory::Graphics, 0,  "Video",        "Vídeo"},
-    {SettingsCategory::Audio,    1,  "Audio",        "Áudio"},
-    {SettingsCategory::General,  10, "Game",         "Jogo"},
-    {SettingsCategory::LinkPlay, 12, "Link Play",    "Link Play"},
-    {SettingsCategory::Advanced, 13, "Battle Tower", "Battle Tower"},
+    {SettingsCategory::Controls, 8,  ui_design::Icon::Games,        "Controls",     "Controles"},
+    {SettingsCategory::Graphics, 0,  ui_design::Icon::Layers,       "Video",        "Vídeo"},
+    {SettingsCategory::Audio,    1,  ui_design::Icon::Info,         "Audio",        "Áudio"},
+    {SettingsCategory::General,  10, ui_design::Icon::Settings,     "Game",         "Jogo"},
+    {SettingsCategory::LinkPlay, 12, ui_design::Icon::Globe,        "Link Play",    "Link Play"},
+    {SettingsCategory::Advanced, 13, ui_design::Icon::Enhancements, "Battle Tower", "Battle Tower"},
 };
 constexpr int kSettingsTabCount = static_cast<int>(sizeof(kSettingsTabs) / sizeof(kSettingsTabs[0]));
 
@@ -52,6 +54,7 @@ void render_settings_view(LauncherController &ctrl, const ui_design::FontSet &fo
     const auto &st = ctrl.state();
     const auto &t = ui_design::tokens();
     const bool is_scarlet = (st.active_game == GameSlot::Scarlet);
+    const ImVec4 gacc = ui_design::game_accent(is_scarlet);
 
     // Honor screenshot/test tab jump requests (LARECOMP_LAUNCHER_SHOT=...:settings:<id>).
     if (g_tab_request_ext >= 0) {
@@ -83,10 +86,14 @@ void render_settings_view(LauncherController &ctrl, const ui_design::FontSet &fo
         }
     }
 
-    // Header row
+    // Header row with F1 menu sync pill & subtle auto-save hint
     if (fonts.h1) ImGui::PushFont(fonts.h1);
     ImGui::TextColored(t.text_primary, "%s", UI_TR("Settings", "Configurações"));
     if (fonts.h1) ImGui::PopFont();
+
+    ImGui::SameLine(0.0f, ui_design::SP_3);
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 3.0f);
+    ui::badge(UI_TR("F1 menu sync", "Sinc. menu F1"), ui::SemanticTone::Info);
 
     ImGui::SameLine();
     const char *hint = UI_TR("Shared with the in-game F1 menu · saved automatically",
@@ -96,7 +103,7 @@ void render_settings_view(LauncherController &ctrl, const ui_design::FontSet &fo
     const float rem = ImGui::GetContentRegionAvail().x;
     if (rem > hw + 12.0f) {
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (rem - hw));
-        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 8.0f);
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 5.0f);
         ImGui::TextColored(t.text_muted, "%s", hint);
     }
     if (fonts.caption) ImGui::PopFont();
@@ -104,10 +111,12 @@ void render_settings_view(LauncherController &ctrl, const ui_design::FontSet &fo
     ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
 
     const char *labels[kSettingsTabCount];
+    ui_design::Icon icons[kSettingsTabCount];
     for (int i = 0; i < kSettingsTabCount; i++) {
         labels[i] = UI_TR(kSettingsTabs[i].label_en, kSettingsTabs[i].label_pt);
+        icons[i] = kSettingsTabs[i].icon;
     }
-    if (ui::subtab_bar("##settings_subtabs", labels, kSettingsTabCount, &cur_idx, is_scarlet)) {
+    if (ui::subtab_bar("##settings_subtabs", labels, kSettingsTabCount, &cur_idx, is_scarlet, icons)) {
         bind_capture_cancel();
         settings_save();
         ctrl.set_settings_category(kSettingsTabs[cur_idx].cat);
@@ -116,7 +125,7 @@ void render_settings_view(LauncherController &ctrl, const ui_design::FontSet &fo
 
     ImGui::Dummy(ImVec2(0.0f, ui_design::SP_4));
 
-    // Full-height bordered card hosting the single-source-of-truth category pane
+    // Full-height dark-graphite card hosting the single-source-of-truth category pane
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const float pane_h = std::max(320.0f, avail.y - 4.0f);
     ImGui::PushStyleColor(ImGuiCol_ChildBg, t.surface_1);
@@ -127,6 +136,14 @@ void render_settings_view(LauncherController &ctrl, const ui_design::FontSet &fo
 
     if (ImGui::BeginChild("##settings_cat_card", ImVec2(avail.x, pane_h), true,
                           ImGuiWindowFlags_AlwaysUseWindowPadding | ImGuiWindowFlags_NavFlattened)) {
+        // Subtle 1px top accent sheen tying Settings cleanly to the Dark Graphite + active game accent
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        const ImVec2 wp = ImGui::GetWindowPos();
+        const ImVec2 ws = ImGui::GetWindowSize();
+        dl->AddLine(ImVec2(wp.x + ui_design::RAD_LG, wp.y + 1.0f),
+                    ImVec2(wp.x + ws.x - ui_design::RAD_LG, wp.y + 1.0f),
+                    ui_design::to_u32(ui_design::with_alpha(gacc, 0.35f)), 1.0f);
+
         const float scale = std::clamp(ImGui::GetIO().DisplaySize.y / 900.0f, 0.78f, 1.25f);
         menu_draw_category_content(kSettingsTabs[cur_idx].menu_tab_id, scale, fonts.body, fonts.h2);
     }
