@@ -323,6 +323,7 @@ jobs:
             tools/test_settings.py
             tools/test_fast_forward.py
             tools/test_controller_change.py
+            tools/test_sv_iv_judge.py
             tools/test_tex_hash.py
             tools/test_sw_water.py
             tools/test_updater.py
