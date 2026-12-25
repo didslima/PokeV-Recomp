@@ -95,11 +95,38 @@ for m in re.finditer(r'\{"\w+",\s*CHEAT_CAT_\w+,', cheats_model):
     desc, k = literal(cheats_model, k + 1)
     wrong += [f'cheats_model.cpp: no Chinese for {t!r}' for t in (name, desc) if t not in table]
 toast_src = sources[ROOT / 'runtime/ui/launcher/components/toast_overlay.cpp']
-toast_tbl = toast_src[toast_src.index('kExact[] = {'):toast_src.index('};', toast_src.index('kExact[] = {'))]
+toast_tbl = toast_src[toast_src.index('kMessages[] = {'):toast_src.index('};', toast_src.index('kMessages[] = {'))]
+messages = {}
 for m in re.finditer(r'\{\s*"', toast_tbl):
     en, _ = literal(toast_tbl, m.start() + 1)
     if en and en not in table:
         wrong.append(f'toast_overlay.cpp: no Chinese for {en!r}')
+    messages[en] = literal(toast_tbl, literal(toast_tbl, m.start() + 1)[1] + 1)[0]
+wrong += [f'{en!r}: {specs(en)} but {specs(pt)} in Portuguese' for en, pt in messages.items() if specs(en) != specs(pt)]
+# ... and every text the workflows, the controller and the start screen put in a toast is one of those messages (or the
+# fixed part of one with a %s): a new message without a row would show in English to everyone
+known = set(messages) | {part for en in messages if '%s' in en for part in en.split('%s') if part}
+said = 0
+for p, s in sources.items():
+    if p.parent.name != 'app' and p.name != 'launcher.mm':
+        continue
+    calls = r'(?:notifications_|toasts_|notifications\(\))\.push\((?=[^)]*ToastKind::)|\bfail_sync\(' + \
+            (r'|\b(?:res\.message|msg|res\.error|detail|title) = ' if p.parent.name == 'app' else '')
+    for m in re.finditer(calls, s):
+        k = m.end()
+        while k < len(s) and s[k] != ';':  # (a statement's literals; the text of a literal may hold a ';')
+            if s.startswith('TR(', k):  # (translated where it is: checked above)
+                k = literal(s, literal(s, k + 3)[1] + 1)[1]
+            elif s[k] == '"':
+                text, k = literal(s, k)
+                if not re.search('[A-Za-z]{2}', text):
+                    continue
+                said += 1
+                if text not in known:
+                    wrong.append(f'{p.name}:{s.count(chr(10), 0, m.start()) + 1}: toast_overlay.cpp has no row for {text!r}')
+            else:
+                k += 1
+assert said > 70, said
 
 font = (ROOT / 'third_party/fonts/NotoSansSC/NotoSansSC-Medium.otf').read_bytes()
 u16 = lambda o: struct.unpack_from('>H', font, o)[0]

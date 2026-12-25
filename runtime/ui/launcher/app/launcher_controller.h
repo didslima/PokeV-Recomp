@@ -162,6 +162,7 @@ public:
     // Folder reveal & file drops
     void request_open_game_folder(GameSlot slot);
     void request_open_data_folder();
+    void notify_file_refused();  // UI thread: "try again when the current operation finishes"
     void handle_file_drop(const std::string &path, bool is_directory_or_nup);
 
     // Play, Update & Diagnostics actions

@@ -1726,21 +1726,6 @@ static void test_plugin_prep_coordinator_and_busy_gating(const fs::path &tmp) {
         releaser.join();
     }
 
-    // 9. LauncherController::is_globally_busy() blocks conflicting actions during plugin_preparing.
-    {
-        fs::path root = tmp / "busy_gating";
-        fs::create_directories(root);
-        MockUpdater upd;
-        int mod_drops = 0, save_import_runs = 0;
-
-        LauncherBackendHooks ch;
-        ch.probe_installation = [&](GameSlot s) {
-            GameInstallation info;
-            info.slot = s;
-            info.readiness = GameReadiness::Ready;
-            info.install_dir = (root / (s == GameSlot::Scarlet ? "games/scarlet" : "extracted")).string();
-            return info;
-        };
     // 8b. shutdown() asks a running build to give up instead of waiting for all of it, that isn't a failed build (the mod
     //     stays on), and the next build isn't born cancelled.
     {
@@ -1787,6 +1772,21 @@ static void test_plugin_prep_coordinator_and_busy_gating(const fs::path &tmp) {
         assert(coord.prepare("violet").status == PluginPrepStatus::Failed && why == "no memory");
     }
 
+    // 9. LauncherController::is_globally_busy() blocks conflicting actions during plugin_preparing.
+    {
+        fs::path root = tmp / "busy_gating";
+        fs::create_directories(root);
+        MockUpdater upd;
+        int mod_drops = 0, save_import_runs = 0;
+
+        LauncherBackendHooks ch;
+        ch.probe_installation = [&](GameSlot s) {
+            GameInstallation info;
+            info.slot = s;
+            info.readiness = GameReadiness::Ready;
+            info.install_dir = (root / (s == GameSlot::Scarlet ? "games/scarlet" : "extracted")).string();
+            return info;
+        };
         ch.probe_save = [](GameSlot) { return SaveSummary{}; };
         ch.load_party = [](GameSlot) { return std::vector<PartyMon>{}; };
         ch.handle_mod_drop = [&](const std::string &) { mod_drops++; };
@@ -2220,6 +2220,58 @@ static void test_save_ops_block_destructive_actions(const fs::path &tmp) {
     scenario(SaveOpKind::None, "pokemon_op", End::Success);
 }
 
+// An export holds every folder of the save however deep, or says it failed: never a ZIP with some of them left out.
+static void test_export_leaves_nothing_out(const fs::path &tmp) {
+    const fs::path root = tmp / "deep_export";
+    fs::path d = root / "save_0";
+    fs::create_directories(d);
+    write_bytes(d / "main", "MAIN");
+    for (int i = 0; i < 12; i++) d /= "d" + std::to_string(i);
+    fs::create_directories(d);
+    write_bytes(d / "deepest.bin", "DEEP");
+    const fs::path zip = tmp / "deep.zip";
+    assert(save_write_zip_archive(root.u8string(), zip.u8string()));
+    const std::string all = read_bytes(zip);
+    assert(all.find("d11/deepest.bin") != std::string::npos);
+    for (int i = 12; i < 40; i++) d /= "d" + std::to_string(i);
+    fs::create_directories(d);
+    write_bytes(d / "too_deep.bin", "DEEP");
+    fs::remove(zip);
+    assert(!save_write_zip_archive(root.u8string(), zip.u8string()));
+}
+
+// A file dropped or picked while something runs is said to be refused (it used to vanish without a word).
+static void test_refused_files_are_said(const fs::path &tmp) {
+    const fs::path root = tmp / "refused";
+    fs::create_directories(root / "save" / "save_0");
+    MockUpdater upd;
+    LauncherBackendHooks hooks;
+    int drops = 0;
+    hooks.handle_mod_drop = [&](const std::string &) { drops++; };
+    hooks.save_hooks.resolve_save_root = [&](GameSlot) { return (root / "save").u8string(); };
+    LauncherController c(std::move(hooks), &upd);
+    c.initialize("v0", root.u8string(), "Vulkan", GameSlot::Violet, 0, false);
+    const auto refused = [&] {
+        const auto t = c.notifications().snapshot();
+        const bool r = !t.empty() && t.back().kind == ToastKind::Warning && t.back().detail.find("The file was not used") == 0;
+        c.notifications().clear();
+        return r;
+    };
+    c.notifications().clear();
+    c.navigate_to(NavSection::Tools);
+    c.set_tools_subtab(ToolsSubTab::Mods);
+    c.set_plugin_preparing(true, "Compass");
+    c.handle_file_drop("/x/mod.zip", false);
+    assert(drops == 0 && refused());
+    assert(!c.request_import_save(GameSlot::Violet, "/x/save.zip") && refused());
+    assert(!c.request_export_save(GameSlot::Violet, (root / "o.zip").u8string()) && refused());
+    c.set_plugin_preparing(false);
+    c.handle_file_drop("/x/mod.zip", false);
+    assert(drops == 1 && !refused());
+    assert(!c.request_import_save(GameSlot::Violet, "") && !refused());  // (a dialog that was cancelled)
+    c.shutdown();
+}
+
 int main(int argc, char **argv) {
     assert(argc >= 3);
     fs::path tmp = fs::u8path(argv[1]);
@@ -2236,6 +2288,8 @@ int main(int argc, char **argv) {
     test_worker_sync_and_poll_window(tmp);
     test_save_zip_import(tmp, fs::u8path(argv[2]));
     test_save_ops_block_destructive_actions(tmp);
+    test_export_leaves_nothing_out(tmp);
+    test_refused_files_are_said(tmp);
 
     std::printf("ok: milestone 2.5 + 3A + 3C + 3E + M4 hardening + plugin_prep & worker-sync tests passed\n");
     return 0;
@@ -2940,43 +2994,6 @@ int main(int argc, char **argv) {{
     print(f"PASS [party_icons_latch:{label}] ({Path(cxx[0]).name}): {run.stdout.strip()}")
 
 
-def main():
-    require_san = os.environ.get("REQUIRE_SANITIZERS", "0") == "1"
-    skip_san = os.environ.get("SKIP_SANITIZERS", "0") == "1" or os.name == "nt"
-    with tempfile.TemporaryDirectory(prefix="pokev-m2-test-") as td:
-        cxx = find_cxx()
-        build_and_run_controller_suite(cxx, ["-O2"], "standard", td)
-        build_and_run_vk_glue_suite(cxx, ["-O2"], "standard", td)
-        build_and_run_party_icons_latch_suite(cxx, ["-O2"], "standard", td)
-
-        if not skip_san:
-            asan_cxx = find_sanitizer_cxx(cxx, "-fsanitize=address,undefined")
-            if asan_cxx:
-                build_and_run_controller_suite(
-                    asan_cxx, ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"], "asan_ubsan", td)
-                build_and_run_vk_glue_suite(
-                    asan_cxx, ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"], "asan_ubsan", td)
-                build_and_run_party_icons_latch_suite(
-                    asan_cxx, ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"], "asan_ubsan", td)
-            elif require_san:
-                print("FAIL: ASan/UBSan unavailable", file=sys.stderr)
-                sys.exit(1)
-
-            tsan_cxx = find_sanitizer_cxx(cxx, "-fsanitize=thread")
-            if tsan_cxx:
-                build_and_run_controller_suite(
-                    tsan_cxx, ["-fsanitize=thread", "-fno-omit-frame-pointer"], "tsan", td)
-                build_and_run_vk_glue_suite(
-                    tsan_cxx, ["-fsanitize=thread", "-fno-omit-frame-pointer"], "tsan", td)
-                build_and_run_party_icons_latch_suite(
-                    tsan_cxx, ["-fsanitize=thread", "-fno-omit-frame-pointer"], "tsan", td)
-            elif require_san:
-                print("FAIL: TSan unavailable", file=sys.stderr)
-                sys.exit(1)
-
-
-if __name__ == "__main__":
-    main()
 # The production zaimport client (the other suites use a mock of it), with only the process calls faked: what it asks the
 # helper to do, what it reads back, that no log stays behind, and which calls a cancellation may end.
 ZAIMPORT_CLIENT_CPP = r"""
@@ -3058,6 +3075,43 @@ def build_and_run_zaimport_client_suite(cxx, extra_flags, label, td):
     print(f"PASS [zaimport_client:{label}] ({Path(cxx[0]).name}): {run.stdout.strip()}")
 
 
+def main():
+    require_san = os.environ.get("REQUIRE_SANITIZERS", "0") == "1"
+    skip_san = os.environ.get("SKIP_SANITIZERS", "0") == "1" or os.name == "nt"
+    with tempfile.TemporaryDirectory(prefix="pokev-m2-test-") as td:
+        cxx = find_cxx()
+        build_and_run_controller_suite(cxx, ["-O2"], "standard", td)
+        build_and_run_vk_glue_suite(cxx, ["-O2"], "standard", td)
+        build_and_run_party_icons_latch_suite(cxx, ["-O2"], "standard", td)
         build_and_run_zaimport_client_suite(cxx, ["-O2"], "standard", td)
+
+        if not skip_san:
+            asan_cxx = find_sanitizer_cxx(cxx, "-fsanitize=address,undefined")
+            if asan_cxx:
+                build_and_run_controller_suite(
+                    asan_cxx, ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"], "asan_ubsan", td)
+                build_and_run_vk_glue_suite(
+                    asan_cxx, ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"], "asan_ubsan", td)
+                build_and_run_party_icons_latch_suite(
+                    asan_cxx, ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"], "asan_ubsan", td)
                 build_and_run_zaimport_client_suite(
                     asan_cxx, ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"], "asan_ubsan", td)
+            elif require_san:
+                print("FAIL: ASan/UBSan unavailable", file=sys.stderr)
+                sys.exit(1)
+
+            tsan_cxx = find_sanitizer_cxx(cxx, "-fsanitize=thread")
+            if tsan_cxx:
+                build_and_run_controller_suite(
+                    tsan_cxx, ["-fsanitize=thread", "-fno-omit-frame-pointer"], "tsan", td)
+                build_and_run_vk_glue_suite(
+                    tsan_cxx, ["-fsanitize=thread", "-fno-omit-frame-pointer"], "tsan", td)
+                build_and_run_party_icons_latch_suite(
+                    tsan_cxx, ["-fsanitize=thread", "-fno-omit-frame-pointer"], "tsan", td)
+            elif require_san:
+                print("FAIL: TSan unavailable", file=sys.stderr)
+                sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

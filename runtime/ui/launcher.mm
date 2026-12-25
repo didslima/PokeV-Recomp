@@ -1718,8 +1718,10 @@ done:
     g_mod_busy = false;
     return NULL;
 }
+static std::atomic<bool> g_mod_refused{false};  // a mod was given while one was being installed or prepared: said by the main loop
 static void mod_install(const std::string &path) {
-    if (path.empty() || g_plugin_prep.is_preparing() || g_mod_busy.exchange(true)) return;
+    if (path.empty()) return;
+    if (g_plugin_prep.is_preparing() || g_mod_busy.exchange(true)) { g_mod_refused = true; return; }
     pthread_mutex_lock(&g_mod_lock);
     g_mod_pick = path, g_mod_msg = TR("Installing...", "Instalando...");
     g_mod_failed = false;
@@ -3889,6 +3891,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         if (!use_legacy_shell && !fresh_font_picks.empty()) {
             controller.request_import_fonts(fresh_font_picks);
         }
+        if (!use_legacy_shell && g_mod_refused.exchange(false)) controller.notify_file_refused();
         if (!use_legacy_shell) {
             if (controller.build_workflow().is_busy()) {
                 if (controller.build_workflow().snapshot().cancel_requested) g_cancel_build = true;

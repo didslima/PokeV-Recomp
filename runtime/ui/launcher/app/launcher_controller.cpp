@@ -556,20 +556,22 @@ void LauncherController::request_choose_save_export(GameSlot slot) {
 }
 
 bool LauncherController::request_import_save(GameSlot slot, const std::string &source_path) {
-    if (!save_workflow_ || source_path.empty() || is_exclusive_action_blocked()) return false;
-    if (save_workflow_->start_import(slot, source_path)) {
+    if (!save_workflow_ || source_path.empty()) return false;
+    if (!is_exclusive_action_blocked() && save_workflow_->start_import(slot, source_path)) {
         state_.save_op_busy = true;
         return true;
     }
+    notify_file_refused();
     return false;
 }
 
 bool LauncherController::request_export_save(GameSlot slot, const std::string &out_zip_path) {
-    if (!save_workflow_ || out_zip_path.empty() || is_exclusive_action_blocked()) return false;
-    if (save_workflow_->start_export(slot, out_zip_path)) {
+    if (!save_workflow_ || out_zip_path.empty()) return false;
+    if (!is_exclusive_action_blocked() && save_workflow_->start_export(slot, out_zip_path)) {
         state_.save_op_busy = true;
         return true;
     }
+    notify_file_refused();
     return false;
 }
 
@@ -622,8 +624,18 @@ void LauncherController::request_open_data_folder() {
     }
 }
 
+// (a file dropped or picked while something else runs isn't kept for later: the player is told to give it again)
+void LauncherController::notify_file_refused() {
+    notifications_.push(ToastKind::Warning, "Operation already running",
+                        "The file was not used. Try again when the current operation finishes.");
+}
+
 void LauncherController::handle_file_drop(const std::string &path, bool is_directory_or_nup) {
-    if (path.empty() || is_globally_busy()) return;
+    if (path.empty()) return;
+    if (is_globally_busy()) {
+        notify_file_refused();
+        return;
+    }
     if (state_.active_section == NavSection::Tools && state_.tools_tab == ToolsSubTab::Mods) {
         if (hooks_.handle_mod_drop) hooks_.handle_mod_drop(path);
         return;

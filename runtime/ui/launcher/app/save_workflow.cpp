@@ -170,7 +170,7 @@ void dos_time_date(std::time_t t, uint16_t &dos_time, uint16_t &dos_date) {
 
 bool collect_zip_entries(const fs::path &dir, const std::string &prefix, int depth,
                          std::vector<std::pair<std::string, fs::path>> &out) {
-    if (depth > 8) return true;
+    if (depth > 32) return false;  // (a loop of mounts; never a save. Left out, the archive would look complete)
     std::error_code ec;
     fs::directory_iterator it(dir, ec);
     if (ec) return false;
@@ -861,7 +861,7 @@ bool SaveWorkflow::start_export(GameSlot slot, const std::string &out_zip_path) 
         res.ok = ok;
         res.output_path = final_zip;
         res.message = ok ? ("Save exported to " + final_zip)
-                         : "The save couldn't be exported (check .export.log).";
+                         : "The save couldn't be exported. Check that there is free space and that the folder can be written to.";
         finish_result(res);
         return {ok, false, res.message};
     };
