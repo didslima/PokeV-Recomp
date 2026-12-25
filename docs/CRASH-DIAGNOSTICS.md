@@ -175,3 +175,12 @@ twice a second and, when neither of its coroutines has moved for 20 s, writes (a
 2. Find the generated function (`f_<addr>`, addr = module base + offset) and its callers up the chain.
 3. `last IPC` and the terminate result say what the thread did last; they do not prove a cause.
 4. Anything the report calls "not identified / not readable / not tracked" is a limit of the runtime, not a finding.
+
+## Far too bright pixels (`[bright]`)
+
+**F9** in game looks for far too bright or invalid (NaN, infinite) pixels, over three frames (`runtime/nvn/vulkan/bright_finder.h`,
+issue #191). The game stands still for a moment and the log gets the first pass with an invalid pixel, the brightest one,
+and which draw (shader hashes) gave the suspect pixels each of their values. Numbers only, no pictures. If frame 1 has bright
+pixels that frame 2 doesn't, waiting for the GPU cures them: look for a missing barrier. `LARECOMP_FIND_BRIGHT=0`: F9 saves the
+passes as PNGs, as before. `LARECOMP_FIND_BRIGHT_AT=<frame>`: by itself at that frame. `LARECOMP_FIND_BRIGHT_TEST=nan` or a
+number: draws a square of that value into the scene, to check the search.

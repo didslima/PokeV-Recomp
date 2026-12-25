@@ -1740,6 +1740,7 @@ static inline bool ss_need(uint32_t bit, bool same) {
 static void vk_end_pass_at(int line);
 void vk_end_pass(void) { vk_end_pass_at(0); }
 #define vk_end_pass() vk_end_pass_at(__LINE__)
+static void bf_pass_end(void);
 static void vk_end_pass_at(int line) {
     if (sw_cb) {  // (a shadow worker can't end the render thread's pass: the draw goes back to it - sw_run)
         if (sw_jmp) longjmp(*sw_jmp, 1);
@@ -1751,6 +1752,7 @@ static void vk_end_pass_at(int line) {
     if (prof && line < 4096) prof_end_line[line]++;
     rec_CmdEndRendering(vk_cmd());
     in_pass = false;
+    bf_pass_end();  // (F9: bright_finder.h)
     if (g_debug_frame && !ENV("LARECOMP_DEBUG_NOPNG") && st.rt.ncolor && st.rt.color[0] && st.rt.color[0]->backend) {
         char path[256];
         static uint64_t debug_pass_frame = ~0ull;
@@ -3868,7 +3870,9 @@ uint32_t nvn_window_origin(void);
 // lists, and a freed one was still in st.rt: a later list's pass began on it, which made it a new backend and put the
 // freed texture back on the live list (textures.c g_live); the next texture freed then read that entry's garbage -
 // a crash in live_remove when the game freed textures walking into a new area of the city.
+static void bf_texture_destroyed(NvnTexture *t);
 void vk_exec_texture_destroyed(NvnTexture *t) {
+    bf_texture_destroyed(t);
     bool rt = false;
     for (int i = 0; i < 8; i++) if (st.rt.color[i] == t) st.rt.color[i] = NULL, rt = true;
     if (st.rt.depth == t) st.rt.depth = NULL, rt = true;
@@ -8721,6 +8725,7 @@ static void vp_box_16_9(void) {
     vp_ox = (pw - st.rt.color[0]->width * u) * 0.5f;
     vp_oy = (ph - st.rt.color[0]->height * u) * 0.5f;
 }
+#include "bright_finder.h"
 static void draw(CmdRec *r, bool indexed) {
     TLS_LOCALS();
 #define st_cur() st_l_
@@ -8754,6 +8759,7 @@ static void draw(CmdRec *r, bool indexed) {
     }
     NvnProgram *bound = st.program;  // (issue #22: draw_ may draw E with a substitute program - i22fix_apply - the game's
     draw_(r, indexed);               // program back after every draw, whatever draw_ did)
+    if (bf_state) bf_draw_end();  // (F9: bright_finder.h)
     st.program = bound;
     if (g_vk.hdr && st.rt.color[0] && !st.color_state[0] && st.rt.color[0]->backend &&
         ((TexBackend *)st.rt.color[0]->backend)->presented)
@@ -13210,7 +13216,7 @@ static bool sw_enabled(void) {
         }
         if (sw_n) LOG("[sw] %d shadow worker threads\n", sw_n);
     }
-    return sw_n > 0;
+    return sw_n > 0 && bf_state < 2;  // (bright_finder.h reads after each pass / draw: all on the render thread)
 }
 
 // (the walk) a draw: the next part begins after it once enough came before

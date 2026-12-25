@@ -2293,6 +2293,7 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
     }
 }
 
+static _Atomic bool bf_asked;  // (F9: bright_finder.h)
 static _Atomic long debug_frames_at, debug_frames_n;  // (present_hooks: the frames to dump; debug_frame_after_present)
 void debug_frame_after_present(uint64_t frame);
 // The game thread's side of a present: the frame counters and the per-frame hooks (input, pacing, test hooks).
@@ -2328,7 +2329,8 @@ static void present_hooks(void) {
     static long debug_at = -1;
     if (debug_at < 0) { const char *e = ENV("LARECOMP_DEBUG_FRAME"); debug_at = e ? atol(e) : 0; }
     extern volatile int g_debug_frame_request;
-    if (g_debug_frame_request) { g_debug_frame_request = 0; debug_at = (long)total_frames + 1; }
+    extern bool bf_wanted(void);  // (LARECOMP_FIND_BRIGHT)
+    if (g_debug_frame_request) { g_debug_frame_request = 0; if (bf_wanted()) atomic_store(&bf_asked, true); else debug_at = (long)total_frames + 1; }
     // LARECOMP_DEBUG_FRAMES=<n> (with LARECOMP_DEBUG_FRAME / F9): dump n consecutive frames (build/pass_<frame>_NNN.png)
     static long debug_n = -1;
     if (debug_n < 0) { const char *e = ENV("LARECOMP_DEBUG_FRAMES"); debug_n = e && atol(e) > 1 ? atol(e) : 1; }
@@ -2340,6 +2342,10 @@ static void present_hooks(void) {
 // that is after it ran the present before them (rqueue.c) - set here, on the game thread, the flag was over by the
 // time the render thread got to the frame, and F9 caught only its first few passes.
 void debug_frame_after_present(uint64_t frame) {
+    extern void bf_frame(bool start);  // (bright_finder.h: F9's search for far too bright pixels, three frames long)
+    static long find_at = -1;
+    if (find_at < 0) { const char *e = ENV("LARECOMP_FIND_BRIGHT_AT"); find_at = e ? atol(e) : 0; }
+    bf_frame(atomic_exchange(&bf_asked, false) || (find_at && frame + 1 == (uint64_t)find_at));
     long at = atomic_load(&debug_frames_at), n = atomic_load(&debug_frames_n);
     g_debug_frame = at && frame + 1 >= (uint64_t)at && frame + 1 < (uint64_t)at + (uint64_t)n;
 }
