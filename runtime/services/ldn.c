@@ -125,9 +125,9 @@ static void trace_ni(const char *what, const uint8_t *ni) {
     memcpy(&ip, ni + NODES_OFF, 4);
     memcpy(&ver, ni + NODES_OFF + 0x2E, 2);
     memcpy(&adv, ni + 0x50 + 0x21A, 2);
-    LOG("[ldn] trace %s: lcid %016llx scene %u, ssid len %u, channel %d, nodes %u/%u, node0 ip %08x connected %u name '%.32s' ver %d, "
+    LOG("[ldn] trace %s: lcid %016llx scene %u, ssid len %u, channel %d, nodes %u/%u, node0 ip %08x connected %u name of %zu bytes ver %d, "
         "accept %u, adv %u bytes, secmode %u\n", what, (unsigned long long)lcid, *(const uint16_t *)(ni + 10), ni[0x26], *(const int16_t *)(ni + 0x48),
-        ni[0x50 + 0x17], ni[0x50 + 0x16], ip, ni[NODES_OFF + NODE_CONNECTED], (const char *)(ni + NODES_OFF + 0x0C), ver, ni[0x50 + 0x12], adv,
+        ni[0x50 + 0x17], ni[0x50 + 0x16], ip, ni[NODES_OFF + NODE_CONNECTED], strnlen((const char *)(ni + NODES_OFF + 0x0C), 32), ver, ni[0x50 + 0x12], adv,
         *(const uint16_t *)(ni + 0x50 + 0x10));
 }
 
@@ -138,10 +138,10 @@ static void ldn_coop_handler(coop_node *n, IpcReq *req, IpcResp *resp) {
         const uint8_t *nc = req->data + (cmd == 202 ? 0x78 : 0x98);
         uint64_t lcid;
         memcpy(&lcid, nc, 8);
-        LOG("[ldn] trace %s NetworkConfig: lcid %016llx scene %u channel %u nodemax %u ver %u; SecurityConfig mode %u passlen %u; user '%.32s'\n",
+        LOG("[ldn] trace %s NetworkConfig: lcid %016llx scene %u channel %u nodemax %u ver %u; SecurityConfig mode %u passlen %u; user name of %zu bytes\n",
             ldn_cmd_name(cmd), (unsigned long long)lcid, *(const uint16_t *)(nc + 10), *(const uint16_t *)(nc + 0x10), nc[0x12],
             *(const uint16_t *)(nc + 0x14), *(const uint16_t *)req->data, *(const uint16_t *)(req->data + 2),
-            (const char *)(req->data + (cmd == 202 ? 0x44 : 0x64)));
+            strnlen((const char *)(req->data + (cmd == 202 ? 0x44 : 0x64)), 32));  // (players' names stay out of the log)
     }
     if (net_trace_enabled() && cmd == 206) {
         IpcBuf *b = in_buf(req, 0);

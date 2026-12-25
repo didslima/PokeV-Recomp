@@ -289,6 +289,7 @@ jobs:
             tools/test_gpu_trace.py
             tools/test_layer_gs.py
             tools/test_session_log.py
+            tools/test_log_private.py
             tools/test_dynres.py
             tools/test_fence_sequence.py
             tools/test_field_regions.py

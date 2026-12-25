@@ -23,6 +23,7 @@
 #include <atomic>
 
 #include "imgui.h"
+#include "../log_private.h"
 #include "imgui_internal.h"  // (SetKeyOwner)
 #include "option_rows.h"
 #include "osk.h"
@@ -90,7 +91,7 @@ static void save_png(id<MTLTexture> tex, const char *path) {
         CGImageDestinationAddImage(dest, img, NULL);
         CGImageDestinationFinalize(dest);
         CFRelease(dest);
-    } else fprintf(stderr, "[launcher] can't write %s\n", path);
+    } else log_err("[launcher] can't write %s\n", path);
     CFRelease(url), CGImageRelease(img), CGContextRelease(ctx), CGColorSpaceRelease(cs);
 }
 #endif
@@ -160,7 +161,7 @@ namespace fs = std::filesystem;
 static fs::path u8p(const std::string &s) { return fs::u8path(s); }
 
 static void upd_fail(const char *what) {
-    fprintf(stderr, "[update] failed: %s\n", what);
+    log_err("[update] failed: %s\n", what);
     pthread_mutex_lock(&g_update_lock);
     g_upd_error = what;
     pthread_mutex_unlock(&g_update_lock);
@@ -178,7 +179,7 @@ static void *upd_thread(void *) {
     if (ec) return upd_fail("can't create the _update folder next to the program"), (void *)NULL;
     const char *sr = getenv("SystemRoot");
     std::string sys = std::string(sr ? sr : "C:\\Windows") + "\\System32\\";
-    fprintf(stderr, "[update] %s: %s -> %s\n", tag.c_str(), url.c_str(), zip.c_str());
+    log_err("[update] %s: %s -> %s\n", tag.c_str(), url.c_str(), zip.c_str());
     if (url.compare(0, 5, "file:") == 0) {
         fs::copy_file(u8p(url.substr(5)), u8p(zip), fs::copy_options::overwrite_existing, ec);
         if (ec) return upd_fail("can't copy the test zip"), (void *)NULL;
@@ -220,14 +221,14 @@ static void *upd_thread(void *) {
                 old += "." + std::to_string((long long)time(NULL)) + ".old";
             }
             fs::rename(to, old, ec);
-            if (ec) { fprintf(stderr, "[update] %s: %s\n", to.u8string().c_str(), ec.message().c_str()); return upd_fail("a program file couldn't be replaced (in use?)"), (void *)NULL; }
+            if (ec) { log_err("[update] %s: %s\n", to.u8string().c_str(), ec.message().c_str()); return upd_fail("a program file couldn't be replaced (in use?)"), (void *)NULL; }
         }
         fs::rename(from, to, ec);
-        if (ec) { fprintf(stderr, "[update] %s: %s\n", to.u8string().c_str(), ec.message().c_str()); return upd_fail("a new file couldn't be put in place"), (void *)NULL; }
+        if (ec) { log_err("[update] %s: %s\n", to.u8string().c_str(), ec.message().c_str()); return upd_fail("a new file couldn't be put in place"), (void *)NULL; }
         moved++;
     }
     fs::remove_all(u8p(work), ec);
-    fprintf(stderr, "[update] %s installed: %d files (%d of the player's kept)\n", tag.c_str(), moved, kept);
+    log_err("[update] %s installed: %d files (%d of the player's kept)\n", tag.c_str(), moved, kept);
     if (FILE *f = fopen((dir + "\\_updated.txt").c_str(), "wb")) { fputs(tag.c_str(), f); fclose(f); }  // (the next run says so)
     g_upd_state = UPD_DONE;
     return NULL;
@@ -245,7 +246,7 @@ static void *upd_cleanup(void *) {
             pthread_mutex_lock(&g_update_lock);
             g_updated_tag = tag;
             pthread_mutex_unlock(&g_update_lock);
-            fprintf(stderr, "[update] this run follows the update to %s\n", tag);
+            log_err("[update] this run follows the update to %s\n", tag);
         }
         fclose(f);
         remove(note.c_str());
@@ -260,7 +261,7 @@ static void *upd_cleanup(void *) {
         }
         if (it->path().extension() == ".old" && fs::remove(it->path(), ec)) n++;
     }
-    if (n) fprintf(stderr, "[update] %d replaced files deleted\n", n);
+    if (n) log_err("[update] %d replaced files deleted\n", n);
     return NULL;
 }
 #endif
@@ -436,7 +437,7 @@ static std::string build_id_detail(const std::string &main_path) {
     if (!read_build_id(main_path, id)) return "";
     char what[128];
     game_identity_describe(id, what, sizeof what);
-    fprintf(stderr, "[launcher] %s: %s, not Pok\xc3\xa9mon Violet 4.0.0 - refused\n", main_path.c_str(), what);
+    log_err("[launcher] %s: %s, not Pok\xc3\xa9mon Violet 4.0.0 - refused\n", main_path.c_str(), what);
     return std::string(TR("These files are ", "Esses arquivos são de ")) + what + ".";
 }
 
@@ -626,7 +627,7 @@ static bool import_packages(const std::vector<std::string> &pkgs, const std::str
         if (r >= 0) break;
         SDL_Delay(100);
     }
-    fprintf(stderr, "[launcher] zaimport: exit %d, %s\n", r, last);
+    log_err("[launcher] zaimport: exit %d, %s\n", r, last);
     if (r != 0) {
         err = !strncmp(last, "error: ", 7) ? last + 7 : last;
         return false;
@@ -730,13 +731,13 @@ static bool make_prompts(bool wait) {
                           "--install", stamp.c_str(), NULL};
     PlatProc p = plat_spawn(argv, "textures/prompts.log", false);
     if (!wait || !p) {
-        fprintf(stderr, "[launcher] button icons: %s\n", p ? "being made (zaprompts, textures/prompts.log)" : "zaprompts didn't start");
+        log_err("[launcher] button icons: %s\n", p ? "being made (zaprompts, textures/prompts.log)" : "zaprompts didn't start");
         g_prompts_proc = p;
         g_prompts_busy = false;
         return p != 0;
     }
     int r = plat_proc_wait(p, true);
-    fprintf(stderr, "[launcher] button icons: %s (zaprompts exit %d; textures/prompts.log)\n", r == 0 ? "made" : "not made", r);
+    log_err("[launcher] button icons: %s (zaprompts exit %d; textures/prompts.log)\n", r == 0 ? "made" : "not made", r);
     g_prompts_busy = false;
     return r == 0;
 }
@@ -780,7 +781,7 @@ static bool hd_running(void) {
     if (r < 0) return true;
     g_hd_proc = 0, g_hd_exit = r;
     remove("textures/hd.wanted");  // (done; or an error: not resumed by itself, see above)
-    fprintf(stderr, "[launcher] HD textures: zahd exit %d (textures/hd.log)\n", r);
+    log_err("[launcher] HD textures: zahd exit %d (textures/hd.log)\n", r);
     return false;
 }
 static void hd_start(void) {
@@ -796,7 +797,7 @@ static void hd_start(void) {
                           "--out", "textures/hd", "--progress", "textures/hd.progress", NULL};
     g_hd_proc = plat_spawn(argv, "textures/hd.log", true);
     g_hd_exit = -2;
-    fprintf(stderr, "[launcher] HD textures: %s\n", g_hd_proc ? "being made (zahd, textures/hd.log)" : "zahd didn't start");
+    log_err("[launcher] HD textures: %s\n", g_hd_proc ? "being made (zahd, textures/hd.log)" : "zahd didn't start");
     if (g_hd_proc && !g_settings.tex_hd) g_settings.tex_hd = true, settings_save();  // (what they're made for)
 }
 // a pack zahd made before one of its fixes (tools/za/hd_pack.py FIXES, one line each in pack.txt): "alpha straight"
@@ -838,7 +839,7 @@ static void xbox_layout_before_play(void) {
                           "--xbox-attack-layout-only", NULL};
     PlatProc p = plat_spawn(argv, "textures/xbox-layout.log", false);
     int r = p ? plat_proc_wait(p, true) : -1;
-    fprintf(stderr, "[launcher] Xbox battle layout: %s (zaprompts exit %d; textures/xbox-layout.log)\n",
+    log_err("[launcher] Xbox battle layout: %s (zaprompts exit %d; textures/xbox-layout.log)\n",
             r == 0 ? "prepared" : "not prepared", r);
 }
 // runtime/main.c, a set-up copy booting straight into the game: the icons made in the background if they never were,
@@ -908,7 +909,7 @@ static bool build_game_code(void) {
     gamebuild_set_shared_cache(shared.c_str());
     bool ok = gamebuild_run(g_root.c_str(), &o, why, sizeof why);
     if (!ok) {
-        fprintf(stderr, "[launcher] game code: %s\n", why);
+        log_err("[launcher] game code: %s\n", why);
         if (g_cancel_build) set_job("Compilation cancelled. Completed files are kept.");
         else set_failure(FAIL_BUILD, why[0] ? why : "");
     }
@@ -930,7 +931,7 @@ static void *extract_thread(void *) {
         // data_root.txt, or started from inside it): nothing is deleted, imported over or compiled there (issue #1)
         char what[160];
         if (rt_game_files_foreign(g_root.c_str(), what, sizeof what)) {
-            fprintf(stderr, "[launcher] %s holds %s's game files (another app's): not set up over them\n",
+            log_err("[launcher] %s holds %s's game files (another app's): not set up over them\n",
                     g_root.c_str(), what);
             set_failure(FAIL_VERSION, std::string(TR("The data folder holds ", "A pasta de dados tem os arquivos de ")) +
                                           what + TR("'s files, from another app: they are left as they are. Start "
@@ -968,7 +969,7 @@ static void *extract_thread(void *) {
             goto done;
         }
         std::string title_keys = keys.empty() ? "" : find_title_keys(src, keys);
-        fprintf(stderr, "[launcher] %zu package(s)%s, keys %s, title keys %s\n", pkgs.size(), nups.empty() ? "" : " (.nup)",
+        log_err("[launcher] %zu package(s)%s, keys %s, title keys %s\n", pkgs.size(), nups.empty() ? "" : " (.nup)",
                 keys.empty() ? "-" : keys.c_str(), title_keys.empty() ? "-" : title_keys.c_str());
         rt_remove_game_files(g_root.c_str());
         ensure_dir_for_root(g_root);
@@ -1202,7 +1203,7 @@ static void import_save() {
                      (backup.empty() ? "" : std::string(TR(" Your previous save is in ", " O seu save anterior está em ")) + backup + ".");
         return;
     }
-    fprintf(stderr, "[launcher] save imported from %s%s%s\n", pick.c_str(), backup.empty() ? "" : ", previous one in ", backup.c_str());
+    log_err("[launcher] save imported from %s%s%s\n", pick.c_str(), backup.empty() ? "" : ", previous one in ", backup.c_str());
     g_save_failed = false;
     g_save_msg = std::string(TR("Save imported.", "Save importado.")) +
                  (backup.empty() ? "" : std::string(TR(" Your previous save was kept as a backup.", " O seu save anterior virou um backup.")));
@@ -1492,11 +1493,11 @@ static void *mod_install_thread(void *) {
             goto done;
         }
         msg = std::string(TR("Installed: ", "Instalado: ")) + name;
-        fprintf(stderr, "[launcher] mod installed: %s -> %s\n", pick.c_str(), dst.c_str());
+        log_err("[launcher] mod installed: %s -> %s\n", pick.c_str(), dst.c_str());
     }
 done:
     if (archive) plat_remove_tree(tmp.c_str());
-    if (!ok) fprintf(stderr, "[launcher] mod install from %s: %s\n", pick.c_str(), msg.c_str());
+    if (!ok) log_err("[launcher] mod install from %s: %s\n", pick.c_str(), msg.c_str());
     pthread_mutex_lock(&g_mod_lock);
     g_mod_msg = msg, g_mod_failed = !ok;
     if (ok) g_mod_installed = name;
@@ -1573,7 +1574,7 @@ static void save_restore(const std::string &dir) {
         g_save_msg = TR("The backup couldn't be copied.", "Não deu para copiar o backup.");
         return;
     }
-    fprintf(stderr, "[launcher] save restored from %s%s%s\n", dir.c_str(), backup.empty() ? "" : ", previous one in ",
+    log_err("[launcher] save restored from %s%s%s\n", dir.c_str(), backup.empty() ? "" : ", previous one in ",
             backup.c_str());
     g_save_failed = false;
     g_save_msg = TR("Backup restored. The save it replaced is now a backup too.",
@@ -1602,7 +1603,7 @@ static void save_export(void) {
     g_save_msg = ok ? std::string(TR("Save exported to ", "Save exportado para ")) + out
                     : TR("The save couldn't be exported (save/.export.log says why).",
                          "Não deu para exportar o save (o motivo está em save/.export.log).");
-    fprintf(stderr, "[launcher] save export to %s: %s\n", out.c_str(), ok ? "ok" : "failed");
+    log_err("[launcher] save export to %s: %s\n", out.c_str(), ok ? "ok" : "failed");
 }
 
 // ------------------------------------------------------------------ cheats (save-backed via zaimport --cheat / PKHeX.Core)
@@ -1821,7 +1822,7 @@ static void cheat_refresh_shiny(const char *slot, bool force) {
             st.err = std::string(TR("Couldn't read the save: ", "Não foi possível ler o save: ")) +
                      (!strncmp(last.c_str(), "error: ", 7) ? last.c_str() + 7 : (last.empty() ? "unknown error" : last.c_str()));
         }
-        fprintf(stderr, "[launcher] shiny charm state (%s): %s\n", slot, last.c_str());
+        log_err("[launcher] shiny charm state (%s): %s\n", slot, last.c_str());
     }
     g_shiny_state = st;
 }
@@ -2227,7 +2228,7 @@ static bool units_prompt(float s) {
             g_settings.units = pick;
             g_settings.units_asked = true;
             settings_save();
-            fprintf(stderr, "[launcher] Pokédex units: %s (asked)\n", pick == UNITS_METRIC ? "metric" : "imperial");
+            log_err("[launcher] Pokédex units: %s (asked)\n", pick == UNITS_METRIC ? "metric" : "imperial");
             ImGui::CloseCurrentPopup();
             done = true;
         }
@@ -2276,7 +2277,7 @@ static bool video_prompt(float s) {
         if (ImGui::Button(TR("Keep mine", "Manter as minhas"), ImVec2(bw, 44 * s))) pick = 0;
         if (pick >= 0) {
             if (pick) settings_video_apply_recommended();
-            fprintf(stderr, "[launcher] recommended video settings %s\n", pick ? "applied" : "declined");
+            log_err("[launcher] recommended video settings %s\n", pick ? "applied" : "declined");
             g_settings.video_rec = VREC_DONE;
     settings_save();
             ImGui::CloseCurrentPopup();
@@ -2554,7 +2555,7 @@ static void party_load(const std::string &main_path, time_t mtime) {
     }
     fclose(f);
     if (!party_block(p, blk)) {
-        if (!p.empty()) fprintf(stderr, "[launcher] team: no party in %s\n", main_path.c_str());
+        if (!p.empty()) log_err("[launcher] team: no party in %s\n", main_path.c_str());
         return;
     }
     for (size_t i = 0; i + 0x158 <= blk.size() && i < 6 * 0x158; i += 0x158) {
@@ -2577,9 +2578,9 @@ static void party_load(const std::string &main_path, time_t mtime) {
         if (m.species <= 0 || m.species > 1025 || m.level > 100) continue;  // (not a Pokémon: a format this misreads)
         g_party.push_back(m);
     }
-    fprintf(stderr, "[launcher] team: %d in the party\n", (int)g_party.size());
+    log_err("[launcher] team: %d in the party\n", (int)g_party.size());
     for (auto &m : g_party)  // (what each card's icon is looked up by: party_icon)
-        fprintf(stderr, "[launcher]   %s: species %d form %d model %d%s, level %d\n", m.egg ? "egg" : m.name.c_str(), m.species,
+        log_err("[launcher]   %s: species %d form %d model %d%s, level %d\n", m.egg ? "egg" : m.name.c_str(), m.species,
                 m.form, party_model(m.species), m.shiny ? " shiny" : "", m.level);
 }
 
@@ -2672,7 +2673,7 @@ static void party_icons_kick(void) {  // made when missing (3 tries: cache/party
     if (FILE *f = fopen(PARTY_ICONS ".v3.tried", "wb")) fprintf(f, "%d", tries + 1), fclose(f);
     const char *argv[] = {tool, "--romfs", romfs.c_str(), "--party-icons", PARTY_ICONS, NULL};
     g_party_icons_proc = plat_spawn(argv, PARTY_ICONS ".log", false);
-    fprintf(stderr, "[launcher] team icons: %s\n", g_party_icons_proc ? "being made (" PARTY_ICONS ".log)" : "zaprompts didn't start");
+    log_err("[launcher] team icons: %s\n", g_party_icons_proc ? "being made (" PARTY_ICONS ".log)" : "zaprompts didn't start");
 }
 
 // The Tera Raid Shiny Cheat's encounter tables (runtime/hle/sv_tera_raid_shiny.c): drawn from the player's romfs.bin
@@ -2696,7 +2697,7 @@ static void raid_tables_kick(void) {
     if (FILE *f = fopen(RAID_TABLES ".tried", "wb")) fprintf(f, "%d", tries + 1), fclose(f);
     const char *argv[] = {tool, "--romfs", romfs.c_str(), "--raid-tables", RAID_TABLES, NULL};
     g_raid_tables_proc = plat_spawn(argv, RAID_TABLES ".log", false);
-    fprintf(stderr, "[launcher] raid tables: %s\n", g_raid_tables_proc ? "being made (" RAID_TABLES ".log)" : "zaprompts didn't start");
+    log_err("[launcher] raid tables: %s\n", g_raid_tables_proc ? "being made (" RAID_TABLES ".log)" : "zaprompts didn't start");
 }
 
 // The Pokédex units option (settings units, runtime/services/fs.c units_layer): the heights / weights in the other unit
@@ -2721,7 +2722,7 @@ static void zukan_units_kick(void) {
     if (FILE *f = fopen(ZUKAN_UNITS ".tried", "wb")) fprintf(f, "%d", tries + 1), fclose(f);
     const char *argv[] = {tool, "--romfs", romfs.c_str(), "--zukan-units", ZUKAN_UNITS, NULL};
     g_zukan_units_proc = plat_spawn(argv, ZUKAN_UNITS ".log", false);
-    fprintf(stderr, "[launcher] Pokédex units: %s\n", g_zukan_units_proc ? "being made (" ZUKAN_UNITS ".log)" : "zaprompts didn't start");
+    log_err("[launcher] Pokédex units: %s\n", g_zukan_units_proc ? "being made (" ZUKAN_UNITS ".log)" : "zaprompts didn't start");
 }
 
 // The Battle Tower's files (runtime/hle/sv_battle_tower.c): the game's trainer table and the teams' pool, drawn from the
@@ -2756,7 +2757,7 @@ static void battle_tower_kick(void) {
     if (FILE *f = fopen((out + ".tried").c_str(), "wb")) fprintf(f, "%s %d", want, same ? tries + 1 : 1), fclose(f);
     const char *argv[] = {tool, "--romfs", romfs.c_str(), "--battle-tower", out.c_str(), own ? "--tower-teams" : NULL, TOWER_TEAMS, NULL};
     g_battle_tower_proc = plat_spawn(argv, (out + ".log").c_str(), false);
-    fprintf(stderr, "[launcher] Battle Tower: %s\n", g_battle_tower_proc ? "being made" : "zaprompts didn't start");
+    log_err("[launcher] Battle Tower: %s\n", g_battle_tower_proc ? "being made" : "zaprompts didn't start");
 }
 
 #ifdef __APPLE__
@@ -2930,7 +2931,7 @@ static void launcher_fonts(ImGuiIO &io) {
     uint64_t t0 = plat_now_ns();
     io.Fonts->Build();
     if (getenv("LARECOMP_LAUNCHER_SHOT"))
-        fprintf(stderr, "[launcher] fonts: %d x %d, %.0f ms\n", io.Fonts->TexWidth, io.Fonts->TexHeight, (double)(plat_now_ns() - t0) / 1e6);
+        log_err("[launcher] fonts: %d x %d, %.0f ms\n", io.Fonts->TexWidth, io.Fonts->TexHeight, (double)(plat_now_ns() - t0) / 1e6);
 }
 
 extern "C" void launcher_run(char *root, size_t root_cap) {
@@ -3040,7 +3041,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         g_src = t;
         g_busy = true;
         extract_thread(NULL);
-        fprintf(stderr, "[launcher] setup: %s -> %s\n%s\n", g_job.c_str(),
+        log_err("[launcher] setup: %s -> %s\n%s\n", g_job.c_str(),
                 check_game_files(g_root).empty() ? "READY" : "NOT READY", g_job_hint.c_str());
         exit(0);
     }
@@ -3053,17 +3054,17 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         int compressed = 0;
         find_game(src, 0, exefs, romfs, unusable);
         find_packages(src, 0, pkgs, compressed);
-        for (auto &p : pkgs) fprintf(stderr, "[launcher] probe: package %s\n", p.c_str());
+        for (auto &p : pkgs) log_err("[launcher] probe: package %s\n", p.c_str());
         std::string keys = pkgs.empty() ? "" : find_keys(src, &bad);
         std::string title_keys = keys.empty() ? "" : find_title_keys(src, keys);
-        fprintf(stderr, "[launcher] probe: %zu package(s), %d compressed, prod.keys %s, title.keys %s\n", pkgs.size(),
+        log_err("[launcher] probe: %zu package(s), %d compressed, prod.keys %s, title.keys %s\n", pkgs.size(),
                 compressed, keys.empty() ? (bad.empty() ? "-" : ("not a prod.keys: " + bad).c_str()) : keys.c_str(),
                 title_keys.empty() ? "-" : title_keys.c_str());
         if (!exefs.empty()) {
             uint8_t id[8];
             char what[128] = "unreadable";
             if (read_build_id(exefs + "/main", id)) game_identity_describe(id, what, sizeof what);
-            fprintf(stderr, "[launcher] probe: extracted exefs %s (%s, %s), romfs %s\n", exefs.c_str(), what,
+            log_err("[launcher] probe: extracted exefs %s (%s, %s), romfs %s\n", exefs.c_str(), what,
                     build_id_ok(exefs + "/main") ? "supported" : "refused", romfs.empty() ? "-" : romfs.c_str());
         }
         exit(0);
@@ -3078,19 +3079,19 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     if (const char *t = getenv("LARECOMP_LAUNCHER_IMPORT_SAVE")) {  // (test) <folder>: Import save, logged
         g_save_pick = t;
         import_save();
-        fprintf(stderr, "[launcher] import save: %s\n", g_save_msg.c_str());
+        log_err("[launcher] import save: %s\n", g_save_msg.c_str());
     }
     if (const char *t = getenv("LARECOMP_MOD_INSTALL")) {  // (test) <archive or folder>: install it, log, exit
         mod_install(t);
         while (g_mod_busy) SDL_Delay(50);
-        fprintf(stderr, "[launcher] mod install: %s (%s)\n", g_mod_msg.c_str(), g_mod_failed ? "failed" : "ok");
+        log_err("[launcher] mod install: %s (%s)\n", g_mod_msg.c_str(), g_mod_failed ? "failed" : "ok");
         exit(g_mod_failed);
     }
     if (getenv("LARECOMP_LAUNCHER_DELETE")) {  // (test) what DELETE GAME FILES does, logged; then the start screen
         double gb = rt_game_files_size(g_root.c_str()) / 1e9;
         bool ok = rt_remove_game_files(g_root.c_str());
         status = check_game_files(g_root);
-        fprintf(stderr, "[launcher] delete %.1f GB: %s -> %s\n", gb, ok ? "ok" : "refused", status.c_str());
+        log_err("[launcher] delete %.1f GB: %s -> %s\n", gb, ok ? "ok" : "refused", status.c_str());
     }
     static bool typed_before;
     while (!play) {
@@ -3202,7 +3203,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                         if (frame >= cf && frame <= cf + 2) io.AddMousePosEvent(cx * sc, cy * sc);  // (held: the backend
                         // queues the real pointer every frame)
                         if (frame == cf + 1) io.AddMouseButtonEvent(0, true);
-                        if (frame == cf + 2) io.AddMouseButtonEvent(0, false), fprintf(stderr, "[launcher] test click %.0f,%.0f\n", cx, cy);
+                        if (frame == cf + 2) io.AddMouseButtonEvent(0, false), log_err("[launcher] test click %.0f,%.0f\n", cx, cy);
                     }
                     p = strchr(p, ';');
                     if (p) p++;
@@ -3377,7 +3378,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                             g_job_hint.clear();
                             g_job_failed = false;
                             pthread_mutex_unlock(&g_lock);
-                            fprintf(stderr, "[launcher] switched active game to %s (%s)\n", opts[gi].slot, g_root.c_str());
+                            log_err("[launcher] switched active game to %s (%s)\n", opts[gi].slot, g_root.c_str());
                         }
                         bool hov = ImGui::IsItemHovered() && !busy;
                         ImU32 bg = on ? (gi == 0 ? IM_COL32(138, 102, 224, 235) : IM_COL32(218, 86, 72, 235))
@@ -3726,7 +3727,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     ImGui::Dummy(ImVec2(0, 10 * s));
                     if (ImGui::Button(TR("Delete", "Apagar"), ImVec2(220 * s, 44 * s))) {
                         plat_remove_tree(("mods/" + confirm_name).c_str());
-                        fprintf(stderr, "[launcher] mod deleted: %s\n", confirm_name.c_str());
+                        log_err("[launcher] mod deleted: %s\n", confirm_name.c_str());
                         g_mods_changed = true;
                         ImGui::CloseCurrentPopup();
                     }
@@ -4078,7 +4079,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                             *flag = want > 1;
                             g_settings.sv_shiny_rate = (int)want;
                             settings_save();
-                            fprintf(stderr, "[launcher] %s: %ux\n", c.id, want);
+                            log_err("[launcher] %s: %ux\n", c.id, want);
                         }
                     } else if (c.runtime) {
                         // A setting (larecomp.ini), not a save edit: no save needed; read by the game at each (wild /
@@ -4102,7 +4103,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                         if (sw_pressed) {
                             *flag = !on;
                             settings_save();
-                            fprintf(stderr, "[launcher] %s: %s\n", c.id, on ? "off" : "on");
+                            log_err("[launcher] %s: %s\n", c.id, on ? "off" : "on");
                             if (!on && flag == &g_settings.sv_tera_raid_shiny) raid_tables_kick();
                         }
                     } else if (c.toggle) {
@@ -4142,7 +4143,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                         text(cl, F_SMALL, 12, swx - 10 - sts.x, 27, st_col, st_lbl);
                         // (the switch is the only control: the Turn on / Turn off button beside it did the same thing)
                         if (sw_pressed && enabled) {
-                            fprintf(stderr, "[launcher] shiny charm toggle (%s): %s\n", cur_cheat_slot, turn_off ? "off" : "on");
+                            log_err("[launcher] shiny charm toggle (%s): %s\n", cur_cheat_slot, turn_off ? "off" : "on");
                             if (turn_off) cheats_apply(cur_cheat_slot, {}, c.id);
                             else cheats_apply(cur_cheat_slot, {idx});
                             c.applied = false;
@@ -4612,7 +4613,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 int ust = g_upd_state.load();
 #ifdef _WIN32
                 if (ust == UPD_DONE) {  // the new program, same command line; this one ends
-                    fprintf(stderr, "[update] starting the new version\n");
+                    log_err("[update] starting the new version\n");
                     if (plat_relaunch()) exit(0);
                     rt_paths_restart();  // (could not start it detached: the old way, waited for)
                 }
@@ -5113,7 +5114,7 @@ static bool resolve_prep_keys(const std::string &search_dir, const char *keys_pa
     std::string bad;
     keys = (keys_path && *keys_path) ? keys_path : find_keys(search_dir, &bad);
     if (keys.empty()) {
-        fprintf(stderr, "%s\n",
+        log_err("%s\n",
                 bad.empty() ? "prod.keys not found. Select your Switch prod.keys in Easy Setup or pass --keys=<path>."
                             : ("\"" + bad + "\" is not a valid prod.keys (missing header_key).").c_str());
         return false;
@@ -5187,7 +5188,7 @@ static bool import_aoc_packages(const std::vector<std::string> &dlcs, const char
     ensure_dir_for_root(g_root);
     for (auto *set : {&nups, &rest}) {
         if (!set->empty() && !import_packages(*set, keys, tkeys, err, true)) {
-            fprintf(stderr, "%s\n", err.empty() ? "Failed to import DLC packages." : err.c_str());
+            log_err("%s\n", err.empty() ? "Failed to import DLC packages." : err.c_str());
             return false;
         }
     }
@@ -5219,7 +5220,7 @@ static bool prepare_from_nup(const std::vector<std::string> &nups, const char *u
     fflush(stdout);
     std::string err;
     if (!import_packages(pkgs, "", "", err)) {
-        fprintf(stderr, "%s\n", err.empty() ? "Failed to read the .nup." : err.c_str());
+        log_err("%s\n", err.empty() ? "Failed to read the .nup." : err.c_str());
         return false;
     }
     if (!other_dlcs.empty()) {
@@ -5238,7 +5239,7 @@ extern "C" int launcher_prepare(const char *root, const char *game_path, const c
     settings_load();
     char foreign[160] = "";
     if (rt_game_files_foreign(g_root.c_str(), foreign, sizeof foreign)) {
-        fprintf(stderr, "The data folder holds %s's files from another app; refusing to overwrite them.\n", foreign);
+        log_err("The data folder holds %s's files from another app; refusing to overwrite them.\n", foreign);
         return 1;
     }
     std::vector<std::string> dlcs;
@@ -5282,7 +5283,7 @@ extern "C" int launcher_prepare(const char *root, const char *game_path, const c
         }
     } else {
         if (!game_path || !*game_path) {
-            fprintf(stderr, "No game path provided. Select your Pokémon Violet 4.0.0 copy or pass --game=<path>.\n");
+            log_err("No game path provided. Select your Pokémon Violet 4.0.0 copy or pass --game=<path>.\n");
             return 1;
         }
         printf("progress 0.01 Checking game files...\n");
@@ -5294,12 +5295,12 @@ extern "C" int launcher_prepare(const char *root, const char *game_path, const c
             find_game(game_path, 0, exefs, romfs, unusable);
             if (!exefs.empty() && !romfs.empty()) {
                 if (!build_id_ok(exefs + "/main")) {
-                    fprintf(stderr, "%s\n", build_id_detail(exefs + "/main").c_str());
+                    log_err("%s\n", build_id_detail(exefs + "/main").c_str());
                     return 1;
                 }
                 if (path_overlaps_dest(game_path, g_root.c_str()) || path_overlaps_dest(exefs.c_str(), g_root.c_str()) ||
                     path_overlaps_dest(romfs.c_str(), g_root.c_str())) {
-                    fprintf(stderr, "Refusing to prepare: the source folder overlaps the data folder (%s).\n",
+                    log_err("Refusing to prepare: the source folder overlaps the data folder (%s).\n",
                             g_root.c_str());
                     return 1;
                 }
@@ -5309,7 +5310,7 @@ extern "C" int launcher_prepare(const char *root, const char *game_path, const c
                 fflush(stdout);
                 if (!romfs_copy_tree(exefs.c_str(), (g_root + "/exefs").c_str(), NULL) ||
                     !romfs_copy_tree(romfs.c_str(), (g_root + "/romfs").c_str(), NULL)) {
-                    fprintf(stderr, "Failed to copy exefs/romfs into the data folder.\n");
+                    log_err("Failed to copy exefs/romfs into the data folder.\n");
                     return 1;
                 }
                 if (!dlcs.empty()) {
@@ -5322,14 +5323,14 @@ extern "C" int launcher_prepare(const char *root, const char *game_path, const c
                 int compressed = 0;
                 find_packages(game_path, 0, pkgs, compressed);
                 if (pkgs.empty()) {
-                    fprintf(stderr, "%s\n",
+                    log_err("%s\n",
                             compressed ? "Your dump is compressed (.nsz / .xcz): decompress it to .nsp / .xci first."
                                        : "No Pokémon Violet or Scarlet game files (.nup, .nsp, .xci, or exefs+romfs) found in that folder.");
                     return 1;
                 }
                 std::vector<std::string> nups = only_nups(pkgs);
                 if (path_overlaps_dest(game_path, g_root.c_str())) {
-                    fprintf(stderr, "Refusing to prepare: the source folder overlaps the data folder (%s).\n",
+                    log_err("Refusing to prepare: the source folder overlaps the data folder (%s).\n",
                             g_root.c_str());
                     return 1;
                 }
@@ -5347,7 +5348,7 @@ extern "C" int launcher_prepare(const char *root, const char *game_path, const c
                     printf("progress 0.05 Importing game packages...\n");
                     fflush(stdout);
                     if (!import_packages(pkgs, keys, tkeys, err)) {
-                        fprintf(stderr, "%s\n", err.empty() ? "Failed to import game packages." : err.c_str());
+                        log_err("%s\n", err.empty() ? "Failed to import game packages." : err.c_str());
                         return 1;
                     }
                     write_dlc_stamp(g_root, dlcs);
@@ -5370,15 +5371,15 @@ extern "C" int launcher_prepare(const char *root, const char *game_path, const c
             printf("progress 0.05 Importing game packages...\n");
             fflush(stdout);
             if (!import_packages(pkgs, keys, tkeys, err)) {
-                fprintf(stderr, "%s\n", err.empty() ? "Failed to import game packages." : err.c_str());
+                log_err("%s\n", err.empty() ? "Failed to import game packages." : err.c_str());
                 return 1;
             }
             write_dlc_stamp(g_root, dlcs);
         }
         if (!build_id_ok(g_root + "/exefs/main")) {
-            fprintf(stderr, "%s\n", build_id_detail(g_root + "/exefs/main").c_str());
+            log_err("%s\n", build_id_detail(g_root + "/exefs/main").c_str());
             if (from_nup)  // (the launcher leaves --update out when the .nup holds one: the 4.0.0 one wasn't there)
-                fprintf(stderr, "PokeV-Recomp needs the game updated to 4.0.0: put the 4.0.0 update in your .nup (the NUP "
+                log_err("PokeV-Recomp needs the game updated to 4.0.0: put the 4.0.0 update in your .nup (the NUP "
                                 "tool packs the base game, its update and DLC into one file), or choose the update as a "
                                 ".nup.\n");
             return 1;
@@ -5390,7 +5391,7 @@ extern "C" int launcher_prepare(const char *root, const char *game_path, const c
     bool built = build_game_code();
     g_prep_stdout_progress = false;
     if (!built) {
-        fprintf(stderr, "%s\n", !g_fail_detail.empty() ? g_fail_detail.c_str() : "Failed to build game code.");
+        log_err("%s\n", !g_fail_detail.empty() ? g_fail_detail.c_str() : "Failed to build game code.");
         return 1;
     }
     if (prompts_wanted()) {
