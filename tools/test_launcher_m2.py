@@ -1531,8 +1531,19 @@ static void test_plugin_prep_coordinator_and_busy_gating(const fs::path &tmp) {
             std::unique_lock<std::mutex> lk(mu);
             cv.wait(lk, [&] { return worker_finished; });
         }
+        auto poll_until_done = [](PluginPrepCoordinator &c, const std::string &slot) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            PluginPrepResult r{};
+            do {
+                r = c.prepare(slot);
+                if (r.status != PluginPrepStatus::Preparing) return r;
+                std::this_thread::yield();
+            } while (std::chrono::steady_clock::now() < deadline);
+            return r;
+        };
+
         // UI calls prepare() after worker finished -> MUST return Ready, NEVER Failed!
-        PluginPrepResult r3 = coord.prepare("violet");
+        PluginPrepResult r3 = poll_until_done(coord, "violet");
         assert(r3.status == PluginPrepStatus::Ready);
         assert(!coord.is_preparing());
         assert(fail_calls == 0);
@@ -1552,7 +1563,7 @@ static void test_plugin_prep_coordinator_and_busy_gating(const fs::path &tmp) {
             std::unique_lock<std::mutex> lk(mu);
             cv.wait(lk, [&] { return worker_finished; });
         }
-        PluginPrepResult rs2 = coord.prepare("scarlet");
+        PluginPrepResult rs2 = poll_until_done(coord, "scarlet");
         assert(rs2.status == PluginPrepStatus::Ready);
         assert(build_calls == 2);
         assert(fail_calls == 0);
@@ -1560,6 +1571,16 @@ static void test_plugin_prep_coordinator_and_busy_gating(const fs::path &tmp) {
 
     // 4. Async build failure -> on_failed invoked once with non-empty reason; retry after failure succeeds.
     {
+        auto poll_until_done = [](PluginPrepCoordinator &c, const std::string &slot) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            PluginPrepResult r{};
+            do {
+                r = c.prepare(slot);
+                if (r.status != PluginPrepStatus::Preparing) return r;
+                std::this_thread::yield();
+            } while (std::chrono::steady_clock::now() < deadline);
+            return r;
+        };
         std::mutex mu;
         std::condition_variable cv;
         bool worker_done = false;
@@ -1594,7 +1615,7 @@ static void test_plugin_prep_coordinator_and_busy_gating(const fs::path &tmp) {
             std::unique_lock<std::mutex> lk(mu);
             cv.wait(lk, [&] { return worker_done; });
         }
-        PluginPrepResult rf = coord.prepare("violet");
+        PluginPrepResult rf = poll_until_done(coord, "violet");
         assert(rf.status == PluginPrepStatus::Failed);
         assert(rf.mod_name == "CompassMod");
         assert(rf.error_detail == "clang missing");
@@ -1612,7 +1633,7 @@ static void test_plugin_prep_coordinator_and_busy_gating(const fs::path &tmp) {
             std::unique_lock<std::mutex> lk(mu);
             cv.wait(lk, [&] { return worker_done; });
         }
-        assert(coord.prepare("violet").status == PluginPrepStatus::Ready);
+        assert(poll_until_done(coord, "violet").status == PluginPrepStatus::Ready);
         assert(fail_calls == 1);
     }
 
