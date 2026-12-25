@@ -18,7 +18,7 @@
 // the number into the message's first slot, then the pane's text from a message that is only that number. So it is the
 // game's own font and place, in every language, and the game code stays as it is (nothing for players to compile again).
 //
-// The two ends stand out: 31 is gold with a star, 0 light blue with a triangle down (mark(); a sign as well as a colour, for
+// The two ends stand out: 31 is gold with a triangle up, 0 light blue with one down (mark(); a sign as well as a colour, for
 // who can't tell the colours apart).
 //
 // A stat raised by Hyper Training keeps the game's "Hyper trained!": the number alone would hide that it counts as 31.
@@ -79,7 +79,7 @@ static uint32_t ask(const Cpu *c, Cpu *mine, uint64_t f, const uint64_t *args, i
 // code of the game's messages, which it reads in the slot's text too: 0x10, words that follow, 0xff00, colour (0: the pane's own).
 static void mark(uint64_t words, uint32_t iv) {
     if (iv != 31 && iv != 0) return;
-    static const uint16_t best[] = {0x10, 2, 0xff00, 5, '3', '1', ' ', 0x2605, 0x10, 2, 0xff00, 0, 0},
+    static const uint16_t best[] = {0x10, 2, 0xff00, 5, '3', '1', ' ', 0x25b2, 0x10, 2, 0xff00, 0, 0},
                           worst[] = {0x10, 2, 0xff00, 8, '0', ' ', 0x25bc, 0x10, 2, 0xff00, 0, 0};
     const uint16_t *text = iv ? best : worst;
     uint16_t n = (uint16_t)((iv ? sizeof best : sizeof worst) / 2 - 1);
