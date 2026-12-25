@@ -1,6 +1,7 @@
 // The game-code builder's cache: receipts validate completed objects; an OS lock keeps builders apart.
 // Generated source and logs survive interruption, but are removed after successful publication.
 #include "build_cache.h"
+#include "log_private.h"
 #include "cache_sha256.h"
 #include <SDL3/SDL_cpuinfo.h>
 #include <cstdio>
@@ -111,7 +112,7 @@ void replace(const fs::path &from, const fs::path &to) {
             auto aside = to;
             aside += ".old-" + std::to_string(GetTickCount64());
             if (MoveFileExW(to.c_str(), aside.c_str(), 0))
-                fprintf(stderr, "[gamebuild] %s was in use (error %lu): moved aside\n", to.filename().u8string().c_str(),
+                log_err("[gamebuild] %s was in use (error %lu): moved aside\n", to.filename().u8string().c_str(),
                         err);
         }
         Sleep(500u << (attempt < 3 ? attempt : 3));
@@ -493,7 +494,7 @@ extern "C" bool build_cache_publish(BuildCache *c, const char *name, const char 
         }
         try { finish(c); }
         catch (const std::exception &e) { // The installed library is already good; cleanup can be retried with Clear.
-            fprintf(stderr, "[gamebuild] cache cleanup: %s\n", e.what());
+            log_err("[gamebuild] cache cleanup: %s\n", e.what());
             build_cache_failed(c);
         }
         return true;

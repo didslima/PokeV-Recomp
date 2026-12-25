@@ -2,6 +2,7 @@
 // launcher.mm (included there once: it uses its fonts, buttons, icons and save helpers). Everything about the save is
 // zaimport --pokemon's (PKHeX.Core), run on a thread; the page keeps the edits, asks what they'd give a moment after each
 // change (--check: legality, stats, refusals) and saves them all together, after a backup, with the save locked.
+#include "../log_private.h"
 #include "pokemon_data.h"
 #include <map>
 
@@ -192,7 +193,7 @@ static void pk_update(void) {
             }
             g_save_scanned = false, g_shiny_state.key.clear();
             party_invalidate();
-            fprintf(stderr, "[launcher] pokemon edits (%s): %s\n", j.slot.c_str(), j.ok ? "saved" : j.error.c_str());
+            log_err("[launcher] pokemon edits (%s): %s\n", j.slot.c_str(), j.ok ? "saved" : j.error.c_str());
         }
         j.state = 0;
     }
