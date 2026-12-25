@@ -647,6 +647,9 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
         } else if (st.save_op_busy) {
             dot_col = t.status_info;
             left_msg = UI_TR("Save operation in progress...", "Operação de save em andamento...");
+        } else if (st.dlc.busy) {
+            dot_col = t.status_info;
+            left_msg = std::string(UI_TR("Adding the DLC", "Adicionando a DLC")) + " · " + slot_display_name(st.dlc.target_slot);
         } else if (st.maintenance_busy) {
             dot_col = t.status_info;
             left_msg = UI_TR("Updating game files...", "Atualizando arquivos do jogo...");

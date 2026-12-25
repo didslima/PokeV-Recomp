@@ -264,8 +264,12 @@ int main(int argc, char **argv) {
 
     NullUpdater upd;
     LauncherBackendHooks hooks;
+    enum Dlc { INSTALLED, NONE, IN_RYUJINX, ADDING, FAILED };
+    Dlc dlc = INSTALLED;
+    hooks.dlc_hooks.find_ryujinx_packages = [&](GameSlot) { return std::vector<std::string>(dlc == IN_RYUJINX ? 1 : 0, "/r/a.nsp"); };
     hooks.probe_installation = [&](GameSlot s) {
-        GameInstallation i; i.slot = s; i.readiness = GameReadiness::Ready; i.version = "4.0.0"; i.has_dlc = true; i.dlc_count = 2;
+        GameInstallation i; i.slot = s; i.readiness = GameReadiness::Ready; i.version = "4.0.0"; i.dlc_count = dlc == INSTALLED ? 2 : 0;
+        i.has_dlc = i.dlc_count > 0;
         i.build_cache_present = true;
         i.install_dir = "/home/player/.local/share/pokev-recomp/extracted";
         return i;
@@ -292,6 +296,7 @@ int main(int argc, char **argv) {
     cd.resolve_save_root = [&](GameSlot) { return tmp.u8string(); };
     cd.file_exists = [](const std::string &) { return true; };
     cd.save_fingerprint = [](const std::string &, const std::string &) { return std::string("1"); };
+    cd.create_backup = [](GameSlot, std::string &) { return true; };
     CheatWorkflow cwf(ctrl.jobs(), za, ctrl.notifications(), std::move(cd));
     PokemonWorkflowDeps pd;
     pd.resolve_save_root = [&](GameSlot) { return tmp.u8string(); };
@@ -329,9 +334,11 @@ int main(int argc, char **argv) {
         return n;
     };
 
-    struct Page { const char *name; NavSection sec; int sub; int edits; };
+    struct Page { const char *name; NavSection sec; int sub; int edits; Dlc dlc = INSTALLED; };
     const Page pages[] = {
         {"home", NavSection::Home, 0, 0},
+        {"home-nodlc", NavSection::Home, 0, 0, NONE}, {"home-dlcadding", NavSection::Home, 0, 0, ADDING}, {"home-dlcfailed", NavSection::Home, 0, 0, FAILED},
+        {"games-ryujinx", NavSection::Games, 0, 0, IN_RYUJINX}, {"games-dlcadding", NavSection::Games, 0, 0, ADDING}, {"games-dlcfailed", NavSection::Games, 0, 0, FAILED},
         {"games", NavSection::Games, 0, 0}, {"saves", NavSection::Games, 1, 0}, {"shared", NavSection::Games, 2, 0},
         {"pokemon", NavSection::Pokemon, 0, 0}, {"pokemon-3edits", NavSection::Pokemon, 0, 3},
         {"enhancements", NavSection::GameplayEnhancements, 0, 0},
@@ -341,6 +348,15 @@ int main(int argc, char **argv) {
         {"updates", NavSection::UpdatesDiagnostics, 0, 0}, {"diagnostics", NavSection::UpdatesDiagnostics, 1, 0}, {"about", NavSection::UpdatesDiagnostics, 2, 0},
     };
     auto open_page = [&](const Page &p) {
+        dlc = p.dlc;
+        ctrl.refresh_all();
+        DlcSnapshot &d = ctrl.mutable_state_for_tests().dlc;  // (no tick() here: it stays)
+        d = DlcSnapshot{};
+        if (dlc == ADDING) d.busy = true, d.progress = 0.42f;
+        if (dlc == FAILED) for (DlcSlotState &q : d.slots) {
+            q.failed = q.needs_keys = true;
+            q.message = "No prod.keys. Put your prod.keys next to the game's files, or choose it here (it comes from your own Switch, with Lockpick_RCM).";
+        }
         ctrl.navigate_to(p.sec);
         if (p.sec == NavSection::Games) ctrl.set_games_subtab((GamesSubTab)p.sub);
         if (p.sec == NavSection::Tools) ctrl.set_tools_subtab((ToolsSubTab)p.sub);
@@ -429,11 +445,12 @@ int main(int argc, char **argv) {
                 }
                 set_scale(s);
                 size_t at = 0;
-                bool saved = false;
+                bool saved = false, dlc_seen = false;
                 sweep(sz.w, sz.h, s, [&](int k) {
                     at++;
                     check_items();  // 2 and 3
                     controls += (int)g_items.size();
+                    for (const Item &it : g_items) if (has(it.label.c_str(), "_dlc_") && on_screen(it)) dlc_seen = true;
                     if (const Item *sv = find("##pk_save")) {
                         if (on_screen(*sv)) saved = true;
                         const ImRect card = sv->win->InnerRect;  // inside it, and inside its padding
@@ -467,6 +484,8 @@ int main(int argc, char **argv) {
                     if (met < g_items.size() * 9 / 10) fail("%zu of %zu items aren't there at 100%%", g_items.size() - met, g_items.size());
                 });
                 layouts++;
+                const bool dlc_shown = p.sec == NavSection::Home ? p.dlc != INSTALLED : !std::strncmp(p.name, "games", 5);
+                if (dlc_seen != dlc_shown) fail("Add DLC %s", dlc_shown ? "can't be brought on screen" : "is on a page that has no use for it");
                 if (p.sec == NavSection::Pokemon && !saved) fail("Save can't be brought on screen");
 
                 // 4. the audit's findings
@@ -520,6 +539,39 @@ int main(int argc, char **argv) {
         }
         std::printf("%s %4.0fx%-4.0f %3.0f%%\n", g_fail == before ? "ok  " : "FAIL", sz.w, sz.h, s * 100);
         std::fflush(stdout);
+    }
+
+    // Windows narrower than those, down to the smallest there is (render_host.mm): the cheats' controls go under their text
+    if (only < 2) {
+        const int before = g_fail;
+        int stacked = 0;
+        std::vector<std::pair<std::string, int>> all;  // (their "Applied" badges are what makes the rows tight)
+        for (const CheatEntry &c : default_cheat_catalog()) all.emplace_back(c.id, 1);
+        for (GameSlot q : {GameSlot::Violet, GameSlot::Scarlet}) {
+            if (!cwf.apply_cheats(q, all, "")) fail("the cheats weren't applied");
+            ctrl.jobs().wait("cheat_apply");
+        }
+        for (const auto &lang : langs) for (const ImVec2 sz : {ImVec2(640, 360), ImVec2(700, 480), ImVec2(760, 600)}) {
+            const float s = only ? 2.0f : 1.0f;  // (at 200% the same windows are twice as large)
+            char where[64];
+            std::snprintf(where, sizeof where, "%.0fx%.0f@%.0f%% %s cheats", sz.x * s, sz.y * s, s * 100, lang.name);
+            g_where = where;
+            g_test_lang = lang.id;
+            ctrl.set_ui_language(lang.id);
+            set_scale(s);
+            open_page({"cheats", NavSection::Tools, 1, 0});
+            sweep(sz.x * s, sz.y * s, s, [&](int) {
+                check_items();
+                // (the text's column is the row's width when stacked, and never less than it needs)
+                for (const TextFit &t : g_texts) if (t.id == "##cheat_row_text") {
+                    const ImGuiWindow *list = nullptr;
+                    for (ImGuiWindow *w : ImGui::GetCurrentContext()->Windows) if (w->Active && has(w->Name, "##tools_cheats_list")) list = w;
+                    if (list && t.have > list->ContentRegionRect.GetWidth() - 40 * s) stacked++;
+                }
+            });
+        }
+        if (!stacked) fail("no window was narrow enough for a stacked cheat row");
+        std::printf("%s narrow windows %s\n", g_fail == before ? "ok  " : "FAIL", only ? "200%" : "100%");
     }
 
     // The messages in the four languages, as the toasts show them (which messages there are: test_ui_text.py)

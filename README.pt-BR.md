@@ -115,7 +115,7 @@ Sistema > Privacidade e Segurança** e escolha **Abrir Mesmo Assim**. Você tamb
 dependendo do seu processador. Algumas atualizações futuras precisam refazer parte dela.
 
 **DLC.** Ela é lida do próprio `.nsp`, com o seu `prod.keys`: deixe os dois na pasta que você escolher no passo 3, ou adicione
-quando quiser em **Arquivos > Adicionar DLC**. Instalar a DLC em um emulador, ou copiar um save feito com ela, não a adiciona
+quando quiser em **Adicionar DLC**, no **Início** ou em **Jogos**. Instalar a DLC em um emulador, ou copiar um save feito com ela, não a adiciona
 aqui. Um `.nup` que já tem a DLC não precisa de mais nada.
 
 **4. Clique em Jogar.** Pressione **F1** a qualquer momento para abrir as configurações.

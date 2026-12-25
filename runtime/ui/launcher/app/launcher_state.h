@@ -13,6 +13,7 @@
 #include "../infra/file_size_cache.h"
 #include "../infra/font_store.h"
 #include "../infra/updater_adapter.h"
+#include "dlc_workflow.h"
 
 #include <string>
 #include <vector>
@@ -127,6 +128,8 @@ struct LauncherAppState {
     ResolvedGameplayProfile resolved_profile[kGameSlotCount];
 
     BuildStateSnapshot build;
+    DlcSnapshot dlc;                                         // "Add DLC": the running import, how each game's last one went
+    bool ryujinx_has_dlc[kGameSlotCount] = {false, false};  // (looked for only for a game without its DLC)
     FontStatus font_status;
     std::vector<ModEntry> mods;
     DiagnosticsSummary diagnostics;

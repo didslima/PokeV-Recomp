@@ -1,4 +1,5 @@
 #include "home_view.h"
+#include "dlc_panel.h"
 
 #include "../../design/icons.h"
 #include "../../design/theme.h"
@@ -380,6 +381,10 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                 if (ui::button("##home_folder", fld_lbl, ui::ButtonVariant::Secondary,
                                !game.install_dir.empty(), ui_design::Icon::Folder, 0.0f, btn_h)) {
                     ctrl.request_open_game_folder(slot);
+                }
+                if (dlc_panel_visible(ctrl, slot, DlcPanelPlace::Home)) {  // (offered where the game is about to be played without it)
+                    ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_2)));
+                    render_dlc_panel(ctrl, fonts, slot, DlcPanelPlace::Home);
                 }
             } else if (game.readiness == GameReadiness::NeedsRebuild || game.readiness == GameReadiness::ResumableBuild) {
                 const float btn_h = ui_design::sc(42.0f);

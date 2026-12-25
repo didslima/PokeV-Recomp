@@ -21,6 +21,20 @@ namespace launcher::ui {
 // runtime/ui_text.c. tools/test_ui_text.py reads the messages out of the workflows' source and fails for one that has no
 // row here or there.
 static const struct { const char *en, *pt; } kMessages[] = {
+    {"DLC added to %s",
+     "DLC adicionada ao %s"},
+    {"The game uses it from its next start.",
+     "O jogo a usa a partir da próxima vez que iniciar."},
+    {"Could not add the DLC",
+     "Não foi possível adicionar a DLC"},
+    {"The DLC couldn't be added.",
+     "A DLC não pôde ser adicionada."},
+    {"Adding the DLC was cancelled",
+     "A adição da DLC foi cancelada"},
+    {"The game's files were not changed.",
+     "Os arquivos do jogo não foram alterados."},
+    {"Set up the game first.",
+     "Prepare o jogo primeiro."},
     {"Diagnostics copied",
      "Diagnóstico copiado"},
     {"System summary copied (personal folder paths redacted).",

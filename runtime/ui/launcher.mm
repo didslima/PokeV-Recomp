@@ -42,6 +42,7 @@
 #include "design/tokens.h"
 #include "launcher/app/launcher_controller.h"
 #include "launcher/domain/cheats_model.h"
+#include "launcher/domain/dlc_model.h"
 #include "launcher/domain/mods_model.h"
 #include "launcher/domain/party_reader.h"
 #include "launcher/app/cheat_workflow.h"
@@ -997,7 +998,7 @@ static std::atomic<bool> g_dlc_need_keys{false};  // the last import found none:
 // its data folder, a list of {"path": <package>, "dlc_nca_list": [...]}): most players with the DLC in an emulator
 // expect it here too, and don't remember where its file is (issue #202)
 static std::vector<std::string> ryujinx_dlc(const char *slot) {
-    std::vector<std::string> out, dirs;
+    std::vector<std::string> dirs;
 #ifdef _WIN32
     if (const char *a = getenv("APPDATA")) dirs.push_back(std::string(a) + "/Ryujinx");
 #else
@@ -1006,51 +1007,10 @@ static std::vector<std::string> ryujinx_dlc(const char *slot) {
         dirs.push_back(std::string(h) + "/Library/Application Support/Ryujinx");
     }
 #endif
-    for (auto &d : dirs) {
-        FILE *f = fopen((d + "/games/" + (!strcmp(slot, "scarlet") ? "0100a3d008c5c000" : "01008f6008c5e000") + "/dlc.json").c_str(), "rb");
-        if (!f) continue;
-        std::string s(1 << 20, 0);
-        s.resize(fread(&s[0], 1, s.size(), f));
-        fclose(f);
-        // every JSON string that names a package file which is there (the NCAs' own paths end in .nca)
-        for (size_t i = 0; i < s.size(); i++) {
-            if (s[i] != '"') continue;
-            std::string v;
-            for (i++; i < s.size() && s[i] != '"'; i++) {
-                if (s[i] != '\\' || i + 1 >= s.size()) { v += s[i]; continue; }
-                char c = s[++i];
-                if (c != 'u') { v += c == 'n' ? '\n' : c == 't' ? '\t' : c; continue; }
-                unsigned u = (unsigned)strtoul(s.substr(i + 1, 4).c_str(), NULL, 16);
-                i += 4;
-                if (u >= 0xD800 && u < 0xDC00 && s.compare(i + 1, 2, "\\u") == 0) {  // (a surrogate pair)
-                    u = 0x10000 + ((u - 0xD800) << 10) + ((unsigned)strtoul(s.substr(i + 3, 4).c_str(), NULL, 16) - 0xDC00);
-                    i += 6;
-                }
-                if (u < 0x80) v += (char)u;
-                else if (u < 0x800) v += (char)(0xC0 | u >> 6), v += (char)(0x80 | (u & 63));
-                else if (u < 0x10000) v += (char)(0xE0 | u >> 12), v += (char)(0x80 | (u >> 6 & 63)), v += (char)(0x80 | (u & 63));
-                else v += (char)(0xF0 | u >> 18), v += (char)(0x80 | (u >> 12 & 63)), v += (char)(0x80 | (u >> 6 & 63)), v += (char)(0x80 | (u & 63));
-            }
-            std::string ext = v.size() > 4 ? v.substr(v.size() - 4) : "";
-            for (auto &ch : ext) ch = (char)tolower((unsigned char)ch);
-            if ((ext == ".nsp" || ext == ".xci") && file_exists(v) && std::find(out.begin(), out.end(), v) == out.end())
-                out.push_back(v);
-        }
-    }
-    return out;
+    return launcher::find_ryujinx_dlc_packages(dirs, launcher::slot_from_name(slot));
 }
 
-static int dlc_count(const std::string &root) {
-    int n = 0;
-    DIR *d = opendir((root + "/aoc").c_str());
-    if (!d) return 0;
-    while (struct dirent *e = readdir(d)) {
-        size_t k = strlen(e->d_name);
-        if (k > 4 && !strcmp(e->d_name + k - 4, ".bin")) n++;
-    }
-    closedir(d);
-    return n;
-}
+static int dlc_count(const std::string &root) { return launcher::count_dlc_images(root); }
 // What a cancelled import leaves: <title id>.bin.part, GBs of it
 static void dlc_remove_parts(const std::string &root) {
     std::vector<std::string> parts;
@@ -3404,18 +3364,6 @@ static void sync_legacy_fonts_from_fontset(const ui_design::FontSet &fs) {
     g_fb = 1.0f;
 }
 
-static int count_aoc_bins(const std::string &game_dir) {
-    DIR *d = opendir((game_dir + "/aoc").c_str());
-    if (!d) return 0;
-    int count = 0;
-    while (struct dirent *e = readdir(d)) {
-        size_t n = strlen(e->d_name);
-        if (n > 4 && !strcmp(e->d_name + n - 4, ".bin")) count++;
-    }
-    closedir(d);
-    return count;
-}
-
 static launcher::GameInstallation probe_slot_installation(launcher::GameSlot slot) {
     launcher::GameInstallation inst;
     inst.slot = slot;
@@ -3430,8 +3378,8 @@ static launcher::GameInstallation probe_slot_installation(launcher::GameSlot slo
 
     inst.build_cache_present = build_cache_present(inst.install_dir.c_str());
     inst.build_resumable = build_cache_resumable(inst.install_dir.c_str());
-    inst.dlc_count = count_aoc_bins(inst.install_dir);
-    inst.has_dlc = inst.dlc_count > 0 || is_dir(inst.install_dir + "/aoc");
+    inst.dlc_count = dlc_count(inst.install_dir);
+    inst.has_dlc = inst.dlc_count > 0;  // (not "there is an aoc/": a failed import leaves one with its log alone)
 
     if (check_game_files(inst.install_dir).empty()) {
         inst.readiness = launcher::GameReadiness::Ready;
@@ -3456,6 +3404,17 @@ static launcher::GameSlot g_shell_save_import_slot = launcher::GameSlot::Violet;
 static std::string g_shell_save_export_pick;
 static launcher::GameSlot g_shell_save_export_slot = launcher::GameSlot::Violet;
 static std::vector<std::string> g_shell_font_picks;
+static std::vector<std::string> g_shell_dlc_pick;
+static launcher::GameSlot g_shell_dlc_slot = launcher::GameSlot::Violet;
+static std::string g_shell_dlc_keys_pick;
+static launcher::GameSlot g_shell_dlc_keys_slot = launcher::GameSlot::Violet;
+// (g_lock) the DLC a setup found next to an extracted game, and how adding it went: the frame loop tells the controller
+static struct {
+    bool set = false;
+    launcher::GameSlot slot = launcher::GameSlot::Violet;
+    std::vector<std::string> packages;
+    launcher::DlcImportResult result;
+} g_shell_setup_dlc;
 
 static void SDLCALL picked_save_shell(void *userdata, const char *const *files, int) {
     if (!files || !files[0]) return;
@@ -3478,6 +3437,51 @@ static void SDLCALL picked_fonts_shell(void *, const char *const *files, int) {
     pthread_mutex_lock(&g_lock);
     for (int i = 0; files[i]; i++) g_shell_font_picks.push_back(files[i]);
     pthread_mutex_unlock(&g_lock);
+}
+
+static void SDLCALL picked_dlc_shell(void *userdata, const char *const *files, int) {
+    if (!files || !files[0]) return;
+    pthread_mutex_lock(&g_lock);
+    g_shell_dlc_slot = (userdata != nullptr) ? launcher::GameSlot::Scarlet : launcher::GameSlot::Violet;
+    g_shell_dlc_pick.clear();
+    for (int i = 0; files[i]; i++) g_shell_dlc_pick.push_back(files[i]);
+    pthread_mutex_unlock(&g_lock);
+}
+
+static void SDLCALL picked_dlc_keys_shell(void *userdata, const char *const *files, int) {
+    if (!files || !files[0]) return;
+    pthread_mutex_lock(&g_lock);
+    g_shell_dlc_keys_slot = (userdata != nullptr) ? launcher::GameSlot::Scarlet : launcher::GameSlot::Violet;
+    g_shell_dlc_keys_pick = files[0];
+    pthread_mutex_unlock(&g_lock);
+}
+
+// DlcWorkflow's import (worker thread): what the pages before the redesign do on dlc_thread(), for the game it is told
+static launcher::DlcImportResult dlc_import_for_shell(launcher::GameSlot slot, const std::string &game_dir,
+                                                      const std::vector<std::string> &packages, const std::string &keys_file,
+                                                      const launcher::JobContext &ctx) {
+    launcher::DlcImportResult res;
+    // (the state the button saw may be old: never the DLC of one game into the other's folder, or into no game's)
+    const GameIdentity *gid = game_identity_for_dir(game_dir.c_str());
+    if (!gid || !gid->slot || strcmp(gid->slot, launcher::slot_key(slot)) || !check_copied_files(game_dir).empty()) {
+        res.message = "Set up the game first.";
+        return res;
+    }
+    g_done = 0, g_total = 0;
+    struct DlcBar {  // (the bar is the DLC's alone while this runs, however it ends)
+        DlcBar() { g_dlc_busy = true; }
+        ~DlcBar() { g_dlc_busy = false; }
+    } bar;
+    auto is_cancelled = [&ctx]() {  // (asked ten times a second while zaimport runs: the bar moves with it)
+        ctx.report_progress(extract_progress(), "");
+        return ctx.is_cancelled();
+    };
+    const std::string &first = packages[0];
+    const size_t slash = first.find_last_of("/\\");
+    res.ok = dlc_import(game_dir, packages, slash == std::string::npos ? "." : first.substr(0, slash), res.message, keys_file,
+                        is_cancelled);
+    res.needs_keys = !res.ok && g_dlc_need_keys;
+    return res;
 }
 
 static std::vector<launcher::PartyMon> load_slot_party(launcher::GameSlot slot) {
@@ -3554,6 +3558,9 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     g_shell_save_import_pick.clear();
     g_shell_save_export_pick.clear();
     g_shell_font_picks.clear();
+    g_shell_dlc_pick.clear();
+    g_shell_dlc_keys_pick.clear();
+    g_shell_setup_dlc = {};
     pthread_mutex_unlock(&g_lock);
     bool play = false;
 
@@ -3610,6 +3617,18 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
             out_detail = fd.empty() ? fail_hint(fc, true) : fd;
             return false;
         }
+        pthread_mutex_lock(&g_lock);
+        if (!g_dlc_msg.empty() && g_dlc_root == game_dir) {  // (it had DLC packages next to the extracted game)
+            g_shell_setup_dlc.set = true;
+            const GameIdentity *gid = game_identity_for_dir(game_dir.c_str());
+            g_shell_setup_dlc.slot = launcher::slot_from_name(gid ? gid->slot : NULL);
+            g_shell_setup_dlc.packages = g_dlc_pick;
+            g_shell_setup_dlc.result = launcher::DlcImportResult{};
+            g_shell_setup_dlc.result.ok = !g_dlc_failed;
+            g_shell_setup_dlc.result.needs_keys = g_dlc_failed && g_dlc_need_keys;
+            g_shell_setup_dlc.result.message = g_dlc_failed ? g_dlc_msg : "";
+        }
+        pthread_mutex_unlock(&g_lock);
         return true;
     };
     ctrl_hooks.build_hooks.compile_code = [](const std::string &game_dir, const launcher::JobContext &ctx,
@@ -3755,6 +3774,24 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     ctrl_hooks.open_font_picker = [win]() {
         static const SDL_DialogFileFilter font_f[] = {{"Switch font (.bfttf, .ttf)", "bfttf;ttf"}};
         SDL_ShowOpenFileDialog(picked_fonts_shell, NULL, win, font_f, 1, NULL, true);
+    };
+    ctrl_hooks.dlc_hooks.find_ryujinx_packages = [](launcher::GameSlot slot) {
+        std::vector<std::string> found = ryujinx_dlc(launcher::slot_key(slot));
+        static size_t had[launcher::kGameSlotCount];
+        size_t &n = had[launcher::slot_index(slot)];
+        if (found.size() != n) log_err("[launcher] Ryujinx's DLC packages for %s: %zu\n", launcher::slot_key(slot), n = found.size());
+        return found;
+    };
+    ctrl_hooks.dlc_hooks.import_packages = dlc_import_for_shell;
+    ctrl_hooks.dlc_hooks.open_package_picker = [win](launcher::GameSlot slot) {
+        static const SDL_DialogFileFilter dlc_f[] = {{"DLC (.nsp, .xci, .nup)", "nsp;xci;nup"}};
+        void *ud = (slot == launcher::GameSlot::Scarlet) ? reinterpret_cast<void *>(1) : nullptr;
+        SDL_ShowOpenFileDialog(picked_dlc_shell, ud, win, dlc_f, 1, NULL, true);
+    };
+    ctrl_hooks.dlc_hooks.open_keys_picker = [win](launcher::GameSlot slot) {
+        static const SDL_DialogFileFilter keys_f[] = {{"prod.keys", "keys;key;txt"}};
+        void *ud = (slot == launcher::GameSlot::Scarlet) ? reinterpret_cast<void *>(1) : nullptr;
+        SDL_ShowOpenFileDialog(picked_dlc_keys_shell, ud, win, keys_f, 1, NULL, false);
     };
     ctrl_hooks.persist_active_game = [](launcher::GameSlot slot) {
         g_settings.active_game = launcher::slot_to_active_game_setting(slot);
@@ -4133,6 +4170,11 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         std::string fresh_save_export;
         launcher::GameSlot fresh_save_export_slot = launcher::GameSlot::Violet;
         std::vector<std::string> fresh_font_picks;
+        std::vector<std::string> fresh_dlc;
+        launcher::GameSlot fresh_dlc_slot = launcher::GameSlot::Violet;
+        std::string fresh_dlc_keys;
+        launcher::GameSlot fresh_dlc_keys_slot = launcher::GameSlot::Violet;
+        decltype(g_shell_setup_dlc) fresh_setup_dlc;
         if (!use_legacy_shell) {
             fresh_pick.swap(g_picked_dir);
             fresh_save_import.swap(g_shell_save_import_pick);
@@ -4140,6 +4182,11 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
             fresh_save_export.swap(g_shell_save_export_pick);
             fresh_save_export_slot = g_shell_save_export_slot;
             fresh_font_picks.swap(g_shell_font_picks);
+            fresh_dlc.swap(g_shell_dlc_pick);
+            fresh_dlc_slot = g_shell_dlc_slot;
+            fresh_dlc_keys.swap(g_shell_dlc_keys_pick);
+            fresh_dlc_keys_slot = g_shell_dlc_keys_slot;
+            std::swap(fresh_setup_dlc, g_shell_setup_dlc);
         }
         std::string cur_job = g_job;
         pthread_mutex_unlock(&g_lock);
@@ -4154,6 +4201,15 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         }
         if (!use_legacy_shell && !fresh_font_picks.empty()) {
             controller.request_import_fonts(fresh_font_picks);
+        }
+        if (!use_legacy_shell && !fresh_dlc.empty()) {
+            controller.request_import_dlc(fresh_dlc_slot, fresh_dlc);
+        }
+        if (!use_legacy_shell && !fresh_dlc_keys.empty()) {
+            controller.request_import_dlc_keys(fresh_dlc_keys_slot, fresh_dlc_keys);
+        }
+        if (!use_legacy_shell && fresh_setup_dlc.set) {
+            controller.report_setup_dlc(fresh_setup_dlc.slot, fresh_setup_dlc.packages, fresh_setup_dlc.result);
         }
         if (!use_legacy_shell && g_mod_refused.exchange(false)) controller.notify_file_refused();
         if (!use_legacy_shell) {

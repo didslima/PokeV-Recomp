@@ -45,6 +45,16 @@ LauncherController::LauncherController(LauncherBackendHooks hooks, IUpdaterServi
     };
     save_workflow_ = std::make_unique<SaveWorkflow>(jobs_, std::move(sh));
 
+    DlcBackendHooks dh = hooks_.dlc_hooks;
+    auto user_dlc_finished = dh.on_finished;
+    dh.on_finished = [this, user_dlc_finished](GameSlot slot, const DlcImportResult &res) {
+        if (user_dlc_finished) user_dlc_finished(slot, res);
+        notify_dlc_result(slot, res);
+        size_caches_[slot_index(slot)].invalidate();
+        refresh_pending_.store(true, std::memory_order_release);
+    };
+    dlc_workflow_ = std::make_unique<DlcWorkflow>(jobs_, std::move(dh));
+
     state_.games[0].slot = GameSlot::Violet;
     state_.games[1].slot = GameSlot::Scarlet;
     state_.saves[0].slot = GameSlot::Violet;
@@ -115,7 +125,8 @@ void LauncherController::shutdown() {
 
 bool LauncherController::is_maintenance_busy() const {
     return jobs_.is_running("delete_game_files") || jobs_.is_running("clear_build_cache") ||
-           jobs_.is_running("mod_delete") || jobs_.is_running("hd_delete");
+           jobs_.is_running("mod_delete") || jobs_.is_running("hd_delete") ||
+           (dlc_workflow_ && dlc_workflow_->is_busy()) || jobs_.is_running(DlcWorkflow::kJobKey);
 }
 
 bool LauncherController::is_save_busy() const {
@@ -163,6 +174,19 @@ void LauncherController::refresh_all() {
         state_.diagnostics = hooks_.probe_diagnostics(state_.active_game);
     }
     resolve_profiles();
+    look_for_ryujinx_dlc();
+}
+
+// Offered only to a game without its DLC. Again every few seconds (tick): a player who adds the DLC in Ryujinx with this
+// window open sees it found.
+void LauncherController::look_for_ryujinx_dlc() {
+    ryujinx_looked_at_ = std::chrono::steady_clock::now();
+    if (!hooks_.dlc_hooks.find_ryujinx_packages) return;
+    for (int i = 0; i < kGameSlotCount; i++) {
+        const GameSlot s = (i == 0) ? GameSlot::Violet : GameSlot::Scarlet;
+        state_.ryujinx_has_dlc[i] = has_game_files(s) && state_.games[i].dlc_count == 0 &&
+                                    !hooks_.dlc_hooks.find_ryujinx_packages(s).empty();
+    }
 }
 
 void LauncherController::refresh_party(GameSlot slot) {
@@ -208,6 +232,7 @@ void LauncherController::tick() {
 
     state_.maintenance_busy = is_maintenance_busy();
     state_.save_op_busy = is_save_busy();
+    if (dlc_workflow_) state_.dlc = dlc_workflow_->snapshot();
 
     if (!use_external_build_ && build_workflow_) {
         state_.build = build_workflow_->snapshot();
@@ -227,6 +252,8 @@ void LauncherController::tick() {
     if (refresh_pending_.exchange(false, std::memory_order_acq_rel)) {
         refresh_all();
         if (hooks_.on_installations_changed) hooks_.on_installations_changed();
+    } else if (std::chrono::steady_clock::now() - ryujinx_looked_at_ > std::chrono::seconds(5)) {
+        look_for_ryujinx_dlc();
     }
 
     sync_size_caches();
@@ -385,7 +412,9 @@ bool LauncherController::request_setup(GameSlot slot) {
     }
     const std::string &dir = state_.games[slot_index(slot)].install_dir;
     use_external_build_ = false;
-    return build_workflow_->start_setup(slot, state_.setup_source_dir, dir);
+    if (!build_workflow_->start_setup(slot, state_.setup_source_dir, dir)) return false;
+    if (dlc_workflow_) dlc_workflow_->clear_result(slot);
+    return true;
 }
 
 bool LauncherController::request_compile_only(GameSlot slot) {
@@ -408,6 +437,90 @@ bool LauncherController::request_recompile(GameSlot slot) {
 
 void LauncherController::request_cancel_build() {
     if (build_workflow_) build_workflow_->request_cancel();
+}
+
+bool LauncherController::has_game_files(GameSlot slot) const {
+    const GameInstallation &g = state_.games[slot_index(slot)];
+    return !g.install_dir.empty() &&
+           (g.readiness == GameReadiness::Ready || g.readiness == GameReadiness::NeedsRebuild ||
+            g.readiness == GameReadiness::ResumableBuild);
+}
+
+bool LauncherController::request_add_dlc(GameSlot slot) {
+    if (!dlc_workflow_ || !has_game_files(slot)) return false;
+    if (is_exclusive_action_blocked()) {
+        notifications_.push(ToastKind::Warning, "Operation already running",
+                            "Wait for the current save or build operation to finish first.");
+        return false;
+    }
+    const DlcBackendHooks &h = hooks_.dlc_hooks;
+    const DlcSlotState last = dlc_workflow_->snapshot().slots[slot_index(slot)];
+    if (last.needs_keys && !last.packages.empty()) {
+        if (!h.open_keys_picker) return false;
+        h.open_keys_picker(slot);
+        return true;
+    }
+    // (Ryujinx's failed, or there is a DLC already and this is another one: picked by hand)
+    if (!last.failed && state_.games[slot_index(slot)].dlc_count == 0 && h.find_ryujinx_packages) {
+        const std::vector<std::string> found = h.find_ryujinx_packages(slot);
+        if (!found.empty()) return start_dlc_import(slot, found, "");
+    }
+    if (!h.open_package_picker) return false;
+    h.open_package_picker(slot);
+    return true;
+}
+
+bool LauncherController::request_import_dlc(GameSlot slot, const std::vector<std::string> &packages) {
+    return !packages.empty() && start_dlc_import(slot, packages, "");
+}
+
+bool LauncherController::request_import_dlc_keys(GameSlot slot, const std::string &keys_file) {
+    if (keys_file.empty() || !dlc_workflow_) return false;
+    const DlcSlotState last = dlc_workflow_->snapshot().slots[slot_index(slot)];
+    return !last.packages.empty() && start_dlc_import(slot, last.packages, keys_file);
+}
+
+bool LauncherController::start_dlc_import(GameSlot slot, const std::vector<std::string> &packages,
+                                          const std::string &keys_file) {
+    if (!dlc_workflow_) return false;
+    // (asked again: the game may have been deleted, or something else started, while the file dialog was open)
+    if (!has_game_files(slot)) {
+        notifications_.push(ToastKind::Error, "Could not add the DLC", "Set up the game first.");
+        return false;
+    }
+    if (is_exclusive_action_blocked() ||
+        !dlc_workflow_->start_import(slot, state_.games[slot_index(slot)].install_dir, packages, keys_file)) {
+        notify_file_refused();
+        return false;
+    }
+    state_.maintenance_busy = true;
+    state_.dlc = dlc_workflow_->snapshot();
+    return true;
+}
+
+void LauncherController::request_cancel_dlc() {
+    if (!dlc_workflow_) return;
+    dlc_workflow_->request_cancel();
+    state_.dlc = dlc_workflow_->snapshot();
+}
+
+void LauncherController::report_setup_dlc(GameSlot slot, const std::vector<std::string> &packages,
+                                          const DlcImportResult &res) {
+    if (!dlc_workflow_) return;
+    dlc_workflow_->record_result(slot, packages, res);
+    notify_dlc_result(slot, res);
+}
+
+void LauncherController::notify_dlc_result(GameSlot slot, const DlcImportResult &res) {
+    if (res.ok) {
+        notifications_.push(ToastKind::Success, std::string("DLC added to ") + slot_display_name(slot),
+                            "The game uses it from its next start.");
+    } else if (res.cancelled) {
+        notifications_.push(ToastKind::Info, "Adding the DLC was cancelled", "The game's files were not changed.");
+    } else {
+        notifications_.push(ToastKind::Error, "Could not add the DLC",
+                            res.message.empty() ? "The DLC couldn't be added." : res.message);
+    }
 }
 
 void LauncherController::open_confirm_delete_files(GameSlot slot) {
@@ -489,6 +602,7 @@ void LauncherController::confirm_pending_modal() {
 
     if (kind == PendingConfirmKind::DeleteGameFiles) {
         if (!hooks_.delete_game_files || dir.empty()) return;
+        if (dlc_workflow_) dlc_workflow_->clear_result(slot);
         size_caches_[0].set_suspended(true);
         size_caches_[1].set_suspended(true);
         auto fn = hooks_.delete_game_files;
@@ -709,6 +823,11 @@ void LauncherController::request_cancel_update_download() {
 
 bool LauncherController::request_apply_staged_update() {
     if (!updater_) return false;
+    if (dlc_workflow_ && dlc_workflow_->is_busy()) {  // (it restarts the launcher, which would cut the import short)
+        notifications_.push(ToastKind::Warning, "Operation already running",
+                            "Wait for the current file or save operation to finish first.");
+        return false;
+    }
     if (updater_->launch_external_apply_and_exit_ready()) {
         // Defer clean GPU/controller teardown + updater_shutdown() + exit(0) until after end_frame().
         state_.exit_for_updater_requested = true;

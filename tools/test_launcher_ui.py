@@ -1020,6 +1020,110 @@ static void test_uat_navigation_and_isolation(const fs::path &tmp) {
     ctrl.shutdown();
 }
 
+// ------------------------------------------------------------------ Test 5b: Add DLC, clicked where it is drawn: Home (the
+// active game) and each game's card on the Games page start the one workflow, for the game whose button it is.
+static void test_dlc_entry_points(const fs::path &tmp) {
+    NullUpdater upd;
+    int dlc[2] = {0, 0}, dialogs[2] = {0, 0}, keys[2] = {0, 0};
+    std::vector<std::string> ryujinx[2];
+    std::atomic<int> imports{0}, imported_slot{-1};
+    std::atomic<bool> hold{false};
+    DlcImportResult answer;
+    LauncherBackendHooks hooks;
+    hooks.probe_installation = [&](GameSlot s) {
+        GameInstallation i;
+        i.slot = s;
+        i.readiness = GameReadiness::Ready;
+        i.install_dir = tmp.u8string();
+        i.dlc_count = dlc[slot_index(s)];
+        i.has_dlc = i.dlc_count > 0;
+        return i;
+    };
+    hooks.dlc_hooks.find_ryujinx_packages = [&](GameSlot s) { return ryujinx[slot_index(s)]; };
+    hooks.dlc_hooks.open_package_picker = [&](GameSlot s) { dialogs[slot_index(s)]++; };
+    hooks.dlc_hooks.open_keys_picker = [&](GameSlot s) { keys[slot_index(s)]++; };
+    hooks.dlc_hooks.import_packages = [&](GameSlot s, const std::string &, const std::vector<std::string> &, const std::string &, const JobContext &ctx) {
+        imported_slot = slot_index(s);
+        imports++;
+        while (hold && !ctx.is_cancelled()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return answer;
+    };
+    LauncherController ctrl(std::move(hooks), &upd);
+    ctrl.initialize("v0", tmp.u8string(), "Vulkan", GameSlot::Violet, UI_LANG_EN, false);
+    views::AppShellCallbacks cb;
+    ui_design::FontSet fonts{};
+    auto frame = [&] {
+        g_recorded_buttons.clear();
+        ctrl.tick();
+        begin_headless_frame(1600.0f, 1000.0f);
+        views::render_app_shell(ctrl, fonts, cb, false);
+        end_headless_frame();
+    };
+    auto drawn = [&](const char *id) { frame(); frame(); return g_recorded_buttons.count(id) != 0; };
+    auto click = [&](const char *id) {
+        assert(drawn(id));
+        const RecordedInput r = g_recorded_buttons[id];
+        ImGuiIO &io = ImGui::GetIO();
+        io.AddMousePosEvent((r.min.x + r.max.x) * 0.5f, (r.min.y + r.max.y) * 0.5f); frame();
+        io.AddMouseButtonEvent(0, true); frame();
+        io.AddMouseButtonEvent(0, false); frame();
+        io.AddMousePosEvent(-FLT_MAX, -FLT_MAX); frame();
+    };
+    auto finish = [&] { ctrl.jobs().wait(DlcWorkflow::kJobKey); frame(); frame(); };
+    auto games = [&] { ctrl.set_games_subtab(GamesSubTab::Installations); assert(ctrl.navigate_to(NavSection::Games)); };
+
+    // Home: the file dialog, for the active game
+    ctrl.navigate_to(NavSection::Home);
+    click("##home_dlc_add_violet");
+    assert(dialogs[0] == 1 && dialogs[1] == 0 && imports == 0);
+    // Home, Ryujinx has it: imported by the click
+    ryujinx[0] = {"/r/a.nsp"};
+    answer.ok = true;
+    dlc[0] = 1;  // (what the import leaves, seen by the refresh after it)
+    click("##home_dlc_add_violet");
+    finish();
+    assert(imports == 1 && imported_slot == 0 && dialogs[0] == 1);
+    assert(!drawn("##home_dlc_add_violet") && drawn("##home_play"));  // (nothing left to offer: Home is as before)
+
+    // Games: each card's button is its own game's, whichever is active
+    games();
+    click("##gc_dlc_add_scarlet");
+    assert(dialogs[1] == 1 && dialogs[0] == 1 && ctrl.state().active_game == GameSlot::Violet);
+    click("##gc_dlc_add_violet");  // (another DLC for a game that has one: always picked by hand)
+    assert(dialogs[0] == 2 && imports == 1);
+
+    // Running: the bar and Cancel in place of that card's button, everything that touches game files greyed out
+    ryujinx[1] = {"/r/s.nsp"};
+    hold = true;
+    answer = DlcImportResult{};
+    answer.message = "cancelled";
+    click("##gc_dlc_add_scarlet");
+    assert(ctrl.state().dlc.busy && ctrl.state().dlc.target_slot == GameSlot::Scarlet);
+    assert(drawn("##gc_dlc_cancel_scarlet") && !drawn("##gc_dlc_add_scarlet") && drawn("##gc_dlc_add_violet"));
+    click("##gc_dlc_add_violet");
+    click("##gc_delete");
+    click("##gc_clear_cache");
+    click("##gc_recompile");
+    assert(dialogs[0] == 2 && ctrl.state().confirm_modal.kind == PendingConfirmKind::None && !ctrl.state().build.busy);
+    click("##gc_dlc_cancel_scarlet");
+    finish();
+    assert(imports == 2 && !ctrl.state().dlc.busy && !ctrl.is_exclusive_action_blocked());
+    assert(drawn("##gc_dlc_add_scarlet") && !drawn("##gc_dlc_cancel_scarlet"));
+
+    // No prod.keys: the same button asks for them, here and on Home
+    hold = false;
+    answer.needs_keys = true;
+    click("##gc_dlc_add_scarlet");
+    finish();
+    click("##gc_dlc_add_scarlet");
+    assert(imports == 3 && keys[1] == 1 && dialogs[1] == 1);
+    assert(ctrl.switch_active_game(GameSlot::Scarlet));
+    ctrl.navigate_to(NavSection::Home);
+    click("##home_dlc_add_scarlet");
+    assert(keys[1] == 2 && keys[0] == 0 && dialogs[1] == 1);
+    ctrl.shutdown();
+}
+
 static ui_design::FontSet build_dejavu_fontset(ImGuiIO &io, const fs::path &font_dir, float ui_scale) {
     io.Fonts->Clear();
     const std::string reg_p = (font_dir / "DejaVuSans.ttf").string();
@@ -1344,6 +1448,7 @@ int main(int argc, char **argv) {
     test_all_views_responsive_and_i18n(tmp);
     test_pokemon_error_headings_and_states(tmp);
     test_uat_navigation_and_isolation(tmp);
+    test_dlc_entry_points(tmp);
     test_hidpi_geometry_and_i18n_layout(tmp, font_dir);
 
     ImGui::DestroyContext(ctx);
@@ -1439,6 +1544,7 @@ def build_harness(cxx, extra_flags, label, td, harness, name):
         str(ROOT / "runtime/ui/launcher/infra/job_runner.cpp"),
         str(ROOT / "runtime/ui/launcher/app/build_workflow.cpp"),
         str(ROOT / "runtime/ui/launcher/app/cheat_workflow.cpp"),
+        str(ROOT / "runtime/ui/launcher/app/dlc_workflow.cpp"),
         str(ROOT / "runtime/ui/launcher/app/launcher_controller.cpp"),
         str(ROOT / "runtime/ui/launcher/app/notifications.cpp"),
         str(ROOT / "runtime/ui/launcher/app/pokemon_workflow.cpp"),
@@ -1451,6 +1557,7 @@ def build_harness(cxx, extra_flags, label, td, harness, name):
         str(ROOT / "runtime/ui/launcher/components/progress.cpp"),
         str(ROOT / "runtime/ui/launcher/components/toast_overlay.cpp"),
         str(ROOT / "runtime/ui/launcher/views/app_shell.cpp"),
+        str(ROOT / "runtime/ui/launcher/views/dlc_panel.cpp"),
         str(ROOT / "runtime/ui/launcher/views/enhancements_view.cpp"),
         str(ROOT / "runtime/ui/launcher/views/games_view.cpp"),
         str(ROOT / "runtime/ui/launcher/views/home_view.cpp"),

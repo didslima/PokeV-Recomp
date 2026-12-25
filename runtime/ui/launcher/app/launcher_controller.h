@@ -11,6 +11,7 @@
 #pragma once
 
 #include "build_workflow.h"
+#include "dlc_workflow.h"
 #include "launcher_state.h"
 #include "notifications.h"
 #include "save_workflow.h"
@@ -20,6 +21,7 @@
 #include "../infra/updater_adapter.h"
 
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <string>
@@ -40,9 +42,10 @@ struct LauncherBackendHooks {
                        bool &battle_tower_out, bool &fps60_out)>
         probe_session_summary;
 
-    // Build & Save hooks forwarded into BuildWorkflow / SaveWorkflow.
+    // Build & Save hooks forwarded into BuildWorkflow / SaveWorkflow / DlcWorkflow.
     BuildBackendHooks build_hooks;
     SaveBackendHooks save_hooks;
+    DlcBackendHooks dlc_hooks;
 
     // Shared font management hooks (default to font_store_* on "fonts" if left null).
     std::function<FontStatus()> probe_fonts;
@@ -138,6 +141,15 @@ public:
     bool request_recompile(GameSlot slot);
     void request_cancel_build();
 
+    // Add DLC (Home and the Games page's cards: the same workflow, for the game named here and not the active one).
+    bool has_game_files(GameSlot slot) const;  // set up, compiled or not: the DLC has a game to go to
+    bool request_add_dlc(GameSlot slot);       // the button: Ryujinx's packages, a file dialog, or the prod.keys' dialog
+    bool request_import_dlc(GameSlot slot, const std::vector<std::string> &packages);  // (picked)
+    bool request_import_dlc_keys(GameSlot slot, const std::string &keys_file);         // (picked, for the same packages)
+    void request_cancel_dlc();
+    // The DLC a setup found next to an extracted game, and how adding it went.
+    void report_setup_dlc(GameSlot slot, const std::vector<std::string> &packages, const DlcImportResult &res);
+
     // Confirmed destructive / maintenance actions
     void open_confirm_delete_files(GameSlot slot);
     void open_confirm_clear_cache(GameSlot slot);
@@ -193,6 +205,7 @@ public:
     NotificationCenter &notifications() { return notifications_; }
     BuildWorkflow &build_workflow() { return *build_workflow_; }
     SaveWorkflow &save_workflow() { return *save_workflow_; }
+    DlcWorkflow &dlc_workflow() { return *dlc_workflow_; }
     JobRunner &jobs() { return jobs_; }
 
 private:
@@ -202,6 +215,9 @@ private:
     void resolve_profiles();
     void refresh_updater_snapshot();
     void sync_size_caches();
+    void look_for_ryujinx_dlc();
+    bool start_dlc_import(GameSlot slot, const std::vector<std::string> &packages, const std::string &keys_file);
+    void notify_dlc_result(GameSlot slot, const DlcImportResult &res);
 
     LauncherBackendHooks hooks_;
     IUpdaterService *updater_ = nullptr;
@@ -214,12 +230,14 @@ private:
     bool was_build_busy_ = false;
     bool use_external_build_ = false;
     bool initialized_ = false;
+    std::chrono::steady_clock::time_point ryujinx_looked_at_{};
 
     // Destruction order: jobs_ is declared LAST so ~JobRunner() always joins all
-    // worker threads before build_workflow_, save_workflow_, size_caches_, notifications_,
+    // worker threads before build_workflow_, save_workflow_, dlc_workflow_, size_caches_, notifications_,
     // refresh_pending_, or hooks_ can ever be destroyed.
     std::unique_ptr<BuildWorkflow> build_workflow_;
     std::unique_ptr<SaveWorkflow> save_workflow_;
+    std::unique_ptr<DlcWorkflow> dlc_workflow_;
     JobRunner jobs_;
 };
 

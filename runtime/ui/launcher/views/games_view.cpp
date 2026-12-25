@@ -1,4 +1,5 @@
 #include "games_view.h"
+#include "dlc_panel.h"
 
 #include "saves_view.h"
 #include "shared_assets_view.h"
@@ -217,7 +218,7 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
                            !game.version.empty() ? game.version.c_str() : "—");
 
                 char dlc_buf[64];
-                if (game.has_dlc && game.dlc_count > 0) {
+                if (game.dlc_count > 0) {
                     std::snprintf(dlc_buf, sizeof dlc_buf,
                                   game.dlc_count == 1 ? UI_TR("1 package installed", "1 pacote instalado")
                                                       : UI_TR("%d packages installed", "%d pacotes instalados"),
@@ -269,6 +270,11 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
                                ? st.build.failure_detail.c_str()
                                : UI_TR("Verify your 4.0.0 dump and prod.keys, then try again.",
                                        "Verifique seu dump 4.0.0 e prod.keys e tente novamente."));
+            }
+
+            if (dlc_panel_visible(ctrl, slot, DlcPanelPlace::GameCard)) {
+                ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_2)));
+                render_dlc_panel(ctrl, fonts, slot, DlcPanelPlace::GameCard);
             }
 
             ui::divider(ui_design::SP_3);
