@@ -742,9 +742,10 @@ static void test_stage3e_updates_and_diagnostics(const fs::path &tmp) {
     upd.snap.sha256sums_url = "https://example.invalid/SHA256SUMS.txt";
 
     LauncherBackendHooks hooks;
-    hooks.probe_diagnostics = [root](GameSlot s) {
+    std::string diag_version = "v0.25.0";
+    hooks.probe_diagnostics = [root, &diag_version](GameSlot s) {
         DiagnosticsSummary d;
-        d.app_version = "v0.25.0";
+        d.app_version = diag_version;
         d.os_name = "Ubuntu 24.04";
         d.cpu_info = "Test CPU";
         d.gpu_name = "Test GPU";
@@ -788,6 +789,20 @@ static void test_stage3e_updates_and_diagnostics(const fs::path &tmp) {
 
     ctrl.request_copy_diagnostics_report(false);
     assert(copied_clip.find(root.u8string()) != std::string::npos);
+
+    // The report and the page are of the game that is active now, not of the one at the start; asked for again on a refresh
+    assert(copied_clip.find(slot_display_name(GameSlot::Violet)) != std::string::npos);
+    assert(ctrl.switch_active_game(GameSlot::Scarlet));
+    ctrl.request_copy_diagnostics_report(true);
+    assert(copied_clip.find(slot_display_name(GameSlot::Scarlet)) != std::string::npos);
+    diag_version = "v9.9.8";
+    ctrl.request_copy_diagnostics_report(true);  // (what is true when it is copied, not at the last refresh)
+    assert(copied_clip.find("v9.9.8") != std::string::npos);
+    diag_version = "v9.9.9";
+    ctrl.mark_refresh_needed();
+    ctrl.tick();
+    assert(ctrl.state().diagnostics.app_version == "v9.9.9" && ctrl.state().diagnostics.active_game == slot_display_name(GameSlot::Scarlet));
+    diag_version = "v0.25.0";
 
     // 3. Log tail reader (with log_private path/IP/code redaction) and URL launcher
     auto lines = ctrl.read_recent_log_lines(3);
@@ -2962,3 +2977,87 @@ def main():
 
 if __name__ == "__main__":
     main()
+# The production zaimport client (the other suites use a mock of it), with only the process calls faked: what it asks the
+# helper to do, what it reads back, that no log stays behind, and which calls a cancellation may end.
+ZAIMPORT_CLIENT_CPP = r"""
+#include "launcher/infra/zaimport_client.h"
+#include <cassert>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+extern "C" {
+#include "paths.h"
+#include "platform.h"
+}
+static bool g_have = true;
+static std::vector<std::string> g_args;
+static std::string g_says;
+static int g_exit = 0, g_polls = 0, g_kills = 0;  // g_polls: how often it is still running when asked
+extern "C" bool rt_resource(const char *, const char *, char *out, size_t n) { std::snprintf(out, n, "tool"); return g_have; }
+extern "C" PlatProc plat_spawn(const char *const argv[], const char *log, bool) {
+    g_args.clear();
+    for (int i = 1; argv[i]; i++) g_args.push_back(argv[i]);
+    std::ofstream(std::filesystem::u8path(log), std::ios::binary) << g_says;
+    return 1;
+}
+extern "C" int plat_proc_wait(PlatProc, bool block) { return !block && g_polls-- > 0 ? -1 : g_exit; }
+extern "C" void plat_proc_kill(PlatProc) { g_kills++; }
+using namespace launcher;
+typedef std::vector<std::string> Args;
+int main(int, char **argv) {
+    const std::string dir = argv[1];
+    const auto empty = [&] { return std::filesystem::is_empty(std::filesystem::u8path(dir)); };
+    ProcessZaImportClient z;
+    g_says = "warning: x\nstate: owned=1\r\n\n";
+    ZaImportCallResult r = z.query_cheat("s/main", "violet", "shiny_charm", dir);
+    assert(r.exit_code == 0 && r.last_line == "state: owned=1" && r.full_output.empty() && empty());
+    assert((g_args == Args{"--cheat", "--save", "s/main", "--game", "violet", "--query", "shiny_charm"}));
+    z.mutate_cheats("s/main", "scarlet", {{"master_ball", 9}, {"rare_candy", 5}}, "", dir);
+    assert((g_args == Args{"--cheat", "--save", "s/main", "--game", "scarlet", "--apply", "master_ball:9", "--apply", "rare_candy:5"}));
+    z.mutate_cheats("s/main", "scarlet", {{"master_ball", 9}}, "shiny_charm", dir);
+    assert((g_args == Args{"--cheat", "--save", "s/main", "--game", "scarlet", "--remove", "shiny_charm"}));
+    g_says = "{\"ok\":false}\nerror: broken";
+    g_exit = 3;
+    r = z.run_pokemon({"--list"}, dir);
+    assert(r.exit_code == 3 && r.full_output == g_says && sanitize_zaimport_error(r.last_line) == "broken" && empty());
+    assert((g_args == Args{"--pokemon", "--list"}));
+    g_exit = 0;
+    int asked = 0;
+    g_polls = 1000;  // cancelled while it runs: ended, nothing left behind
+    r = z.run_pokemon_cancellable({"--check"}, dir, [&] { return ++asked > 3; });
+    assert(r.exit_code == -2 && g_kills == 1 && empty());
+    g_args.clear();  // cancelled before: never started
+    r = z.query_cheat_cancellable("s/main", "violet", "x", dir, [] { return true; });
+    assert(r.exit_code == -2 && g_args.empty() && g_kills == 1);
+    g_have = false;
+    assert(!z.available() && z.run_pokemon({"--list"}, dir).exit_code == -1 && g_args.empty());
+    std::puts("ok: production zaimport client");
+    return 0;
+}
+"""
+
+
+def build_and_run_zaimport_client_suite(cxx, extra_flags, label, td):
+    src = Path(td) / f"zaimport_client_{label}.cpp"
+    src.write_text(ZAIMPORT_CLIENT_CPP, encoding="utf-8")
+    exe = exe_name(td, f"test_zaimport_client_{label}")
+    logs = Path(td) / f"zaimport_logs_{label}"
+    logs.mkdir()
+    r = subprocess.run([*cxx, "-std=c++17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-pthread",
+                        f"-I{ROOT / 'runtime/ui'}", f"-I{ROOT / 'runtime'}", *extra_flags, str(src),
+                        str(ROOT / "runtime/ui/launcher/infra/zaimport_client.cpp"), "-o", str(exe)], capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"FAIL compile zaimport_client ({label}):\n{r.stdout}\n{r.stderr}", file=sys.stderr)
+        sys.exit(1)
+    run = subprocess.run([str(exe), str(logs)], capture_output=True, text=True)
+    if run.returncode != 0:
+        print(f"FAIL run zaimport_client ({label}):\n{run.stdout}\n{run.stderr}", file=sys.stderr)
+        sys.exit(1)
+    print(f"PASS [zaimport_client:{label}] ({Path(cxx[0]).name}): {run.stdout.strip()}")
+
+
+        build_and_run_zaimport_client_suite(cxx, ["-O2"], "standard", td)
+                build_and_run_zaimport_client_suite(
+                    asan_cxx, ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"], "asan_ubsan", td)

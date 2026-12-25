@@ -645,8 +645,16 @@ static void test_app_build_workflow() {
     BuildWorkflow wf(jobs, hooks);
 
     // 1. Recompile MUST remove old gamelib, skip import_files, and compile directly!
+    //    (held in its compile step while is_busy() is looked at: an instant job may be over by then)
+    hold_compile = true;
     assert(wf.start_recompile(GameSlot::Scarlet, "games/scarlet"));
-    assert(wf.is_busy());
+    {
+        std::unique_lock<std::mutex> lk(cancel_mu);
+        cancel_cv.wait(lk, [&] { return compile_entered; });
+        assert(wf.is_busy());
+        cancel_issued = true;
+    }
+    cancel_cv.notify_all();
     jobs.wait(BuildWorkflow::kJobKey);
     auto snap = wf.snapshot();
     assert(!snap.busy && !snap.failed && !snap.cancelled);

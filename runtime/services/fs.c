@@ -1453,6 +1453,14 @@ static void plain_storage_close(Service *s) {
     free(st);
 }
 
+// The service of an open file: its fd ends with the session, or with fs_reset
+static Service *plain_storage_service(Storage *st) {
+    Service *svc = service_new("IStorage(aoc)", plain_storage, st);
+    svc->on_close = plain_storage_close;
+    plain_storage_track(st, svc);
+    return svc;
+}
+
 static void host_handles_reset(void) {
     pthread_mutex_lock(&g_host_handles_lock);
     HostFile *fl = g_live_files;
@@ -1893,10 +1901,7 @@ SERVICE("fsp-srv", fsp_srv) {
             LOG("[fs] %s %016llx (storage_id=%u): %s\n",
                 storage_id == NCM_STORAGE_BUILTIN_SYSTEM ? "system data" : "add-on content",
                 (unsigned long long)id, storage_id, path);
-            Service *svc = service_new("IStorage(aoc)", plain_storage, st);
-            svc->on_close = plain_storage_close;
-            plain_storage_track(st, svc);
-            ipc_return_object(resp, svc);
+            ipc_return_object(resp, plain_storage_service(st));
             break;
         }
         if (storage_id == NCM_STORAGE_BUILTIN_SYSTEM && id == NGWORD2_DATA_ID) {

@@ -160,9 +160,7 @@ int main(int argc, char **argv) {
         Storage *st = calloc(1, sizeof *st);
         st->fd = sfd;
         st->size = 32;
-        Service *ssvc = service_new("IStorage(aoc)", plain_storage, st);
-        ssvc->on_close = plain_storage_close;
-        plain_storage_track(st, ssvc);
+        Service *ssvc = plain_storage_service(st);  // (as the add-on content command makes it)
         assert(count_live_tracked() == 1);
 
         if (cycle == 0) {
