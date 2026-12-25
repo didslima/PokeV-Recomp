@@ -43,7 +43,8 @@ def sanitize(sym):
 
 
 class Module:
-    def __init__(self, name, path, base, simd='asm'):
+    def __init__(self, name, path, base, simd='asm', plugin=False):
+        self.plugin = plugin
         self.name = name
         self.nso = Nso(path)
         self.base = base
@@ -97,7 +98,8 @@ class Module:
     def boundaries(self):
         n, b = self.nso, self.base
         starts = set()
-        for a in eh_frame_functions(n):
+        # (a mod's plugin: MOD0's unwind table isn't in this format - symbols, relocations and calls find its functions)
+        for a in () if self.plugin else eh_frame_functions(n):
             starts.add(b + a)
         for name, info, shndx, value, size in n.syms:
             if shndx and (info & 0xF) == 2:
@@ -105,6 +107,8 @@ class Module:
         for off, typ, sym, add in n.relocs:
             if typ == R_AARCH64_RELATIVE:
                 starts.add(b + add)
+        if self.plugin:  # DT_INIT / DT_FINI: the start-up's and the end's, called by nothing else
+            starts.update(b + n.dyn[t] for t in (12, 13) if t in n.dyn)
         starts = sorted(a for a in starts if self.in_text(a))
         return starts
 
@@ -608,7 +612,7 @@ class Module:
 HOOKS, PATCHES = {}, {}
 from za_patches import ZA_BUILDS, za_patches
 from pla_patches import PLA_BUILDS, pla_patches
-from sv_patches import SV_BUILDS, sv_patches
+from sv_patches import SV_BUILDS, sv_patches, sv_plugin_patches
 
 import json as _json
 import os as _os
@@ -644,13 +648,21 @@ def main():
     ap.add_argument('--limit', type=int, default=0)
     ap.add_argument('--simd', choices=('asm', 'c'),
                     default='asm' if platform.machine().lower() in ('arm64', 'aarch64') else 'c')
+    ap.add_argument('--plugin', action='store_true',  # a mod's own module (runtime/sv_plugin.c): no main beside it
+                    help="a mod's exefs/subsdk9 (tools/sv_patches.py SV_PLUGINS)")
     args = ap.parse_args()
 
     t0 = time.time()
-    m = Module(args.name, args.nso, args.base, args.simd)
+    m = Module(args.name, args.nso, args.base, args.simd, args.plugin)
     global HOOKS, PATCHES
-    main_build = Nso(os.path.join(os.path.dirname(args.nso), 'main')).build_id[:16]
-    if main_build in ZA_BUILDS:  # Pokémon Legends Z-A: its own patches, none of Link's Awakening's (nor its randomizer's)
+    main_build = None if args.plugin else Nso(os.path.join(os.path.dirname(args.nso), 'main')).build_id[:16]
+    if args.plugin:
+        RANDO_CODE.clear()
+        patches_ = sv_plugin_patches(m.nso.build_id, args.base)
+        if patches_ is None:
+            sys.exit(f'{args.name}: unknown plugin (module ID {m.nso.build_id})')
+        PATCHES.update(patches_)
+    elif main_build in ZA_BUILDS:  # Pokémon Legends Z-A: its own patches, none of Link's Awakening's (nor its randomizer's)
         RANDO_CODE.clear()
         if args.name == 'main':
             PATCHES.update(za_patches(main_build))

@@ -233,4 +233,22 @@ bool gamelib_load(const char *game_dir, char *why, size_t why_size) {
     return g_tables != NULL;
 }
 
+const char *gamelib_id(void) { return gamelib_old_cpu() ? GAMELIB_ID "-v2" : GAMELIB_ID; }
+
 const GameLibTables *gamelib_tables(void) { return g_tables; }
+
+// A mod's own code (runtime/sv_plugin.c): a library of the same shape with one module in it. Opened once per path: a
+// reboot in this process brings the same one back.
+const GameLibTables *gamelib_open_plugin(const char *path, const char *want, char *why, size_t why_size) {
+    static char last[1100];
+    static const GameLibTables *t;
+    if (t && !strcmp(last, path)) return t;
+    char full[1100], err[sizeof g_error];
+    snprintf(full, sizeof full, "%s%s", strchr(path, '/') == path || strchr(path, ':') ? "" : "./", path);  // (dlopen: a path)
+    memcpy(err, g_error, sizeof err);
+    t = open_lib(full, want);
+    if (!t) snprintf(why, why_size, "%s", g_error);
+    memcpy(g_error, err, sizeof err);  // (the game code's own message stays its own)
+    snprintf(last, sizeof last, "%s", path);
+    return t;
+}
