@@ -47,6 +47,9 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
   the game's own encounter tables in memory (one byte a row, put back when off; `LARECOMP_SV_VERSION_EXCLUSIVES=1`,
   `LARECOMP_SV_PARADOX_PAST=1`, `LARECOMP_SV_PARADOX_FUTURE=1`, all off by default and no menu row yet). `[encounters]`
   log lines. A table or a row that isn't 4.0.0's (a mod's): refused, nothing written. `tools/test_sv_encounters.py`.
+- `runtime/hle/sv_cross_version.c`: the scripts' "is this Scarlet?" answered as the other game's for the functions listed
+  there (ASKERS) and nobody else (`LARECOMP_SV_CROSS_VERSION_ARMOR=1`: Zapapico's armor exchange, by who is talked to; off by
+  default). `[crossver]` log lines. `tools/test_sv_cross_version.py`.
 - `runtime/nvn/vulkan/device.c`: present, `[mem]` and `[scale]` log lines, screenshots.
 - `runtime/nvn/maxwell/translate.c`: Maxwell shader -> GLSL/MSL.
 - `runtime/ui/launcher.mm`: the start screen (game-file setup, save import, update check).

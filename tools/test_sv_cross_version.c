@@ -1,0 +1,164 @@
+// tools/test_sv_cross_version.py: runtime/hle/sv_cross_version.c on Lua structures made here (the offsets are Lua 5.4's, as
+// the game has them)
+#include "rt.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef uint64_t u64;
+#define P(p) ((u64)(uintptr_t)(p))
+#define B(a) ((uint8_t *)(uintptr_t)(a))
+#define VERSION 0x70024e6f40ull
+#define ROM_VERSION 0x70024e50b0ull  // (the other class's function of the same name)
+#define FLAG "LARECOMP_SV_CROSS_VERSION_ARMOR"
+#define MAN "event_npc_sub_025_oldman"
+#define WOMAN "event_npc_sub_025_oldwoman"
+#define T 0x45
+#define S 0x44
+
+void rt_sv_move_arrival(u64 L, u64 f, u64 ci, u64 n);
+void sv_tower_call(u64 L, u64 f, u64 ci, u64 n) { (void)L, (void)f, (void)ci, (void)n; }
+static int logs;
+void rt_log(const char *fmt, ...) { (void)fmt; logs++; }
+
+static void w64(u64 a, u64 v) { memcpy(B(a), &v, 8); }
+static void w32(u64 a, uint32_t v) { memcpy(B(a), &v, 4); }
+static u64 r64(u64 a) { u64 v; memcpy(&v, B(a), 8); return v; }
+static u64 mem(size_t n) { return P(calloc(1, n)); }  // (never freed: a test)
+static u64 str(const char *s) { u64 t = mem(0x19 + strlen(s)); *B(t + 0xb) = (uint8_t)strlen(s); strcpy((char *)B(t + 0x18), s); return t; }
+static u64 table(int array) {
+    u64 t = mem(0x38);
+    *B(t + 0xb) = 4, w64(t + 0x18, mem(24 * 16)), w32(t + 0xc, (uint32_t)array), w64(t + 0x10, mem(16 * (size_t)array + 16));
+    return t;
+}
+static u64 node(u64 t) { u64 n = r64(t + 0x18); for (int i = 0; i < 16; i++, n += 24) if (!*B(n + 9)) return n; abort(); }
+static void set(u64 t, const char *k, u64 v, int tag) { u64 n = node(t); w64(n, v), *B(n + 8) = (uint8_t)tag, *B(n + 9) = S, w64(n + 16, str(k)); }
+static void hashed(u64 t, u64 k, u64 v, int tag) { u64 n = node(t); w64(n, v), *B(n + 8) = (uint8_t)tag, *B(n + 9) = 3, w64(n + 16, k); }
+static void item(u64 t, u64 k, u64 v, int tag) { u64 a = r64(t + 0x10) + 16 * (k - 1); w64(a, v), *B(a + 8) = (uint8_t)tag; }
+const uint8_t *rt_lua_find(u64 t, const char *name) {
+    for (u64 n = r64(t + 0x18), i = 0; i < 1ull << *B(t + 0xb); i++, n += 24)
+        if (*B(n + 9) == S && !strcmp((char *)B(r64(n + 16) + 0x18), name)) return B(n);
+    return NULL;
+}
+
+// a stack of calls: what the scripts were in when the C function was called
+typedef struct { uint32_t line, size; int pc; } Fn;
+static const Fn ASK2 = {34753, 5, 2}, ASK1 = {34069, 9, 2}, EXCHANGE = {140876, 176, 17}, FILTER = {258218, 15, 3};
+static u64 L, cci;  // the thread, the C function's CallInfo
+static u64 called(u64 below, Fn f, u64 self) {  // a Lua function's CallInfo, its first register holding self (a table; 0: nil)
+    u64 ci = mem(0x40), st = mem(16 * 12), cl = mem(0x20), p = mem(0x50), code = mem(4 * f.size);
+    w64(ci, st), w64(st, cl), *B(st + 8) = 0x46, w64(cl + 0x18, p), w32(p + 0x2c, f.line), w32(p + 0x18, f.size), w64(p + 0x40, code);
+    w64(ci + 0x10, below), w64(ci + 0x20, code + 4 * (u64)(f.pc + 1)), w64(st + 16, self), *B(st + 24) = self ? T : 0;
+    return ci;
+}
+static u64 result;
+static void c_call(u64 below, u64 v, int tag) {
+    cci = mem(0x40), L = mem(0x60), result = mem(32);
+    w64(cci + 0x10, below), *B(cci + 0x3e) = 2, w64(L + 0x10, result + 16), w64(result, v), *B(result + 8) = (uint8_t)tag;
+}
+static u64 base(void) { u64 ci = mem(0x40), st = mem(32); w64(ci, st), *B(ci + 0x3e) = 2; return ci; }  // (the thread's first)
+// the version question as f asks it, answered `own` by the game; what f gets
+static u64 asks(Fn f, u64 self, u64 own) {
+    c_call(called(called(called(base(), f, self), ASK1, 0), ASK2, 0), own, 3);
+    rt_sv_move_arrival(L, VERSION, cci, 1);
+    assert(*B(result + 8) == 3 && r64(L + 0x10) == result + 16);
+    return r64(result);
+}
+static u64 event(const char *id, const char *who) {  // the exchange's object
+    u64 self = table(43), by = table(0);
+    item(self, 2, str(id), S);
+    if (who) set(by, "ownerName", str(who), S);
+    item(self, 18, by, T);
+    return self;
+}
+
+int main(void) {
+    u64 man = event("sub_025", MAN), woman = event("sub_025", WOMAN);
+    // off, however it is said: the game's own answer, in both games
+    static const char *const OFF[] = {NULL, "", "0", "2", "true", "1 ", "01"};
+    for (size_t i = 0; i < sizeof OFF / sizeof *OFF; i++) {
+        if (OFF[i]) setenv(FLAG, OFF[i], 1); else unsetenv(FLAG);
+        for (u64 own = 0; own < 2; own++) assert(asks(EXCHANGE, man, own) == own && asks(EXCHANGE, woman, own) == own);
+    }
+    // (the other groups' switches are not this one's)
+    unsetenv(FLAG), setenv("LARECOMP_SV_VERSION_EXCLUSIVES", "1", 1), setenv("LARECOMP_SV_PARADOX_PAST", "1", 1), setenv("LARECOMP_SV_PARADOX_FUTURE", "1", 1);
+    assert(asks(EXCHANGE, woman, 0) == 0 && asks(EXCHANGE, man, 1) == 1 && !logs);
+
+    // on: the person decides, in both games, as often as asked
+    setenv(FLAG, "1", 1);
+    for (int k = 0; k < 3; k++)
+        for (u64 own = 0; own < 2; own++) assert(asks(EXCHANGE, man, own) == 0 && asks(EXCHANGE, woman, own) == 1);
+    assert(logs == 6);  // (only the answers changed)
+    logs = 0;
+
+    // on, and anybody else: the game's own
+    static const Fn OTHERS[] = {
+        {140876, 175, 17}, {140876, 177, 17}, {140875, 176, 17}, {140877, 176, 17},  // the exchange of another version, or a mod's
+        {140876, 176, 16}, {140876, 176, 18}, {140876, 176, 0},                      // not where it asks
+        {140598, 600, 5}, {140718, 21, 2}, {144946, 17, 3}, {30329, 240, 10}, {1, 1, 0},  // sub_018's functions, others that ask
+    };
+    for (size_t i = 0; i < sizeof OTHERS / sizeof *OTHERS; i++)
+        for (u64 own = 0; own < 2; own++) assert(asks(OTHERS[i], man, own) == own && asks(OTHERS[i], woman, own) == own);
+    // another way to the question
+    for (u64 own = 0; own < 2; own++) {
+        u64 self = own ? man : woman, ex = called(base(), EXCHANGE, self);
+        const u64 WAYS[] = {
+            ex,                                                             // asked directly
+            called(ex, ASK2, 0), called(ex, ASK1, 0),                       // half the way
+            called(called(ex, ASK2, 0), ASK1, 0),                           // the wrong way round
+            called(called(called(ex, FILTER, 0), ASK1, 0), ASK2, 0),        // for a function the exchange called
+            called(called(ex, (Fn){34069, 8, 2}, 0), ASK2, 0), called(called(ex, ASK1, 0), (Fn){34753, 6, 2}, 0),
+            called(called(0, ASK1, 0), ASK2, 0),                            // nobody asked
+            called(called(base(), ASK1, 0), ASK2, 0), base(), 0,
+        };
+        for (size_t i = 0; i < sizeof WAYS / sizeof *WAYS; i++) {
+            c_call(WAYS[i], own, 3);
+            rt_sv_move_arrival(L, VERSION, cci, 1);
+            assert(r64(result) == own);
+        }
+        // a C function in between
+        u64 c = called(ex, ASK1, 0);
+        *B(c + 0x3e) = 2;
+        c_call(called(c, ASK2, 0), own, 3), rt_sv_move_arrival(L, VERSION, cci, 1);
+        assert(r64(result) == own);
+        // another C function, another number of results
+        u64 way = called(called(ex, ASK1, 0), ASK2, 0);
+        c_call(way, own, 3), rt_sv_move_arrival(L, ROM_VERSION, cci, 1), assert(r64(result) == own);
+        c_call(way, own, 3), rt_sv_move_arrival(L, VERSION, cci, 0), assert(r64(result) == own);
+        c_call(way, own, 3), rt_sv_move_arrival(L, VERSION, cci, 2), assert(r64(result) == own);
+        // an answer that isn't 0 or 1
+        c_call(way, own, 0x13), rt_sv_move_arrival(L, VERSION, cci, 1), assert(r64(result) == own && *B(result + 8) == 0x13);
+        c_call(way, 51, 3), rt_sv_move_arrival(L, VERSION, cci, 1), assert(r64(result) == 51);
+        c_call(way, ~0ull, 3), rt_sv_move_arrival(L, VERSION, cci, 1), assert(r64(result) == ~0ull);
+        c_call(way, own, 3), rt_sv_move_arrival(L, VERSION, cci, 1), assert(r64(result) == !own);  // (and the control)
+    }
+    assert(logs == 2);
+    logs = 0;
+
+    // on, the exchange, and an object that doesn't say who: the game's own
+    u64 none = table(43), nobody = event("sub_025", NULL), number = event("sub_025", NULL), flat = event("sub_025", MAN), shorter = table(1);
+    set(r64(r64(number + 0x10) + 16 * 17), "ownerName", 7, 3);
+    item(flat, 18, 5, 3);
+    const u64 ODD[] = {0, none, nobody, number, flat, shorter, event("sub_025", ""), event("sub_025", "Player"), event("sub_025", MAN "2"),
+                       event("sub_018", MAN), event("sub_018", WOMAN), event("", WOMAN)};
+    for (size_t i = 0; i < sizeof ODD / sizeof *ODD; i++)
+        for (u64 own = 0; own < 2; own++) assert(asks(EXCHANGE, ODD[i], own) == own);
+    assert(!logs);
+
+    // the object's fields in the table's other part, and an array whose size is only a hint
+    u64 h = table(1), by = table(0);
+    set(by, "ownerName", str(WOMAN), S), hashed(h, 2, str("sub_025"), S), hashed(h, 18, by, T);
+    assert(asks(EXCHANGE, h, 0) == 1 && asks(EXCHANGE, h, 1) == 1);
+    u64 hint = event("sub_025", WOMAN);
+    w32(hint + 0xc, 17), *B(hint + 0xa) = 0x80;
+    assert(asks(EXCHANGE, hint, 0) == 1);
+    *B(hint + 0xa) = 0;  // (17 is its size: no [18])
+    assert(asks(EXCHANGE, hint, 0) == 0);
+
+    // off again while the game runs
+    setenv(FLAG, "0", 1);
+    assert(asks(EXCHANGE, woman, 0) == 0 && asks(EXCHANGE, man, 1) == 1);
+    puts("sv_cross_version: ok");
+    return 0;
+}
