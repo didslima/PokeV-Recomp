@@ -22,6 +22,8 @@ void gamebuild_set_shared_cache(const char *dir);
 
 // Builds it (a few minutes). false: why says what went wrong (details in the log).
 bool gamebuild_run(const char *game_dir, const GameBuildOpts *opts, char *why, size_t why_size);
+// A mod's own code (runtime/sv_plugin.c): nso generated and compiled into the library lib, whose id is id. Seconds.
+bool gamebuild_plugin(const char *nso, const char *lib, const char *id, const GameBuildOpts *opts, char *why, size_t why_size);
 // After a failed gamebuild_run: a helper was killed by a signal (e.g. out of memory); why then says so, for the player.
 bool gamebuild_killed(void);
 // The generator and the compiler are there (shipped builds; a source checkout with tools/venv and clang).

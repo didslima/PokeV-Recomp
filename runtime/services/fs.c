@@ -17,6 +17,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 
+#include "../sv_plugin.h"
 #include "../hle.h"
 #include "../platform.h"
 #include "../rando.h"
@@ -387,6 +388,10 @@ static void layer_init(void) {
         if (e->d_name[0] == '.' || e->d_name[0] == '_') continue;
         if (!settings_mod_enabled_for(&g_settings, e->d_name, g_game_slot)) {
             LOG("[fs] mod %s: off (%s)\n", e->d_name, g_game_slot);
+            continue;
+        }
+        if (sv_plugin_blocks(e->d_name)) {  // (its scripts call functions its code adds: never one without the other)
+            LOG("[fs] mod %s: left out, its code isn't running\n", e->d_name);
             continue;
         }
         char p[1100];

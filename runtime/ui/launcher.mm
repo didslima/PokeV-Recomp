@@ -23,6 +23,7 @@
 #include <atomic>
 
 #include "imgui.h"
+#include "../sv_plugin.h"
 #include "../log_private.h"
 #include "imgui_internal.h"  // (SetKeyOwner)
 #include "option_rows.h"
@@ -1358,13 +1359,17 @@ static std::string fmt_size(unsigned long long n) {
 // The list in the order fs.c layers them (settings mods_order, the rest by name: the first one wins where two replace
 // the same file), each on unless it's in mods_off. Installed from a downloaded archive (.zip / .rar / .7z, by the
 // system's tar) or a folder: the folder holding a romfs/ (or an arc/ - a romfs without its own folder) in it becomes
-// mods/<name>/romfs. Mods of the game's code (exefs, IPS patches, cheats) are refused: this port has no such layer.
-struct ModEntry { std::string name; bool on; bool violet; bool scarlet; int files; };
+// mods/<name>/romfs. Mods of the game's code alone (exefs, IPS patches, cheats) are refused: this port has no such layer.
+// One with both (Pokémon Compass: its scripts call functions its exefs/subsdk9 adds) is installed switched off and says
+// so: its files without its code can break the game far from the cause. Its exefs is kept, not run - except the plugins
+// runtime/sv_plugin.c knows, which are compiled before the game starts (plugin_prepare).
+struct ModEntry { std::string name; bool on; bool violet; bool scarlet; int files; bool code; };
 static std::vector<ModEntry> g_mods;
 static pthread_mutex_t g_mod_lock = PTHREAD_MUTEX_INITIALIZER;
 static std::string g_mod_pick, g_mod_msg;  // a pick waiting to install; the last install's result
 static std::string g_mod_installed;        // its folder name, for the UI thread to put first (g_mod_lock)
 static bool g_mod_failed;
+static bool g_mod_installed_off;           // that mod has code: it starts switched off (g_mod_lock)
 static std::atomic<bool> g_mod_busy{false}, g_mods_changed{true};
 
 // The Brazilian Portuguese translation by PKG Traduções (https://pkgtraducoes.com.br/): not shipped with the port (its
@@ -1376,6 +1381,30 @@ static bool mod_is_ptbr(const std::string &n) {  // (a folder named after a Port
     std::string l = n;
     for (auto &c : l) c = (char)tolower((unsigned char)c);
     return l.find("tradu") != std::string::npos || l.find("pt-br") != std::string::npos || l.find("ptbr") != std::string::npos;
+}
+
+// a mod's exefs folder has code in it (a program module or a patch; a main.npdm alone changes nothing here)
+static bool exefs_has_code(const std::string &dir) {
+    DIR *d = opendir(dir.c_str());
+    if (!d) return false;
+    bool code = false;
+    while (struct dirent *e = readdir(d)) {
+        std::string n = lower(e->d_name);
+        auto ends = [&](const char *x) { size_t k = strlen(x); return n.size() > k && !n.compare(n.size() - k, k, x); };
+        if (n == "main" || n == "sdk" || n == "rtld" || !n.compare(0, 6, "subsdk") || ends(".ips") || ends(".pchtxt")) code = true;
+    }
+    closedir(d);
+    return code;
+}
+// the exefs folder beside a mod's romfs, if it has code ("": none)
+static std::string mod_code_beside(const std::string &romfs) {
+    std::string parent = romfs.substr(0, romfs.find_last_of('/')), r;
+    DIR *d = opendir(parent.c_str());
+    if (!d) return "";
+    while (struct dirent *e = readdir(d))
+        if (lower(e->d_name) == "exefs" && exefs_has_code(parent + "/" + e->d_name)) r = parent + "/" + e->d_name;
+    closedir(d);
+    return r;
 }
 
 static void mods_reload(void) {
@@ -1404,7 +1433,8 @@ static void mods_reload(void) {
         g_mods.push_back({n, !settings_list_has(g_settings.mods_off, n.c_str()),
                           !settings_list_has(g_settings.mods_violet_off, n.c_str()),
                           !settings_list_has(g_settings.mods_scarlet_off, n.c_str()),
-                          count_files("mods/" + n + "/romfs")});
+                          count_files("mods/" + n + "/romfs"),
+                          exefs_has_code("mods/" + n + "/exefs") && !sv_plugin_known(("mods/" + n + "/" SV_PLUGIN_FILE).c_str())});
 }
 static void mods_store(void) {
     std::string order, off, v_off, s_off;
@@ -1445,13 +1475,68 @@ static std::string find_mod_romfs(const std::string &dir, int depth, bool &exefs
     return "";
 }
 
+// the list again, with the mod just installed (if any) put in the settings (UI thread)
+static void mods_refresh(void) {
+    pthread_mutex_lock(&g_mod_lock);
+    std::string fresh;
+    fresh.swap(g_mod_installed);
+    bool fresh_off = g_mod_installed_off;
+    pthread_mutex_unlock(&g_mod_lock);
+    if (!fresh.empty()) {  // on and first: a mod just installed wins over the older ones
+        std::string order = fresh + (g_settings.mods_order[0] ? "|" : "") + g_settings.mods_order;
+        snprintf(g_settings.mods_order, sizeof g_settings.mods_order, "%s", order.c_str());
+    }
+    mods_reload();
+    for (auto &m : g_mods)
+        if (fresh_off && !fresh.empty() && m.name == fresh) m.on = false;
+    if (!fresh.empty()) mods_store();
+}
+
+// ---- a mod's own code (runtime/sv_plugin.c): compiled when PLAY is pressed with the mod on and no library for it yet (a
+// new mod, or an update of PokeV-Recomp), on a thread. A failure switches the mod off and says so: the game starts
+// without it at the next PLAY, never with half of it.
+static std::atomic<int> g_plugin_state{0};  // 0: idle, 1: building, 2: built, 3: failed
+static std::string g_plugin_name, g_plugin_why, g_plugin_msg;  // (the thread's while it is 1)
+static void *plugin_thread(void *) {
+    std::string nso = "mods/" + g_plugin_name + "/" SV_PLUGIN_FILE;
+    char lib[1100], id[128], why[256] = "";
+    int jobs = SDL_GetNumLogicalCPUCores(), ram = SDL_GetSystemRAM() / 2048;  // (small files: far from 2 GB each)
+    jobs = jobs < ram ? jobs : ram;
+    GameBuildOpts o = {NULL, jobs < 1 ? 1 : jobs > 8 ? 8 : jobs, NULL};
+    bool ok = sv_plugin_lib(nso.c_str(), lib, sizeof lib, id, sizeof id) && gamebuild_plugin(nso.c_str(), lib, id, &o, why, sizeof why);
+    g_plugin_why = why;
+    g_plugin_state = ok ? 2 : 3;
+    return NULL;
+}
+// true: PLAY has to wait
+static bool plugin_prepare(const char *slot) {
+    if (g_plugin_state == 1) return true;
+    if (g_plugin_state == 3) {
+        g_plugin_state = 0;
+        for (auto &m : g_mods) if (m.name == g_plugin_name) m.on = false;
+        mods_store();
+        g_plugin_msg = g_plugin_name + TR(" was switched off: its code couldn't be prepared. ", " foi desligado: não deu para preparar o código dele. ") + g_plugin_why;
+        log_err("[launcher] plugin of mod %s: %s\n", g_plugin_name.c_str(), g_plugin_why.c_str());
+        return true;
+    }
+    if (sv_plugin_ready(slot)) { g_plugin_state = 0; return false; }
+    char mod[256];
+    if (!sv_plugin_mod(slot, mod, sizeof mod)) return false;
+    g_plugin_name = mod, g_plugin_msg.clear();
+    g_plugin_state = 1;
+    pthread_t t;
+    if (pthread_create(&t, NULL, plugin_thread, NULL) == 0) pthread_detach(t);
+    else g_plugin_why = "no thread", g_plugin_state = 3;
+    return true;
+}
+
 static void *mod_install_thread(void *) {
     pthread_mutex_lock(&g_mod_lock);
     std::string pick;
     pick.swap(g_mod_pick);
     pthread_mutex_unlock(&g_mod_lock);
     std::string msg;
-    bool ok = false;
+    bool ok = false, has_code = false;
     mkdir("mods", 0755);
     const std::string tmp = "mods/.install";  // (fs.c skips '.' folders)
     plat_remove_tree(tmp.c_str());
@@ -1481,11 +1566,16 @@ static void *mod_install_thread(void *) {
         // the mod's name: the folder around its romfs (as mods come: "<Name>/romfs"), else the file / folder name
         std::string parent = romfs.substr(0, romfs.find_last_of('/'));
         if (lower(base_name(romfs)) == "romfs" && parent != base && parent.size() > base.size()) name = safe_name(base_name(parent));
+        std::string code = lower(base_name(romfs)) == "romfs" ? mod_code_beside(romfs) : "";
         std::string dst = "mods/" + name;
         for (int i = 2; file_exists(dst); i++) dst = "mods/" + name + " (" + std::to_string(i) + ")";
         name = dst.substr(5);
         mkdir(dst.c_str(), 0755);
         ok = archive ? plat_rename(romfs.c_str(), (dst + "/romfs").c_str()) == 0 : copy_save_tree(romfs, dst + "/romfs");
+        if (ok && !code.empty()) {
+            has_code = !sv_plugin_known((code + "/subsdk9").c_str());  // (Pokémon Compass's runs: runtime/sv_plugin.c)
+            ok = archive ? plat_rename(code.c_str(), (dst + "/exefs").c_str()) == 0 : copy_save_tree(code, dst + "/exefs");
+        }
         if (!ok) {
             plat_remove_tree(dst.c_str());
             msg = TR("The mod couldn't be copied into the mods folder (disk full?).",
@@ -1493,6 +1583,9 @@ static void *mod_install_thread(void *) {
             goto done;
         }
         msg = std::string(TR("Installed: ", "Instalado: ")) + name;
+        if (has_code)
+            msg += TR(". Switched off: it also changes the game's code (exefs), which doesn't run here yet. Without it the mod can break the game.",
+                      ". Ficou desligado: ele também altera o código do jogo (exefs), que ainda não roda aqui. Sem isso, o mod pode quebrar o jogo.");
         log_err("[launcher] mod installed: %s -> %s\n", pick.c_str(), dst.c_str());
     }
 done:
@@ -1500,7 +1593,7 @@ done:
     if (!ok) log_err("[launcher] mod install from %s: %s\n", pick.c_str(), msg.c_str());
     pthread_mutex_lock(&g_mod_lock);
     g_mod_msg = msg, g_mod_failed = !ok;
-    if (ok) g_mod_installed = name;
+    if (ok) g_mod_installed = name, g_mod_installed_off = has_code;
     pthread_mutex_unlock(&g_mod_lock);
     g_mods_changed = true;
     g_mod_busy = false;
@@ -3035,7 +3128,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     const char *ap = getenv("LARECOMP_LAUNCHER_AUTOPLAY");
     if (ap && status.empty() && !(runs && !strcmp(ap, "once")) &&
         !updater_is_recovery_blocked())
-        play = true;  // (test: PLAY at once, still subject to recovery gate)
+        // (test: PLAY at once, still subject to recovery gate; a mod's code still to be built: the PLAY button's way)
+        sv_plugin_ready(active_slot_name()) ? play = true : g_play_pending = true;
     runs++;
     if (const char *t = getenv("LARECOMP_LAUNCHER_EXTRACT")) {  // (test) <folder>: set the game files up, log, exit
         g_src = t;
@@ -3084,6 +3178,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     if (const char *t = getenv("LARECOMP_MOD_INSTALL")) {  // (test) <archive or folder>: install it, log, exit
         mod_install(t);
         while (g_mod_busy) SDL_Delay(50);
+        mods_refresh();
         log_err("[launcher] mod install: %s (%s)\n", g_mod_msg.c_str(), g_mod_failed ? "failed" : "ok");
         exit(g_mod_failed);
     }
@@ -3102,16 +3197,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
             if (!status.empty()) { bind_capture_cancel(); settings_save(); g_tab = TAB_PLAY; }
         }
         if (g_mods_changed.exchange(false)) {  // (an install finished, or a mod was deleted)
-            pthread_mutex_lock(&g_mod_lock);
-            std::string fresh;
-            fresh.swap(g_mod_installed);
-            pthread_mutex_unlock(&g_mod_lock);
-            if (!fresh.empty()) {  // on and first: a mod just installed wins over the older ones
-                std::string order = fresh + (g_settings.mods_order[0] ? "|" : "") + g_settings.mods_order;
-                snprintf(g_settings.mods_order, sizeof g_settings.mods_order, "%s", order.c_str());
-            }
-            mods_reload();
-            if (!fresh.empty()) mods_store();
+            mods_refresh();
         }
         pthread_mutex_lock(&g_lock);
         bool busy = g_busy;
@@ -3577,6 +3663,15 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                                                "Recuperação de atualização necessária — Jogar desativado")};
                     }
                     if (!launch_blocked && g_play_pending) pressed = true, g_play_pending = false;
+                    static bool plugin_play;  // PLAY was pressed and waits for a mod's code
+                    if (pressed && !launch_blocked) plugin_play = true;
+                    if (plugin_play) {
+                        pressed = !plugin_prepare(active_slot_name());
+                        if (pressed || g_plugin_state != 1) plugin_play = false;  // (ready, or it failed)
+                    }
+                    if (g_plugin_state == 1)
+                        bar = Status{C_GOLD, TR("Preparing the code of ", "Preparando o código de ") + g_plugin_name + "..."};
+                    else if (!g_plugin_msg.empty()) bar = Status{C_RED, g_plugin_msg};
                     // (a settings file from before the recommendation that already holds it: nothing to offer)
                     if (g_settings.video_rec == VREC_ASK && g_video_rec.known && settings_video_matches_recommended())
                         g_settings.video_rec = VREC_DONE, settings_save();
@@ -3681,7 +3776,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     ImVec2 is = text_size(F_H2, 16, ini.c_str());
                     text(cl, F_H2, 16, 34 - is.x / 2, 32 - is.y / 2, m.on ? IM_COL32(127, 230, 224, 255) : C_MUTED, ini.c_str());
                     text(cl, F_LABEL, 17, 70, 10, m.on ? C_TEXT : C_SOFT, m.name.c_str());
-                    char sub[224];
+                    char sub[400];
                     snprintf(sub, sizeof sub,
                              TR("%d files · mods/%s%s · Violet: %s · Scarlet: %s%s",
                                 "%d arquivos · mods/%s%s · Violet: %s · Scarlet: %s%s"),
@@ -3690,9 +3785,13 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                              (m.on && m.violet) ? TR("on", "sim") : TR("off", "não"),
                              (m.on && m.scarlet) ? TR("on", "sim") : TR("off", "não"),
                              m.on ? "" : TR(" · global off", " · desligado"));
-                    text(cl, F_BODY, 13, 70, 36, C_MUTED, sub);
-                    ImGui::PushID(i);
+                    // (first in the line: an archive's name is long, and what passes the buttons is cut)
+                    std::string line = m.code ? std::string(TR("Its code doesn't run here · ", "O código dele não roda aqui · ")) + sub : sub;
                     float bx = rw - 16 - 54 - 3 * 44 - 164;
+                    cl->PushClipRect(P(0, 0), P(bx - 10, rh), true);
+                    text(cl, F_BODY, 13, 70, 36, m.code && m.on ? C_GOLD : C_MUTED, line.c_str());
+                    cl->PopClipRect();
+                    ImGui::PushID(i);
                     if (button("##v", "Violet", bx, 16, 74, 32, (m.on && m.violet) ? BTN_PRIMARY : BTN_SECONDARY, m.on, 0,
                                F_LABEL, 12, false)) {
                         m.violet = !m.violet;

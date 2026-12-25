@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "sv_plugin.h"
 #include "session_log.h"
 #include "game_addresses.h"
 #include "gamelib.h"
@@ -274,6 +275,10 @@ static void boot(const char *root) {
         }
     }
     if (!gamelib_load(root, why, sizeof why)) FATAL("%s\n", why);
+    {
+        const GameIdentity *gid = game_identity_for_dir(root);
+        sv_plugin_boot(gid && gid->slot ? gid->slot : "violet");  // (a mod's own code, loaded with the game's)
+    }
     loader_load(exefs);
     rando_boot();  // the chosen seed's data patches go into the freshly loaded module
     { extern void settings_load(void); settings_load(); }
@@ -499,6 +504,14 @@ int main(int argc, char **argv) {
     char active_root[1024];
     snprintf(active_root, sizeof active_root, "%s", root);
     for (bool title = !skip_launcher;;) {
+        if (!title && !no_launcher && !getenv("LARECOMP_INPUT")) {  // (--play: a mod's code still to be built, after an update)
+            const GameIdentity *gid = game_identity_for_dir(active_root);
+            settings_load();
+            if (gid && gid->slot && !sv_plugin_ready(gid->slot)) {
+                LOG("[main] a mod's code has to be prepared: start screen first\n");
+                title = true;
+            }
+        }
         if (title && no_launcher) {
             fprintf(stderr, "[main] LARECOMP_NO_LAUNCHER is set: not showing the start screen - exiting\n");
             exit(3);

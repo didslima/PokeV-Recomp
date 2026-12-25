@@ -398,7 +398,7 @@ void gamebuild_set_shared_cache(const char *dir) {
     else g_shared_cache_dir[0] = 0;
 }
 
-static PlatProc start_compile(const Tools *t, const Unit *u, bool embed_id) {
+static PlatProc start_compile(const Tools *t, const Unit *u, const char *lib_id) {
     Args a = {0};
     compiler(&a, t);
     bool giant = cold_giant(u->src);
@@ -410,9 +410,9 @@ static PlatProc start_compile(const Tools *t, const Unit *u, bool embed_id) {
     char inc[1200];
     snprintf(inc, sizeof inc, "-I%s", t->inc);
     add(&a, inc);
-    if (embed_id) {  // only gamelib_entry.c embeds GAMELIB_ID; chunk objects are Build-ID independent
-        char id[GAMELIB_FULL_ID_SIZE + 32];
-        snprintf(id, sizeof id, "-DGAMELIB_ID=\"%s\"", g_full_id);
+    if (lib_id) {  // only gamelib_entry.c embeds GAMELIB_ID; chunk objects are Build-ID independent
+        char id[GAMELIB_FULL_ID_SIZE + 64];
+        snprintf(id, sizeof id, "-DGAMELIB_ID=\"%s\"", lib_id);
         add(&a, id);
     }
     add(&a, "-c");
@@ -429,6 +429,101 @@ static void resolve_shared_cache_dir(char *out, size_t n) {
     if (g_shared_cache_dir[0]) { snprintf(out, n, "%s", g_shared_cache_dir); return; }
     const char *env = getenv("LARECOMP_SHARED_CACHE");
     if (env && *env) snprintf(out, n, "%s", env);
+}
+
+static void zig_cache_in(const char *work) {  // keep its caches with this installation; the explicit Clear action removes them too
+    // (an absolute path, made here: zig under Wine / Proton couldn't open the relative one - "unable to open
+    // global cache directory: Unexpected" on the Steam Deck, issue #79)
+    char zc[1200], rel[1200];
+    snprintf(rel, sizeof rel, "%s" SEP "zig-cache", work);
+#ifdef _WIN32
+    wchar_t wrel[1200], wzc[1200];
+    bool wide_ok = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, rel, -1, wrel, 1200) > 0 ||
+                   MultiByteToWideChar(CP_ACP, 0, rel, -1, wrel, 1200) > 0;
+    if (wide_ok) {
+        CreateDirectoryW(wrel, NULL);
+        if (!_wfullpath(wzc, wrel, 1200)) wcsncpy(wzc, wrel, 1199), wzc[1199] = 0;
+        _wputenv_s(L"ZIG_GLOBAL_CACHE_DIR", wzc);
+        _wputenv_s(L"ZIG_LOCAL_CACHE_DIR", wzc);
+    } else {
+        mkdir(rel, 0755);
+        if (!_fullpath(zc, rel, sizeof zc)) strlcpy(zc, rel, sizeof zc);
+        _putenv_s("ZIG_GLOBAL_CACHE_DIR", zc);
+        _putenv_s("ZIG_LOCAL_CACHE_DIR", zc);
+    }
+#else
+    mkdir(rel, 0755);
+    if (!realpath(rel, zc)) strlcpy(zc, rel, sizeof zc);
+    setenv("ZIG_GLOBAL_CACHE_DIR", zc, 1);
+    setenv("ZIG_LOCAL_CACHE_DIR", zc, 1);
+#endif
+}
+
+// The objects of `units` into the library `tmp`
+static bool link_units(const Tools *t, const Units *units, const char *work, const char *tmp, const GameBuildOpts *o,
+                       char *why, size_t why_size) {
+    bool ok = true;
+    char rsp[1100], log[1100];
+    snprintf(rsp, sizeof rsp, "%s" SEP "link.rsp", work);
+    snprintf(log, sizeof log, "%s" SEP "link.log", work);
+    FILE *f = fopen(rsp, "wb");
+    if (f) {
+        for (int k = 0; k < units->n; k++) {  // (forward slashes: the response file's backslashes are escapes)
+            fputc('"', f);
+            for (const char *c = units->u[k].obj; *c; c++) fputc(*c == '\\' ? '/' : *c, f);
+            fputs("\"\n", f);
+        }
+        fclose(f);
+    }
+    Args a = {0};
+    char at[1200];
+    snprintf(at, sizeof at, "@%s", rsp);
+#ifdef _WIN32
+    if (t->zig_rt[0]) {  // the linker itself, with the runtime built ahead of time (its flags and libraries: link.rsp)
+        char opt[1200];
+        add(&a, t->cc);
+        add(&a, "lld-link");
+        snprintf(opt, sizeof opt, "@%s" SEP "link.rsp", t->zig_rt);
+        add(&a, opt);
+        snprintf(opt, sizeof opt, "-LIBPATH:%s", t->zig_rt);
+        add(&a, opt);
+        snprintf(opt, sizeof opt, "-OUT:%s", tmp);
+        add(&a, opt);
+        add(&a, at);
+        add(&a, t->implib);
+    } else
+#endif
+    {
+        compiler(&a, t);
+        add_split(&a, GAMELIB_SHARED);
+        add(&a, "-o");
+        add(&a, tmp);
+        add(&a, at);
+#ifdef _WIN32
+        add(&a, t->implib);
+#endif
+    }
+    PlatProc p = f ? spawn(a.v, log) : 0;
+    args_free(&a);
+    int r = p ? -1 : 255;
+    while (p && (r = finished(p)) < 0) {
+        if (o->cancelled && o->cancelled()) { stop(p); r = 130; break; }
+        sleep_ms(50);
+    }
+    if (r == 130) {
+        LOG("[gamebuild] linking cancelled\n");
+        snprintf(why, why_size, "Compilation cancelled. Completed files are kept for Resume.");
+        ok = false;
+    } else if (!p) {
+        LOG("[gamebuild] linking failed: the linker didn't start\n");
+        snprintf(why, why_size, "the game code didn't link");
+        ok = false;
+    } else if (r != 0) {
+        snprintf(why, why_size, "the game code didn't link");
+        helper_failed("linking", r, log, why, why_size);
+        ok = false;
+    }
+    return ok;
 }
 
 // ------------------------------------------------------------------ the build
@@ -495,33 +590,7 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         build_cache_close(cache);
         return false;
     }
-    if (t.zig) {  // keep its caches with this installation; the explicit Clear action removes them too
-        // (an absolute path, made here: zig under Wine / Proton couldn't open the relative one - "unable to open
-        // global cache directory: Unexpected" on the Steam Deck, issue #79)
-        char zc[1200], rel[1200];
-        snprintf(rel, sizeof rel, "%s" SEP "zig-cache", work);
-#ifdef _WIN32
-        wchar_t wrel[1200], wzc[1200];
-        bool wide_ok = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, rel, -1, wrel, 1200) > 0 ||
-                       MultiByteToWideChar(CP_ACP, 0, rel, -1, wrel, 1200) > 0;
-        if (wide_ok) {
-            CreateDirectoryW(wrel, NULL);
-            if (!_wfullpath(wzc, wrel, 1200)) wcsncpy(wzc, wrel, 1199), wzc[1199] = 0;
-            _wputenv_s(L"ZIG_GLOBAL_CACHE_DIR", wzc);
-            _wputenv_s(L"ZIG_LOCAL_CACHE_DIR", wzc);
-        } else {
-            mkdir(rel, 0755);
-            if (!_fullpath(zc, rel, sizeof zc)) strlcpy(zc, rel, sizeof zc);
-            _putenv_s("ZIG_GLOBAL_CACHE_DIR", zc);
-            _putenv_s("ZIG_LOCAL_CACHE_DIR", zc);
-        }
-#else
-        mkdir(rel, 0755);
-        if (!realpath(rel, zc)) strlcpy(zc, rel, sizeof zc);
-        setenv("ZIG_GLOBAL_CACHE_DIR", zc, 1);
-        setenv("ZIG_LOCAL_CACHE_DIR", zc, 1);
-#endif
-    }
+    if (t.zig) zig_cache_in(work);
     {
         const char *tmp_env = getenv("TEMP");
         if (!tmp_env || !*tmp_env) tmp_env = getenv("TMP");
@@ -635,7 +704,7 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
                 if (resolved_obj[0]) snprintf(u->obj, sizeof u->obj, "%s", resolved_obj);
                 done_bytes += u->bytes; ++reused; ++next; continue;
             }
-            PlatProc p = start_compile(&t, &units.u[next], next == 0);
+            PlatProc p = start_compile(&t, &units.u[next], next == 0 ? g_full_id : NULL);
             if (!p) { snprintf(why, why_size, "the compiler didn't start"); ok = false; break; }
             run[nrun].p = p, run[nrun].unit = next++;
             nrun++;
@@ -685,66 +754,7 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
     // 2. link
     if (ok) {
         if (o->progress) o->progress(shown > 0.95 ? shown : 0.95, "Finishing...");
-        char rsp[1100], log[1100];
-        snprintf(rsp, sizeof rsp, "%s" SEP "link.rsp", work);
-        snprintf(log, sizeof log, "%s" SEP "link.log", work);
-        FILE *f = fopen(rsp, "wb");
-        if (f) {
-            for (int k = 0; k < units.n; k++) {  // (forward slashes: the response file's backslashes are escapes)
-                fputc('"', f);
-                for (const char *c = units.u[k].obj; *c; c++) fputc(*c == '\\' ? '/' : *c, f);
-                fputs("\"\n", f);
-            }
-            fclose(f);
-        }
-        Args a = {0};
-        char at[1200];
-        snprintf(at, sizeof at, "@%s", rsp);
-#ifdef _WIN32
-        if (t.zig_rt[0]) {  // the linker itself, with the runtime built ahead of time (its flags and libraries: link.rsp)
-            char opt[1200];
-            add(&a, t.cc);
-            add(&a, "lld-link");
-            snprintf(opt, sizeof opt, "@%s" SEP "link.rsp", t.zig_rt);
-            add(&a, opt);
-            snprintf(opt, sizeof opt, "-LIBPATH:%s", t.zig_rt);
-            add(&a, opt);
-            snprintf(opt, sizeof opt, "-OUT:%s", tmp);
-            add(&a, opt);
-            add(&a, at);
-            add(&a, t.implib);
-        } else
-#endif
-        {
-            compiler(&a, &t);
-            add_split(&a, GAMELIB_SHARED);
-            add(&a, "-o");
-            add(&a, tmp);
-            add(&a, at);
-#ifdef _WIN32
-            add(&a, t.implib);
-#endif
-        }
-        PlatProc p = f ? spawn(a.v, log) : 0;
-        args_free(&a);
-        int r = p ? -1 : 255;
-        while (p && (r = finished(p)) < 0) {
-            if (o->cancelled && o->cancelled()) { stop(p); r = 130; break; }
-            sleep_ms(50);
-        }
-        if (r == 130) {
-            LOG("[gamebuild] linking cancelled\n");
-            snprintf(why, why_size, "Compilation cancelled. Completed files are kept for Resume.");
-            ok = false;
-        } else if (!p) {
-            LOG("[gamebuild] linking failed: the linker didn't start\n");
-            snprintf(why, why_size, "the game code didn't link");
-            ok = false;
-        } else if (r != 0) {
-            snprintf(why, why_size, "the game code didn't link");
-            helper_failed("linking", r, log, why, why_size);
-            ok = false;
-        }
+        ok = link_units(&t, &units, work, tmp, o, why, why_size);
     }
     if (ok) ok = build_cache_publish(cache, GAMELIB_NAME, g_full_id, why, why_size);
     bool cancelled = !ok && o->cancelled && o->cancelled();
@@ -754,5 +764,95 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
     LOG("[gamebuild] reused %d objects, compiled %d objects\n", reused, compiled);
     LOG("[gamebuild] %s in %.0fs\n", ok ? "done" : cancelled ? "cancelled" : "failed", (double)(plat_now_ns() - t0) / 1e9);
     if (ok && o->progress) o->progress(1, "Finishing...");
+    return ok;
+}
+
+// ------------------------------------------------------------------ a mod's own code
+// The library's entry, as tools/gamelib_entry.c (written here: one small file less to ship)
+static const char PLUGIN_ENTRY[] =
+    "#include \"gamelib.h\"\n"
+    "extern const uint64_t subsdk9_fn_addrs[], subsdk9_fn_count; extern const GuestFn subsdk9_fn_ptrs[];\n"
+    "GAMELIB_EXPORT const GameLibTables *lasgame_tables(void) {\n"
+    "    static const GameLibModule m = {\"subsdk9\", subsdk9_fn_addrs, subsdk9_fn_ptrs, &subsdk9_fn_count};\n"
+    "    static const GameLibTables t = {GAMELIB_ABI, GAMELIB_ID, 1, &m};\n"
+    "    return &t;\n"
+    "}\n";
+
+bool gamebuild_plugin(const char *nso, const char *lib, const char *id, const GameBuildOpts *o, char *why, size_t why_size) {
+    uint64_t t0 = plat_now_ns();
+    static bool registered;
+    if (!registered) registered = true, atexit(end_all);
+    Tools t;
+    if (!find_tools(&t)) {
+        snprintf(why, why_size, "the game code builder is missing from this copy of PokeV-Recomp");
+        return false;
+    }
+    char work[1100], out[1100], log[1100], src[1100], tmp[1100], base[32];
+    mkdir("cache", 0755), mkdir("cache/plugins", 0755), mkdir("cache/plugins/work", 0755);
+    snprintf(work, sizeof work, "cache" SEP "plugins" SEP "work");
+    snprintf(out, sizeof out, "%s" SEP "subsdk9", work);
+    snprintf(log, sizeof log, "%s" SEP "gen.log", work);
+    snprintf(src, sizeof src, "%s" SEP "plugin_entry.c", work);
+    snprintf(tmp, sizeof tmp, "%s" SEP "%s", work, GAMELIB_NAME);
+    snprintf(base, sizeof base, "0x%llx", (unsigned long long)(SUBSDK_BASE + SUBSDK_STEP));
+    FILE *f = fopen(src, "wb");
+    bool ok = f && fputs(PLUGIN_ENTRY, f) >= 0;
+    if (f && fclose(f)) ok = false;
+    if (!ok) { snprintf(why, why_size, "the cache folder can't be written"); return false; }
+    if (t.zig) zig_cache_in(work);
+    Args a = {0};
+    add(&a, t.gen);
+    if (t.gen_script[0]) add(&a, t.gen_script);
+    add(&a, "subsdk9"), add(&a, nso), add(&a, base), add(&a, out), add(&a, "--plugin");
+    add(&a, "--chunk-bytes"), add(&a, "150000");  // (small files: they compile side by side)
+    PlatProc p = spawn(a.v, log);
+    args_free(&a);
+    int r = p ? -1 : 255;
+    while (p && (r = finished(p)) < 0) sleep_ms(30);
+    if (r) {
+        snprintf(why, why_size, "the mod's code couldn't be prepared");
+        helper_failed("generator (plugin)", r, log, why, why_size);
+        log_dump_tail(log);
+        return false;
+    }
+    Units units = {0};
+    add_unit(&units, src, work, "plugin_entry");
+    for (int i = -1;; i++) {
+        char c[1200], stem[64];
+        if (i < 0) snprintf(stem, sizeof stem, "subsdk9_table");
+        else snprintf(stem, sizeof stem, "subsdk9_%03d", i);
+        snprintf(c, sizeof c, "%s" SEP "%s.c", out, stem);
+        if (!file_exists(c)) break;
+        add_unit(&units, c, work, stem);
+    }
+    struct { PlatProc p; int unit; } run[64];
+    int nrun = 0, next = 0, jobs = o->jobs < 1 ? 1 : o->jobs > 64 ? 64 : o->jobs;
+    while (ok && (next < units.n || nrun)) {
+        while (nrun < jobs && next < units.n) {
+            Unit *u = &units.u[next];
+            snprintf(u->tmp, sizeof u->tmp, "%s", u->obj);
+            if (!(run[nrun].p = start_compile(&t, u, next == 0 ? id : NULL))) break;
+            run[nrun++].unit = next++;
+        }
+        if (!nrun) { snprintf(why, why_size, "the compiler didn't start"); ok = false; break; }
+        for (int k = 0; k < nrun && ok; k++) {
+            if ((r = finished(run[k].p)) < 0) continue;
+            const Unit *u = &units.u[run[k].unit];
+            run[k--] = run[--nrun];
+            if (r) {
+                snprintf(why, why_size, "the mod's code didn't compile");
+                helper_failed(u->src, r, u->log, why, why_size);
+                ok = false;
+            }
+        }
+        sleep_ms(20);
+    }
+    for (int k = 0; k < nrun; k++) stop(run[k].p);
+    if (ok) ok = link_units(&t, &units, work, tmp, o, why, why_size);
+    int n = units.n;
+    free(units.u);
+    if (ok && plat_rename(tmp, lib) != 0) { snprintf(why, why_size, "the cache folder can't be written"); ok = false; }
+    if (ok) plat_remove_tree(work);
+    LOG("[gamebuild] plugin %s: %s, %d files in %.1fs\n", id, ok ? "done" : why, n, (double)(plat_now_ns() - t0) / 1e9);
     return ok;
 }

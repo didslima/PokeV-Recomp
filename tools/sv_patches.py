@@ -355,9 +355,79 @@ def _sv_nuzlocke_exp(gen, a):
             f'  /* {a:#x}: SV 4.0.0 Nuzlocke mode: experience */')
 
 
+# Sites a mod's own code hooks (Pokémon Compass's exefs/subsdk9: runtime/sv_plugin.c, docs/COMPASS.md): the same in Scarlet
+# and Violet 4.0.0. {address: the instruction there}. Both runtime functions return at once while no such mod runs.
+SV_PLUGIN_ENTRY = {  # functions replaced (the plugin may call the original): their first instruction
+    0x700003b420: 0xd10143ff,  # lua_newstate (it keeps the lua_State)
+    0x700004c550: 0xa9be7bfd,  # luaopen for the game's libraries (it adds the compass.* functions)
+    0x700114e98c: 0xa9bc7bfd,
+    0x7001781ce8: 0xd100c3ff,
+    0x700183b3e4: 0x52a89c28,
+}
+SV_PLUGIN_INLINE = {  # an instruction inside a function: (word, it still runs after the callback)
+    # Compass's exlaunch returns past the displaced instruction (its stub branches to the trampoline + 4), so a callback
+    # stands in for it: orr w21, w8, w9 -> w21 = 1
+    0x700108370c: (0x2a090115, False),
+    # tst w0, #0xff, then b.eq. Skipped on a Switch too, the branch reads whatever flags the callback left. The callbacks
+    # set w0 (0: no experience; else as many Pokémon as before), and 0 without the branch would loop past the party's end:
+    # here the tst runs on the w0 they set, which is what they are written for.
+    0x7001141ba0: (0x72001c1f, True),
+}
+
+
+def _sv_plugin_entry(gen, a):
+    _sv_word(gen, a, SV_PLUGIN_ENTRY[a])
+    ins = gen.lift(a)
+    assert ins.kind == 'op', hex(a)
+    return (f'{{ extern _Bool rt_sv_plugin_entry(Cpu *, uint64_t); if (rt_sv_plugin_entry(c, {a:#x}ull)) return; }} {ins.code}'
+            f'  /* {a:#x}: a mod\'s own code may replace this function */')
+
+
+def _sv_plugin_inline(gen, a):
+    word, runs = SV_PLUGIN_INLINE[a]
+    _sv_word(gen, a, word)
+    ins = gen.lift(a)
+    assert ins.kind == 'op', hex(a)
+    call = f'extern _Bool rt_sv_plugin_inline(Cpu *, uint64_t); _Bool ran_ = rt_sv_plugin_inline(c, {a:#x}ull);'
+    body = f'(void)ran_; {ins.code}' if runs else f'if (!ran_) {{ {ins.code} }}'
+    return f'{{ {call} {body} }}  /* {a:#x}: a mod\'s own code may run here */'
+
+
+# The plugin itself (gen.py --plugin): exlaunch's functions that reach into the running system, by offset, each replaced
+# whole with a function of runtime/sv_plugin.c (None: nothing to do here).
+SV_PLUGINS = {  # module ID (its first 8 bytes)
+    '6e1f84dfc647a464': 'Compass 2.1.x (Scarlet)',
+    '3933a374b51f6581': 'Compass 2.1.x (Violet)',
+}
+SV_PLUGIN_REPLACED = {
+    0x16a0: ('rt_sv_plugin_hook', 0xa9b84ffe),         # exl::hook::nx64::Hook
+    0x4020: ('rt_sv_plugin_hook_inline', 0x90000144),  # exl::hook::nx64::HookInline
+    0x6990: (None, 0xa9b64ffe),                        # FindModules (sv_plugin_loaded)
+    0x9da0: (None, 0xa9bd4ffe),                        # the process handle, through an IPC trick
+    0x6e10: ('rt_sv_plugin_rw_pages', 0xa9b74ffe),     # RwPages::RwPages
+    0x7030: (None, 0x39408001),                        # RwPages::~RwPages
+    0x6ff0: (None, 0xa9bf4ffe),                        # data / instruction cache flushes
+}
+
+
+def sv_plugin_patches(build, base):
+    if build[:16].lower() not in SV_PLUGINS:
+        return None
+
+    def replaced(fn, word):
+        def patch(gen, a):
+            _sv_word(gen, a, word)
+            return (f'{{ extern void {fn}(Cpu *); {fn}(c); return; }}' if fn else 'return;') + \
+                f'  /* {a:#x}: the runtime\'s (runtime/sv_plugin.c) */'
+        return patch
+    return {base + o: replaced(fn, word) for o, (fn, word) in SV_PLUGIN_REPLACED.items()}
+
+
 def sv_patches(build):
     if build.lower() in SV_BUILDS:
         return {
+            **{a: _sv_plugin_entry for a in SV_PLUGIN_ENTRY},
+            **{a: _sv_plugin_inline for a in SV_PLUGIN_INLINE},
             0x7002b7a784: _sv_frame_clock,
             0x7002b7a858: _sv_frame_pace,
             0x7002b7b310: _sv_slot_mode,
