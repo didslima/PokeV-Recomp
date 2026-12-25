@@ -1,4 +1,4 @@
-// Pokémon Scarlet / Violet 4.0.0: the Boxes' Judge from the start of the game, with numbers (settings sv_iv_judge, F1 > Game,
+// Pokémon Scarlet / Violet 4.0.0: the Boxes' Judge from the start of the game, with numbers (settings sv_iv_judge, F1 > Cheats,
 // off by default; issue #184). LARECOMP_SV_IV_JUDGE=1 / 0: on / off whatever the setting says.
 //
 // The Judge view of the Boxes says how good each individual value (IV) is in words, "No good" to "Best", and only once a
