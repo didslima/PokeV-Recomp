@@ -10,6 +10,7 @@
 #include "../components/inputs.h"
 #include "../components/primitives.h"
 #include "../components/progress.h"
+#include "../infra/utf8_path.h"
 
 #include "imgui.h"
 #include <algorithm>
@@ -494,7 +495,8 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
 
             ImVec2 pos = ImGui::GetCursorScreenPos();
             const float rw = ImGui::GetContentRegionAvail().x;
-            const float rh = 72.0f;
+            const float rh = ui_design::sc(72.0f);
+            const float rad_md = ui_design::sc(ui_design::RAD_MD);
             ImDrawList *dl = ImGui::GetWindowDrawList();
             ImVec2 b(pos.x + rw, pos.y + rh);
             const bool is_shiny_odds = c.runtime && (std::strcmp(c.id, "higher_shiny_rate") == 0);
@@ -510,24 +512,64 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
                                wf_snap.shiny_charm_for(cheat_slot).owned;
             const bool row_active = was_applied || rt_on || sc_on;
             const ImVec4 slot_acc = ui_design::game_accent(cheat_slot == GameSlot::Scarlet);
-            dl->AddRectFilled(pos, b, ui_design::to_u32(t.bg_sidebar), ui_design::RAD_MD);
+            dl->AddRectFilled(pos, b, ui_design::to_u32(t.bg_sidebar), rad_md);
             dl->AddRect(pos, b,
                         ui_design::to_u32(row_active ? ui_design::with_alpha(slot_acc, 0.42f) : t.border_subtle),
-                        ui_design::RAD_MD, 0, 1.0f);
+                        rad_md, 0, 1.0f);
             if (row_active) {
                 const ImVec4 strip_c = (was_applied || sc_on) ? t.status_success : slot_acc;
-                dl->AddRectFilled(pos, ImVec2(pos.x + 3.0f, b.y),
-                                  ui_design::to_u32(strip_c), ui_design::RAD_MD, ImDrawFlags_RoundCornersLeft);
+                dl->AddRectFilled(pos, ImVec2(pos.x + ui_design::sc(3.0f), b.y),
+                                  ui_design::to_u32(strip_c), rad_md, ImDrawFlags_RoundCornersLeft);
             }
 
-            const float text_x = pos.x + 16.0f;
-            const float right_w = c.has_qty ? 324.0f : is_shiny_odds ? 276.0f : 220.0f;
-            dl->PushClipRect(ImVec2(text_x, pos.y), ImVec2(std::max(text_x + 120.0f, b.x - right_w), b.y), true);
+            // Measure right-hand controls dynamically so localized badges (e.g. Spanish "Tiempo real" / "De partida")
+            // never overlap buttons or text at any viewport width or HiDPI scale.
+            auto calc_badge_w = [](const char *lbl) -> float {
+                return ImGui::CalcTextSize(lbl, nullptr, true).x + ui_design::sc(16.0f);
+            };
+            const float pad_r = ui_design::sc(16.0f);
+            const float ctrl_gap = ui_design::sc(10.0f);
+            const float badge_h = std::max(ui_design::sc(24.0f), ImGui::GetTextLineHeight() + ui_design::sc(8.0f));
+            const float badge_y = pos.y + (rh - badge_h) * 0.5f;
+            const float tog_w = ui_design::sc(38.0f);
+            const float tog_h = ui_design::sc(20.0f);
+            const float tog_y = pos.y + (rh - tog_h) * 0.5f;
+            const float btn_h = ui_design::sc(32.0f);
+            const float btn_y = pos.y + (rh - btn_h) * 0.5f;
+
+            const char *rt_lbl = UI_TR("Runtime", "Runtime");
+            const float rt_badge_w = calc_badge_w(rt_lbl);
+            const float odds_bw = ui_design::sc(32.0f);
+            const float odds_lw = ui_design::sc(84.0f);
+            const float odds_gap = ui_design::sc(6.0f);
+            const float odds_ctrl_w = odds_bw * 2.0f + odds_lw + odds_gap * 2.0f;
+
+            const char *sc_lbl = sc_on ? UI_TR("Owned", "Possui") : UI_TR("Save toggle", "Save");
+            const float sc_badge_w = calc_badge_w(sc_lbl);
+            const char *app_lbl = UI_TR("Apply", "Aplicar");
+            const float app_btn_w = std::max(ui_design::sc(80.0f), ImGui::CalcTextSize(app_lbl, nullptr, true).x + ui_design::sc(28.0f));
+            const float stepper_w = ui_design::sc(30.0f) * 2.0f + ui_design::sc(64.0f) + ui_design::sc(4.0f) * 2.0f;
+            const char *applied_lbl = UI_TR("Applied", "Aplicado");
+            const float applied_badge_w = was_applied ? (calc_badge_w(applied_lbl) + ctrl_gap) : 0.0f;
+
+            float right_w = pad_r * 2.0f;
+            if (is_shiny_odds) {
+                right_w += odds_ctrl_w + ctrl_gap + rt_badge_w;
+            } else if (c.runtime) {
+                right_w += tog_w + ctrl_gap + rt_badge_w;
+            } else if (c.toggle) {
+                right_w += tog_w + ctrl_gap + sc_badge_w;
+            } else {
+                right_w += app_btn_w + ctrl_gap + stepper_w + applied_badge_w;
+            }
+
+            const float text_x = pos.x + ui_design::sc(16.0f);
+            dl->PushClipRect(ImVec2(text_x, pos.y), ImVec2(std::max(text_x + ui_design::sc(80.0f), b.x - right_w), b.y), true);
 
             ImFont *bf = fonts.body_bold ? fonts.body_bold : ImGui::GetFont();
             const float bfsz = bf->FontSize * ImGui::GetIO().FontGlobalScale;
             const char *name = UI_TR(c.name_en, c.name_pt);
-            dl->AddText(bf, bfsz, ImVec2(text_x, pos.y + 12.0f), ui_design::to_u32(t.text_primary), name);
+            dl->AddText(bf, bfsz, ImVec2(text_x, pos.y + ui_design::sc(12.0f)), ui_design::to_u32(t.text_primary), name);
 
             // Description / Shiny Charm live status
             std::string sub = UI_TR(c.desc_en, c.desc_pt);
@@ -555,40 +597,39 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
             }
             ImFont *cf = fonts.caption ? fonts.caption : ImGui::GetFont();
             const float cfsz = cf->FontSize * ImGui::GetIO().FontGlobalScale;
-            dl->AddText(cf, cfsz, ImVec2(text_x, pos.y + 38.0f), ui_design::to_u32(t.text_muted), sub.c_str());
+            dl->AddText(cf, cfsz, ImVec2(text_x, pos.y + ui_design::sc(38.0f)), ui_design::to_u32(t.text_muted), sub.c_str());
             dl->PopClipRect();
 
-            // Right-hand controls per cheat type
+            // Right-hand controls per cheat type (positioned right-to-left from measured widths)
             if (is_shiny_odds) {
                 // Upstream PR #189 + per-game isolation: 5 selectable base odds tiers (1/4096 off .. 1/64, or custom Nx)
                 const uint32_t less = rt_sv_shiny_tier_step(shiny_rate, -1);
                 const uint32_t more = rt_sv_shiny_tier_step(shiny_rate, +1);
                 uint32_t want = shiny_rate;
-                const float bw = 32.0f, lw = 84.0f, gap = 6.0f;
-                const float ctrl_w = bw * 2.0f + lw + gap * 2.0f;
-                const float sx = b.x - 16.0f - ctrl_w;
-                ImGui::SetCursorScreenPos(ImVec2(sx - 82.0f, pos.y + 24.0f));
-                ui::badge(UI_TR("Runtime", "Runtime"), ui::SemanticTone::Info);
+                const float sx = b.x - pad_r - odds_ctrl_w;
+                ImGui::SetCursorScreenPos(ImVec2(sx - ctrl_gap - rt_badge_w, badge_y));
+                ui::badge(rt_lbl, ui::SemanticTone::Info);
 
-                ImGui::SetCursorScreenPos(ImVec2(sx, pos.y + 20.0f));
-                if (ui::button("##odds_less", "-", ui::ButtonVariant::Secondary, less != shiny_rate, std::nullopt, bw, 32.0f)) {
+                ImGui::SetCursorScreenPos(ImVec2(sx, btn_y));
+                if (ui::button("##odds_less", "-", ui::ButtonVariant::Secondary, less != shiny_rate, std::nullopt, odds_bw, btn_h)) {
                     want = less;
                 }
-                const ImVec2 box_a(sx + bw + gap, pos.y + 20.0f);
-                const ImVec2 box_b(box_a.x + lw, box_a.y + 32.0f);
-                dl->AddRectFilled(box_a, box_b, ui_design::to_u32(t.surface_1), ui_design::RAD_SM);
+                const ImVec2 box_a(sx + odds_bw + odds_gap, btn_y);
+                const ImVec2 box_b(box_a.x + odds_lw, box_a.y + btn_h);
+                const float rad_sm = ui_design::sc(ui_design::RAD_SM);
+                dl->AddRectFilled(box_a, box_b, ui_design::to_u32(t.surface_1), rad_sm);
                 dl->AddRect(box_a, box_b,
                             ui_design::to_u32(shiny_rate > 1u ? ui_design::with_alpha(t.status_success, 0.55f) : t.border_subtle),
-                            ui_design::RAD_SM, 0, 1.0f);
+                            rad_sm, 0, 1.0f);
                 char odds_buf[24];
                 rt_sv_shiny_tier_label(odds_buf, sizeof odds_buf, shiny_rate);
                 const ImVec2 osz = bf->CalcTextSizeA(bfsz, FLT_MAX, 0.0f, odds_buf);
                 dl->AddText(bf, bfsz,
-                            ImVec2(box_a.x + (lw - osz.x) * 0.5f, box_a.y + (32.0f - osz.y) * 0.5f),
+                            ImVec2(box_a.x + (odds_lw - osz.x) * 0.5f, box_a.y + (btn_h - osz.y) * 0.5f),
                             ui_design::to_u32(shiny_rate > 1u ? t.status_success : t.text_secondary), odds_buf);
 
-                ImGui::SetCursorScreenPos(ImVec2(box_b.x + gap, pos.y + 20.0f));
-                if (ui::button("##odds_more", "+", ui::ButtonVariant::Secondary, more != shiny_rate, std::nullopt, bw, 32.0f)) {
+                ImGui::SetCursorScreenPos(ImVec2(box_b.x + odds_gap, btn_y));
+                if (ui::button("##odds_more", "+", ui::ButtonVariant::Secondary, more != shiny_rate, std::nullopt, odds_bw, btn_h)) {
                     want = more;
                 }
                 if (want != shiny_rate) {
@@ -599,9 +640,10 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
                     }
                 }
             } else if (c.runtime) {
-                ImGui::SetCursorScreenPos(ImVec2(b.x - 166.0f, pos.y + 24.0f));
-                ui::badge(UI_TR("Runtime", "Runtime"), ui::SemanticTone::Info);
-                ImGui::SetCursorScreenPos(ImVec2(b.x - 62.0f, pos.y + 26.0f));
+                const float tx = b.x - pad_r - tog_w;
+                ImGui::SetCursorScreenPos(ImVec2(tx - ctrl_gap - rt_badge_w, badge_y));
+                ui::badge(rt_lbl, ui::SemanticTone::Info);
+                ImGui::SetCursorScreenPos(ImVec2(tx, tog_y));
                 bool on = cb.get_runtime_cheat ? cb.get_runtime_cheat(cheat_slot, c.id) : false;
                 if (ui::toggle_switch("##rt_tog", &on, true)) {
                     if (cb.set_runtime_cheat) cb.set_runtime_cheat(cheat_slot, c.id, on);
@@ -610,10 +652,10 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
                 const auto &sc = wf_snap.shiny_charm_for(cheat_slot);
                 const bool en = !busy && cb.cheat_workflow != nullptr &&
                                 cheat_shiny_charm_enabled(has_save, c.supported, sc);
-                ImGui::SetCursorScreenPos(ImVec2(b.x - 196.0f, pos.y + 24.0f));
-                ui::badge(sc.owned ? UI_TR("Owned", "Possui") : UI_TR("Save toggle", "Save"),
-                          sc.owned ? ui::SemanticTone::Success : ui::SemanticTone::Neutral);
-                ImGui::SetCursorScreenPos(ImVec2(b.x - 62.0f, pos.y + 26.0f));
+                const float tx = b.x - pad_r - tog_w;
+                ImGui::SetCursorScreenPos(ImVec2(tx - ctrl_gap - sc_badge_w, badge_y));
+                ui::badge(sc_lbl, sc.owned ? ui::SemanticTone::Success : ui::SemanticTone::Neutral);
+                ImGui::SetCursorScreenPos(ImVec2(tx, tog_y));
                 bool on = sc.valid && sc.owned;
                 if (ui::toggle_switch("##sc_tog", &on, en)) {
                     if (on) {
@@ -623,16 +665,18 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
                     }
                 }
             } else {
+                const float ax = b.x - pad_r - app_btn_w;
+                const float stx = ax - ctrl_gap - stepper_w;
                 if (was_applied) {
-                    ImGui::SetCursorScreenPos(ImVec2(b.x - 316.0f, pos.y + 24.0f));
-                    ui::badge(UI_TR("Applied", "Aplicado"), ui::SemanticTone::Success);
+                    ImGui::SetCursorScreenPos(ImVec2(stx - applied_badge_w, badge_y));
+                    ui::badge(applied_lbl, ui::SemanticTone::Success);
                 }
-                ImGui::SetCursorScreenPos(ImVec2(b.x - 234.0f, pos.y + 20.0f));
+                ImGui::SetCursorScreenPos(ImVec2(stx, btn_y));
                 ui::numeric_stepper("##cqty", &c.qty, 1, c.max_qty, 10, has_save && !busy);
-                ImGui::SetCursorScreenPos(ImVec2(b.x - 96.0f, pos.y + 20.0f));
-                if (ui::button("##capply", UI_TR("Apply", "Aplicar"), ui::ButtonVariant::Secondary,
+                ImGui::SetCursorScreenPos(ImVec2(ax, btn_y));
+                if (ui::button("##capply", app_lbl, ui::ButtonVariant::Secondary,
                                has_save && !busy && c.supported && cb.cheat_workflow != nullptr,
-                               std::nullopt, 80.0f, 32.0f)) {
+                               std::nullopt, app_btn_w, btn_h)) {
                     cb.cheat_workflow->apply_cheats(cheat_slot, {{c.id, c.qty}}, "");
                 }
             }
@@ -845,13 +889,22 @@ void render_hd_textures_subtab(LauncherController &ctrl, const ui_design::FontSe
 
         ui::divider(ui_design::SP_3);
 
-        const bool busy = st.build.busy || st.maintenance_busy;
+        const bool busy = ctrl.is_globally_busy();
+        // Query free disk space strictly on modal open (not every 60fps frame) against st.data_root.
+        static double cached_hd_avail = -1.0;
+        static const ImGuiContext *cached_hd_ctx = nullptr;
+        if (ImGui::GetCurrentContext() != cached_hd_ctx) {
+            cached_hd_ctx = ImGui::GetCurrentContext();
+            cached_hd_avail = -1.0;
+        }
         if (!hd.running) {
-            const char *btn_lbl = (hd.has_progress && (hd.done < hd.total || hd.alpha_old))
+            const bool is_resume = hd.has_progress && !hd.ready;
+            const char *btn_lbl = is_resume
                                       ? UI_TR("Continue", "Continuar")
                                       : UI_TR("Create HD textures", "Criar texturas HD");
             const bool can_start = hd.have_tool && hd.have_game && !busy && !hd.ready && hd.usable;
             if (ui::button("##tools_hd_start", btn_lbl, ui::ButtonVariant::Primary, can_start, ui_design::Icon::Play)) {
+                cached_hd_avail = query_hd_free_disk_bytes(st.data_root);
                 ImGui::OpenPopup("##tools_confirm_hdmake");
             }
         } else {
@@ -860,44 +913,43 @@ void render_hd_textures_subtab(LauncherController &ctrl, const ui_design::FontSe
                 force_hd_probe = true;
             }
         }
-        ImGui::SameLine(0.0f, ui_design::SP_2);
+        ImGui::SameLine(0.0f, ui_design::sc(ui_design::SP_2));
         if (ui::button("##tools_hd_del", UI_TR("Delete HD textures", "Apagar texturas HD"),
                        ui::ButtonVariant::Danger, (hd.has_progress || hd.dir_exists) && !busy, ui_design::Icon::Trash)) {
             ImGui::OpenPopup("##tools_confirm_hddel");
         }
 
-        // Disk-space checked Create / Continue confirmation modal
-        double need = (hd.left_bytes >= 0.0 ? hd.left_bytes : 30e9) + 5e9;
-        double have = -1.0;
-        std::error_code ec;
-        std::filesystem::space_info sp = std::filesystem::space(std::filesystem::current_path(ec), ec);
-        if (!ec) have = static_cast<double>(sp.available);
-        const bool room = (have < 0.0 || have >= need);
+        // Disk-space checked Create / Continue confirmation modal (uses cached_hd_avail captured on modal open)
+        if (ImGui::IsPopupOpen("##tools_confirm_hdmake")) {
+            const double need = (hd.left_bytes >= 0.0 ? hd.left_bytes : 30e9) + 5e9;
+            const double have = cached_hd_avail;
+            const bool room = (have < 0.0 || have >= need);
 
-        char qbuf[700];
-        std::string now_str = have >= 0.0
-                                  ? (std::string(UI_TR(" (now: ", " (agora: ")) +
-                                     std::to_string(static_cast<long>(have / 1e9)) + " GB)")
-                                  : std::string();
-        std::snprintf(qbuf, sizeof qbuf,
-                      UI_TR("This takes hours: Violet took ~12 h on an RTX 4060 (slower cards take longer). It needs about %.0f GB free on this drive%s. Small textures are made first; you can pause at any time.",
-                            "Isto leva horas: o Violet levou ~12 h numa RTX 4060 (placas mais lentas levam mais). Precisa de cerca de %.0f GB livres neste disco%s. As texturas pequenas vêm primeiro; dá para pausar a qualquer momento."),
-                      need / 1e9, now_str.c_str());
+            char qbuf[700];
+            std::string now_str = have >= 0.0
+                                      ? (std::string(UI_TR(" (now: ", " (agora: ")) +
+                                         std::to_string(static_cast<long>(have / 1e9)) + " GB)")
+                                      : std::string();
+            std::snprintf(qbuf, sizeof qbuf,
+                          UI_TR("This takes hours: Violet took ~12 h on an RTX 4060 (slower cards take longer). It needs about %.0f GB free on this drive%s. Small textures are made first; you can pause at any time.",
+                                "Isto leva horas: o Violet levou ~12 h numa RTX 4060 (placas mais lentas levam mais). Precisa de cerca de %.0f GB livres neste disco%s. As texturas pequenas vêm primeiro; dá para pausar a qualquer momento."),
+                          need / 1e9, now_str.c_str());
 
-        ui::ConfirmResult mk_res = ui::confirm_modal(
-            "##tools_confirm_hdmake",
-            UI_TR("Start HD texture upscaling?", "Iniciar ampliação de texturas HD?"),
-            qbuf,
-            room ? UI_TR("Start", "Começar") : UI_TR("Not enough disk space", "Espaço insuficiente"),
-            UI_TR("Cancel", "Cancelar"), !room,
-            room ? UI_TR("It also turns on HD textures (Settings > Textures, F1 in game).",
-                         "Também liga as texturas HD (Configurações > Texturas, F1 no jogo).")
-                 : UI_TR("Free up disk space on this drive before starting.",
-                         "Libere espaço em disco neste drive antes de começar."),
-            room);
-        if (mk_res == ui::ConfirmResult::Confirmed && room) {
-            if (cb.start_hd_textures) cb.start_hd_textures();
-            force_hd_probe = true;
+            ui::ConfirmResult mk_res = ui::confirm_modal(
+                "##tools_confirm_hdmake",
+                UI_TR("Start HD texture upscaling?", "Iniciar ampliação de texturas HD?"),
+                qbuf,
+                room ? UI_TR("Start", "Começar") : UI_TR("Not enough disk space", "Espaço insuficiente"),
+                UI_TR("Cancel", "Cancelar"), !room,
+                room ? UI_TR("It also turns on HD textures (Settings > Textures, F1 in game).",
+                             "Também liga as texturas HD (Configurações > Texturas, F1 no jogo).")
+                     : UI_TR("Free up disk space on this drive before starting.",
+                             "Libere espaço em disco neste drive antes de começar."),
+                room);
+            if (mk_res == ui::ConfirmResult::Confirmed && room) {
+                if (cb.start_hd_textures) cb.start_hd_textures();
+                force_hd_probe = true;
+            }
         }
 
         ui::ConfirmResult del_res = ui::confirm_modal(
@@ -1112,6 +1164,23 @@ void render_tools_view(LauncherController &ctrl, const ui_design::FontSet &fonts
             render_nuzlocke_subtab(ctrl, fonts, cb);
             break;
     }
+}
+
+double query_hd_free_disk_bytes(const std::string &data_root) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::path target = data_root.empty() ? fs::current_path(ec) : utf8_path(data_root);
+    if (ec || target.empty()) return -1.0;
+    // Walk up if data_root hasn't been created yet so std::filesystem::space succeeds on its parent volume.
+    while (!target.empty() && !fs::exists(target, ec)) {
+        fs::path parent = target.parent_path();
+        if (parent == target) break;
+        target = parent;
+    }
+    ec.clear();
+    const fs::space_info sp = fs::space(target, ec);
+    if (ec || sp.available == static_cast<std::uintmax_t>(-1)) return -1.0;
+    return static_cast<double>(sp.available);
 }
 
 }  // namespace launcher::views

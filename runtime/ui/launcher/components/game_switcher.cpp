@@ -13,10 +13,13 @@ namespace launcher::ui {
 bool game_switcher(const char *id, GameSlot *slot, bool enabled, bool full_width) {
     if (!slot) return false;
     const auto &t = ui_design::tokens();
-    const float h = 34.0f;
-    const float pad = 3.0f;
-    const float total_w = full_width ? std::max(180.0f, ImGui::GetContentRegionAvail().x) : 260.0f;
+    const float h = std::max(ui_design::sc(34.0f), ImGui::GetTextLineHeight() + ui_design::sc(14.0f));
+    const float pad = ui_design::sc(3.0f);
+    const float total_w = full_width ? std::max(ui_design::sc(160.0f), ImGui::GetContentRegionAvail().x)
+                                     : std::min(ui_design::sc(260.0f), std::max(ui_design::sc(160.0f), ImGui::GetContentRegionAvail().x));
     const float seg_w = (total_w - pad * 2.0f) * 0.5f;
+    const float rad_md = ui_design::sc(ui_design::RAD_MD);
+    const float rad_sm = ui_design::sc(ui_design::RAD_SM);
 
     ImGui::PushID(id);
     ImVec2 origin = ImGui::GetCursorScreenPos();
@@ -24,9 +27,9 @@ bool game_switcher(const char *id, GameSlot *slot, bool enabled, bool full_width
 
     // Recessed dark graphite outer track
     dl->AddRectFilled(origin, ImVec2(origin.x + total_w, origin.y + h),
-                      ui_design::to_u32(t.bg_canvas), ui_design::RAD_MD);
+                      ui_design::to_u32(t.bg_canvas), rad_md);
     dl->AddRect(origin, ImVec2(origin.x + total_w, origin.y + h),
-                ui_design::to_u32(t.border_subtle), ui_design::RAD_MD, 0, 1.0f);
+                ui_design::to_u32(t.border_subtle), rad_md, 0, 1.0f);
 
     bool changed = false;
     const GameSlot order[2] = {GameSlot::Violet, GameSlot::Scarlet};
@@ -47,27 +50,28 @@ bool game_switcher(const char *id, GameSlot *slot, bool enabled, bool full_width
 
         if (active) {
             if (enabled) {
-                draw_subtle_glow(dl, a, b, ui_design::game_accent(is_scarlet), ui_design::RAD_SM, 0.55f);
+                draw_subtle_glow(dl, a, b, ui_design::game_accent(is_scarlet), rad_sm, 0.55f);
             }
-            dl->AddRectFilled(a, b, ui_design::game_tint_u32(is_scarlet), ui_design::RAD_SM);
-            dl->AddRect(a, b, ui_design::game_accent_u32(is_scarlet), ui_design::RAD_SM, 0, 1.0f);
+            dl->AddRectFilled(a, b, ui_design::game_tint_u32(is_scarlet), rad_sm);
+            dl->AddRect(a, b, ui_design::game_accent_u32(is_scarlet), rad_sm, 0, 1.0f);
         } else if (hovered && enabled) {
-            dl->AddRectFilled(a, b, ui_design::to_u32(t.surface_hover), ui_design::RAD_SM);
+            dl->AddRectFilled(a, b, ui_design::to_u32(t.surface_hover), rad_sm);
         }
         if (focused && enabled) {
-            draw_focus_ring(dl, a, b, ui_design::RAD_SM);
+            draw_focus_ring(dl, a, b, rad_sm);
         }
 
         const char *label = full_width ? slot_short_name(s) : slot_display_name(s);
         ImVec2 tsz = ImGui::CalcTextSize(label);
-        const float dot_r = 3.5f;
-        float group_w = dot_r * 2.0f + 6.0f + tsz.x;
-        if (!full_width && group_w > seg_w - 8.0f) {
+        const float dot_r = ui_design::scf(3.5f);
+        const float dot_gap = ui_design::sc(6.0f);
+        float group_w = dot_r * 2.0f + dot_gap + tsz.x;
+        if (!full_width && group_w > seg_w - ui_design::sc(8.0f)) {
             label = slot_short_name(s);
             tsz = ImGui::CalcTextSize(label);
-            group_w = dot_r * 2.0f + 6.0f + tsz.x;
+            group_w = dot_r * 2.0f + dot_gap + tsz.x;
         }
-        const float cx = (group_w <= seg_w - 6.0f) ? (a.x + (seg_w - group_w) * 0.5f) : (a.x + 5.0f);
+        const float cx = (group_w <= seg_w - ui_design::sc(6.0f)) ? (a.x + (seg_w - group_w) * 0.5f) : (a.x + ui_design::sc(5.0f));
         const float cy = (a.y + b.y) * 0.5f;
 
         ImVec4 dot_col = ui_design::game_accent(is_scarlet);
@@ -78,7 +82,7 @@ bool game_switcher(const char *id, GameSlot *slot, bool enabled, bool full_width
         }
         dl->PushClipRect(ImVec2(a.x + 2.0f, a.y), ImVec2(b.x - 2.0f, b.y), true);
         dl->AddCircleFilled(ImVec2(cx + dot_r, cy), dot_r, ui_design::to_u32(dot_col), 12);
-        dl->AddText(ImVec2(cx + dot_r * 2.0f + 6.0f, cy - tsz.y * 0.5f), ui_design::to_u32(text_col), label);
+        dl->AddText(ImVec2(cx + dot_r * 2.0f + dot_gap, cy - tsz.y * 0.5f), ui_design::to_u32(text_col), label);
         dl->PopClipRect();
 
         if (enabled && pressed && !active) {

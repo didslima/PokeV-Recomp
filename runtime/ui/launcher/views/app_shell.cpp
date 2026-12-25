@@ -41,7 +41,8 @@ bool nav_item_row(const NavSpec &spec, bool active, bool enabled, bool collapsed
                   bool is_scarlet, bool show_dot, const ui_design::FontSet &fonts) {
     const auto &t = ui_design::tokens();
     const float w = ImGui::GetContentRegionAvail().x;
-    const float h = 38.0f;
+    const float h = ui_design::sc(38.0f);
+    const float rad = ui_design::sc(ui_design::RAD_MD);
 
     ImGui::BeginDisabled(!enabled);
     ImVec2 pos = ImGui::GetCursorScreenPos();
@@ -54,20 +55,21 @@ bool nav_item_row(const NavSpec &spec, bool active, bool enabled, bool collapsed
     ImVec2 b(pos.x + w, pos.y + h);
 
     if (active) {
-        dl->AddRectFilled(pos, b, ui_design::to_u32(t.surface_2), ui_design::RAD_MD);
-        dl->AddRectFilled(pos, b, ui_design::game_glow_u32(is_scarlet, 0.08f), ui_design::RAD_MD);
-        dl->AddRect(pos, b, ui_design::game_glow_u32(is_scarlet, 0.24f), ui_design::RAD_MD, 0, 1.0f);
-        // Signature crisp 3 px left Scarlet/Violet active indicator bar with subtle glow
-        dl->AddRectFilled(ImVec2(pos.x, pos.y + 4.0f), ImVec2(pos.x + 6.0f, b.y - 4.0f),
-                          ui_design::game_glow_u32(is_scarlet, 0.22f), 3.0f);
-        dl->AddRectFilled(ImVec2(pos.x, pos.y + 4.0f), ImVec2(pos.x + 3.0f, b.y - 4.0f),
-                          ui_design::game_accent_u32(is_scarlet), 2.0f);
+        dl->AddRectFilled(pos, b, ui_design::to_u32(t.surface_2), rad);
+        dl->AddRectFilled(pos, b, ui_design::game_glow_u32(is_scarlet, 0.08f), rad);
+        dl->AddRect(pos, b, ui_design::game_glow_u32(is_scarlet, 0.24f), rad, 0, 1.0f);
+        // Signature crisp left Scarlet/Violet active indicator bar with subtle glow
+        const float bar_pad = ui_design::sc(4.0f);
+        dl->AddRectFilled(ImVec2(pos.x, pos.y + bar_pad), ImVec2(pos.x + ui_design::sc(6.0f), b.y - bar_pad),
+                          ui_design::game_glow_u32(is_scarlet, 0.22f), ui_design::sc(3.0f));
+        dl->AddRectFilled(ImVec2(pos.x, pos.y + bar_pad), ImVec2(pos.x + ui_design::sc(3.0f), b.y - bar_pad),
+                          ui_design::game_accent_u32(is_scarlet), ui_design::sc(2.0f));
     } else if (hovered && enabled) {
-        dl->AddRectFilled(pos, b, ui_design::to_u32(t.surface_hover), ui_design::RAD_MD);
-        dl->AddRect(pos, b, ui_design::to_u32(t.border_subtle), ui_design::RAD_MD, 0, 1.0f);
+        dl->AddRectFilled(pos, b, ui_design::to_u32(t.surface_hover), rad);
+        dl->AddRect(pos, b, ui_design::to_u32(t.border_subtle), rad, 0, 1.0f);
     }
     if (focused && enabled) {
-        ui::draw_focus_ring(dl, pos, b, ui_design::RAD_MD);
+        ui::draw_focus_ring(dl, pos, b, rad);
     }
 
     ImVec4 icon_col = active ? ui_design::game_accent(is_scarlet) : (hovered ? t.text_primary : t.text_secondary);
@@ -78,25 +80,26 @@ bool nav_item_row(const NavSpec &spec, bool active, bool enabled, bool collapsed
     }
 
     const float cy = pos.y + h * 0.5f;
-    const float icon_cx = collapsed ? (pos.x + w * 0.5f) : (pos.x + 22.0f);
-    ui_design::draw_icon(dl, spec.icon, ImVec2(icon_cx, cy), 17.0f, ui_design::to_u32(icon_col));
+    const float icon_cx = collapsed ? (pos.x + w * 0.5f) : (pos.x + ui_design::sc(22.0f));
+    ui_design::draw_icon(dl, spec.icon, ImVec2(icon_cx, cy), ui_design::sc(17.0f), ui_design::to_u32(icon_col));
 
     const char *label = UI_TR(spec.label_en, spec.label_pt);
     if (!collapsed) {
         ImFont *f = (active && fonts.body_bold) ? fonts.body_bold : ImGui::GetFont();
         const float fsz = f->FontSize * ImGui::GetIO().FontGlobalScale;
         ImVec2 tsz = f->CalcTextSizeA(fsz, FLT_MAX, 0.0f, label);
-        dl->PushClipRect(ImVec2(pos.x + 38.0f, pos.y), ImVec2(b.x - (show_dot ? 20.0f : 8.0f), b.y), true);
-        dl->AddText(f, fsz, ImVec2(pos.x + 40.0f, cy - tsz.y * 0.5f), ui_design::to_u32(text_col), label);
+        dl->PushClipRect(ImVec2(pos.x + ui_design::sc(38.0f), pos.y),
+                         ImVec2(b.x - (show_dot ? ui_design::sc(20.0f) : ui_design::sc(8.0f)), b.y), true);
+        dl->AddText(f, fsz, ImVec2(pos.x + ui_design::sc(40.0f), cy - tsz.y * 0.5f), ui_design::to_u32(text_col), label);
         dl->PopClipRect();
     } else if (hovered) {
         ImGui::SetTooltip("%s", label);
     }
 
     if (show_dot) {
-        const ImVec2 dot_c = collapsed ? ImVec2(b.x - 10.0f, pos.y + 10.0f)
-                                       : ImVec2(b.x - 12.0f, cy);
-        dl->AddCircleFilled(dot_c, 4.0f, ui_design::to_u32(t.status_warning), 10);
+        const ImVec2 dot_c = collapsed ? ImVec2(b.x - ui_design::sc(10.0f), pos.y + ui_design::sc(10.0f))
+                                       : ImVec2(b.x - ui_design::sc(12.0f), cy);
+        dl->AddCircleFilled(dot_c, ui_design::scf(4.0f), ui_design::to_u32(t.status_warning), 10);
     }
 
     return enabled && clicked;
@@ -156,7 +159,9 @@ void render_language_switcher(LauncherController &ctrl, bool collapsed, bool is_
     }
 
     const float w = ImGui::GetContentRegionAvail().x;
-    const float h = 34.0f;
+    const float h = ui_design::sc(34.0f);
+    const float rad_md = ui_design::sc(ui_design::RAD_MD);
+    const float rad_sm = ui_design::sc(ui_design::RAD_SM);
     ImVec2 pos = ImGui::GetCursorScreenPos();
     ImDrawList *dl = ImGui::GetWindowDrawList();
     ImVec2 b(pos.x + w, pos.y + h);
@@ -168,32 +173,32 @@ void render_language_switcher(LauncherController &ctrl, bool collapsed, bool is_
 
     const ImVec4 bg = popup_open ? t.surface_active : (hovered ? t.surface_hover : t.surface_2);
     const ImVec4 border = (popup_open || hovered) ? t.border_accent : t.border_subtle;
-    dl->AddRectFilled(pos, b, ui_design::to_u32(bg), ui_design::RAD_MD);
-    dl->AddRect(pos, b, ui_design::to_u32(border), ui_design::RAD_MD, 0, 1.0f);
+    dl->AddRectFilled(pos, b, ui_design::to_u32(bg), rad_md);
+    dl->AddRect(pos, b, ui_design::to_u32(border), rad_md, 0, 1.0f);
     if (focused) {
-        ui::draw_focus_ring(dl, pos, b, ui_design::RAD_MD);
+        ui::draw_focus_ring(dl, pos, b, rad_md);
     }
 
     const float cy = pos.y + h * 0.5f;
     const ImU32 ic_col = ui_design::to_u32((hovered || popup_open) ? t.text_primary : t.text_secondary);
     if (collapsed) {
-        ui_design::draw_icon(dl, ui_design::Icon::Globe, ImVec2(pos.x + w * 0.5f, cy), 17.0f, ic_col);
+        ui_design::draw_icon(dl, ui_design::Icon::Globe, ImVec2(pos.x + w * 0.5f, cy), ui_design::sc(17.0f), ic_col);
         if (hovered) {
             ImGui::SetTooltip("%s: %s", UI_TR("Switch language", "Trocar idioma"), kLangs[cur_idx].name);
         }
     } else {
-        ui_design::draw_icon(dl, ui_design::Icon::Globe, ImVec2(pos.x + 18.0f, cy), 16.0f, ic_col);
+        ui_design::draw_icon(dl, ui_design::Icon::Globe, ImVec2(pos.x + ui_design::sc(18.0f), cy), ui_design::sc(16.0f), ic_col);
         ImFont *f = fonts.caption ? fonts.caption : ImGui::GetFont();
         const float fsz = f->FontSize * ImGui::GetIO().FontGlobalScale;
         const char *label = kLangs[cur_idx].name;
         const ImVec2 tsz = f->CalcTextSizeA(fsz, FLT_MAX, 0.0f, label);
-        const float tx = pos.x + 34.0f;
-        const float max_x = b.x - 24.0f;
-        dl->PushClipRect(ImVec2(tx, pos.y), ImVec2(std::max(tx + 24.0f, max_x), b.y), true);
+        const float tx = pos.x + ui_design::sc(34.0f);
+        const float max_x = b.x - ui_design::sc(24.0f);
+        dl->PushClipRect(ImVec2(tx, pos.y), ImVec2(std::max(tx + ui_design::sc(24.0f), max_x), b.y), true);
         dl->AddText(f, fsz, ImVec2(tx, cy - tsz.y * 0.5f), ui_design::to_u32(t.text_primary), label);
         dl->PopClipRect();
         ui_design::draw_icon(dl, popup_open ? ui_design::Icon::ChevUp : ui_design::Icon::ChevDown,
-                             ImVec2(b.x - 14.0f, cy), 12.0f, ui_design::to_u32(t.text_muted));
+                             ImVec2(b.x - ui_design::sc(14.0f), cy), ui_design::sc(12.0f), ui_design::to_u32(t.text_muted));
         if (hovered) {
             ImGui::SetTooltip("%s", UI_TR("Switch language", "Trocar idioma"));
         }
@@ -203,18 +208,18 @@ void render_language_switcher(LauncherController &ctrl, bool collapsed, bool is_
         ImGui::OpenPopup("##lang_dropdown");
     }
 
-    const float popup_w = std::max(w, 168.0f);
-    ImGui::SetNextWindowPos(ImVec2(pos.x, std::max(148.0f, pos.y - 4.0f)), ImGuiCond_Always, ImVec2(0.0f, 1.0f));
+    const float popup_w = std::max(w, ui_design::sc(168.0f));
+    ImGui::SetNextWindowPos(ImVec2(pos.x, std::max(ui_design::sc(148.0f), pos.y - ui_design::sc(4.0f))), ImGuiCond_Always, ImVec2(0.0f, 1.0f));
     ImGui::SetNextWindowSize(ImVec2(popup_w, 0.0f), ImGuiCond_Always);
     ImGui::PushStyleColor(ImGuiCol_PopupBg, t.surface_modal);
     ImGui::PushStyleColor(ImGuiCol_Border, t.border_accent);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, ui_design::RAD_MD);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 6.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 2.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, rad_md);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::sc(6.0f), ui_design::sc(6.0f)));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, ui_design::sc(2.0f)));
     if (ImGui::BeginPopup("##lang_dropdown", ImGuiWindowFlags_NoMove)) {
         ImDrawList *pdl = ImGui::GetWindowDrawList();
         const float rw = ImGui::GetContentRegionAvail().x;
-        const float rh = 30.0f;
+        const float rh = ui_design::sc(30.0f);
         for (int i = 0; i < 4; i++) {
             const bool selected = (i == cur_idx);
             ImGui::PushID(400 + i);
@@ -229,25 +234,25 @@ void render_language_switcher(LauncherController &ctrl, bool collapsed, bool is_
             ImGui::PopID();
 
             if (selected) {
-                pdl->AddRectFilled(rp, rb, ui_design::to_u32(t.surface_active), ui_design::RAD_SM);
-                pdl->AddRectFilled(ImVec2(rp.x, rp.y + 4.0f), ImVec2(rp.x + 3.0f, rb.y - 4.0f),
+                pdl->AddRectFilled(rp, rb, ui_design::to_u32(t.surface_active), rad_sm);
+                pdl->AddRectFilled(ImVec2(rp.x, rp.y + ui_design::sc(4.0f)), ImVec2(rp.x + ui_design::sc(3.0f), rb.y - ui_design::sc(4.0f)),
                                    ui_design::game_accent_u32(is_scarlet), 1.5f);
             } else if (rhov) {
-                pdl->AddRectFilled(rp, rb, ui_design::to_u32(t.surface_hover), ui_design::RAD_SM);
+                pdl->AddRectFilled(rp, rb, ui_design::to_u32(t.surface_hover), rad_sm);
             }
             if (rfoc) {
                 pdl->AddRect(ImVec2(rp.x - 1.0f, rp.y - 1.0f), ImVec2(rb.x + 1.0f, rb.y + 1.0f),
-                             ui_design::to_u32(t.focus_ring), ui_design::RAD_SM + 1.0f, 0, 2.0f);
+                             ui_design::to_u32(t.focus_ring), rad_sm + 1.0f, 0, 2.0f);
             }
 
             ImFont *rf = (selected && fonts.body_bold) ? fonts.body_bold : (fonts.caption ? fonts.caption : ImGui::GetFont());
             const float rfsz = rf->FontSize * ImGui::GetIO().FontGlobalScale;
             const ImVec2 lsz = rf->CalcTextSizeA(rfsz, FLT_MAX, 0.0f, kLangs[i].name);
             const float rcy = rp.y + rh * 0.5f;
-            pdl->AddText(rf, rfsz, ImVec2(rp.x + 12.0f, rcy - lsz.y * 0.5f),
+            pdl->AddText(rf, rfsz, ImVec2(rp.x + ui_design::sc(12.0f), rcy - lsz.y * 0.5f),
                          ui_design::to_u32(selected ? t.text_primary : t.text_secondary), kLangs[i].name);
             if (selected) {
-                ui_design::draw_icon(pdl, ui_design::Icon::Check, ImVec2(rb.x - 14.0f, rcy), 13.0f,
+                ui_design::draw_icon(pdl, ui_design::Icon::Check, ImVec2(rb.x - ui_design::sc(14.0f), rcy), ui_design::sc(13.0f),
                                      ui_design::game_accent_u32(is_scarlet));
             }
             if (pick) {
@@ -268,8 +273,13 @@ void handle_shell_shortcuts(LauncherController &ctrl, bool input_captured, bool 
 
     const auto &st = ctrl.state();
 
-    // Ctrl+1..7 jumps directly to top-level sections
-    if (io.KeyCtrl) {
+    // Ctrl+1..7 (and Cmd+1..7 on macOS) jumps directly to top-level sections
+#ifdef __APPLE__
+    const bool nav_mod = io.KeyCtrl || io.KeySuper;
+#else
+    const bool nav_mod = io.KeyCtrl;
+#endif
+    if (nav_mod) {
         const ImGuiKey keys[7] = {
             ImGuiKey_1, ImGuiKey_2, ImGuiKey_3, ImGuiKey_4,
             ImGuiKey_5, ImGuiKey_6, ImGuiKey_7,
@@ -418,10 +428,10 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
     const bool input_captured = cb.is_input_captured ? cb.is_input_captured() : false;
     handle_shell_shortcuts(ctrl, input_captured, fs.popup_closed_this_frame);
 
-    const bool collapsed = ds.x < ui_design::SIDEBAR_COLLAPSE_BREAKPOINT;
-    const float sidebar_w = collapsed ? ui_design::SIDEBAR_COLLAPSED_WIDTH : ui_design::SIDEBAR_WIDTH;
-    const float status_h = ui_design::STATUS_BAR_HEIGHT;
-    const float main_h = std::max(100.0f, ds.y - status_h);
+    const bool collapsed = ds.x < ui_design::sc(ui_design::SIDEBAR_COLLAPSE_BREAKPOINT);
+    const float sidebar_w = ui_design::sc(collapsed ? ui_design::SIDEBAR_COLLAPSED_WIDTH : ui_design::SIDEBAR_WIDTH);
+    const float status_h = ui_design::sc(ui_design::STATUS_BAR_HEIGHT);
+    const float main_h = std::max(ui_design::sc(100.0f), ds.y - status_h);
 
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
     ImGui::SetNextWindowSize(ds);
@@ -441,7 +451,8 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
         // ---------------------------------------------------------- 1. Left Navigation Rail
         ImGui::SetCursorPos(ImVec2(0.0f, 0.0f));
         ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bg_sidebar);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(collapsed ? 10.0f : 14.0f, 16.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
+                            ImVec2(ui_design::sc(collapsed ? 10.0f : 14.0f), ui_design::sc(16.0f)));
         if (ImGui::BeginChild("##shell_sidebar", ImVec2(sidebar_w, main_h), false,
                               ImGuiWindowFlags_AlwaysUseWindowPadding | ImGuiWindowFlags_NoScrollbar |
                                   ImGuiWindowFlags_NoScrollWithMouse)) {
@@ -449,14 +460,14 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
 
             // Brand header (split Scarlet/Violet V mark)
             ImVec2 bp = ImGui::GetCursorScreenPos();
-            const float icon_sz = 30.0f;
+            const float icon_sz = ui_design::sc(30.0f);
             if (collapsed) {
                 const float avail = ImGui::GetContentRegionAvail().x;
                 ui_design::draw_brand_v_icon(sdl, ImVec2(bp.x + avail * 0.5f, bp.y + icon_sz * 0.5f), icon_sz);
-                ImGui::Dummy(ImVec2(avail, icon_sz + 6.0f));
+                ImGui::Dummy(ImVec2(avail, icon_sz + ui_design::sc(6.0f)));
             } else {
                 ui_design::draw_brand_v_icon(sdl, ImVec2(bp.x + icon_sz * 0.5f, bp.y + icon_sz * 0.5f), icon_sz);
-                ImGui::Dummy(ImVec2(icon_sz + 10.0f, icon_sz));
+                ImGui::Dummy(ImVec2(icon_sz + ui_design::sc(10.0f), icon_sz));
                 ImGui::SameLine(0.0f, 0.0f);
                 ImGui::BeginGroup();
                 if (fonts.h2) ImGui::PushFont(fonts.h2);
@@ -466,33 +477,35 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
                 ImGui::TextColored(t.text_muted, "%s", st.current_version.c_str());
                 if (fonts.caption) ImGui::PopFont();
                 ImGui::EndGroup();
-                ImGui::Dummy(ImVec2(0.0f, ui_design::SP_3));
+                ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_3)));
             }
 
             // Persistent Scarlet/Violet Game Context Switcher
             if (collapsed) {
                 const float aw = ImGui::GetContentRegionAvail().x;
+                const float sw_h = ui_design::sc(32.0f);
+                const float rad_md = ui_design::sc(ui_design::RAD_MD);
                 ImVec2 sp = ImGui::GetCursorScreenPos();
                 ImGui::BeginDisabled(shell_busy);
-                bool tog = ui_invisible_button("##rail_slot_toggle", ImVec2(aw, 32.0f),
+                bool tog = ui_invisible_button("##rail_slot_toggle", ImVec2(aw, sw_h),
                                                ImGuiButtonFlags_EnableNav);
                 bool hov = ImGui::IsItemHovered();
                 bool foc = ImGui::IsItemFocused();
                 ImGui::EndDisabled();
                 if (!shell_busy) {
-                    ui::draw_subtle_glow(sdl, sp, ImVec2(sp.x + aw, sp.y + 32.0f),
-                                         ui_design::game_accent(is_scarlet), ui_design::RAD_MD, 0.55f);
+                    ui::draw_subtle_glow(sdl, sp, ImVec2(sp.x + aw, sp.y + sw_h),
+                                         ui_design::game_accent(is_scarlet), rad_md, 0.55f);
                 }
-                sdl->AddRectFilled(sp, ImVec2(sp.x + aw, sp.y + 32.0f),
-                                   ui_design::game_tint_u32(is_scarlet), ui_design::RAD_MD);
-                sdl->AddRect(sp, ImVec2(sp.x + aw, sp.y + 32.0f),
-                             ui_design::game_accent_u32(is_scarlet), ui_design::RAD_MD, 0, 1.0f);
+                sdl->AddRectFilled(sp, ImVec2(sp.x + aw, sp.y + sw_h),
+                                   ui_design::game_tint_u32(is_scarlet), rad_md);
+                sdl->AddRect(sp, ImVec2(sp.x + aw, sp.y + sw_h),
+                             ui_design::game_accent_u32(is_scarlet), rad_md, 0, 1.0f);
                 if (foc && !shell_busy) {
-                    ui::draw_focus_ring(sdl, sp, ImVec2(sp.x + aw, sp.y + 32.0f), ui_design::RAD_MD);
+                    ui::draw_focus_ring(sdl, sp, ImVec2(sp.x + aw, sp.y + sw_h), rad_md);
                 }
                 const char *ch = is_scarlet ? "S" : "V";
                 ImVec2 csz = ImGui::CalcTextSize(ch);
-                sdl->AddText(ImVec2(sp.x + (aw - csz.x) * 0.5f, sp.y + (32.0f - csz.y) * 0.5f),
+                sdl->AddText(ImVec2(sp.x + (aw - csz.x) * 0.5f, sp.y + (sw_h - csz.y) * 0.5f),
                              ui_design::to_u32(t.text_primary), ch);
                 if (hov) ImGui::SetTooltip("%s", slot_display_name(st.active_game));
                 if (tog && !shell_busy) {
@@ -521,11 +534,11 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
             };
 
             // Compact vertical spacing keeps the footer language dropdown unclipped on short viewports.
-            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 4.0f));
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, ui_design::sc(4.0f)));
             for (const auto &spec : kNav) {
                 const bool active = (st.active_section == spec.section);
                 const bool enabled =
-                    !st.build.busy || (spec.section != NavSection::Pokemon && spec.section != NavSection::Settings);
+                    !ctrl.is_globally_busy() || (spec.section != NavSection::Pokemon && spec.section != NavSection::Settings);
                 const bool dot = (spec.section == NavSection::UpdatesDiagnostics && st.update_available);
                 if (nav_item_row(spec, active, enabled, collapsed, is_scarlet, dot, fonts)) {
                     ctrl.navigate_to(spec.section);
@@ -534,7 +547,7 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
             ImGui::PopStyleVar();
 
             // Bottom-left Language Switcher (Globe icon + compact dropdown)
-            const float footer_y = main_h - 48.0f;
+            const float footer_y = main_h - ui_design::sc(48.0f);
             if (ImGui::GetCursorPosY() < footer_y) {
                 ImGui::SetCursorPosY(footer_y);
             }
@@ -556,12 +569,12 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
         fs.prev_section = st.active_section;
         fs.has_prev_section = true;
 
-        const float content_w = std::max(200.0f, ds.x - sidebar_w);
+        const float content_w = std::max(ui_design::sc(200.0f), ds.x - sidebar_w);
         const bool fill_height_view =
             (st.active_section == NavSection::Settings || st.active_section == NavSection::Pokemon);
-        const float max_w = (st.active_section == NavSection::Pokemon) ? 1320.0f : ui_design::CONTENT_MAX_WIDTH;
-        const float base_pad = ui_design::SP_6;
-        const float inner_avail = std::max(200.0f, content_w - base_pad * 2.0f);
+        const float max_w = ui_design::sc((st.active_section == NavSection::Pokemon) ? 1320.0f : ui_design::CONTENT_MAX_WIDTH);
+        const float base_pad = ui_design::sc(ui_design::SP_6);
+        const float inner_avail = std::max(ui_design::sc(200.0f), content_w - base_pad * 2.0f);
         const float clamped_w = std::min(inner_avail, max_w);
         const float side_pad = std::max(0.0f, std::floor((inner_avail - clamped_w) * 0.5f));
 
@@ -655,18 +668,18 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
         ImFont *cap = fonts.caption ? fonts.caption : ImGui::GetFont();
         const float cap_sz = cap->FontSize * ImGui::GetIO().FontGlobalScale;
         ImVec2 rsz = cap->CalcTextSizeA(cap_sz, FLT_MAX, 0.0f, right_msg.c_str());
-        const float rx = ds.x - 16.0f - rsz.x;
+        const float rx = ds.x - ui_design::sc(16.0f) - rsz.x;
 
-        root_dl->AddCircleFilled(ImVec2(16.0f, bar_cy), 4.0f, ui_design::to_u32(dot_col), 12);
+        root_dl->AddCircleFilled(ImVec2(ui_design::sc(16.0f), bar_cy), ui_design::scf(4.0f), ui_design::to_u32(dot_col), 12);
         ImVec2 lsz = cap->CalcTextSizeA(cap_sz, FLT_MAX, 0.0f, left_msg.c_str());
-        root_dl->PushClipRect(ImVec2(28.0f, main_h), ImVec2(std::max(120.0f, rx - 16.0f), ds.y), true);
-        root_dl->AddText(cap, cap_sz, ImVec2(28.0f, bar_cy - lsz.y * 0.5f),
+        root_dl->PushClipRect(ImVec2(ui_design::sc(28.0f), main_h), ImVec2(std::max(ui_design::sc(120.0f), rx - ui_design::sc(16.0f)), ds.y), true);
+        root_dl->AddText(cap, cap_sz, ImVec2(ui_design::sc(28.0f), bar_cy - lsz.y * 0.5f),
                          ui_design::to_u32(t.text_secondary), left_msg.c_str());
         root_dl->PopClipRect();
 
-        ImGui::SetCursorScreenPos(ImVec2(rx - 4.0f, main_h + 4.0f));
+        ImGui::SetCursorScreenPos(ImVec2(rx - ui_design::sc(4.0f), main_h + ui_design::sc(4.0f)));
         ImGui::BeginDisabled(st.update_suppressed);
-        if (ui_invisible_button("##status_upd_btn", ImVec2(rsz.x + 8.0f, status_h - 8.0f),
+        if (ui_invisible_button("##status_upd_btn", ImVec2(rsz.x + ui_design::sc(8.0f), status_h - ui_design::sc(8.0f)),
                                 ImGuiButtonFlags_EnableNav)) {
             if (!st.update_suppressed) {
                 ctrl.set_updates_subtab(UpdatesSubTab::Updates);
@@ -677,8 +690,9 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
         const bool upd_foc = ImGui::IsItemFocused() && !st.update_suppressed;
         ImGui::EndDisabled();
         if (upd_foc) {
-            root_dl->AddRect(ImVec2(rx - 5.0f, main_h + 3.0f), ImVec2(rx + rsz.x + 5.0f, ds.y - 3.0f),
-                             ui_design::to_u32(t.focus_ring), ui_design::RAD_SM, 0, 2.0f);
+            root_dl->AddRect(ImVec2(rx - ui_design::sc(5.0f), main_h + ui_design::sc(3.0f)),
+                             ImVec2(rx + rsz.x + ui_design::sc(5.0f), ds.y - ui_design::sc(3.0f)),
+                             ui_design::to_u32(t.focus_ring), ui_design::sc(ui_design::RAD_SM), 0, 2.0f);
         }
         root_dl->AddText(cap, cap_sz, ImVec2(rx, bar_cy - rsz.y * 0.5f),
                          ui_design::to_u32(upd_hov ? t.text_primary : right_col), right_msg.c_str());
@@ -702,7 +716,7 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
 }
 
 void render_app_shell_toasts(LauncherController &ctrl) {
-    ui::draw_toast_overlay(ctrl.notifications(), ui_design::STATUS_BAR_HEIGHT);
+    ui::draw_toast_overlay(ctrl.notifications(), ui_design::sc(ui_design::STATUS_BAR_HEIGHT));
 }
 
 void handle_shell_back_shortcut(LauncherController &ctrl, bool input_captured, bool popup_was_open) {

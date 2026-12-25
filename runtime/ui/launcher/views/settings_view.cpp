@@ -127,7 +127,7 @@ void render_settings_view(LauncherController &ctrl, const ui_design::FontSet &fo
 
     // Full-height dark-graphite card hosting the single-source-of-truth category pane
     const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const float pane_h = std::max(320.0f, avail.y - 4.0f);
+    const float pane_h = std::max(ui_design::sc(320.0f), avail.y - ui_design::sc(4.0f));
     ImGui::PushStyleColor(ImGuiCol_ChildBg, t.surface_1);
     ImGui::PushStyleColor(ImGuiCol_Border, t.border_subtle);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::RAD_LG);

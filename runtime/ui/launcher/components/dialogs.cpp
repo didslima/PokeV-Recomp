@@ -15,14 +15,14 @@ bool modal_cancel_requested() {
 bool modal_begin(const char *popup_id, float max_width) {
     const auto &t = ui_design::tokens();
     ImVec2 ds = ImGui::GetIO().DisplaySize;
-    float w = std::min(max_width, std::max(300.0f, ds.x - 48.0f));
+    float w = std::min(ui_design::sc(max_width), std::max(ui_design::sc(300.0f), ds.x - ui_design::sc(48.0f)));
     ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(w, 0.0f), ImGuiCond_Always);
 
     ImGui::PushStyleColor(ImGuiCol_PopupBg, t.surface_modal);
     ImGui::PushStyleColor(ImGuiCol_Border, t.border_strong);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, ui_design::RAD_XL);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::SP_6, ui_design::SP_6));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, ui_design::sc(ui_design::RAD_XL));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::sc(ui_design::SP_6), ui_design::sc(ui_design::SP_6)));
 
     bool open = ImGui::BeginPopupModal(popup_id, nullptr,
                                        ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar |

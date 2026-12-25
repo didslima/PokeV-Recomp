@@ -37,10 +37,11 @@ std::string join_spans_plain(const std::vector<UpdaterMdSpan> &spans) {
 
 void draw_section_medallion(ImDrawList *dl, ImVec2 p, ui_design::Icon icon, const ImVec4 &col) {
     const auto &t = ui_design::tokens();
-    const float med = 30.0f;
-    dl->AddRectFilled(p, ImVec2(p.x + med, p.y + med), ui_design::to_u32(t.surface_2), ui_design::RAD_MD);
-    dl->AddRect(p, ImVec2(p.x + med, p.y + med), ui_design::to_u32(t.border_subtle), ui_design::RAD_MD, 0, 1.0f);
-    ui_design::draw_icon(dl, icon, ImVec2(p.x + med * 0.5f, p.y + med * 0.5f), 15.0f, ui_design::to_u32(col));
+    const float med = ui_design::sc(30.0f);
+    const float rad = ui_design::sc(ui_design::RAD_MD);
+    dl->AddRectFilled(p, ImVec2(p.x + med, p.y + med), ui_design::to_u32(t.surface_2), rad);
+    dl->AddRect(p, ImVec2(p.x + med, p.y + med), ui_design::to_u32(t.border_subtle), rad, 0, 1.0f);
+    ui_design::draw_icon(dl, icon, ImVec2(p.x + med * 0.5f, p.y + med * 0.5f), ui_design::sc(15.0f), ui_design::to_u32(col));
 }
 
 void render_inline_md(LauncherController &ctrl, const std::vector<UpdaterMdSpan> &spans,
@@ -52,38 +53,53 @@ void render_inline_md(LauncherController &ctrl, const std::vector<UpdaterMdSpan>
         ImGui::PopStyleColor();
         return;
     }
-    ImGui::PushTextWrapPos(0.0f);
-    for (size_t i = 0; i < spans.size(); i++) {
-        const auto &r = spans[i];
-        if (i > 0) ImGui::SameLine(0.0f, 0.0f);
-        if (r.kind == UPD_SPAN_BOLD) {
-            if (fonts.body_bold) ImGui::PushFont(fonts.body_bold);
-            ImGui::PushStyleColor(ImGuiCol_Text, t.text_primary);
-            ImGui::TextWrapped("%s", r.text.c_str());
-            ImGui::PopStyleColor();
-            if (fonts.body_bold) ImGui::PopFont();
-        } else if (r.kind == UPD_SPAN_CODE) {
-            ImGui::PushStyleColor(ImGuiCol_Text, t.status_info);
-            ImGui::TextWrapped("%s", r.text.c_str());
-            ImGui::PopStyleColor();
-        } else if (r.kind == UPD_SPAN_LINK) {
-            ImGui::PushStyleColor(ImGuiCol_Text, t.cta_primary);
-            ImGui::TextWrapped("%s", r.text.c_str());
-            ImGui::PopStyleColor();
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                if (!r.url.empty()) ImGui::SetTooltip("%s", r.url.c_str());
+    // Word-level inline span flow so bold/code/link spans wrap cleanly at any width without overflowing.
+    const float start_x = ImGui::GetCursorPosX();
+    const float max_x = start_x + std::max(ui_design::sc(60.0f), ImGui::GetContentRegionAvail().x);
+    bool at_line_start = true;
+    for (const auto &r : spans) {
+        const bool use_bold = (r.kind == UPD_SPAN_BOLD && fonts.body_bold != nullptr);
+        if (use_bold) ImGui::PushFont(fonts.body_bold);
+        const ImVec4 col = (r.kind == UPD_SPAN_BOLD) ? t.text_primary
+                         : (r.kind == UPD_SPAN_CODE) ? t.status_info
+                         : (r.kind == UPD_SPAN_LINK) ? t.cta_primary
+                                                     : t.text_secondary;
+        ImGui::PushStyleColor(ImGuiCol_Text, col);
+
+        const std::string &txt = r.text;
+        size_t pos = 0;
+        while (pos < txt.size()) {
+            size_t end = pos;
+            while (end < txt.size() && txt[end] != ' ' && txt[end] != '\n') end++;
+            while (end < txt.size() && txt[end] == ' ') end++;
+            const bool has_nl = (end < txt.size() && txt[end] == '\n');
+            const char *chunk_b = txt.data() + pos;
+            const char *chunk_e = txt.data() + end;
+            const float cw = ImGui::CalcTextSize(chunk_b, chunk_e, false).x;
+
+            if (!at_line_start) {
+                ImGui::SameLine(0.0f, 0.0f);
+                if (ImGui::GetCursorPosX() + cw > max_x) {
+                    ImGui::NewLine();
+                    ImGui::SetCursorPosX(start_x);
+                }
             }
-            if (ImGui::IsItemClicked() && !r.url.empty()) {
-                ctrl.request_open_url(r.url);
+            ImGui::TextUnformatted(chunk_b, chunk_e);
+            if (r.kind == UPD_SPAN_LINK) {
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    if (!r.url.empty()) ImGui::SetTooltip("%s", r.url.c_str());
+                }
+                if (ImGui::IsItemClicked() && !r.url.empty()) {
+                    ctrl.request_open_url(r.url);
+                }
             }
-        } else {
-            ImGui::PushStyleColor(ImGuiCol_Text, t.text_secondary);
-            ImGui::TextWrapped("%s", r.text.c_str());
-            ImGui::PopStyleColor();
+            at_line_start = has_nl;
+            pos = has_nl ? (end + 1) : end;
         }
+        ImGui::PopStyleColor();
+        if (use_bold) ImGui::PopFont();
     }
-    ImGui::PopTextWrapPos();
 }
 
 void render_updates_subtab(LauncherController &ctrl, const ui_design::FontSet &fonts) {
@@ -202,7 +218,7 @@ void render_updates_subtab(LauncherController &ctrl, const ui_design::FontSet &f
 
         ui::divider(ui_design::SP_3);
 
-        const float btn_h = 36.0f;
+        const float btn_h = ui_design::sc(36.0f);
         const bool installing_busy = (us.install_state == UPD_INST_DOWNLOADING || us.install_state == UPD_INST_VERIFYING);
         if (has_upd) {
             const bool can_self_update =
@@ -214,7 +230,7 @@ void render_updates_subtab(LauncherController &ctrl, const ui_design::FontSet &f
                     float frac = us.total_bytes > 0
                                      ? std::clamp(static_cast<float>(us.downloaded_bytes) / static_cast<float>(us.total_bytes),
                                                   0.0f, 1.0f)
-                                     : 0.0f;
+                                     : -1.0f;
                     char pbuf[64];
                     if (us.total_bytes > 0) {
                         std::snprintf(pbuf, sizeof pbuf, "%.1f / %.1f MB",
@@ -410,12 +426,15 @@ void render_diagnostics_subtab(LauncherController &ctrl, const ui_design::FontSe
 
     ImGui::Dummy(ImVec2(0.0f, ui_design::SP_4));
 
-    // ---- 2. Recent Log Tail Viewer Card (auto-refreshes whenever entering Diagnostics)
+    // ---- 2. Recent Log Tail Viewer Card (auto-refreshes on tab entry AND after in-place reboot / fresh ImGuiContext)
     static std::vector<std::string> log_lines;
     static int last_diag_frame = -100;
+    static const ImGuiContext *last_diag_ctx = nullptr;
+    const ImGuiContext *cur_ctx = ImGui::GetCurrentContext();
     const int cur_frame = ImGui::GetFrameCount();
-    if (cur_frame - last_diag_frame > 2 || last_diag_frame < 0) {
+    if (cur_ctx != last_diag_ctx || cur_frame < last_diag_frame || cur_frame - last_diag_frame > 2 || last_diag_frame < 0) {
         log_lines = ctrl.read_recent_log_lines(120);
+        last_diag_ctx = cur_ctx;
     }
     last_diag_frame = cur_frame;
 

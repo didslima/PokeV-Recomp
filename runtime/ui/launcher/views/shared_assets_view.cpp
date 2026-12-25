@@ -119,7 +119,7 @@ void render_shared_assets_view(LauncherController &ctrl, const ui_design::FontSe
 
     // ---- 2. Shared Compilation Cache & HD Textures Overview
     const float avail_w = ImGui::GetContentRegionAvail().x;
-    const bool two_col = avail_w >= 760.0f;
+    const bool two_col = avail_w >= ui_design::sc(760.0f);
     const float col_w = two_col ? std::floor((avail_w - ui_design::SP_4) * 0.5f) : avail_w;
     const float card_min_h = two_col ? 182.0f : 0.0f;
 

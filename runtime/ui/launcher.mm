@@ -3464,9 +3464,11 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     };
     ctrl_hooks.reveal_folder = [](const std::string &dir) {
         if (dir == "save" || dir == "save/scarlet") ensure_save_root(dir);
-        else if (dir == "logs" || dir == "mods") {
+        else if (dir == "logs" || dir == "mods" ||
+                 (dir.size() >= 5 && (dir.compare(dir.size() - 5, 5, "/logs") == 0 ||
+                                      dir.compare(dir.size() - 5, 5, "\\logs") == 0))) {
             std::error_code ec;
-            std::filesystem::create_directories(dir, ec);
+            std::filesystem::create_directories(launcher::utf8_path(dir), ec);
         }
         reveal_folder(dir);
     };

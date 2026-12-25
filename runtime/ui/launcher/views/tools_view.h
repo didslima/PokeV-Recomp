@@ -67,6 +67,10 @@ struct ToolsViewCallbacks {
     std::function<void(bool)> set_nuzlocke_watermark;
 };
 
+// Queries available disk space in bytes on the volume containing `data_root` (falls back to cwd if empty).
+// Returns -1.0 if space cannot be queried.
+double query_hd_free_disk_bytes(const std::string &data_root);
+
 void render_tools_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                        const ToolsViewCallbacks &cb);
 

@@ -4,12 +4,25 @@
 
 namespace ui_design {
 
+namespace {
+float g_ui_scale = 1.0f;
+}  // namespace
+
 const UiTokens &tokens() {
     return kDarkTokens;
 }
 
+float ui_scale() {
+    return g_ui_scale;
+}
+
+void set_ui_scale(float dpi_scale) {
+    g_ui_scale = std::clamp(dpi_scale, 0.75f, 3.0f);
+}
+
 void apply_imgui_style(ImGuiStyle &style, float dpi_scale) {
     const float s = std::clamp(dpi_scale, 1.0f, 3.0f);
+    g_ui_scale = s;
     const UiTokens &t = tokens();
 
     style = ImGuiStyle();

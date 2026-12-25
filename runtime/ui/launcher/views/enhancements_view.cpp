@@ -41,13 +41,13 @@ const char *localized_compat_label(GameCompatibility compat) {
 }
 
 float measure_profile_card_height(const ui_design::FontSet &fonts, const char *desc, float width) {
-    const float pad_x = 16.0f;
-    const float pad_y = 14.0f;
-    const float wrap_w = std::max(60.0f, width - pad_x * 2.0f);
+    const float pad_x = ui_design::sc(16.0f);
+    const float pad_y = ui_design::sc(14.0f);
+    const float wrap_w = std::max(ui_design::sc(60.0f), width - pad_x * 2.0f);
     ImFont *body_font = fonts.caption ? fonts.caption : ImGui::GetFont();
     const float body_sz = body_font->FontSize * ImGui::GetIO().FontGlobalScale;
     ImVec2 dsz = body_font->CalcTextSizeA(body_sz, FLT_MAX, wrap_w, desc ? desc : "");
-    return std::max(122.0f, pad_y + 42.0f + dsz.y + 16.0f);
+    return std::max(ui_design::sc(122.0f), pad_y + ui_design::sc(42.0f) + dsz.y + ui_design::sc(16.0f));
 }
 
 bool profile_card(const char *id, const ui_design::FontSet &fonts,

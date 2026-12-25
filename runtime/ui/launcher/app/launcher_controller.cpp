@@ -725,7 +725,13 @@ void LauncherController::request_copy_diagnostics_report(bool redact_paths) {
 }
 
 void LauncherController::request_open_logs_folder() {
-    if (hooks_.reveal_folder) hooks_.reveal_folder("logs");
+    if (!hooks_.reveal_folder) return;
+    if (state_.data_root.empty()) {
+        hooks_.reveal_folder("logs");
+        return;
+    }
+    const bool slash = (state_.data_root.back() == '/' || state_.data_root.back() == '\\');
+    hooks_.reveal_folder(slash ? (state_.data_root + "logs") : (state_.data_root + "/logs"));
 }
 
 void LauncherController::request_open_url(const std::string &url) {

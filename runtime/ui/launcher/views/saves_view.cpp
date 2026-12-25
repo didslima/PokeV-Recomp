@@ -73,9 +73,10 @@ void render_saves_view(LauncherController &ctrl, const ui_design::FontSet &fonts
     ImGui::Dummy(ImVec2(0.0f, ui_design::SP_4));
 
     const float avail_w = ImGui::GetContentRegionAvail().x;
-    const bool side_by_side = avail_w >= 820.0f;
-    const float left_w = side_by_side ? std::floor((avail_w - ui_design::SP_4) * 0.46f) : avail_w;
-    const float right_w = side_by_side ? std::max(260.0f, avail_w - left_w - ui_design::SP_4) : avail_w;
+    const bool side_by_side = avail_w >= ui_design::sc(820.0f);
+    const float col_sp = ui_design::sc(ui_design::SP_4);
+    const float left_w = side_by_side ? std::floor((avail_w - col_sp) * 0.46f) : avail_w;
+    const float right_w = side_by_side ? std::max(ui_design::sc(260.0f), avail_w - left_w - col_sp) : avail_w;
 
     // ---- Left Card: Current Save Summary & Actions
     if (ui::card_begin("##saves_current_card", ImVec2(left_w, 0.0f), gacc, ImGuiWindowFlags_NoScrollbar)) {
@@ -149,13 +150,24 @@ void render_saves_view(LauncherController &ctrl, const ui_design::FontSet &fonts
 
         ui::divider(ui_design::SP_3);
 
-        const float btn_h = 36.0f;
-        if (ui::button("##saves_import_btn", UI_TR("Import save...", "Importar save..."),
+        const float btn_h = ui_design::sc(36.0f);
+        const float gap_sp = ui_design::sc(ui_design::SP_2);
+        const float row_avail = ImGui::GetContentRegionAvail().x;
+        const char *imp_lbl = UI_TR("Import save...", "Importar save...");
+        const char *exp_lbl = UI_TR("Export (.zip)", "Exportar (.zip)");
+        const float btn_extra = ui_design::sc(28.0f + 15.0f + 8.0f);
+        const float imp_w = ImGui::CalcTextSize(imp_lbl, nullptr, true).x + btn_extra;
+        const float exp_w = ImGui::CalcTextSize(exp_lbl, nullptr, true).x + btn_extra;
+        if (ui::button("##saves_import_btn", imp_lbl,
                        ui::ButtonVariant::Primary, !busy, ui_design::Icon::Import, 0.0f, btn_h)) {
             ctrl.request_choose_save_import(slot);
         }
-        ImGui::SameLine(0.0f, ui_design::SP_2);
-        if (ui::button("##saves_export_btn", UI_TR("Export (.zip)", "Exportar (.zip)"),
+        if (imp_w + gap_sp + exp_w <= row_avail) {
+            ImGui::SameLine(0.0f, gap_sp);
+        } else {
+            ImGui::Spacing();
+        }
+        if (ui::button("##saves_export_btn", exp_lbl,
                        ui::ButtonVariant::Secondary, !busy && save.exists && save.has_main,
                        ui_design::Icon::Export, 0.0f, btn_h)) {
             ctrl.request_choose_save_export(slot);

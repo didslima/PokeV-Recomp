@@ -126,7 +126,8 @@ void draw_pulse_icon(ImDrawList *dl, ImVec2 center, float size, ImU32 col) {
 bool quick_action_row(const char *id, ui_design::Icon icon, const char *label, const char *right_hint = nullptr) {
     const auto &t = ui_design::tokens();
     const float w = ImGui::GetContentRegionAvail().x;
-    const float h = 44.0f;
+    const float h = ui_design::sc(44.0f);
+    const float rad = ui_design::sc(ui_design::RAD_MD);
 
     ImVec2 pos = ImGui::GetCursorScreenPos();
     bool clicked = ui_invisible_button(id, ImVec2(w, h), ImGuiButtonFlags_EnableNav);
@@ -138,43 +139,43 @@ bool quick_action_row(const char *id, ui_design::Icon icon, const char *label, c
     ImVec2 b(pos.x + w, pos.y + h);
     const ImVec4 fill = active ? t.surface_active : (hovered ? t.surface_hover : t.surface_2);
     const ImVec4 border = (active || hovered) ? t.border_accent : t.border_subtle;
-    dl->AddRectFilled(pos, b, ui_design::to_u32(fill), ui_design::RAD_MD);
-    if (w > ui_design::RAD_MD * 2.0f) {
-        dl->AddLine(ImVec2(pos.x + ui_design::RAD_MD, pos.y + 1.0f),
-                    ImVec2(b.x - ui_design::RAD_MD, pos.y + 1.0f),
+    dl->AddRectFilled(pos, b, ui_design::to_u32(fill), rad);
+    if (w > rad * 2.0f) {
+        dl->AddLine(ImVec2(pos.x + rad, pos.y + 1.0f),
+                    ImVec2(b.x - rad, pos.y + 1.0f),
                     ui_design::to_u32(t.surface_sheen), 1.0f);
     }
-    dl->AddRect(pos, b, ui_design::to_u32(border), ui_design::RAD_MD, 0, 1.0f);
+    dl->AddRect(pos, b, ui_design::to_u32(border), rad, 0, 1.0f);
     if (focused) {
-        ui::draw_focus_ring(dl, pos, b, ui_design::RAD_MD);
+        ui::draw_focus_ring(dl, pos, b, rad);
     }
 
     const float cy = pos.y + h * 0.5f;
-    ui_design::draw_icon(dl, icon, ImVec2(pos.x + 20.0f, cy), 16.0f,
+    ui_design::draw_icon(dl, icon, ImVec2(pos.x + ui_design::sc(20.0f), cy), ui_design::sc(16.0f),
                          ui_design::to_u32(hovered ? t.focus_ring : t.text_secondary));
 
     const char *arrow = "\xe2\x86\x92";  // →
     ImVec2 asz = ImGui::CalcTextSize(arrow);
-    float rx = b.x - 14.0f - asz.x;
+    float rx = b.x - ui_design::sc(14.0f) - asz.x;
     dl->AddText(ImVec2(rx, cy - asz.y * 0.5f),
                 ui_design::to_u32(hovered ? t.focus_ring : t.text_muted), arrow);
 
-    float label_max_x = rx - 10.0f;
+    float label_max_x = rx - ui_design::sc(10.0f);
     if (right_hint && *right_hint) {
         ImVec2 hsz = ImGui::CalcTextSize(right_hint);
-        const float hx = std::max(pos.x + 120.0f, rx - 12.0f - hsz.x);
-        dl->PushClipRect(ImVec2(hx, pos.y), ImVec2(rx - 6.0f, b.y), true);
+        const float hx = std::max(pos.x + ui_design::sc(120.0f), rx - ui_design::sc(12.0f) - hsz.x);
+        dl->PushClipRect(ImVec2(hx, pos.y), ImVec2(rx - ui_design::sc(6.0f), b.y), true);
         dl->AddText(ImVec2(hx, cy - hsz.y * 0.5f),
                     ui_design::to_u32(hovered ? t.text_secondary : t.text_muted), right_hint);
         dl->PopClipRect();
-        label_max_x = hx - 10.0f;
+        label_max_x = hx - ui_design::sc(10.0f);
     }
 
     ImVec2 lsz = ImGui::CalcTextSize(label);
-    const float lx = pos.x + 40.0f;
-    dl->PushClipRect(ImVec2(lx, pos.y), ImVec2(std::max(lx + 40.0f, label_max_x), b.y), true);
+    const float lx = pos.x + ui_design::sc(40.0f);
+    dl->PushClipRect(ImVec2(lx, pos.y), ImVec2(std::max(lx + ui_design::sc(40.0f), label_max_x), b.y), true);
     dl->AddText(ImVec2(lx, cy - lsz.y * 0.5f),
-                ui_design::to_u32(hovered ? t.text_primary : t.text_primary), label);
+                ui_design::to_u32(t.text_primary), label);
     dl->PopClipRect();
     if (hovered && lx + lsz.x > label_max_x) {
         ImGui::SetTooltip("%s", label);
@@ -258,8 +259,8 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
     const bool any_busy = st.build.busy || st.maintenance_busy || st.plugin_preparing;
 
     const float avail_w = ImGui::GetContentRegionAvail().x;
-    const bool split_top = avail_w >= 760.0f;
-    const float top_min_h = (split_top && !this_busy) ? 212.0f : 0.0f;
+    const bool split_top = avail_w >= ui_design::sc(760.0f);
+    const float top_min_h = (split_top && !this_busy) ? ui_design::sc(212.0f) : 0.0f;
 
     // ------------------------------------------------------------------ 1. Independent Active Game & Session Summary Cards
     auto render_active_game_card = [&]() {
@@ -333,12 +334,14 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                 render_build_progress_block(ctrl, st.build, fonts);
             } else if (game.readiness == GameReadiness::Ready && !st.changing_game_folder) {
                 const bool can_launch = ctrl.can_play(slot);
-                const float btn_h = 42.0f;
-                const float play_w = 152.0f;
+                const float btn_h = ui_design::sc(42.0f);
+                const float play_w = ui_design::sc(152.0f);
                 const char *rec_lbl = UI_TR("Recompile", "Recompilar");
                 const char *fld_lbl = UI_TR("Game Folder", "Pasta do jogo");
-                const float rec_w = ImGui::CalcTextSize(rec_lbl, nullptr, true).x + 51.0f;
-                const float fld_w = ImGui::CalcTextSize(fld_lbl, nullptr, true).x + 51.0f;
+                const float pad_btn = ui_design::sc(51.0f);
+                const float gap_sp = ui_design::sc(ui_design::SP_2);
+                const float rec_w = ImGui::CalcTextSize(rec_lbl, nullptr, true).x + pad_btn;
+                const float fld_w = ImGui::CalcTextSize(fld_lbl, nullptr, true).x + pad_btn;
                 const float row_avail = ImGui::GetContentRegionAvail().x;
 
                 if (st.focus_play_requested && can_launch) {
@@ -356,9 +359,9 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                     }
                 }
                 if (fonts.body_bold) ImGui::PopFont();
-                const float after_play = play_w + ui_design::SP_2;
+                const float after_play = play_w + gap_sp;
                 if (after_play + rec_w <= row_avail) {
-                    ImGui::SameLine(0.0f, ui_design::SP_2);
+                    ImGui::SameLine(0.0f, gap_sp);
                 } else {
                     ImGui::Spacing();
                 }
@@ -366,11 +369,11 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                                !any_busy, ui_design::Icon::Refresh, 0.0f, btn_h)) {
                     ctrl.request_recompile(slot);
                 }
-                const float after_rec = after_play + rec_w + ui_design::SP_2;
+                const float after_rec = after_play + rec_w + gap_sp;
                 if (after_rec + fld_w <= row_avail) {
-                    ImGui::SameLine(0.0f, ui_design::SP_2);
-                } else if (after_play + rec_w > row_avail && rec_w + ui_design::SP_2 + fld_w <= row_avail) {
-                    ImGui::SameLine(0.0f, ui_design::SP_2);
+                    ImGui::SameLine(0.0f, gap_sp);
+                } else if (after_play + rec_w > row_avail && rec_w + gap_sp + fld_w <= row_avail) {
+                    ImGui::SameLine(0.0f, gap_sp);
                 } else {
                     ImGui::Spacing();
                 }
@@ -379,18 +382,27 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                     ctrl.request_open_game_folder(slot);
                 }
             } else if (game.readiness == GameReadiness::NeedsRebuild || game.readiness == GameReadiness::ResumableBuild) {
-                const float btn_h = 42.0f;
+                const float btn_h = ui_design::sc(42.0f);
+                const float gap_sp = ui_design::sc(ui_design::SP_2);
+                const float row_avail = ImGui::GetContentRegionAvail().x;
                 const char *cta = (game.readiness == GameReadiness::ResumableBuild)
                                       ? UI_TR("Resume build", "Retomar compilação")
                                       : UI_TR("Compile now", "Compilar agora");
+                const char *mgr_lbl = UI_TR("Manage Game", "Gerenciar jogo");
                 if (fonts.body_bold) ImGui::PushFont(fonts.body_bold);
+                const float cta_w = ImGui::CalcTextSize(cta, nullptr, true).x + ui_design::sc(70.0f);
                 if (ui::button("##home_compile", cta, ui::ButtonVariant::HeroPlay, !any_busy,
                                ui_design::Icon::Play, 0.0f, btn_h)) {
                     ctrl.request_compile_only(slot);
                 }
                 if (fonts.body_bold) ImGui::PopFont();
-                ImGui::SameLine(0.0f, ui_design::SP_2);
-                if (ui::button("##home_manage", UI_TR("Manage Game", "Gerenciar jogo"),
+                const float mgr_w = ImGui::CalcTextSize(mgr_lbl, nullptr, true).x + ui_design::sc(28.0f);
+                if (cta_w + gap_sp + mgr_w <= row_avail) {
+                    ImGui::SameLine(0.0f, gap_sp);
+                } else {
+                    ImGui::Spacing();
+                }
+                if (ui::button("##home_manage", mgr_lbl,
                                ui::ButtonVariant::Secondary, true, std::nullopt, 0.0f, btn_h)) {
                     ctrl.set_games_subtab(GamesSubTab::Installations);
                     ctrl.navigate_to(NavSection::Games);
@@ -469,28 +481,35 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
             ui::kv_row(UI_TR("Graphics", "Gráficos"), mode_buf);
 
             // Clearly visible Active Gameplay Profile row (with one-click link to Enhancements)
-            ImGui::Dummy(ImVec2(0.0f, ui_design::SP_2));
+            ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_2)));
             ImGui::AlignTextToFramePadding();
             const char *gp_lbl = UI_TR("Gameplay Profile", "Perfil de jogo");
+            const float avail_row = ImGui::GetContentRegionAvail().x;
             ImGui::TextColored(t.text_muted, "%s", gp_lbl);
 
             std::string pbadge = format_profile_badge(profile);
             const char *chg_lbl = UI_TR("Change", "Alterar");
-            const float change_w = ImGui::CalcTextSize(chg_lbl).x + 22.0f;
-            const float badge_w = ImGui::CalcTextSize(pbadge.c_str()).x + 20.0f;
-            const float controls_w = badge_w + ui_design::SP_2 + change_w;
-            const float label_w = ImGui::CalcTextSize(gp_lbl).x;
-            const float avail_row = ImGui::GetContentRegionAvail().x;
-            if (avail_row >= label_w + ui_design::SP_3 + controls_w) {
+            const float chg_h = std::max(ui_design::sc(24.0f), ImGui::GetTextLineHeight() + ui_design::sc(8.0f));
+            const float change_w = std::max(chg_h, ImGui::CalcTextSize(chg_lbl, nullptr, true).x + ui_design::sc(28.0f));
+            const float badge_w = ImGui::CalcTextSize(pbadge.c_str(), nullptr, true).x + ui_design::sc(16.0f);
+            const float gap_sp = ui_design::sc(ui_design::SP_2);
+            const float controls_w = badge_w + gap_sp + change_w;
+            const float label_w = ImGui::CalcTextSize(gp_lbl, nullptr, true).x;
+            const float item_gap = std::max(ui_design::sc(ui_design::SP_3), ImGui::GetStyle().ItemSpacing.x);
+            if (avail_row >= label_w + item_gap + controls_w) {
                 ImGui::SameLine();
                 const float rem_w = ImGui::GetContentRegionAvail().x;
                 if (rem_w > controls_w) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (rem_w - controls_w));
             }
 
             ui::badge(pbadge.c_str(), profile_tone(profile));
-            ImGui::SameLine(0.0f, ui_design::SP_2);
+            if (badge_w + gap_sp + change_w <= avail_row) {
+                ImGui::SameLine(0.0f, gap_sp);
+            } else {
+                ImGui::Spacing();
+            }
             if (ui::button("##home_profile_btn", chg_lbl, ui::ButtonVariant::Ghost,
-                           true, std::nullopt, 0.0f, 24.0f)) {
+                           true, std::nullopt, change_w, chg_h)) {
                 ctrl.navigate_to(NavSection::GameplayEnhancements);
             }
         }
@@ -611,10 +630,11 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                 ImGui::PopStyleColor(2);
             } else {
                 const float grid_w = ImGui::GetContentRegionAvail().x;
-                const int cols = (grid_w >= 540.0f) ? 3 : 2;
-                const float gap = ui_design::SP_3;
+                const int cols = (grid_w >= ui_design::sc(540.0f)) ? 3 : 2;
+                const float gap = ui_design::sc(ui_design::SP_3);
                 const float tile_w = std::floor((grid_w - gap * (cols - 1)) / cols);
-                const float tile_h = 74.0f;
+                const float tile_h = ui_design::sc(74.0f);
+                const float rad_md = ui_design::sc(ui_design::RAD_MD);
                 ImDrawList *dl = ImGui::GetWindowDrawList();
 
                 for (int i = 0; i < 6; i++) {
@@ -625,7 +645,7 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
 
                     const bool filled = (i < static_cast<int>(party.size()));
                     const bool is_shiny = filled && party[static_cast<size_t>(i)].shiny;
-                    dl->AddRectFilled(p, b, ui_design::to_u32(filled ? t.surface_2 : t.bg_canvas), ui_design::RAD_MD);
+                    dl->AddRectFilled(p, b, ui_design::to_u32(filled ? t.surface_2 : t.bg_canvas), rad_md);
                     if (is_shiny) {
                         const ImU32 sw_hi = ui_design::to_u32(ui_design::with_alpha(t.status_warning, 0.11f));
                         const ImU32 sw_lo = ui_design::to_u32(ui_design::with_alpha(t.status_warning, 0.0f));
@@ -634,19 +654,19 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                                                     sw_lo, sw_hi, sw_lo, sw_lo);
                     }
                     if (filled) {
-                        dl->AddLine(ImVec2(p.x + ui_design::RAD_MD, p.y + 1.0f),
-                                    ImVec2(b.x - ui_design::RAD_MD, p.y + 1.0f),
+                        dl->AddLine(ImVec2(p.x + rad_md, p.y + 1.0f),
+                                    ImVec2(b.x - rad_md, p.y + 1.0f),
                                     ui_design::to_u32(t.surface_sheen), 1.0f);
                     }
                     const ImVec4 tile_border = is_shiny ? ui_design::with_alpha(t.status_warning, 0.45f)
                                              : filled   ? t.border_strong
                                                         : t.border_subtle;
-                    dl->AddRect(p, b, ui_design::to_u32(tile_border), ui_design::RAD_MD, 0, 1.0f);
+                    dl->AddRect(p, b, ui_design::to_u32(tile_border), rad_md, 0, 1.0f);
 
                     if (filled) {
                         const auto &mon = party[static_cast<size_t>(i)];
-                        const float spr = 48.0f;
-                        const ImVec2 spr_a(p.x + 12.0f, p.y + (tile_h - spr) * 0.5f);
+                        const float spr = ui_design::sc(48.0f);
+                        const ImVec2 spr_a(p.x + ui_design::sc(12.0f), p.y + (tile_h - spr) * 0.5f);
                         const ImVec2 spr_b(spr_a.x + spr, spr_a.y + spr);
                         uint64_t tid = cb.lookup_party_icon
                                            ? cb.lookup_party_icon(mon.species, mon.form, mon.shiny, mon.egg)
@@ -655,28 +675,28 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                             dl->AddImage(static_cast<ImTextureID>(tid), spr_a, spr_b);
                         } else {
                             ui_design::draw_pokeball_fallback(
-                                dl, ImVec2(spr_a.x + spr * 0.5f, spr_a.y + spr * 0.5f), 16.0f);
+                                dl, ImVec2(spr_a.x + spr * 0.5f, spr_a.y + spr * 0.5f), ui_design::sc(16.0f));
                         }
 
-                        const float tx = spr_b.x + 10.0f;
-                        const float text_max_x = b.x - (mon.shiny ? 26.0f : 10.0f);
+                        const float tx = spr_b.x + ui_design::sc(10.0f);
+                        const float text_max_x = b.x - ui_design::sc(mon.shiny ? 26.0f : 10.0f);
                         dl->PushClipRect(ImVec2(tx, p.y), ImVec2(text_max_x, b.y), true);
                         if (fonts.body_bold) {
                             dl->AddText(fonts.body_bold, fonts.body_bold->FontSize * ImGui::GetIO().FontGlobalScale,
-                                        ImVec2(tx, p.y + 17.0f), ui_design::to_u32(t.text_primary), mon.name.c_str());
+                                        ImVec2(tx, p.y + ui_design::sc(17.0f)), ui_design::to_u32(t.text_primary), mon.name.c_str());
                         } else {
-                            dl->AddText(ImVec2(tx, p.y + 17.0f), ui_design::to_u32(t.text_primary), mon.name.c_str());
+                            dl->AddText(ImVec2(tx, p.y + ui_design::sc(17.0f)), ui_design::to_u32(t.text_primary), mon.name.c_str());
                         }
                         char lvl_buf[24];
                         std::snprintf(lvl_buf, sizeof lvl_buf, "%s %d", UI_TR("Lv.", "Nv."), mon.level);
                         ImFont *cf = fonts.caption ? fonts.caption : ImGui::GetFont();
                         dl->AddText(cf, cf->FontSize * ImGui::GetIO().FontGlobalScale,
-                                    ImVec2(tx, p.y + 41.0f), ui_design::to_u32(t.text_secondary), lvl_buf);
+                                    ImVec2(tx, p.y + ui_design::sc(41.0f)), ui_design::to_u32(t.text_secondary), lvl_buf);
                         dl->PopClipRect();
 
                         if (mon.shiny) {
-                            ui_design::draw_shiny_sparkles(dl, ImVec2(b.x - 18.0f, p.y + 10.0f), 1.0f,
-                                                           ui_design::to_u32(t.status_warning));
+                            ui_design::draw_shiny_sparkles(dl, ImVec2(b.x - ui_design::sc(18.0f), p.y + ui_design::sc(10.0f)),
+                                                           ui_design::ui_scale(), ui_design::to_u32(t.status_warning));
                         }
                     } else {
                         const char *empty_lbl = UI_TR("Empty", "Vazio");

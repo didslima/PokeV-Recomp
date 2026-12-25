@@ -4,10 +4,17 @@
 #include "../../option_rows.h"
 
 #include <algorithm>
+#include <cstring>
 
 namespace launcher::ui {
 
 namespace {
+
+const char *find_display_text_end(const char *s) {
+    if (!s) return "";
+    const char *h = std::strstr(s, "##");
+    return h ? h : (s + std::strlen(s));
+}
 
 void tone_colors(SemanticTone tone, ImVec4 &fg, ImVec4 &tint) {
     const auto &t = ui_design::tokens();
@@ -28,34 +35,41 @@ void tone_colors(SemanticTone tone, ImVec4 &fg, ImVec4 &tint) {
 void draw_focus_ring(ImDrawList *dl, ImVec2 a, ImVec2 b, float radius) {
     if (!dl) return;
     const auto &t = ui_design::tokens();
-    dl->AddRect(ImVec2(a.x - 3.0f, a.y - 3.0f), ImVec2(b.x + 3.0f, b.y + 3.0f),
-                ui_design::to_u32(ui_design::with_alpha(t.focus_ring, 0.18f)), radius + 3.0f, 0, 2.0f);
-    dl->AddRect(ImVec2(a.x - 1.5f, a.y - 1.5f), ImVec2(b.x + 1.5f, b.y + 1.5f),
-                ui_design::to_u32(t.focus_ring), radius + 1.5f, 0, 2.0f);
+    const float o1 = ui_design::scf(3.0f);
+    const float o2 = ui_design::scf(1.5f);
+    const float th = ui_design::scf(2.0f);
+    dl->AddRect(ImVec2(a.x - o1, a.y - o1), ImVec2(b.x + o1, b.y + o1),
+                ui_design::to_u32(ui_design::with_alpha(t.focus_ring, 0.18f)), radius + o1, 0, th);
+    dl->AddRect(ImVec2(a.x - o2, a.y - o2), ImVec2(b.x + o2, b.y + o2),
+                ui_design::to_u32(t.focus_ring), radius + o2, 0, th);
 }
 
 void draw_subtle_glow(ImDrawList *dl, ImVec2 a, ImVec2 b, ImVec4 color, float radius, float strength) {
     if (!dl || strength <= 0.0f) return;
     const float outer_a = std::clamp(0.11f * strength, 0.0f, 0.35f);
     const float inner_a = std::clamp(0.24f * strength, 0.0f, 0.55f);
-    dl->AddRect(ImVec2(a.x - 2.5f, a.y - 2.5f), ImVec2(b.x + 2.5f, b.y + 2.5f),
-                ui_design::to_u32(ui_design::with_alpha(color, outer_a)), radius + 2.5f, 0, 2.5f);
-    dl->AddRect(ImVec2(a.x - 1.0f, a.y - 1.0f), ImVec2(b.x + 1.0f, b.y + 1.0f),
-                ui_design::to_u32(ui_design::with_alpha(color, inner_a)), radius + 1.0f, 0, 1.5f);
+    const float o1 = ui_design::scf(2.5f);
+    const float o2 = ui_design::scf(1.0f);
+    dl->AddRect(ImVec2(a.x - o1, a.y - o1), ImVec2(b.x + o1, b.y + o1),
+                ui_design::to_u32(ui_design::with_alpha(color, outer_a)), radius + o1, 0, ui_design::scf(2.5f));
+    dl->AddRect(ImVec2(a.x - o2, a.y - o2), ImVec2(b.x + o2, b.y + o2),
+                ui_design::to_u32(ui_design::with_alpha(color, inner_a)), radius + o2, 0, ui_design::scf(1.5f));
 }
 
 bool button(const char *id, const char *label, ButtonVariant variant, bool enabled,
             std::optional<ui_design::Icon> icon, float width, float height) {
     const auto &t = ui_design::tokens();
-    const float default_h = (variant == ButtonVariant::HeroPlay) ? 46.0f
-                          : (variant == ButtonVariant::Ghost)    ? 30.0f
-                                                                 : 34.0f;
-    const float h = height > 0.0f ? height : default_h;
-    const float pad_x = (variant == ButtonVariant::HeroPlay) ? 22.0f : 14.0f;
-    const float icon_sz = (variant == ButtonVariant::HeroPlay) ? 18.0f : 15.0f;
-    const float icon_gap = icon.has_value() ? 8.0f : 0.0f;
+    const float default_h = ui_design::sc((variant == ButtonVariant::HeroPlay) ? 46.0f
+                                        : (variant == ButtonVariant::Ghost)    ? 30.0f
+                                                                               : 34.0f);
+    const float pad_x = ui_design::sc((variant == ButtonVariant::HeroPlay) ? 22.0f : 14.0f);
+    const float icon_sz = ui_design::sc((variant == ButtonVariant::HeroPlay) ? 18.0f : 15.0f);
+    const float icon_gap = icon.has_value() ? ui_design::sc(8.0f) : 0.0f;
 
-    ImVec2 text_sz = ImGui::CalcTextSize(label ? label : "", nullptr, true);
+    const char *label_begin = label ? label : "";
+    const char *label_end = find_display_text_end(label_begin);
+    ImVec2 text_sz = ImGui::CalcTextSize(label_begin, label_end, false);
+    const float h = height > 0.0f ? height : std::max(default_h, text_sz.y + ui_design::sc(10.0f));
     float w = width > 0.0f ? width : (text_sz.x + pad_x * 2.0f + (icon.has_value() ? icon_sz + icon_gap : 0.0f));
     w = std::max(w, h);
 
@@ -69,7 +83,7 @@ bool button(const char *id, const char *label, ButtonVariant variant, bool enabl
 
     ImDrawList *dl = ImGui::GetWindowDrawList();
     ImVec2 b(pos.x + w, pos.y + h);
-    const float rad = ui_design::RAD_MD;
+    const float rad = ui_design::sc(ui_design::RAD_MD);
 
     ImVec4 fill = t.surface_2;
     ImVec4 border = t.border_subtle;
@@ -143,17 +157,21 @@ bool button(const char *id, const char *label, ButtonVariant variant, bool enabl
     if (has_border && border.w > 0.0f) dl->AddRect(pos, b, ui_design::to_u32(border), rad, 0, 1.0f);
     if (focused && enabled) draw_focus_ring(dl, pos, b, rad);
 
-    const float content_w = text_sz.x + (icon.has_value() ? icon_sz + icon_gap : 0.0f);
-    float cx = pos.x + (w - content_w) * 0.5f;
+    const bool has_text = (label_end > label_begin);
+    const float content_w = (has_text ? text_sz.x : 0.0f) + (icon.has_value() ? icon_sz + (has_text ? icon_gap : 0.0f) : 0.0f);
+    const float clip_pad = ui_design::sc(4.0f);
+    float cx = (content_w <= w - clip_pad * 2.0f) ? (pos.x + (w - content_w) * 0.5f) : (pos.x + clip_pad);
     const float cy = pos.y + h * 0.5f;
     const ImU32 ink_u32 = ui_design::to_u32(ink);
+    dl->PushClipRect(ImVec2(pos.x + clip_pad * 0.5f, pos.y), ImVec2(b.x - clip_pad * 0.5f, b.y), true);
     if (icon.has_value()) {
         ui_design::draw_icon(dl, *icon, ImVec2(cx + icon_sz * 0.5f, cy), icon_sz, ink_u32);
         cx += icon_sz + icon_gap;
     }
-    if (label && *label) {
-        dl->AddText(ImVec2(cx, cy - text_sz.y * 0.5f), ink_u32, label);
+    if (has_text) {
+        dl->AddText(ImVec2(cx, cy - text_sz.y * 0.5f), ink_u32, label_begin, label_end);
     }
+    dl->PopClipRect();
 
     return enabled && pressed;
 }
@@ -163,20 +181,22 @@ void badge(const char *label, SemanticTone tone, std::optional<ui_design::Icon> 
     ImVec4 fg, tint;
     tone_colors(tone, fg, tint);
 
-    const float h = 24.0f;
-    const float pad_x = 8.0f;
-    const float icon_sz = 12.0f;
-    const float gap = icon.has_value() ? 5.0f : 0.0f;
-    ImVec2 tsz = ImGui::CalcTextSize(label, nullptr, true);
+    const float pad_x = ui_design::sc(8.0f);
+    const float icon_sz = ui_design::sc(12.0f);
+    const float gap = icon.has_value() ? ui_design::sc(5.0f) : 0.0f;
+    const char *label_end = find_display_text_end(label);
+    ImVec2 tsz = ImGui::CalcTextSize(label, label_end, false);
+    const float h = std::max(ui_design::sc(24.0f), tsz.y + ui_design::sc(8.0f));
     const float w = tsz.x + pad_x * 2.0f + (icon.has_value() ? icon_sz + gap : 0.0f);
+    const float rad = ui_design::sc(ui_design::RAD_SM);
 
     ImVec2 pos = ImGui::GetCursorScreenPos();
     ImGui::Dummy(ImVec2(w, h));
     ImDrawList *dl = ImGui::GetWindowDrawList();
     ImVec2 b(pos.x + w, pos.y + h);
 
-    dl->AddRectFilled(pos, b, ui_design::to_u32(tint), ui_design::RAD_SM);
-    dl->AddRect(pos, b, ui_design::to_u32(ui_design::with_alpha(fg, 0.38f)), ui_design::RAD_SM, 0, 1.0f);
+    dl->AddRectFilled(pos, b, ui_design::to_u32(tint), rad);
+    dl->AddRect(pos, b, ui_design::to_u32(ui_design::with_alpha(fg, 0.38f)), rad, 0, 1.0f);
 
     float cx = pos.x + pad_x;
     const float cy = pos.y + h * 0.5f;
@@ -185,7 +205,7 @@ void badge(const char *label, SemanticTone tone, std::optional<ui_design::Icon> 
         ui_design::draw_icon(dl, *icon, ImVec2(cx + icon_sz * 0.5f, cy), icon_sz, fg_u32);
         cx += icon_sz + gap;
     }
-    dl->AddText(ImVec2(cx, cy - tsz.y * 0.5f), fg_u32, label);
+    dl->AddText(ImVec2(cx, cy - tsz.y * 0.5f), fg_u32, label, label_end);
 }
 
 bool banner(const char *id, SemanticTone tone, const char *title, const char *body,
@@ -202,8 +222,8 @@ bool banner(const char *id, SemanticTone tone, const char *title, const char *bo
     ImGui::PushID(id);
     ImGui::PushStyleColor(ImGuiCol_ChildBg, tint);
     ImGui::PushStyleColor(ImGuiCol_Border, ui_design::with_alpha(fg, 0.35f));
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::RAD_LG);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::SP_4, ui_design::SP_3));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::sc(ui_design::RAD_LG));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::sc(ui_design::SP_4), ui_design::sc(ui_design::SP_3)));
 
     bool clicked = false;
     ImGui::BeginChild("##banner_box", ImVec2(0, 0),
@@ -212,9 +232,10 @@ bool banner(const char *id, SemanticTone tone, const char *title, const char *bo
     {
         ImVec2 start = ImGui::GetCursorScreenPos();
         ImDrawList *dl = ImGui::GetWindowDrawList();
-        ui_design::draw_icon(dl, ic, ImVec2(start.x + 9.0f, start.y + 10.0f), 16.0f, ui_design::to_u32(fg));
+        const float ic_sz = ui_design::sc(16.0f);
+        ui_design::draw_icon(dl, ic, ImVec2(start.x + ui_design::sc(9.0f), start.y + ui_design::sc(10.0f)), ic_sz, ui_design::to_u32(fg));
 
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 26.0f);
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ui_design::sc(26.0f));
         ImGui::BeginGroup();
         if (title && *title) {
             ImGui::PushStyleColor(ImGuiCol_Text, fg);
@@ -242,10 +263,11 @@ bool banner(const char *id, SemanticTone tone, const char *title, const char *bo
 
 bool card_begin(const char *id, ImVec2 size, std::optional<ImVec4> left_accent, ImGuiWindowFlags flags) {
     const auto &t = ui_design::tokens();
+    const float rad = ui_design::sc(ui_design::RAD_LG);
     ImGui::PushStyleColor(ImGuiCol_ChildBg, t.surface_1);
     ImGui::PushStyleColor(ImGuiCol_Border, t.border_subtle);
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::RAD_LG);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::SP_5, ui_design::SP_5));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, rad);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::sc(ui_design::SP_5), ui_design::sc(ui_design::SP_5)));
 
     ImGuiChildFlags cf = ImGuiChildFlags_Borders;
     if (size.y <= 0.0f) cf |= ImGuiChildFlags_AutoResizeY;
@@ -255,20 +277,21 @@ bool card_begin(const char *id, ImVec2 size, std::optional<ImVec4> left_accent, 
         ImVec2 ws = ImGui::GetWindowSize();
         ImDrawList *dl = ImGui::GetWindowDrawList();
         // Subtle 1 px top specular line gives dark graphite cards layered depth.
-        if (ws.x > ui_design::RAD_LG * 2.0f) {
-            dl->AddLine(ImVec2(wp.x + ui_design::RAD_LG, wp.y + 1.0f),
-                        ImVec2(wp.x + ws.x - ui_design::RAD_LG, wp.y + 1.0f),
+        if (ws.x > rad * 2.0f) {
+            dl->AddLine(ImVec2(wp.x + rad, wp.y + 1.0f),
+                        ImVec2(wp.x + ws.x - rad, wp.y + 1.0f),
                         ui_design::to_u32(t.surface_sheen), 1.0f);
         }
         if (left_accent.has_value()) {
+            const float strip = ui_design::sc(3.0f);
             const ImU32 bleed_l = ui_design::to_u32(ui_design::with_alpha(*left_accent, 0.06f));
             const ImU32 bleed_r = ui_design::to_u32(ui_design::with_alpha(*left_accent, 0.0f));
-            dl->AddRectFilledMultiColor(ImVec2(wp.x + 3.0f, wp.y + 1.0f),
-                                        ImVec2(wp.x + std::min(28.0f, ws.x * 0.25f), wp.y + ws.y - 1.0f),
+            dl->AddRectFilledMultiColor(ImVec2(wp.x + strip, wp.y + 1.0f),
+                                        ImVec2(wp.x + std::min(ui_design::sc(28.0f), ws.x * 0.25f), wp.y + ws.y - 1.0f),
                                         bleed_l, bleed_r, bleed_r, bleed_l);
             dl->AddRectFilled(
-                wp, ImVec2(wp.x + 3.0f, wp.y + ws.y),
-                ui_design::to_u32(*left_accent), ui_design::RAD_LG, ImDrawFlags_RoundCornersLeft);
+                wp, ImVec2(wp.x + strip, wp.y + ws.y),
+                ui_design::to_u32(*left_accent), rad, ImDrawFlags_RoundCornersLeft);
         }
     }
     return open;
@@ -301,22 +324,24 @@ void section_header(const char *title, const char *subtitle, const char *kicker)
 
 void divider(float spacing) {
     const auto &t = ui_design::tokens();
-    ImGui::Dummy(ImVec2(0, spacing * 0.5f));
+    const float sp = ui_design::sc(spacing);
+    ImGui::Dummy(ImVec2(0, sp * 0.5f));
     ImVec2 p = ImGui::GetCursorScreenPos();
     float w = ImGui::GetContentRegionAvail().x;
     ImGui::GetWindowDrawList()->AddLine(p, ImVec2(p.x + w, p.y), ui_design::to_u32(t.border_subtle), 1.0f);
-    ImGui::Dummy(ImVec2(0, spacing * 0.5f));
+    ImGui::Dummy(ImVec2(0, sp * 0.5f));
 }
 
 bool empty_state(const char *id, ui_design::Icon icon, const char *title, const char *body,
                  const char *action_label) {
     const auto &t = ui_design::tokens();
     bool clicked = false;
+    const float rad_md = ui_design::sc(ui_design::RAD_MD);
     ImGui::PushID(id);
     ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bg_sidebar);
     ImGui::PushStyleColor(ImGuiCol_Border, t.border_subtle);
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::RAD_MD);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::SP_5, ui_design::SP_5));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, rad_md);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::sc(ui_design::SP_5), ui_design::sc(ui_design::SP_5)));
     const ImGuiChildFlags cf = ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY;
     if (ImGui::BeginChild("##empty_card", ImVec2(0, 0), cf, ImGuiWindowFlags_NoScrollbar)) {
         const float avail = ImGui::GetContentRegionAvail().x;
@@ -324,14 +349,14 @@ bool empty_state(const char *id, ui_design::Icon icon, const char *title, const 
 
         // Recessed icon badge centered at top
         ImVec2 p = ImGui::GetCursorScreenPos();
-        const float box_sz = 44.0f;
+        const float box_sz = ui_design::sc(44.0f);
         const ImVec2 ba(p.x + (avail - box_sz) * 0.5f, p.y);
         const ImVec2 bb(ba.x + box_sz, ba.y + box_sz);
-        dl->AddRectFilled(ba, bb, ui_design::to_u32(ui_design::with_alpha(t.cta_primary, 0.13f)), ui_design::RAD_MD);
-        dl->AddRect(ba, bb, ui_design::to_u32(ui_design::with_alpha(t.cta_primary, 0.30f)), ui_design::RAD_MD, 0, 1.0f);
-        ui_design::draw_icon(dl, icon, ImVec2(ba.x + box_sz * 0.5f, ba.y + box_sz * 0.5f), 22.0f,
+        dl->AddRectFilled(ba, bb, ui_design::to_u32(ui_design::with_alpha(t.cta_primary, 0.13f)), rad_md);
+        dl->AddRect(ba, bb, ui_design::to_u32(ui_design::with_alpha(t.cta_primary, 0.30f)), rad_md, 0, 1.0f);
+        ui_design::draw_icon(dl, icon, ImVec2(ba.x + box_sz * 0.5f, ba.y + box_sz * 0.5f), ui_design::sc(22.0f),
                              ui_design::to_u32(t.violet_accent));
-        ImGui::Dummy(ImVec2(avail, box_sz + 6.0f));
+        ImGui::Dummy(ImVec2(avail, box_sz + ui_design::sc(6.0f)));
 
         if (title && *title) {
             const float tw = ImGui::CalcTextSize(title).x;
@@ -357,8 +382,8 @@ bool empty_state(const char *id, ui_design::Icon icon, const char *title, const 
             ImGui::PopStyleColor();
         }
         if (action_label && *action_label) {
-            ImGui::Dummy(ImVec2(1.0f, ui_design::SP_2));
-            const float act_w = std::max(120.0f, ImGui::CalcTextSize(action_label).x + 32.0f);
+            ImGui::Dummy(ImVec2(1.0f, ui_design::sc(ui_design::SP_2)));
+            const float act_w = std::min(avail, std::max(ui_design::sc(120.0f), ImGui::CalcTextSize(action_label).x + ui_design::sc(32.0f)));
             if (act_w < avail) {
                 ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - act_w) * 0.5f);
             }
@@ -377,7 +402,7 @@ void kv_row(const char *label, const char *value,
     const auto &t = ui_design::tokens();
     const float avail_w = ImGui::GetContentRegionAvail().x;
     const float line_h = ImGui::GetTextLineHeight();
-    const float row_h = line_h + 10.0f;
+    const float row_h = line_h + ui_design::sc(10.0f);
 
     ImVec2 pos = ImGui::GetCursorScreenPos();
     ImGui::Dummy(ImVec2(avail_w, row_h));
@@ -388,7 +413,7 @@ void kv_row(const char *label, const char *value,
     float label_w = 0.0f;
     if (label && *label) {
         label_w = ImGui::CalcTextSize(label).x;
-        const float max_label_x = pos.x + std::max(80.0f, avail_w * 0.55f);
+        const float max_label_x = pos.x + std::max(ui_design::sc(80.0f), avail_w * 0.55f);
         dl->PushClipRect(ImVec2(pos.x, pos.y), ImVec2(max_label_x, pos.y + row_h), true);
         dl->AddText(ImVec2(pos.x, ty), ui_design::to_u32(t.text_muted), label);
         dl->PopClipRect();
@@ -396,7 +421,7 @@ void kv_row(const char *label, const char *value,
     }
     if (value && *value) {
         ImVec2 vsz = ImGui::CalcTextSize(value);
-        const float val_min_x = pos.x + label_w + ui_design::SP_3;
+        const float val_min_x = pos.x + label_w + ui_design::sc(ui_design::SP_3);
         const float val_max_x = pos.x + avail_w;
         const float val_avail = std::max(0.0f, val_max_x - val_min_x);
         const float vx = (vsz.x <= val_avail) ? (val_max_x - vsz.x) : val_min_x;
@@ -418,8 +443,12 @@ bool subtab_bar(const char *id, const char *const *labels, int count, int *selec
                 bool is_scarlet, const ui_design::Icon *icons) {
     if (!labels || count <= 0 || !selected) return false;
     const auto &t = ui_design::tokens();
-    const float h = 38.0f;
+    const float h = std::max(ui_design::sc(38.0f), ImGui::GetTextLineHeight() + ui_design::sc(18.0f));
     const float avail_w = ImGui::GetContentRegionAvail().x;
+    const float rad_sm = ui_design::sc(ui_design::RAD_SM);
+    const float tab_gap = ui_design::sc(ui_design::SP_2);
+    const float icon_lead = icons ? ui_design::sc(22.0f) : 0.0f;
+    const float pad_h = ui_design::sc(24.0f);
     bool changed = false;
 
     ImGui::PushID(id);
@@ -427,14 +456,18 @@ bool subtab_bar(const char *id, const char *const *labels, int count, int *selec
     ImDrawList *dl = ImGui::GetWindowDrawList();
 
     float x = origin.x;
+    float y = origin.y;
     for (int i = 0; i < count; i++) {
         const char *lbl = labels[i] ? labels[i] : "";
         ImVec2 tsz = ImGui::CalcTextSize(lbl);
-        const float icon_lead = icons ? 22.0f : 0.0f;
-        const float w = tsz.x + icon_lead + 24.0f;
+        const float w = std::min(avail_w, tsz.x + icon_lead + pad_h);
+        if (i > 0 && x + w > origin.x + avail_w + 1.0f) {
+            x = origin.x;
+            y += h + ui_design::sc(2.0f);
+        }
         const bool active = (*selected == i);
 
-        ImGui::SetCursorScreenPos(ImVec2(x, origin.y));
+        ImGui::SetCursorScreenPos(ImVec2(x, y));
         ImGui::PushID(i);
         bool pressed = ui_invisible_button("##subtab", ImVec2(w, h), ImGuiButtonFlags_EnableNav);
         bool hovered = ImGui::IsItemHovered();
@@ -445,38 +478,42 @@ bool subtab_bar(const char *id, const char *const *labels, int count, int *selec
             *selected = i;
             changed = true;
         }
+        const float vy_pad = ui_design::sc(4.0f);
         if (hovered && !active) {
-            dl->AddRectFilled(ImVec2(x, origin.y + 4.0f), ImVec2(x + w, origin.y + h - 4.0f),
-                              ui_design::to_u32(ui_design::with_alpha(t.surface_hover, 0.70f)), ui_design::RAD_SM);
+            dl->AddRectFilled(ImVec2(x, y + vy_pad), ImVec2(x + w, y + h - vy_pad),
+                              ui_design::to_u32(ui_design::with_alpha(t.surface_hover, 0.70f)), rad_sm);
         } else if (active) {
-            dl->AddRectFilled(ImVec2(x, origin.y + 4.0f), ImVec2(x + w, origin.y + h - 4.0f),
+            dl->AddRectFilled(ImVec2(x, y + vy_pad), ImVec2(x + w, y + h - vy_pad),
                               ui_design::to_u32(ui_design::with_alpha(ui_design::game_accent(is_scarlet), 0.10f)),
-                              ui_design::RAD_SM);
+                              rad_sm);
         }
         const ImVec4 text_col = active ? t.text_primary : (hovered ? t.text_primary : t.text_secondary);
         if (icons) {
             const ImU32 ic_col = active ? ui_design::game_accent_u32(is_scarlet) : ui_design::to_u32(text_col);
-            ui_design::draw_icon(dl, icons[i], ImVec2(x + 18.0f, origin.y + h * 0.5f), 14.0f, ic_col);
+            ui_design::draw_icon(dl, icons[i], ImVec2(x + ui_design::sc(18.0f), y + h * 0.5f), ui_design::sc(14.0f), ic_col);
         }
-        dl->AddText(ImVec2(x + 12.0f + icon_lead, origin.y + (h - tsz.y) * 0.5f), ui_design::to_u32(text_col), lbl);
+        dl->PushClipRect(ImVec2(x + ui_design::sc(4.0f), y), ImVec2(x + w - ui_design::sc(4.0f), y + h), true);
+        dl->AddText(ImVec2(x + ui_design::sc(12.0f) + icon_lead, y + (h - tsz.y) * 0.5f), ui_design::to_u32(text_col), lbl);
+        dl->PopClipRect();
 
         if (active) {
-            dl->AddRectFilled(ImVec2(x + 2.0f, origin.y + h - 5.0f), ImVec2(x + w - 2.0f, origin.y + h),
+            dl->AddRectFilled(ImVec2(x + 2.0f, y + h - ui_design::sc(5.0f)), ImVec2(x + w - 2.0f, y + h),
                               ui_design::game_glow_u32(is_scarlet, 0.24f), 2.0f);
-            dl->AddRectFilled(ImVec2(x, origin.y + h - 2.0f), ImVec2(x + w, origin.y + h),
+            dl->AddRectFilled(ImVec2(x, y + h - ui_design::sc(2.0f)), ImVec2(x + w, y + h),
                               ui_design::game_accent_u32(is_scarlet), 1.0f);
         }
         if (focused) {
-            draw_focus_ring(dl, ImVec2(x + 2.0f, origin.y + 2.0f),
-                            ImVec2(x + w - 2.0f, origin.y + h - 4.0f), ui_design::RAD_SM);
+            draw_focus_ring(dl, ImVec2(x + 2.0f, y + 2.0f),
+                            ImVec2(x + w - 2.0f, y + h - ui_design::sc(4.0f)), rad_sm);
         }
-        x += w + ui_design::SP_2;
+        x += w + tab_gap;
     }
 
-    dl->AddLine(ImVec2(origin.x, origin.y + h), ImVec2(origin.x + avail_w, origin.y + h),
+    const float total_h = (y - origin.y) + h;
+    dl->AddLine(ImVec2(origin.x, origin.y + total_h), ImVec2(origin.x + avail_w, origin.y + total_h),
                 ui_design::to_u32(t.border_subtle), 1.0f);
     ImGui::SetCursorScreenPos(origin);
-    ImGui::Dummy(ImVec2(avail_w, h + 1.0f));
+    ImGui::Dummy(ImVec2(avail_w, total_h + 1.0f));
     ImGui::PopID();
     return changed;
 }

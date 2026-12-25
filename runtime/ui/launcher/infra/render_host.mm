@@ -370,6 +370,7 @@ void RenderHost::shutdown(bool apply_fullscreen_on_play) {
     @autoreleasepool {
         if (frame_active_) {
             frame_active_ = false;
+            ImGui::EndFrame();
             id<MTLRenderCommandEncoder> enc = (__bridge_transfer id<MTLRenderCommandEncoder>)metal_enc_;
             id<MTLCommandBuffer> cb = (__bridge_transfer id<MTLCommandBuffer>)metal_cb_;
             id<CAMetalDrawable> drawable = (__bridge_transfer id<CAMetalDrawable>)metal_drawable_;

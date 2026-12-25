@@ -33,11 +33,12 @@ bool search_bar(const char *id, char *buf, size_t cap, const char *placeholder, 
     const auto &t = ui_design::tokens();
     bool changed = false;
     ImGui::PushID(id);
-    const float clear_w = (buf && buf[0] != '\0') ? 28.0f : 0.0f;
-    const float input_w = std::max(80.0f, width - clear_w - (clear_w > 0.0f ? 4.0f : 0.0f));
+    const float clear_w = (buf && buf[0] != '\0') ? ui_design::sc(28.0f) : 0.0f;
+    const float gap = ui_design::sc(4.0f);
+    const float input_w = std::max(ui_design::sc(80.0f), width - clear_w - (clear_w > 0.0f ? gap : 0.0f));
 
     ImVec2 p = ImGui::GetCursorScreenPos();
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(28.0f, ui_design::SP_2));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ui_design::sc(28.0f), ui_design::sc(ui_design::SP_2)));
     ImGui::PushStyleColor(ImGuiCol_FrameBg, t.bg_canvas);
     ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, t.surface_2);
     ImGui::PushStyleColor(ImGuiCol_FrameBgActive, t.surface_2);
@@ -53,15 +54,15 @@ bool search_bar(const char *id, char *buf, size_t cap, const char *placeholder, 
         ImGui::GetWindowDrawList()->AddRect(
             rmin, rmax,
             ui_design::to_u32(focused ? t.border_accent : t.border_strong),
-            ui_design::RAD_MD, 0, 1.0f);
+            ui_design::sc(ui_design::RAD_MD), 0, 1.0f);
     }
     ui_design::draw_icon(ImGui::GetWindowDrawList(), ui_design::Icon::Search,
-                         ImVec2(rmin.x + 14.0f, (rmin.y + rmax.y) * 0.5f), 14.0f,
+                         ImVec2(rmin.x + ui_design::sc(14.0f), (rmin.y + rmax.y) * 0.5f), ui_design::sc(14.0f),
                          ui_design::to_u32(focused ? t.text_primary : t.text_muted));
     (void)p;
 
     if (clear_w > 0.0f) {
-        ImGui::SameLine(0.0f, 4.0f);
+        ImGui::SameLine(0.0f, gap);
         if (button("##clear_search", "", ButtonVariant::Ghost, true, ui_design::Icon::Close, clear_w, rmax.y - rmin.y)) {
             buf[0] = '\0';
             changed = true;
@@ -74,8 +75,8 @@ bool search_bar(const char *id, char *buf, size_t cap, const char *placeholder, 
 bool toggle_switch(const char *id, bool *value, bool enabled) {
     if (!value) return false;
     const auto &t = ui_design::tokens();
-    const float w = 38.0f;
-    const float h = 20.0f;
+    const float w = ui_design::sc(38.0f);
+    const float h = ui_design::sc(20.0f);
 
     ImGui::BeginDisabled(!enabled);
     ImVec2 pos = ImGui::GetCursorScreenPos();
@@ -106,8 +107,8 @@ bool toggle_switch(const char *id, bool *value, bool enabled) {
     if (focused && enabled) {
         draw_focus_ring(dl, pos, b, ui_design::RAD_PILL);
     }
-    const float kr = 7.0f;
-    const float kx = on ? (b.x - 10.0f) : (pos.x + 10.0f);
+    const float kr = ui_design::scf(7.0f);
+    const float kx = on ? (b.x - ui_design::sc(10.0f)) : (pos.x + ui_design::sc(10.0f));
     dl->AddCircleFilled(ImVec2(kx, pos.y + h * 0.5f), kr, ui_design::to_u32(knob), 16);
 
     return enabled && pressed;
@@ -116,14 +117,16 @@ bool toggle_switch(const char *id, bool *value, bool enabled) {
 bool numeric_stepper(const char *id, int *value, int min_val, int max_val, int step, bool enabled) {
     if (!value) return false;
     bool changed = false;
+    const float btn_sz = ui_design::sc(30.0f);
+    const float gap = ui_design::sc(4.0f);
     ImGui::PushID(id);
     ImGui::BeginDisabled(!enabled);
 
-    if (button("##minus", "-", ButtonVariant::Secondary, enabled && *value > min_val, std::nullopt, 30.0f, 30.0f)) {
+    if (button("##minus", "-", ButtonVariant::Secondary, enabled && *value > min_val, std::nullopt, btn_sz, btn_sz)) {
         *value = std::max(min_val, *value - step);
         changed = true;
     }
-    ImGui::SameLine(0.0f, 4.0f);
+    ImGui::SameLine(0.0f, gap);
 
     // Persistent per-ImGuiID buffer so controller OSK async writeback (frames later) never touches stack memory.
     struct StepperBuf {
@@ -139,7 +142,7 @@ bool numeric_stepper(const char *id, int *value, int min_val, int max_val, int s
         sb.inited = true;
     }
 
-    ImGui::PushItemWidth(64.0f);
+    ImGui::PushItemWidth(ui_design::sc(64.0f));
     const bool submitted = ui_input_text("##val", sb.now, sizeof sb.now,
                                          ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_AutoSelectAll |
                                              ImGuiInputTextFlags_EnterReturnsTrue,
@@ -161,8 +164,8 @@ bool numeric_stepper(const char *id, int *value, int min_val, int max_val, int s
     }
     std::snprintf(sb.left, sizeof sb.left, "%s", sb.now);
 
-    ImGui::SameLine(0.0f, 4.0f);
-    if (button("##plus", "+", ButtonVariant::Secondary, enabled && *value < max_val, std::nullopt, 30.0f, 30.0f)) {
+    ImGui::SameLine(0.0f, gap);
+    if (button("##plus", "+", ButtonVariant::Secondary, enabled && *value < max_val, std::nullopt, btn_sz, btn_sz)) {
         *value = std::min(max_val, *value + step);
         std::snprintf(sb.now, sizeof sb.now, "%d", *value);
         std::snprintf(sb.left, sizeof sb.left, "%s", sb.now);

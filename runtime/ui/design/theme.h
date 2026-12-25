@@ -3,9 +3,20 @@
 
 #include "tokens.h"
 
+#include <cmath>
+
 namespace ui_design {
 
 const UiTokens &tokens();
+
+// Current active UI scale factor (1.0 on Linux/macOS logical coords, 1.25..2.0+ on Windows HiDPI).
+// Updated automatically by apply_imgui_style() whenever RenderHost initializes or reloads DPI.
+float ui_scale();
+void set_ui_scale(float dpi_scale);
+
+// Scales a 1x logical pixel metric into the active ImGui coordinate space (never double-scale ImGuiStyle fields).
+inline float sc(float px) { return std::round(px * ui_scale()); }
+inline float scf(float px) { return px * ui_scale(); }
 
 // Applies the dark-first PokeV-Recomp desktop theme to an ImGuiStyle (dpi_scale >= 1.0).
 void apply_imgui_style(ImGuiStyle &style, float dpi_scale = 1.0f);

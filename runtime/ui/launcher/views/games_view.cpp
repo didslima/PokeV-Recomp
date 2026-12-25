@@ -273,7 +273,7 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
 
             ui::divider(ui_design::SP_3);
 
-            const float btn_h = 36.0f;
+            const float btn_h = ui_design::sc(36.0f);
             // Action row 1
             if (game.readiness == GameReadiness::Ready) {
                 if (ui::button("##gc_play", UI_TR("Play", "Jogar"),
@@ -410,7 +410,7 @@ void render_games_view(LauncherController &ctrl, const ui_design::FontSet &fonts
 
     // ---- Installations Sub-tab
     const float avail_w = ImGui::GetContentRegionAvail().x;
-    const bool side_by_side = avail_w >= 860.0f;
+    const bool side_by_side = avail_w >= ui_design::sc(860.0f);
     const float card_w = side_by_side ? std::floor((avail_w - ui_design::SP_4) * 0.5f) : avail_w;
 
     render_game_card(ctrl, fonts, GameSlot::Violet, card_w, cb);
