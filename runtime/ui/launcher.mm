@@ -585,7 +585,7 @@ static bool g_import_mode;                               // packages: the bar is
 // lines ("progress <done> <total>") go to the bar, its last line is the reason when it fails. Only .nup packages:
 // --nup, and no keys (they're never read for those)
 static bool import_packages(const std::vector<std::string> &pkgs, const std::string &keys, const std::string &title_keys,
-                            std::string &err, bool aoc_only = false) {
+                            std::string &err, bool aoc_only = false, const std::string &root = g_root) {
     bool nup = !pkgs.empty() && only_nups(pkgs).size() == pkgs.size();
     char tool[1100];
     if (!rt_resource("zaimport/zaimport" PLAT_EXE_SUFFIX, "build/zaimport/zaimport" PLAT_EXE_SUFFIX,
@@ -593,13 +593,19 @@ static bool import_packages(const std::vector<std::string> &pkgs, const std::str
         err = "the game file importer is missing from this copy of PokeV-Recomp";
         return false;
     }
-    std::string log = g_root + "/import.log";
+    std::string log = root + "/import.log";
     std::vector<const char *> argv = {tool};
     if (nup) argv.push_back("--nup");
     if (aoc_only) argv.push_back("--aoc-only");
+    // (DLC for a game already there: that game's only - Scarlet's in Violet's aoc/ would never be found by it)
+    const GameIdentity *gid = aoc_only ? game_identity_for_dir(root.c_str()) : NULL;
+    if (gid && gid->slot) {
+        argv.push_back("--game");
+        argv.push_back(!strcmp(gid->slot, "scarlet") ? "0100A3D008C5C000" : "01008F6008C5E000");
+    }
     if (!nup && !title_keys.empty()) argv.push_back("--title-keys"), argv.push_back(title_keys.c_str());
     if (!nup) argv.push_back(keys.c_str());
-    argv.push_back(g_root.c_str());
+    argv.push_back(root.c_str());
     for (auto &p : pkgs) argv.push_back(p.c_str());
     argv.push_back(NULL);
     PlatProc p = plat_spawn(argv.data(), log.c_str(), false);
@@ -882,8 +888,10 @@ static void build_progress(double f, const char *step) {
         }
     }
 }
+static std::atomic<bool> g_dlc_busy{false};  // (g_busy is the DLC being added, not a setup: the bar is all of that)
 static float extract_progress(void) {
     unsigned long long t = g_total, d = g_done;
+    if (g_dlc_busy) return t ? fminf(0.99f, (float)((double)d / (double)t)) : 0;
     float pre = g_import_mode ? 0.25f : 0.1f;  // (the game: reading the packages is a quarter of it)
     float b = g_build_frac, f = b >= 0 ? (g_copy_skipped ? b : pre + (1 - pre) * b) : t ? pre * (float)((double)d / (double)t) : 0;
     return f < 0 ? 0 : f > 0.99f ? 0.99f : f;
@@ -915,6 +923,84 @@ static bool build_game_code(void) {
         else set_failure(FAIL_BUILD, why[0] ? why : "");
     }
     return ok;
+}
+
+// ---- DLC added to a game already set up (Files > Add DLC), or found next to an extracted game's folders, which never
+// hold it (issue #202: a save made with the DLC elsewhere loads, and the game then refuses to fly to its areas)
+static std::string g_dlc_root, g_dlc_msg;  // (g_lock) the game folder it goes to; how it went, for the Files page
+static std::vector<std::string> g_dlc_pick;  // (g_lock)
+static bool g_dlc_failed;
+
+static int dlc_count(const std::string &root) {
+    int n = 0;
+    DIR *d = opendir((root + "/aoc").c_str());
+    if (!d) return 0;
+    while (struct dirent *e = readdir(d)) {
+        size_t k = strlen(e->d_name);
+        if (k > 4 && !strcmp(e->d_name + k - 4, ".bin")) n++;
+    }
+    closedir(d);
+    return n;
+}
+// The DLC in these packages into <root>/aoc (the game's own files stay as they are). .nup ones need no keys; the
+// others' are looked for in dir, then where find_keys looks
+static bool dlc_import(const std::string &root, const std::vector<std::string> &pkgs, const std::string &dir, std::string &err) {
+    std::vector<std::string> nups = only_nups(pkgs), rest = only_nups(pkgs, false);
+    std::string keys, title_keys, bad;
+    if (!rest.empty()) {
+        keys = find_keys(dir, &bad);
+        if (keys.empty()) {
+            err = std::string(fail_head(FAIL_KEYS, true)) + ". " + fail_hint(FAIL_KEYS, true);
+            return false;
+        }
+        title_keys = find_title_keys(dir, keys);
+    }
+    bool ok = false;  // (one kind having the DLC is enough: the other may be the base game's or the update's package)
+    for (auto *set : {&nups, &rest}) {
+        std::string why;
+        if (set->empty()) continue;
+        if (import_packages(*set, keys, title_keys, why, true, root)) ok = true;
+        else err = why;
+    }
+    log_err("[launcher] DLC: %d in %s/aoc%s%s\n", dlc_count(root), root.c_str(), err.empty() ? "" : "; ", err.c_str());
+    return ok;
+}
+static void dlc_result(const std::string &msg, bool failed) {
+    pthread_mutex_lock(&g_lock);
+    g_dlc_msg = msg, g_dlc_failed = failed;
+    pthread_mutex_unlock(&g_lock);
+}
+static void *dlc_thread(void *) {
+    pthread_mutex_lock(&g_lock);
+    std::string root = g_dlc_root, err;
+    std::vector<std::string> pkgs = g_dlc_pick;
+    pthread_mutex_unlock(&g_lock);
+    bool ok = dlc_import(root, pkgs, pkgs[0].substr(0, pkgs[0].find_last_of("/\\")), err);
+    dlc_result(ok ? TR("DLC added.", "DLC adicionada.") : err, !ok);
+    pthread_mutex_lock(&g_lock);
+    g_busy = false;
+    g_dlc_busy = false;
+    pthread_mutex_unlock(&g_lock);
+    return NULL;
+}
+static void SDLCALL picked_dlc(void *, const char *const *files, int) {
+    if (!files || !files[0]) return;
+    pthread_mutex_lock(&g_lock);
+    bool start = !g_busy;  // (a setup started while the dialog was open)
+    if (start) {
+        g_dlc_pick.clear();
+        for (int i = 0; files[i]; i++) g_dlc_pick.push_back(files[i]);
+        g_dlc_msg.clear();
+        g_done = 0, g_total = 0;
+        g_busy = true, g_dlc_busy = true;
+    }
+    pthread_mutex_unlock(&g_lock);
+    pthread_t t;
+    if (!start) return;
+    if (pthread_create(&t, NULL, dlc_thread, NULL) == 0) { pthread_detach(t); return; }
+    pthread_mutex_lock(&g_lock);
+    g_busy = false, g_dlc_busy = false;
+    pthread_mutex_unlock(&g_lock);
 }
 
 static void *extract_thread(void *) {
@@ -1014,7 +1100,20 @@ static void *extract_thread(void *) {
         // compilation then uses the copied files and their build cache.
         pthread_mutex_lock(&g_lock);
         g_src.clear();
+        g_dlc_root = g_root, g_dlc_msg.clear();
         pthread_mutex_unlock(&g_lock);
+        {   // the DLC's packages next to the folders (they were passed over without a word until issue #202). Not a
+            // failure of the setup: the game plays without them, and Files > Add DLC takes them later
+            int compressed = 0;
+            std::string err;
+            find_packages(src, 0, pkgs, compressed);
+            if (!pkgs.empty()) {
+                set_job("Reading your DLC...");
+                g_done = 0, g_total = 0;
+                bool ok = dlc_import(g_root, pkgs, src, err);
+                dlc_result(ok ? TR("DLC added.", "DLC adicionada.") : err, !ok);
+            }
+        }
         if (!build_game_code()) goto done;
     }
 check:
@@ -3139,6 +3238,12 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 check_game_files(g_root).empty() ? "READY" : "NOT READY", g_job_hint.c_str());
         exit(0);
     }
+    if (const char *t = getenv("LARECOMP_LAUNCHER_DLC")) {  // (test) <package>: Files > Add DLC with it, log, exit
+        std::string err, pkg = t;
+        bool ok = dlc_import(g_root, {pkg}, pkg.substr(0, pkg.find_last_of("/\\")), err);
+        log_err("[launcher] add DLC: %s %s\n", ok ? "OK" : "FAILED", err.c_str());
+        exit(ok ? 0 : 1);
+    }
     if (const char *t = getenv("LARECOMP_LAUNCHER_PROBE")) {  // (test) <folder>: what setup would find there, logged
         // (read only: no import, no copy, no compile, nothing written - the checks extract_thread starts with, for a
         // player's folder and keys before anything is set up)
@@ -3475,7 +3580,13 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                              on ? IM_COL32(255, 255, 255, 255) : (busy ? C_MUTED : C_SOFT), opts[gi].label);
                     }
                 }
-                if (busy) {
+                if (busy && g_dlc_busy) {
+                    // ---- the DLC being added (Files > Add DLC): PLAY comes back once it's there
+                    char pct[16];
+                    snprintf(pct, sizeof pct, "%d%%", (int)(extract_progress() * 100));
+                    page_title(dl, x, 104, TR("DLC", "DLC"), TR("Adding the DLC", "Adicionando a DLC"));
+                    text(dl, F_H2, 30, x, 196, C_GOLD_HI, pct);
+                } else if (busy) {
                     // ---- setting up: the steps, the bar, PLAY greyed out until it's done
                     float f = test_busy ? 0.62f : extract_progress();
                     bool building = g_build_frac >= 0, icons = job.find("button icons") != std::string::npos;
@@ -3536,7 +3647,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                              "· a .nup (one file with the game, its update and DLC, made with the NUP tool): no keys "
                              "needed;\n"
                              "· the game extracted (exefs and romfs folders, as an emulator or your Switch extracts them): "
-                             "no keys needed;\n"
+                             "no keys needed (it has no DLC: put its .nsp and your prod.keys next to them, or add it later in "
+                             "Files);\n"
                              "· or your dump: the base game (.xci or .nsp), optionally the update and the DLC (.nsp), and "
                              "the prod.keys from your Switch.\n"
                              "You can also drop the folder (or the .nup) on this window. The game isn't included with "
@@ -3545,7 +3657,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                              "· um .nup (um arquivo com o jogo, a atualização e a DLC, feito com a ferramenta NUP): sem "
                              "precisar de keys;\n"
                              "· o jogo extraído (pastas exefs e romfs, como um emulador ou o seu Switch extraem): sem "
-                             "precisar de keys;\n"
+                             "precisar de keys (vem sem a DLC: deixe o .nsp dela e o seu prod.keys ao lado, ou adicione depois "
+                             "em Arquivos);\n"
                              "· ou o seu dump: o jogo base (.xci ou .nsp), se quiser a atualização e a DLC (.nsp), e o "
                              "prod.keys do seu Switch.\n"
                              "Também dá para arrastar a pasta (ou o .nup) para esta janela. O jogo não vem com o "
@@ -3603,7 +3716,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     if (is_dir(play_s0.c_str())) tree_stat(play_s0.c_str(), play_save_t, play_save_b);
                     float cx = x;
                     cx += chip(dl, cx, ty, IC_CHECK, std::string(TR("Version ", "Versão ")) + game_version(g_root) +
-                                                      (is_dir(g_root + "/aoc") ? " + DLC" : "")) + 8;
+                                                      (dlc_count(g_root) ? " + DLC" : TR(" · no DLC", " · sem DLC"))) + 8;
                     int on = mods_on_for_active_count();
                     char mods_t[64];
                     snprintf(mods_t, sizeof mods_t, on == 1 ? TR("1 mod on", "1 mod ativo") : TR("%d mods on", "%d mods ativos"), on);
@@ -4396,14 +4509,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 snprintf(fmeta, sizeof fmeta, "%s · %.2f GB · %s", f_dir.c_str(), f_gb,
                          f_status.empty() ? TR("Ready", "Pronto") : f_status.c_str());
                 text(dl, F_BODY, 13, x + 44, ly + 60, C_SOFT, fmeta);
-                int dlc_cnt = 0;
-                if (DIR *ad = opendir((f_dir + "/aoc").c_str())) {
-                    while (struct dirent *ae = readdir(ad)) {
-                        size_t al = strlen(ae->d_name);
-                        if (al > 4 && !strcmp(ae->d_name + al - 4, ".bin")) dlc_cnt++;
-                    }
-                    closedir(ad);
-                }
+                int dlc_cnt = dlc_count(f_dir);
                 char dmeta[128];
                 snprintf(dmeta, sizeof dmeta, TR("DLC packages: %d · Shared cache: cache/objects",
                                                  "Pacotes DLC: %d · Cache compartilhado: cache/objects"), dlc_cnt);
@@ -4450,9 +4556,34 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                         ImGui::CloseCurrentPopup();
                     ImGui::EndPopup();
                 }
+                ly += 54;
+                static const SDL_DialogFileFilter dlc_f[] = {{"DLC (.nsp, .xci, .nup)", "nsp;xci;nup"}};
+                if (button("##adddlc", TR("Add DLC", "Adicionar DLC"), x + 26, ly, 0, 44, BTN_SECONDARY,
+                           !busy && fgid && check_copied_files(f_dir).empty(), IC_UP_ARROW)) {
+                    pthread_mutex_lock(&g_lock);
+                    g_dlc_root = f_dir, g_dlc_msg.clear();
+                    pthread_mutex_unlock(&g_lock);
+                    f_msg.clear();
+                    SDL_ShowOpenFileDialog(picked_dlc, NULL, win, dlc_f, 1, NULL, true);
+                }
+                float dtx = x + 26 + ImGui::GetItemRectSize().x / g_s + 14;
+                text(dl, F_BODY, 13, dtx, ly + 4, C_MUTED,
+                     TR("Your own DLC: .nsp or .xci with your prod.keys next to it, or .nup (no keys).",
+                        "A sua própria DLC: .nsp ou .xci com o seu prod.keys ao lado, ou .nup (sem keys)."), x + cw - 26 - dtx);
                 ly += 58;
-                if (!f_msg.empty())
+                pthread_mutex_lock(&g_lock);
+                std::string dlc_msg = g_dlc_root == f_dir ? g_dlc_msg : "";
+                bool dlc_err = g_dlc_failed;
+                pthread_mutex_unlock(&g_lock);
+                if (busy && g_dlc_busy) {
+                    char t[96];
+                    snprintf(t, sizeof t, TR("Adding the DLC... %d%%", "Adicionando a DLC... %d%%"), (int)(extract_progress() * 100));
+                    text(dl, F_BODY, 14, x + 26, ly, C_SOFT, t);
+                } else if (!f_msg.empty()) {
                     text(dl, F_BODY, 14, x + 26, ly, f_msg_err ? C_RED : C_GREEN, f_msg.c_str(), cw - 52);
+                } else if (!dlc_msg.empty()) {
+                    text(dl, F_BODY, 14, x + 26, ly, dlc_err ? C_RED : C_GREEN, dlc_msg.c_str(), cw - 52);
+                }
 
                 float rx = x + cw + gap;
                 panel(dl, rx, y, cw, h);
