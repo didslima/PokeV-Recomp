@@ -36,6 +36,10 @@ struct PluginPrepHooks {
     // Returns true on success; on failure, writes a reason into `out_why`.
     std::function<bool(const std::string &mod_name, std::string &out_why)> build_plugin;
 
+    // Optional: true asks a running build_plugin to give up soon (shutdown), false before one starts. A cancelled build
+    // is not a failure: on_failed isn't called, so the mod stays on and is prepared at the next PLAY.
+    std::function<void(bool)> set_cancel;
+
     // Called on the UI thread when preparation fails (both async and synchronous launch failures).
     // Responsible for disabling the mod, calling mods_store(), and logging via log_err().
     std::function<void(const std::string &mod_name, const std::string &why)> on_failed;
@@ -120,7 +124,13 @@ public:
 
         auto worker_fn = [this, mod, build_cb]() {
             std::string why;
-            bool ok = build_cb ? build_cb(mod, why) : false;
+            bool ok = false;
+            try {  // (an exception leaving a std::thread ends the whole program)
+                ok = build_cb && build_cb(mod, why);
+            } catch (const std::exception &e) {
+                why = e.what();
+            } catch (...) {
+            }
             if (!ok && why.empty()) why = "plugin build failed";
             std::lock_guard<std::mutex> lk(mu_);
             active_why_ = ok ? std::string{} : std::move(why);
@@ -132,6 +142,7 @@ public:
         std::string spawn_err = "could not start plugin build thread";
         {
             std::lock_guard<std::mutex> lk(mu_);
+            if (hooks_.set_cancel) hooks_.set_cancel(false);
             state_ = InternalState::Building;
             active_mod_ = mod;
             active_slot_ = slot;
@@ -181,11 +192,13 @@ public:
         return false;
     }
 
-    // Joins any in-flight worker cleanly before shutdown / exit(0) so no worker ever accesses destroyed state.
+    // Joins any in-flight worker cleanly before shutdown / exit(0) so no worker ever accesses destroyed state. It is asked
+    // to stop first (set_cancel): the wait is for the build to notice, not for the build.
     void shutdown() {
         std::thread to_join;
         {
             std::lock_guard<std::mutex> lk(mu_);
+            if (state_ == InternalState::Building && hooks_.set_cancel) hooks_.set_cancel(true);
             to_join = std::move(worker_);
         }
         if (to_join.joinable()) to_join.join();

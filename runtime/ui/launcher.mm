@@ -1595,6 +1595,7 @@ static void mods_refresh(void) {
 // the mod off and says so: the game starts without it at the next PLAY, never with half of it.
 static launcher::PluginPrepCoordinator g_plugin_prep;
 static std::string g_plugin_msg;
+static std::atomic<bool> g_plugin_cancel{false};  // (GameBuildOpts.cancelled takes no argument)
 
 static void init_plugin_prep_hooks() {
     static bool inited = false;
@@ -1614,7 +1615,7 @@ static void init_plugin_prep_hooks() {
         char lib[1100], id[128], why[256] = "";
         int jobs = SDL_GetNumLogicalCPUCores(), ram = SDL_GetSystemRAM() / 2048;  // (small files: far from 2 GB each)
         jobs = jobs < ram ? jobs : ram;
-        GameBuildOpts o = {NULL, jobs < 1 ? 1 : jobs > 8 ? 8 : jobs, NULL};
+        GameBuildOpts o = {NULL, jobs < 1 ? 1 : jobs > 8 ? 8 : jobs, []() -> bool { return g_plugin_cancel.load(); }};
         const bool ok = sv_plugin_lib(nso.c_str(), lib, sizeof lib, id, sizeof id) &&
                         gamebuild_plugin(nso.c_str(), lib, id, &o, why, sizeof why);
         if (!ok) {
@@ -1622,6 +1623,7 @@ static void init_plugin_prep_hooks() {
         }
         return ok;
     };
+    hooks.set_cancel = [](bool on) { g_plugin_cancel = on; };
     hooks.on_failed = [](const std::string &mod_name, const std::string &why) {
         for (auto &m : g_mods) {
             if (m.name == mod_name) m.on = false;

@@ -1726,6 +1726,52 @@ static void test_plugin_prep_coordinator_and_busy_gating(const fs::path &tmp) {
             info.install_dir = (root / (s == GameSlot::Scarlet ? "games/scarlet" : "extracted")).string();
             return info;
         };
+    // 8b. shutdown() asks a running build to give up instead of waiting for all of it, that isn't a failed build (the mod
+    //     stays on), and the next build isn't born cancelled.
+    {
+        std::atomic<bool> cancel{false}, entered{false};
+        int fail_calls = 0;
+        std::atomic<int> cancelled_builds{0}, whole_builds{0};
+        std::atomic<bool> endless{true};
+        PluginPrepHooks hooks;
+        hooks.is_ready = [&](const std::string &) { return whole_builds.load() > 0; };
+        hooks.find_pending_mod = [](const std::string &) { return std::string("SlowMod"); };
+        hooks.set_cancel = [&](bool on) { cancel = on; };
+        hooks.build_plugin = [&](const std::string &, std::string &why) {
+            entered = true;
+            while (endless && !cancel) std::this_thread::sleep_for(std::chrono::milliseconds(1));  // (hangs here without the request)
+            if (cancel) { why = "cancelled"; cancelled_builds++; return false; }
+            whole_builds++;
+            return true;
+        };
+        hooks.on_failed = [&](const std::string &, const std::string &) { fail_calls++; };
+        PluginPrepCoordinator coord(std::move(hooks));
+        assert(coord.prepare("violet").status == PluginPrepStatus::Preparing);
+        while (!entered) std::this_thread::yield();
+        coord.shutdown();
+        assert(cancelled_builds == 1 && fail_calls == 0 && !coord.is_preparing());
+        coord.shutdown();  // (again: nothing left to do)
+        endless = false;
+        assert(coord.prepare("violet").status == PluginPrepStatus::Preparing);
+        while (coord.is_preparing()) std::this_thread::yield();
+        assert(coord.prepare("violet").status == PluginPrepStatus::Ready);
+        assert(whole_builds == 1 && fail_calls == 0);
+    }
+
+    // 8c. A build that throws is a failed build with a reason, not the end of the program.
+    {
+        std::string why;
+        PluginPrepHooks hooks;
+        hooks.is_ready = [](const std::string &) { return false; };
+        hooks.find_pending_mod = [](const std::string &) { return std::string("ThrowingMod"); };
+        hooks.build_plugin = [](const std::string &, std::string &) -> bool { throw std::runtime_error("no memory"); };
+        hooks.on_failed = [&](const std::string &, const std::string &w) { why = w; };
+        PluginPrepCoordinator coord(std::move(hooks));
+        assert(coord.prepare("violet").status == PluginPrepStatus::Preparing);
+        while (coord.is_preparing()) std::this_thread::yield();
+        assert(coord.prepare("violet").status == PluginPrepStatus::Failed && why == "no memory");
+    }
+
         ch.probe_save = [](GameSlot) { return SaveSummary{}; };
         ch.load_party = [](GameSlot) { return std::vector<PartyMon>{}; };
         ch.handle_mod_drop = [&](const std::string &) { mod_drops++; };
