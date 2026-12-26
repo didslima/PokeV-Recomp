@@ -50,6 +50,9 @@ typedef struct coop_cfg {
     int bind_loopback;   // auto: listen on 127.0.0.1 instead of every interface (unit tests: no firewall prompt for a test binary)
     uint8_t uid[16];     // nn::account::Uid as it lies in memory (two little-endian u64); 0 = unset
     uint64_t lcid;       // LocalCommunicationId that replaces the SDK's -1 ("this application") in NetworkConfig, ScanFilter and Connect; 0: keep -1
+    // pokev extension: paired versions: the other version's LocalCommunicationId (Scarlet's for Violet and back). A Scan that asks for one of
+    // the two also lists networks with the other; they keep their own ID, so both games read the same NetworkInfo. 0: none
+    uint64_t lcid_alt;
     uint8_t platform;    // NodeInfo.Platform (1: Switch 2)
     int tcp_only;        // game datagrams over the control link instead of UDP
     // internet play (coop_cfg_parse_ex): every link proves the room code, frames and datagrams carry tags

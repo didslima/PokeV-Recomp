@@ -9,6 +9,7 @@
 #include <ctype.h>
 
 #include "platform.h"
+#include "log_private.h"
 #include "rt.h"
 
 static char g_line[512];   // the first fatal line (FATAL message / "signal 11 accessing 0x10")
@@ -22,7 +23,7 @@ void rt_fatal_msg(const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(b, sizeof b, fmt, ap);
     va_end(ap);
-    fprintf(stderr, "FATAL: %s", b);
+    log_err("FATAL: %s", b);
     if (!g_line[0]) snprintf(g_line, sizeof g_line, "%s", b);
 }
 
@@ -146,7 +147,7 @@ void rt_crash_explain(char *out, size_t n, const char *log_path) {
         snprintf(head, sizeof head, "%s stopped because of an error", app);
         snprintf(what, sizeof what, "%s", report);
     }
-    fprintf(stderr, "[crash] %s\n", head);
+    log_err("[crash] %s\n", head);
     if (log_path && *log_path) snprintf(out, n, "%s\n\n%s\n\nLog file:\n%s", head, what, log_path);
     else snprintf(out, n, "%s\n\n%s", head, what);
 }

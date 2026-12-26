@@ -20,6 +20,8 @@ TEST_C = r'''
 #include <string.h>
 
 #define RT_ON_RESET(fn) static void fn(void)
+static struct { bool sv_trade_evo_level; } g_settings;  // (runtime/settings.h's, the one field)
+static void sv_cheat_trade_evo_set(bool on) { g_settings.sv_trade_evo_level = on; }
 __SV_CHEATS_SRC__
 
 typedef struct {
@@ -82,8 +84,8 @@ int main(void) {
     assert(rt_sv_evo_level_override(PA, 5, 94, 36) == -1);
 
     sv_cheat_trade_evo_set(true);
-    sv_cheats_reset();
-    assert(!sv_cheat_trade_evo_get());
+    sv_cheats_reset();  // (the game's start: the setting stays, only the approvals go)
+    assert(sv_cheat_trade_evo_get());
 
     // 2. All 5 pure trade rules
     sv_cheat_trade_evo_set(true);
@@ -204,7 +206,6 @@ int main(void) {
     approve_cheat_evo(PA, 137, 0, 233, 252, 20, 6);
     approve_cheat_evo(PB, 233, 0, 474, 324, 32, 6);
     sv_cheats_reset();
-    assert(!sv_cheat_trade_evo_get());
     assert(exec_evo(PA, 137, 0, 6) == true);
     assert(exec_evo(PB, 233, 0, 6) == true);
 
@@ -278,7 +279,7 @@ int main(void) {
 def test_c_unit():
     cc = shutil.which('cc') or shutil.which('gcc') or shutil.which('clang')
     assert cc, 'no C compiler found'
-    sv_src = (ROOT / 'runtime/hle/sv_cheats.c').read_text().replace('#include "../hle.h"', '')
+    sv_src = (ROOT / 'runtime/hle/sv_cheats.c').read_text().replace('#include "../hle.h"', '').replace('#include "../settings.h"', '')
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / 'test_sv_trade_evo.c'
         exe = Path(tmp) / 'test_sv_trade_evo'
@@ -291,14 +292,17 @@ def test_c_unit():
 def test_ui_and_settings_wiring():
     menu = (ROOT / 'runtime/ui/menu.mm').read_text()
     assert menu.count('static void sv_cheats_draw(') == 1
-    assert 'sv_cheat_trade_evo_get()' in menu
-    assert 'sv_cheat_trade_evo_set(on)' in menu
+    assert '&g_settings.sv_trade_evo_level' in menu
     assert 'case 11: sv_cheats_draw(scale); break;' in menu
     assert 'menu_la_tabs = in_game && g_game_is_la;' in menu
 
     settings_c = (ROOT / 'runtime/settings.c').read_text()
-    assert 'trade_evo' not in settings_c
-    print('ok   menu.mm F1 Cheats tab wiring & zero larecomp.ini persistence')
+    assert '.sv_trade_evo_level' not in settings_c.split('settings_load')[0]  # (off by default)
+    assert '!strcmp(key, "sv_trade_evo_level")' in settings_c and 'fprintf(f, "sv_trade_evo_level = %d\\n"' in settings_c
+    launcher = (ROOT / 'runtime/ui/launcher.mm').read_text()
+    assert 'if (id == "trade_evolution") return g_settings.sv_trade_evo_level;' in launcher
+    assert 'g_settings.sv_trade_evo_level = on;' in launcher
+    print('ok   F1 Cheats tab, start screen and larecomp.ini wiring')
 
 
 def test_sv_patch_sites_on_binaries():

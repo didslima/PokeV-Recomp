@@ -33,3 +33,10 @@ bool updater_validate_zip_entry_path(const std::string &raw_name,
 WinZipExtractResult updater_extract_zip_safe(const std::string &zip_path,
                                              const std::string &dest_dir,
                                              const std::string &strip_top_prefix);
+
+// True if the file starts as a ZIP does, whatever its name says (old Linux save exports are TAR files named .zip).
+bool zip_has_signature(const std::string &path);
+
+// A player's own archive (a save): updater_extract_zip_safe's checks and limits, without its rule about user-data paths
+// (a zip of the "save" folder is fine here). Nothing is left in `dest_dir` on a failure once extraction has begun.
+WinZipExtractResult zip_extract_user_archive(const std::string &zip_path, const std::string &dest_dir);

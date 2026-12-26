@@ -43,7 +43,8 @@ static SaveLockResult lock_open(const char *root, bool exclusive, SaveLock *out)
         close(fd);
         return e == EWOULDBLOCK || e == EAGAIN ? SAVE_LOCK_BUSY : SAVE_LOCK_NONE;
     }
-    out->h = fd;
+    // Store fd + 1 so zero-initialized SaveLock{0} is always unambiguously invalid (fd 0 is stdin on POSIX).
+    out->h = (long long)fd + 1;
 #endif
     return SAVE_LOCK_OK;
 }
@@ -51,14 +52,18 @@ static SaveLockResult lock_open(const char *root, bool exclusive, SaveLock *out)
 SaveLockResult save_lock_edit(const char *save_root, SaveLock *out) { return lock_open(save_root, true, out); }
 
 void save_lock_release(SaveLock *l) {
+    if (!l || l->h == 0) return;
 #ifdef _WIN32
     HANDLE h = (HANDLE)(intptr_t)l->h;
     OVERLAPPED at = {0};
     UnlockFileEx(h, 0, 1, 0, &at);
     CloseHandle(h);
 #else
-    flock((int)l->h, LOCK_UN);
-    close((int)l->h);
+    int fd = (int)(l->h - 1);
+    if (fd >= 0) {
+        flock(fd, LOCK_UN);
+        close(fd);
+    }
 #endif
     l->h = 0;
 }
@@ -68,6 +73,7 @@ SaveLockResult save_lock_game(const char *save_root, int wait_ms) {
         if (!strcmp(g_game_root, save_root)) return SAVE_LOCK_OK;
         save_lock_release(&g_game_lock);
         g_game_held = false;
+        g_game_root[0] = '\0';
     }
     SaveLockResult r;
     for (int waited = 0;; waited += 50) {
@@ -84,4 +90,11 @@ SaveLockResult save_lock_game(const char *save_root, int wait_ms) {
         snprintf(g_game_root, sizeof g_game_root, "%s", save_root);
     }
     return r;
+}
+
+void save_lock_game_release(void) {
+    if (!g_game_held) return;
+    save_lock_release(&g_game_lock);
+    g_game_held = false;
+    g_game_root[0] = '\0';
 }

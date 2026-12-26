@@ -78,8 +78,9 @@ static int stands(uint64_t T, char *out, size_t cap, uint64_t *sum, uint64_t *sc
 }
 
 // f(args...) with up to 3 results, as sv_prologue.c's lua_run; false: an error in the script
-static bool ask(uint64_t L, const uint8_t *f, const LuaValue *args, int n, LuaValue *res, int nres) {
+bool rt_lua_ask(uint64_t L, const uint8_t *f, const LuaValue *args, int n, LuaValue *res, int nres) {  // (sv_cross_version.c too)
     if (!f || (f[8] & 0x0f) != 6) return false;
+    if (rd64(L + 0x28) < rd64(L + 0x10) + 16 * (uint64_t)(n + 1)) return false;  // (no room for them: L->stack_last, L->top)
     bool trusted = false;
     Cpu *c = kernel_diag_cpu(&trusted), *mine = trusted ? malloc(sizeof(Cpu)) : NULL;
     if (!mine) return false;
@@ -104,7 +105,7 @@ static bool ask(uint64_t L, const uint8_t *f, const LuaValue *args, int n, LuaVa
 static int asks(uint64_t L, uint64_t methods, const uint8_t *self, const char *name) {
     LuaValue me = {rd64((uint64_t)(uintptr_t)self), self[8]}, r;
     const uint8_t *f = methods ? rt_lua_find(methods, name) : NULL;
-    if (!ask(L, f, &me, 1, &r, 1) || (r.tag & 0x0f) != 1) return -1;
+    if (!rt_lua_ask(L, f, &me, 1, &r, 1) || (r.tag & 0x0f) != 1) return -1;
     return (r.tag & 0xff) == 0x11;
 }
 
@@ -130,12 +131,12 @@ static void report_loads(uint64_t L, uint64_t globals) {
             const uint8_t *obj = item ? rt_lua_find(item, "obj") : NULL;
             if (!obj || (obj[8] & 0x3f) != 7) continue;
             LuaValue args[2] = {{rd64((uint64_t)(uintptr_t)obj), obj[8]}, {0, 0}}, r[3];
-            if (!ask(L, is_nil, args, 2, r, 1) || (r[0].tag & 0xff) == 0x11) continue;
+            if (!rt_lua_ask(L, is_nil, args, 2, r, 1) || (r[0].tag & 0xff) == 0x11) continue;
             uint64_t methods = rd64(args[0].v + 0x18);
             looked++;
             if (asks(L, methods, obj, "fCEC85AEA") != 1 || asks(L, methods, obj, "f9D8BC178") != 0) continue;
             double at_[3] = {0};
-            if (ask(L, rt_lua_find(methods, "f7360ED03"), args, 1, r, 3))
+            if (rt_lua_ask(L, rt_lua_find(methods, "f7360ED03"), args, 1, r, 3))
                 for (int j = 0; j < 3; j++) if (r[j].tag == 0x13) memcpy(&at_[j], &r[j].v, 8);
             const char *name = as_text(rt_lua_find(item, "name"));
             if (said++ < 12) LOG("[event]   not ready: object %s at %.0f %.0f %.0f\n", name ? name : "?", at_[0], at_[1], at_[2]);

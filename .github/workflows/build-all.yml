@@ -205,6 +205,9 @@ jobs:
                   "PokeV-Recomp/zahd/zahd.exe",
                   "PokeV-Recomp/zahd/tools/realesrgan/realesrgan-ncnn-vulkan.exe",
                   "PokeV-Recomp/gamelib-src/gamelib_entry.c",
+                  "PokeV-Recomp/DejaVuSans.ttf",
+                  "PokeV-Recomp/DejaVuSans-Bold.ttf",
+                  "PokeV-Recomp/DejaVu-LICENSE.txt",
               ]
               for req in required:
                   assert req in names, f"Missing required ZIP entry: {req}"

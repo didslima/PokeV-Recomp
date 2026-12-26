@@ -37,6 +37,7 @@ static ssize_t test_write(int fd, const void *p, size_t n, off_t off) {
 }
 #define fsync test_sync
 #define pwrite test_write
+bool sv_plugin_blocks(const char *mod) { (void)mod; return false; }  // (runtime/sv_plugin.c: no mod with code here)
 #include "../runtime/services/fs.c"
 #include "../runtime/pack_check.c"  // (its check of the pack file)
 #undef pwrite

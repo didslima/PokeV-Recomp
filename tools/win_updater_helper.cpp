@@ -238,15 +238,16 @@ static bool is_reserved_dos_name_w(const std::wstring &seg) {
 }
 
 static bool is_protected_user_rel_w(const std::wstring &rel_low) {
-    if (rel_low == L"larecomp.ini" || rel_low == L"data_root.txt" ||
-        rel_low == L"gamecontrollerdb.txt" || rel_low == L"lasrecomp.log") {
+    if (rel_low == L"larecomp.ini" || rel_low == L"gameplay_profiles.ini" ||
+        rel_low == L"data_root.txt" || rel_low == L"gamecontrollerdb.txt" ||
+        rel_low == L"lasrecomp.log") {
         return true;
     }
     if (rel_low.rfind(L".pokev-recomp.", 0) == 0 || rel_low.rfind(L".update-staging", 0) == 0) {
         return true;
     }
     static const wchar_t *const k_dirs[] = {
-        L"recompdata\\", L"save\\", L"extracted\\", L"mods\\", L"rando\\", L"cache\\",
+        L"recompdata\\", L"save\\", L"extracted\\", L"games\\", L"mods\\", L"rando\\", L"cache\\",
         L"screenshots\\", L"fonts\\",
     };
     for (const wchar_t *d : k_dirs) {

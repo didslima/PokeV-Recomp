@@ -9,9 +9,10 @@
 #include "diag.h"
 #include "gamelib.h"
 #include "hle.h"
+#include "sv_plugin.h"
 
 typedef struct { const uint64_t *addrs; const GuestFn *fns; uint64_t count, lo, hi; } FnTable;
-static FnTable tables[GAMELIB_MAX_MODULES];
+static FnTable tables[GAMELIB_MAX_MODULES + 1];  // (+ a mod's own code: sv_plugin.h)
 static volatile int g_in_fault;  // rt_fault_report: a signal / exception handler is running (no allocating, no guest reads)
 static int ntables;
 
@@ -126,6 +127,8 @@ void dispatch_init(void) {  // (after gamelib_load)
         uint64_t n = *m->count;
         if (n) tables[ntables++] = (FnTable){m->addrs, m->fns, n, m->addrs[0], m->addrs[n - 1]};
     }
+    const GameLibModule *p = (const GameLibModule *)sv_plugin_module();
+    if (p && *p->count) tables[ntables++] = (FnTable){p->addrs, p->fns, *p->count, p->addrs[0], p->addrs[*p->count - 1]};
     host_index_prepare();
 }
 

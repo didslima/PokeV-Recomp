@@ -639,6 +639,12 @@ LARECOMP_DATA_ROOT=~/pokev-shiny-test14 LARECOMP_SV_SHINY_RATE=64 LARECOMP_SV_SH
 - **Quando vale:** o valor é lido a cada geração selvagem. Mas o launcher só existe antes do jogo começar, então mudar o toggle exige voltar ao launcher (reiniciar o jogo). Não há entrada no menu F1.
 - **Diagnóstico:** `LARECOMP_SV_SHINY_RATE_LOG=1` imprime `rc` (o RollCount do jogo: 1 + charm + Sparkling + surto), `rate` e `bound = rc × rate` por geração selvagem.
 
+#### 3.13.1 Chance base selecionável (2026-12-24, issue #183)
+- A linha do launcher troca o liga/desliga por um seletor: 1/4096 (desligado), 1/2048, 1/1024, 1/512 e 1/64 (o valor único anterior), ou seja `sv_shiny_rate` = 1, 2, 4, 8 e 64. As chaves do ini são as mesmas: quem usava o cheat continua em 1/64.
+- Um multiplicador do ini fora dessa lista aparece como `16x` e só muda ao apertar um botão.
+- **1/8192 fica de fora:** nunca existiu em Scarlet/Violet e exigiria menos de um sorteio por Pokémon.
+- Só runtime e UI: `GAMELIB_ID` não muda.
+
 ### 3.14 Tera Raid Shiny Cheat (2026-12-10, mesma branch; `runtime/hle/sv_tera_raid_shiny.c`)
 
 Opção `sv_tera_raid_shiny` (launcher: Cheats > Shiny Cheats, desligada por padrão, `larecomp.ini`). Só raids normais de Paldea, offline.

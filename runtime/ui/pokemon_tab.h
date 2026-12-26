@@ -2,6 +2,7 @@
 // launcher.mm (included there once: it uses its fonts, buttons, icons and save helpers). Everything about the save is
 // zaimport --pokemon's (PKHeX.Core), run on a thread; the page keeps the edits, asks what they'd give a moment after each
 // change (--check: legality, stats, refusals) and saves them all together, after a backup, with the save locked.
+#include "../log_private.h"
 #include "pokemon_data.h"
 #include <map>
 
@@ -192,7 +193,7 @@ static void pk_update(void) {
             }
             g_save_scanned = false, g_shiny_state.key.clear();
             party_invalidate();
-            fprintf(stderr, "[launcher] pokemon edits (%s): %s\n", j.slot.c_str(), j.ok ? "saved" : j.error.c_str());
+            log_err("[launcher] pokemon edits (%s): %s\n", j.slot.c_str(), j.ok ? "saved" : j.error.c_str());
         }
         j.state = 0;
     }
@@ -676,7 +677,7 @@ static void pokemon_page(ImDrawList *dl, Status &bar) {
     if (g_pk.slot.empty()) g_pk.slot = active_slot_name();
     g_pk_icons_left = 6;
     if (g_party_icons_proc && plat_proc_wait(g_party_icons_proc, false) >= 0)
-        g_party_icons_proc = 0, g_party_icons.clear(), g_party_species_map_loaded = false;  // (as party_panel)
+        g_party_icons_proc = 0, party_icons_clear(), g_party_species_map_loaded = false;  // (as party_panel)
     party_icons_kick();
     pk_update();
     float x = 36, y = 76, h = H_ - 134, lw = fminf(560, W_ * 0.45f), rx = x + lw + 14, rw = W_ - 36 - rx;

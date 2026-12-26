@@ -13,7 +13,8 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
 - `tools/gen.py`, `lifter.py`, `analyze.py`, `patches.py`, `simd_c.py`, `flagfuse.py`, `sv_patches.py`: the generator,
   which turns ARM64 into C. Players' machines run it from the start screen (`runtime/gamebuild.c`). `flagfuse.py`
   fuses a compare with its branch when nothing else reads the flags (a flag-liveness pass); `regpromote.py` keeps x19..x28 in C locals (callee-saved: written back only at exits). (`tools/passes.py`
-  is a log summarizer, not part of the generator.)
+  is a log summarizer, not part of the generator.) Players' copy (lasgen) starts at `lasgen_main.py`: gen.py with helper
+  processes for `main`, the same files byte for byte (`LARECOMP_GEN_JOBS=<n>`, 0 off; outside `GAMELIB_ID`).
 - Dev rebuild of the game code: `cd tools && PYTHONUTF8=1 ../build/gen-venv/Scripts/python.exe gen.py main
   ../testroot/extracted/exefs/main 0x7000000000 ../generated/main --simd c` (and `sdk ... 0x7008000000 ../generated/sdk
   --hle ../runtime/hle/hle_symbols.txt`, and `subsdk0 ... 0x700a000000 ../generated/subsdk0`), then `make ... build/za-dist/lasgame.dll` (~20 min).
@@ -41,6 +42,17 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
   unhandled-service-command lines with a rate limit); pure, tested by `tools/test_diag.py`; `docs/CRASH-DIAGNOSTICS.md`.
 - `runtime/hle/sv_event_wait.c`: `[event]` log lines, what a story event that stands still is waiting for
   (`LARECOMP_SV_EVENT_WAIT=<s>`, default 20, 0 off; `docs/CRASH-DIAGNOSTICS.md`).
+- `runtime/hle/sv_iv_judge.c`: the Boxes' Judge from the start of the game, with the IVs as numbers (F1 > Cheats, off by
+  default; `LARECOMP_SV_IV_JUDGE=1/0`). The save's own flag for it is never changed.
+- `runtime/hle/sv_encounters.c` / `sv_encounters_list.c`: wild Pokémon that are the other version's alone, unlocked in
+  the game's own encounter tables in memory (one byte a row, put back when off; `LARECOMP_SV_VERSION_EXCLUSIVES=1`,
+  `LARECOMP_SV_PARADOX_PAST=1`, `LARECOMP_SV_PARADOX_FUTURE=1`, all off by default and no menu row yet). `[encounters]`
+  log lines. A table or a row that isn't 4.0.0's (a mod's): refused, nothing written. `tools/test_sv_encounters.py`.
+- `runtime/hle/sv_cross_version.c`: the scripts' "is this Scarlet?" answered as the other game's for the functions listed
+  there (ASKERS) and nobody else. `LARECOMP_SV_CROSS_VERSION_ARMOR=1` (off by default): both of Zapapico's armor
+  exchanges in one game, by who is talked to. The other game's person is let in and placed on the free one of two spots
+  (the map's, and one by the fountain); this game's own is never moved. The game saves where they stand, so the same save
+  in the other game shows its own person by the fountain. `[crossver]` log lines. `tools/test_sv_cross_version.py`.
 - `runtime/nvn/vulkan/device.c`: present, `[mem]` and `[scale]` log lines, screenshots.
 - `runtime/nvn/maxwell/translate.c`: Maxwell shader -> GLSL/MSL.
 - `runtime/ui/launcher.mm`: the start screen (game-file setup, save import, update check).

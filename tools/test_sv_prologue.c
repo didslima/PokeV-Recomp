@@ -141,15 +141,20 @@ int main(int argc, char **argv) {
     setenv("LARECOMP_NUZLOCKE", "0", 1), sv_prologue_reset(), no_save();
     make("e", "Start", true), rt_sv_prologue_saved("e/save_0", "violet"), assert(!rt_sv_prologue_screen());
     assert(!forced());
-    // the player picks: the mode first, then a Nuzlocke's skip
+    // the player picks: the mode first, then the skip, in either mode
     unsetenv("LARECOMP_NUZLOCKE"), sv_prologue_reset(), no_save(), reboots = 0;
     assert(first_question() == ASK_MODE);
     asked = true, phase = PHASE_ENROLLED, asking = first_question(), rt_sv_prologue_choose(false);
-    assert(!mode_picked && !mode_saved && !rt_sv_prologue_screen() && phase == PHASE_NONE);
+    assert(!mode_picked && !mode_saved && rt_sv_prologue_question() == ASK_SKIP);
+    rt_sv_prologue_answer(false), assert(!rt_sv_prologue_screen() && phase == PHASE_NONE && !reboots);
+    phase = PHASE_ENROLLED, asking = ASK_MODE, rt_sv_prologue_choose(false), rt_sv_prologue_answer(true);
+    assert(rt_sv_prologue_busy() && !reboots), phase = PHASE_NONE;  // (the save is asked of the game, as a Nuzlocke's)
     commits = 0, rt_sv_prologue_saved("e/save_0", "violet"), assert(commits == 1 && !rt_sv_prologue_screen());
     phase = PHASE_ENROLLED, asking = ASK_MODE, rt_sv_prologue_choose(true);
     assert(mode_picked == 1 && !mode_saved && rt_sv_prologue_question() == ASK_SKIP);
     rt_sv_prologue_answer(false), assert(!rt_sv_prologue_screen() && !reboots);
+    sv_prologue_reset(), no_save(), rt_sv_prologue_saved("e/save_0", "scarlet"), assert(rt_sv_prologue_question() == ASK_MODE);
+    rt_sv_prologue_choose(false), assert(!mode_picked && mode_saved), rt_sv_prologue_answer(true), assert(reboots == 1);  // (the bedroom's save)
     sv_prologue_reset(), no_save(), rt_sv_prologue_saved("e/save_0", "scarlet"), assert(rt_sv_prologue_question() == ASK_MODE);
     rt_sv_prologue_choose(true), assert(mode_picked == 1 && mode_saved && rt_sv_prologue_question() == ASK_SKIP);
     asked = false, asking = ASK_NOTHING, assert(first_question() == ASK_SKIP);  // (the mode isn't asked twice)

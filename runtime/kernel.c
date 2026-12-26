@@ -291,6 +291,8 @@ static void phys_map(uint64_t addr, uint64_t size) {
     }
 }
 
+// The game's pool as the GPU driver's memory (exec.c backend_guest_pool: Linux, AMD): the range it is mapped at, 0: none
+static uint64_t drv_lo, drv_hi;
 // Unmapped pages are released and read as zero when mapped again; regions are trimmed or split.
 static void phys_unmap(uint64_t addr, uint64_t size) {
     uint64_t end = addr + size;
@@ -305,7 +307,13 @@ static void phys_unmap(uint64_t addr, uint64_t size) {
         i = -1;  // (the array changed: rescan; trimmed pieces no longer overlap)
     }
 #ifdef __linux__
-    plat_reset_guest(addr, end);
+    // (the GPU driver's mapping: cleared in place - a new mapping over it would leave the GPU on the old pages)
+    uint64_t lo = addr > drv_lo ? addr : drv_lo, hi = end < drv_hi ? end : drv_hi;
+    if (lo < hi) {
+        memset((void *)(uintptr_t)lo, 0, hi - lo);
+        if (addr < lo) plat_reset_guest(addr, lo);
+        if (hi < end) plat_reset_guest(hi, end);
+    } else plat_reset_guest(addr, end);
 #else
     memset((void *)(uintptr_t)addr, 0, size);
 #endif
@@ -1247,6 +1255,16 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
             x[0] = R_LIMIT_REACHED;
             break;
         }
+#ifdef __linux__
+        if (x[1] >= (1ull << 30) && !drv_hi && phys_new_bytes(x[0], x[1]) == x[1]) {  // (the pool, nothing in it yet)
+            extern bool backend_guest_pool(uint64_t addr, uint64_t size, uint64_t *mapped);
+            uint64_t a = x[0], sz = x[1], mapped = 0;
+            pthread_mutex_unlock(&g_mlock);  // (it asks kernel_range_free; the caller owns the range until it is told)
+            bool ok = backend_guest_pool(a, sz, &mapped);
+            pthread_mutex_lock(&g_mlock);
+            if (ok) drv_lo = a, drv_hi = a + mapped;
+        }
+#endif
         phys_map(x[0], x[1]);
         pthread_mutex_unlock(&g_mlock);
         x[0] = R_OK;
@@ -1436,6 +1454,7 @@ void kernel_reset(void) {
     g_syncwaiters = NULL;
     memset(handles, 0, sizeof handles);
     nregions = 0;
+    drv_lo = drv_hi = 0;  // (vk_exec_reset gave the pool back)
     heap_size = 0;
     tls_next = TLS_BASE;
     next_thread_id = 0x50;

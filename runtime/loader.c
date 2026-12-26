@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "rt.h"
+#include "sv_plugin.h"
 
 Module g_modules[4];
 int g_nmodules;
@@ -228,5 +229,13 @@ void loader_load(const char *exefs) {
         m->name = subs[i];
         load_nso(m, path, SUBSDK_BASE + i * SUBSDK_STEP);
     }
+    // a mod's own code: in the place after the game's modules (their addresses never move)
+    Module *plugin = NULL;
+    if (sv_plugin_nso() && g_nmodules == 3) {
+        plugin = &g_modules[g_nmodules++];
+        plugin->name = "subsdk9";
+        load_nso(plugin, sv_plugin_nso(), SUBSDK_BASE + SUBSDK_STEP);
+    }
     for (int i = 0; i < g_nmodules; i++) relocate(&g_modules[i]);
+    if (plugin) sv_plugin_loaded(plugin->base, g_modules[0].size);
 }

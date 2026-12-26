@@ -24,6 +24,12 @@ def main():
             if r.returncode:
                 sys.stderr.write(r.stderr)
                 raise SystemExit(f'{t}: exit {r.returncode}')
+    # Verify runtime/main.c initializes active shiny-rate slot after fs_set_game_slot() and settings_load()
+    with open(os.path.join(ROOT, 'runtime', 'main.c'), encoding='utf-8') as f:
+        main_c = f.read()
+    boot = main_c[main_c.index('static void boot('):main_c.index('static void ', main_c.index('static void boot(') + 1)]
+    assert 'fs_set_game_slot(' in boot and 'settings_load();' in boot and 'rt_sv_shiny_rate_set_slot(fs_game_slot());' in boot
+    assert boot.index('fs_set_game_slot(') < boot.index('settings_load();') < boot.index('rt_sv_shiny_rate_set_slot(fs_game_slot());')
     print('sv shiny C tests: passed')
 
 

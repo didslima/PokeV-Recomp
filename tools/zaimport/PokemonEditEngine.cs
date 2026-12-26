@@ -68,7 +68,10 @@ public static class PokemonEditEngine
         AbilityOption[] Abilities, int[] Ivs, int[] Evs, int[] Stats, int[] Moves, int HeldItem, int TeraType, int TeraOriginal,
         bool TeraEditable, int Ball, string Trainer, uint TrainerId, int MaxNickname, bool Locked, bool Legal, string[] Issues,
         int[] Types,  // (one or two, of its form)
-        int[] LegalMoves);  // (what it can have learnt, as it is: species, level, origin)
+        int[] LegalMoves,  // (what it can have learnt, as it is: species, level, origin)
+        int[] BaseStats,  // (species+form base stats: HP, Atk, Def, SpA, SpD, Spe)
+        bool UnknownOrigin,  // (its only issue: the original game has no such encounter - caught with a mod, usually)
+        int MetLevel, string MetPlace);
 
     public sealed record ListResult(bool Ok, string Game, int Boxes, int SlotsPerBox, string[] BoxNames, List<Mon> Pokemon);
     public sealed record EditResult(bool Ok, bool Written, int Changed, List<Mon> Pokemon);
@@ -224,7 +227,10 @@ public static class PokemonEditEngine
             Legal.GetMaxLengthNickname(9, (LanguageID)pk.Language),
             box != PartyBox && sav.IsBoxSlotLocked(box, slot), la.Valid, issues,
             pi.Type1 == pi.Type2 ? [pi.Type1] : [pi.Type1, pi.Type2],
-            Enumerable.Range(1, sav.MaxMoveID).Where(m => learn.CanLearn((ushort)m) && !MoveInfo.IsDummiedMove(pk, (ushort)m)).ToArray());
+            Enumerable.Range(1, sav.MaxMoveID).Where(m => learn.CanLearn((ushort)m) && !MoveInfo.IsDummiedMove(pk, (ushort)m)).ToArray(),
+            [pi.HP, pi.ATK, pi.DEF, pi.SPA, pi.SPD, pi.SPE],
+            issues.Length == 1 && la.EncounterMatch is EncounterInvalid && !pk.FatefulEncounter,
+            pk.MetLevel, GameInfo.GetStrings(lang).GetLocationName(false, pk.MetLocation, 9, 9, pk.Version));
     }
 
     // ---- editing
@@ -273,7 +279,7 @@ public static class PokemonEditEngine
             wanted[(box, slot)] = pk.Data.ToArray();
         }
 
-        updated = changed == 0 ? original : sav.Write().ToArray();
+        updated = changed == 0 ? original : SaveCheatEngine.Serialize(sav);
         // read back from the bytes themselves, before anything goes to disk
         var after = SaveCheatEngine.TryLoadSAV9SV(updated);
         if (after is null || !after.ChecksumsValid) throw new EditException("verification failed: checksums");
@@ -447,6 +453,19 @@ public static class PokemonEditEngine
     public sealed record CatalogResult(bool Ok, string Language, List<Named> Species, List<MoveEntry> Moves, List<Named> Items,
         List<Named> Abilities, List<Named> Natures, List<Named> Types, List<Named> Balls);
 
+    // The items' names, a TM's with its move's: "TM171 Tera Blast". (The records go by the TM's number; 0 is none.)
+    private static string[] ItemNames(GameStrings s, PK9 probe)
+    {
+        var names = s.GetItemStrings(EntityContext.Gen9, GameVersion.VL).ToArray();
+        var english = GameInfo.GetStrings("en").itemlist;
+        var moves = probe.Permit.RecordPermitIndexes;
+        for (int i = 0; i < names.Length && i < english.Length; i++)
+            if (english[i].StartsWith("TM", StringComparison.Ordinal) && int.TryParse(english[i].AsSpan(2), out int n) &&
+                n > 0 && n < moves.Length)
+                names[i] += " " + s.Move[moves[n]];
+        return names;
+    }
+
     public static CatalogResult Catalog(string lang)
     {
         var s = GameInfo.GetStrings(lang);
@@ -461,7 +480,7 @@ public static class PokemonEditEngine
             Enumerable.Range(1, sav.MaxMoveID).Where(i => MoveInfo.IsMoveKnowable((ushort)i) && !MoveInfo.IsDummiedMove(probe, (ushort)i))
                 .Select(i => new MoveEntry(i, s.Move[i], MoveInfo.GetType((ushort)i, EntityContext.Gen9), probe.GetMovePP((ushort)i, 0),
                     MoveCategories.Get(i))).ToList(),
-            Names(sav.HeldItems.ToArray().Where(i => i != 0).Select(i => (int)i).Distinct().Order(), s.itemlist),
+            Names(sav.HeldItems.ToArray().Where(i => i != 0).Select(i => (int)i).Distinct().Order(), ItemNames(s, probe)),
             Names(Enumerable.Range(1, sav.MaxAbilityID), s.Ability), Names(Enumerable.Range(0, 25), s.natures), types,
             Names(Enumerable.Range(1, sav.MaxBallID), s.balllist));
     }

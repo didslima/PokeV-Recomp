@@ -128,6 +128,7 @@ extern "C" void plat_sleep_until_ns(uint64_t) {}
 extern "C" intptr_t plat_spawn(const char *const *argv,const char *log,bool append) { return start_cb(argv,log,append); }
 extern "C" int plat_proc_wait(intptr_t h,bool block) { return wait_cb(h,block); }
 extern "C" void plat_proc_kill(intptr_t h) { kill_cb(h); }
+extern "C" int plat_rename(const char *a,const char *b) { return rename(a,b); }
 extern "C" bool plat_is_symlink(const char *p) { return std::filesystem::is_symlink(std::filesystem::symlink_status(p)); }
 extern "C" bool plat_remove_tree(const char *p) { std::error_code e; std::filesystem::remove_all(p, e); return !e; }
 '''

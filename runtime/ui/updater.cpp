@@ -1,4 +1,5 @@
 #include "updater.h"
+#include "../log_private.h"
 #include "win_zip.h"
 
 #include "../cache_sha256.h"
@@ -1176,7 +1177,7 @@ static void *check_thread(void *) {
     long long cur_rank = updater_tag_rank(cur_ver);
     long long lat_rank = updater_tag_rank(parsed.tag_name);
     if (lat_rank > cur_rank) {
-        fprintf(stderr, "[updater] update available: %s (installed %s)\n",
+        log_err("[updater] update available: %s (installed %s)\n",
                 parsed.tag_name.c_str(), cur_ver.c_str());
         set_check_result(UPD_CHK_AVAILABLE, parsed.tag_name, parsed.html_url, parsed.body,
                          parsed.linux_asset_url, parsed.linux_asset_size, parsed.sha256sums_url, "",

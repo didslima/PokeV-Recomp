@@ -27,10 +27,21 @@ public static class ZaImportLogic
         new(0x01001F5010DFA000, "Pokémon Legends Arceus"),
     };
 
-    public static ClassifyResult Classify(IReadOnlyList<NcaEntry> entries, bool aocOnly)
+    // game: only that game's packages count (its base title id; 0: the first game found). DLC added to a copy already set
+    // up must be that game's: a folder can hold Scarlet's and Violet's (issue #202)
+    public static ClassifyResult Classify(IReadOnlyList<NcaEntry> entries, bool aocOnly, ulong game = 0)
     {
         if (entries.Count == 0)
             return new ClassifyResult(0, null, -1, -1, Array.Empty<int>(), "no game packages found");
+
+        if (game != 0)
+        {
+            string wanted = SupportedGames.Where(g => g.Id == game).Select(g => g.Name).FirstOrDefault() ?? $"title {game:x16}";
+            entries = entries.Select(e => (e.TitleId & ~0x1FFFUL) == game ? e : new NcaEntry(0, false, false, false)).ToList();
+            if (entries.All(e => e.TitleId == 0))
+                return new ClassifyResult(game, wanted, -1, -1, Array.Empty<int>(),
+                    $"no {wanted} {(aocOnly ? "DLC " : "")}packages found in these files");
+        }
 
         ulong zaBase = SupportedGames.Select(g => g.Id).FirstOrDefault(id => entries.Any(e => e.TitleId == id));
         if (zaBase == 0 && aocOnly)

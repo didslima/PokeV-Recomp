@@ -327,22 +327,75 @@ public static class SaveCheatEngine
     {
         // Note: PKHeX's SAV9SV(Memory<byte>) / SaveUtil.TryGetSaveFile(Memory<byte>) may decrypt the buffer in-place via SwishCrypto.Decrypt,
         // so always validate on a clone to keep the caller's buffer untouched.
-        byte[] copy = (byte[])bytes.Clone();
-        if (SaveUtil.TryGetSaveFile(copy, out var rawSav))
-            return rawSav as SAV9SV; // (null: a valid save of a different Pokémon generation/title)
+        try
+        {
+            if (SaveUtil.TryGetSaveFile((byte[])bytes.Clone(), out var rawSav))
+                return rawSav as SAV9SV; // (null: a valid save of a different Pokémon generation/title)
+        }
+        catch (KeyNotFoundException) { }  // (a new game's: below)
 
-        if (!SwishCrypto.GetIsHashValid(copy))
+        if (!SwishCrypto.GetIsHashValid((byte[])bytes.Clone()))
             return null;
 
         try
         {
-            var candidate = new SAV9SV(copy);
+            var candidate = new SAV9SV((byte[])bytes.Clone());
             return candidate.ChecksumsValid ? candidate : null;
+        }
+        catch (KeyNotFoundException)
+        {
+            return TryLoadNewGame(bytes);
         }
         catch
         {
             return null;
         }
+    }
+
+    // A new game's save has no enrollment date until the player joins the academy, and PKHeX's SAV9SV can't be made without
+    // that block. It is read with an empty one, which Serialize leaves out again: the game must find its save as it left it.
+    private const uint KEnrollmentDate = 0xC7409C89;
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<SAV9SV, object> NotEnrolled = new();
+
+    private static SAV9SV? TryLoadNewGame(byte[] bytes)
+    {
+        try
+        {
+            var blocks = SwishCrypto.Decrypt((byte[])bytes.Clone()).ToList();
+            int at = blocks.FindIndex(b => b.Key >= KEnrollmentDate);  // (sorted by key: PKHeX searches them so)
+            if (at < 0 || blocks[at].Key == KEnrollmentDate)
+                return null;
+            blocks.Insert(at, EmptyObject(KEnrollmentDate, 4));
+            var sav = new SAV9SV(SwishCrypto.Encrypt(blocks));
+            if (!sav.ChecksumsValid)
+                return null;
+            NotEnrolled.Add(sav, sav.AllBlocks);
+            return sav;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static SCBlock EmptyObject(uint key, int size)
+    {
+        var buf = new byte[4 + 1 + 4 + size];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(buf, key);
+        buf[4] = (byte)SCTypeCode.Object;
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(5), size);
+        var rng = new SCXorShift32(key);
+        for (int i = 4; i < buf.Length; i++) buf[i] ^= rng.Next();
+        int offset = 0;
+        return SCBlock.ReadFromOffset(buf, ref offset);
+    }
+
+    // The save's bytes as the game reads them. Always this, never sav.Write(): see TryLoadNewGame.
+    internal static byte[] Serialize(SAV9SV sav)
+    {
+        if (!NotEnrolled.TryGetValue(sav, out _))
+            return sav.Write().ToArray();
+        return SwishCrypto.Encrypt(sav.AllBlocks.Where(b => b.Key != KEnrollmentDate).ToList()).ToArray();
     }
 
     public static ApplyResult ApplyToBytes(byte[] originalBytes, string? expectedGameSlot, IReadOnlyList<CheatSpec> specs, out byte[]? updatedBytes)
@@ -404,7 +457,7 @@ public static class SaveCheatEngine
 
         // Persist modified pouches back into SCBlocks and export with recalculated checksums/footer.
         bag.CopyTo(sav);
-        byte[] candidate = sav.Write().ToArray();
+        byte[] candidate = Serialize(sav);
 
         // Post-write verification on an independent reload before touching disk.
         SAV9SV? verified;

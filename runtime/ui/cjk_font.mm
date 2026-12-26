@@ -1,4 +1,5 @@
 #include "cjk_font.h"
+#include "launcher/infra/utf8_path.h"
 #include "imgui_internal.h"  // (ImTextCharFromUtf8)
 
 #include <math.h>
@@ -20,7 +21,7 @@ struct FontFile {
     size_t u32(size_t o) const { return (size_t)u16(o) << 16 | u16(o + 2); }
     FontFile() : has(65536) {
         char p[1024];
-        FILE *f = rt_resource("NotoSansSC-Medium.otf", "third_party/fonts/NotoSansSC/NotoSansSC-Medium.otf", p, sizeof p) ? fopen(p, "rb") : NULL;
+        FILE *f = rt_resource("NotoSansSC-Medium.otf", "third_party/fonts/NotoSansSC/NotoSansSC-Medium.otf", p, sizeof p) ? launcher::utf8_fopen(p, "rb") : NULL;
         if (!f) { fprintf(stderr, "[ui] NotoSansSC-Medium.otf is missing: no Chinese text\n"); return; }
         unsigned char b[65536];
         for (size_t k; (k = fread(b, 1, sizeof b, f)) > 0;) data.insert(data.end(), b, b + k);

@@ -855,6 +855,7 @@ void rt_sv_anim_boot(void) {
     Module *m = &g_modules[0];
     scene_scale_boot(m);
     trees_boot(m);
+    { extern void rt_sv_iv_judge_boot(const Module *m); rt_sv_iv_judge_boot(m); }  // (sv_iv_judge.c)
     anim_ok = false;
     if (!registered && getenv("LARECOMP_PEOPLE_ANIM_LOG")) hle_override(PANIM_JOB, panim_job, "people_anim_job");
     if (!m->base || ANIM_PICK - 0x7000000000ull + 0xa4 > m->text_off + m->text_size) return;
