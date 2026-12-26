@@ -462,8 +462,9 @@ the atmospheric lookup table for its color. The beam pass runs at a
 quarter of each image dimension. Eight near samples and up to six additional samples out to the cloud
 base or 1.4 km test directional visibility through the triangle scene
 and cloud field.
-The local approximation integrates the angular extent of bright mesh
-sources and tests visibility at one point per candidate. It skips
+The local approximation clips the view segment to a four-metre sphere
+around each bright triangle and checks visibility at two angular
+quadrature points. Sources fade between 56 and 64 metres. It skips
 screen-only sources. A 64-texel mask selects nearby bright triangles
 from all 4096 possible entries, independent of publication order. Depth-aware
 upsampling limits light bleeding across silhouettes. It can still show

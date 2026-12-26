@@ -300,6 +300,14 @@ void main(){
         }
         if(bits!=0u)residual+=1.;
     }
+    vec2 chord=airInterval(8.,0.,20.,1.);
+    vec2 clipped=airInterval(8.,0.,7.,1.);
+    vec2 behind=airInterval(-1.,0.,7.,1.);
+    vec2 blocked=airInterval(8.,0.,3.,1.);
+    if(length(chord-vec2(-atan(4.),atan(4.)))>.0001 ||
+       length(clipped-vec2(-atan(4.),-atan(1.)))>.0001 ||
+       length(behind-vec2(atan(1.),atan(4.)))>.0001 ||
+       blocked.x!=blocked.y)residual+=1.;
     vec4 pane=vec4(.15,.24,.68,25./255.);
     vec3 clearFinish=vec3(1.,0.,64./255.);
     if(!windowPane(0u,pane,clearFinish) || windowPane(21u,pane,clearFinish) ||
