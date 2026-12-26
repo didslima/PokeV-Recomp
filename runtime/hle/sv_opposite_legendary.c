@@ -8,9 +8,10 @@
 //     species, written twice. The game picks one by the version, reads it once with the area and makes its objects from it
 //     then (changing it later does nothing: tried). So the file is laid over the packs' (services/fs.c, as the Battle
 //     Tower's trainers), and the species changed in what the game has just read.
-// So which of the two stands there is settled as the area loads: the other one is there from the first load of the area
-// with this game's own caught (leave and come back, or load the save), never in the visit in which it was caught. And never
-// both: this game's own comes only while it isn't caught.
+// So which of the two stands there is settled as that file is read, and the game keeps it from then on (walking into a
+// station, or out of Area Zero and back, reads nothing: seen). The other one is there once the save is loaded with this
+// game's own caught: after it was caught, not before the game is started again. And never both: this game's own comes only
+// while it isn't caught.
 //
 // WHAT THE SAVE HOLDS, and why the event is not simply started over. An event's state (None, Start, InProgress, End) is save
 // data (EventSystem_Event_sub_018_CurrentState). The game shows this one again after a lost battle by putting it back to
@@ -25,7 +26,8 @@
 //
 // What is missing: a save has no place for "the other one was caught too". It is remembered until a save is loaded or the
 // game ends; then the other one stands there again. Not solved here, on purpose: a new flag needs a decision about saves.
-// Knocked out, it is gone until the area loads again (the game brings its own back at once, if the flag isn't set: it is).
+// Knocked out, or the battle lost, it is back when the player has been out of Area Zero (the game does this for its own by the
+// state and the flag, which are both past it here).
 #include "../hle.h"
 #include "../rt.h"
 #include <pthread.h>
@@ -204,14 +206,17 @@ void rt_sv_opposite_script(uint64_t L, uint64_t globals) {
         s.model = NO_MODEL, s.opened = 0, s.steady = 0;  // (its area is still to be read)
     } else if (caught != s.caught) LOG("[opposite] this game's own legendary is %scaught\n", caught ? "" : "not ");
     s.caught = caught;
-    bool wanted = caught && !s.done && s.model == OTHER && s.opened != s.reads;
+    // once a read; and again when the event is over, this one not caught, and the player outside (isInField: Paldea, not
+    // Area Zero nor its stations)
+    const uint8_t *in = field(field(field(G, "C8F93126DACB9F8DD"), "S93A2C11A3020463D"), "isInField");
+    bool wanted = caught && !s.done && s.model == OTHER && (s.opened != s.reads || (s.event && is_true(at(in, 2))));
     pthread_mutex_unlock(&lock);
     uint64_t name = wanted ? quiet(globals) : 0;
     if (!name) { s.steady = 0; return; }
     if (++s.steady < STEADY) return;
     s.steady = 0;
     pthread_mutex_lock(&lock);
-    s.opened = s.reads;  // (before the call: once a load, whatever comes of it)
+    s.opened = s.reads, s.event = false;  // (before the call: once, whatever comes of it)
     pthread_mutex_unlock(&lock);
     LuaValue arg = {name, LUA_STRING}, none;
     bool ok = rt_lua_ask(L, field(field(G, "C8568A4DA5C1FB1A5"), "S461ACB8B9D0FD808"), &arg, 1, &none, 0);

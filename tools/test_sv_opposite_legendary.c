@@ -57,7 +57,7 @@ static bool same(u64 s, const char *want) { return !strcmp((char *)B(s + 0x18), 
 // ---- the scripts' world
 typedef struct { u64 v, tag; } Value;
 enum { INDEX = 1, STATE_NAME, REOPEN };
-static struct { u64 g, events, flags, queue, post_end, progress, event_id; const char *state; int reopened; bool fails; } w;
+static struct { u64 g, events, flags, queue, post_end, in_field, progress, event_id; const char *state; int reopened; bool fails; } w;
 bool rt_lua_ask(u64 L, const uint8_t *f, const Value *a, int n, Value *res, int nres) {
     (void)L;
     if (!f) return false;
@@ -92,6 +92,9 @@ static void world(void) {
     set(e2, "sceneName", str("sub_018_post_end"), S), set(k2, "eventInfo", e2, T), set(k2, "isLoaded", 0, TRUE_), w.post_end = k2;
     set(scenes, "h", s1, T), set(s1, "item", k1, T), set(s1, "next", s2, T), set(s2, "item", k2, T), item(g2, 4, scenes, T);
     set(groups, "S73185C5E274F94E6", list, T), set(groups, "S461ACB8B9D0FD808", REOPEN, F), set(w.g, "C8568A4DA5C1FB1A5", groups, T);
+    u64 where = table(0), place = table(0);
+    w.in_field = table(2), item(w.in_field, 2, 0, 1), set(place, "isInField", w.in_field, T), set(where, "S93A2C11A3020463D", place, T);
+    set(w.g, "C8F93126DACB9F8DD", where, T);
     (void)queue;
 }
 static void frames(int n) { for (int i = 0; i < n; i++) if (rt_sv_opposite_wants_scripts()) rt_sv_opposite_script(0, w.g); }
@@ -240,17 +243,24 @@ int main(void) {
         set(w.queue, "h", table(0), T), area(game), frames(LONG);
         assert(version(WORDS, (u64)game) == !(u64)game && version(BATTLE, (u64)game) == !(u64)game && !talk(ACTIVE, TALK, "sub_018", "End"));
         assert(w.reopened == 2), set(w.queue, "h", 0, 0), frames(LONG), assert(w.reopened == 3 && talk(ACTIVE, TALK, "sub_018", "End"));
+        // lost or knocked out: again once the player is outside and no event runs any more, and not a second time
+        assert(version(BATTLE, (u64)game) == !(u64)game), frames(LONG), assert(w.reopened == 3);
+        set(w.queue, "h", table(0), T), item(w.in_field, 2, 0, TRUE_), frames(LONG), assert(w.reopened == 3 && version(WORDS, (u64)game) == !(u64)game);
+        set(w.queue, "h", 0, 0), frames(LONG), assert(w.reopened == 4), frames(LONG), assert(w.reopened == 4 && version(WORDS, (u64)game) == (u64)game);
+        item(w.in_field, 2, 0, 1), frames(LONG), assert(w.reopened == 4 && talk(ACTIVE, TALK, "sub_018", "End"));
+        assert(version(BATTLE, (u64)game) == !(u64)game);
         // caught: only the event's own word for it counts
         f = EVENT_, f.pc--, caught_in(f), f = EVENT_, f.line++, caught_in(f), f = EVENT_, f.size++, caught_in(f);
         assert(talk(ACTIVE, TALK, "sub_018", "End"));
         set(w.queue, "h", table(0), T), area(game), caught_in(EVENT_), set(w.queue, "h", 0, 0), frames(LONG);  // (read again just then, too)
-        assert(w.reopened == 3 && !talk(ACTIVE, TALK, "sub_018", "End") && version(WORDS, (u64)game) == !(u64)game);  // (the words that follow are still its)
+        assert(w.reopened == 4 && !talk(ACTIVE, TALK, "sub_018", "End") && version(WORDS, (u64)game) == !(u64)game);  // (the words that follow are still its)
         assert(start_over("sub_018", "End"));
-        assert(area(game) == OWN), frames(LONG), assert(w.reopened == 3);
+        assert(area(game) == OWN), frames(LONG), assert(w.reopened == 4);
+        item(w.in_field, 2, 0, TRUE_), frames(LONG), assert(w.reopened == 4), item(w.in_field, 2, 0, 1);  // (outside, once caught: nobody)
         // another save, this game's own not caught in it; then one where it is: the capture wasn't remembered
         a_save(false, "InProgress"), frames(16), assert(area(game) == OWN), frames(LONG);
-        assert(w.reopened == 3 && !start_over("sub_018", "End")), nothing_is_told();
-        a_save(true, "End"), frames(16), assert(area(game) == OTHER), frames(LONG), assert(w.reopened == 4);
+        assert(w.reopened == 4 && !start_over("sub_018", "End")), nothing_is_told();
+        a_save(true, "End"), frames(16), assert(area(game) == OTHER), frames(LONG), assert(w.reopened == 5);
         // its words alone begin nothing; then the event as it is played, caught, with nothing read in between
         assert(version(WORDS, (u64)game) == (u64)game && version(BATTLE, (u64)game) == !(u64)game && version(WORDS, (u64)game) == !(u64)game);
         assert(talk(ACTIVE, TALK, "sub_018", "End")), caught_in(EVENT_), assert(nobody_talks());
@@ -260,7 +270,7 @@ int main(void) {
         // another save: that event isn't its
         a_save(false, "InProgress"), frames(16), assert(version(WORDS, (u64)game) == (u64)game), a_save(true, "End"), frames(16);
         // a save loaded over it: nothing is told before its area is there
-        a_save(true, "End"), frames(LONG), assert(w.reopened == 4), nothing_is_told();
+        a_save(true, "End"), frames(LONG), assert(w.reopened == 5), nothing_is_told();
         // the scripts' own function fails: once a load, no more
         w.fails = true, assert(area(game) == OTHER);
         int was = w.reopened;

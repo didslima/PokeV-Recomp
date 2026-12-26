@@ -52,12 +52,13 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
   exchanges in one game, by who is talked to. The other game's person is let in and placed on the free one of two spots
   (the map's, and one by the fountain); this game's own is never moved. The game saves where they stand, so the same save
   in the other game shows its own person by the fountain. `[crossver]` log lines. `tools/test_sv_cross_version.py`.
-- `runtime/hle/sv_opposite_legendary.c`: a prototype (`LARECOMP_SV_OPPOSITE_LEGENDARY=1`, off by default, no menu row): Area
-  Zero's second legendary (event `sub_018`) once more as the other game's, after this game's own is caught. Its scene file
-  is a layer (`cache/opposite_legendary/`, made by `tools/za/sv_opposite_legendary.py` from the player's files), its
-  species changed as the game reads it; the version answers go through `sv_cross_version.c`. Never write the event's state
-  (save data: InProgress would bring this game's own back). That the other one was caught isn't remembered after a
-  reload. `[opposite]` log lines. `tools/test_sv_opposite_legendary.py`.
+- `runtime/hle/sv_opposite_legendary.c`: a prototype (`LARECOMP_SV_OPPOSITE_LEGENDARY=1`, off by default, no menu row):
+  Area Zero's second legendary (event `sub_018`) once more as the other game's, after this game's own is caught (from
+  the next start of the game: the scene is read once). Its scene file is a layer (`cache/opposite_legendary/`, made by
+  `tools/za/sv_opposite_legendary.py` from the player's files), its species changed as the game reads it; the version
+  answers go through `sv_cross_version.c`. Never write the event's state (save data: InProgress would bring this game's
+  own back). That the other one was caught isn't remembered after a reload. `[opposite]` log lines.
+  `tools/test_sv_opposite_legendary.py`.
 - `runtime/nvn/vulkan/device.c`: present, `[mem]` and `[scale]` log lines, screenshots.
 - `runtime/nvn/maxwell/translate.c`: Maxwell shader -> GLSL/MSL.
 - `runtime/ui/launcher.mm`: the start screen (game-file setup, save import, update check).
