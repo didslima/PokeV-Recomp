@@ -47,10 +47,12 @@ static uint64_t rd64(uint64_t a) { return *(const uint64_t *)(uintptr_t)a; }
 
 void sv_tower_call(uint64_t L, uint64_t f, uint64_t ci, uint64_t n);  // (sv_battle_tower.c: the same hook)
 void sv_cross_version_call(uint64_t L, uint64_t f, uint64_t ci, uint64_t n);  // (sv_cross_version.c: too)
+void sv_opposite_call(uint64_t L, uint64_t f, uint64_t ci, uint64_t n);  // (sv_opposite_legendary.c: too)
 
 void rt_sv_move_arrival(uint64_t L, uint64_t f, uint64_t ci, uint64_t n) {
     sv_tower_call(L, f, ci, n);
     sv_cross_version_call(L, f, ci, n);
+    sv_opposite_call(L, f, ci, n);
     if (f != DIST_FN || (uint32_t)n != 1) return;
     if (env < 0) {
         const char *e = getenv("LARECOMP_SV_MOVE_ARRIVAL");

@@ -179,6 +179,10 @@ void rt_sv_cross_version_script(uint64_t L, uint64_t globals) {
 }
 
 // ---- who may be told otherwise. answer(ci, own): the version to say to the function of this CallInfo; own: the game's
+// Area Zero's second legendary (sv_opposite_legendary.c): the battle and all around it, and the words afterwards
+int sv_opposite_version(int own);
+static int legendary(uint64_t ci, int own) { (void)ci; return sv_opposite_version(own); }
+
 static const struct {
     const char *name;
     uint32_t line, size;  // its linedefined and number of instructions: no other function of the scripts has both
@@ -186,6 +190,8 @@ static const struct {
     int (*answer)(uint64_t ci, int own);
 } ASKERS[] = {
     {"the armor exchange", 140876, 176, 17, exchange},  // C2B2312516D5F0A2E.FD8D5F3745B4B5174 (main_dynamic)
+    {"the second legendary", 140598, 589, 5, legendary},  // C2B2685516D62036E.FD8D5F3745B4B5174 (main_dynamic)
+    {"the second legendary's words", 140718, 21, 2, legendary},  // C2B2685516D62036E.F8CA794A024772373 (main_dynamic)
 };
 
 static void version_asked(uint64_t L, uint64_t ci) {

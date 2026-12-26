@@ -276,7 +276,8 @@ static void rom_dir_path(const uint8_t *dmeta, uint32_t dsize, uint32_t dir, cha
 // The game keeps its files in packs (arc/data.trpfs) listed by arc/data.trpfd, and reads a file from the RomFS
 // only when the list doesn't have it: so the game's data.trpfd is served without the layered files' entries
 // (trpfd_unlist). A mod's own data.trpfd is never used (it's made for the mod's game version).
-static char layer_root[19][1100];  // seed + optional Xbox presentation + 15 user mods + Pokédex units + Battle Tower
+// seed + optional Xbox presentation + 15 user mods + Pokédex units + Battle Tower + Area Zero's second legendary
+static char layer_root[20][1100];
 static int nlayers = -1;
 static bool trinity;  // the RomFS has arc/data.trpfd
 static uint8_t *xbox_arc;
@@ -372,6 +373,14 @@ static void tower_layer(void) {
     if (p) strlcpy(layer_root[nlayers++], p, sizeof *layer_root);
 }
 
+// Area Zero's second legendary (runtime/hle/sv_opposite_legendary.c, off by default): the scene it stands in, the game's own
+// stored so that the species can be changed as it is read. After the mods too: one with its own scene keeps it.
+static void legendary_layer(void) {
+    extern const char *sv_opposite_layer(void);
+    const char *p = sv_opposite_layer();
+    if (p) strlcpy(layer_root[nlayers++], p, sizeof *layer_root);
+}
+
 static void layer_init(void) {
     if (nlayers >= 0) return;
     nlayers = 0;
@@ -380,7 +389,7 @@ static void layer_init(void) {
     const char *seed = rando_seed_dir();
     if (seed) snprintf(layer_root[nlayers++], sizeof *layer_root, "%s/romfs", seed);
     DIR *d = opendir("mods");
-    if (!d) { units_layer(), tower_layer(); return; }
+    if (!d) { units_layer(), tower_layer(), legendary_layer(); return; }
     char names[15][256];
     int n = 0;
     settings_load();  // (the start screen's Mods page: mods_off, mods_order)
@@ -405,7 +414,7 @@ static void layer_init(void) {
         snprintf(layer_root[nlayers++], sizeof *layer_root, "mods/%s/romfs", names[i]);
         LOG("[fs] mod: %s\n", names[i]);
     }
-    units_layer(), tower_layer();
+    units_layer(), tower_layer(), legendary_layer();
 }
 
 static bool layer_file(const char *path, char *out, size_t cap) {
@@ -919,6 +928,9 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
             if (n > 0 && path && !strcmp(path, "world/data/trainer/trdata/trdata_array.bin"))
                 sv_tower_table_read(b->addr, off - base, (uint64_t)n);
             extern void sv_tower_talk_read(uint64_t addr, const char *path, uint64_t off, uint64_t size);
+            extern void sv_opposite_scene_read(uint64_t addr, const char *path, uint64_t off, uint64_t size);
+            if (n > 0 && path && !strncmp(path, "world/scene/", 12))
+                sv_opposite_scene_read(b->addr, path, off - base, (uint64_t)n);
             if (n > 0 && path && !strncmp(path, "message/dat/", 12)) sv_tower_talk_read(b->addr, path, off - base, (uint64_t)n);
         }
         if (n < 0) LOG("[fs] storage read failed at %llx: %s\n", (unsigned long long)off, strerror(errno));
