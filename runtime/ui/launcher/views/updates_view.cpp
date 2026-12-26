@@ -1,5 +1,6 @@
 #include "updates_view.h"
 
+#include "../../cjk_font.h"
 #include "../../design/icons.h"
 #include "../../design/theme.h"
 #include "../../design/tokens.h"
@@ -479,6 +480,7 @@ void render_diagnostics_subtab(LauncherController &ctrl, const ui_design::FontSe
                     } else if (line.find("WARN") != std::string::npos || line.find("[slow]") != std::string::npos) {
                         col = t.status_warning;
                     }
+                    cjk_want(line.c_str(), nullptr);  // (folder and mod names)
                     ImGui::TextColored(col, "%s", line.c_str());
                 }
                 if (fonts.caption) ImGui::PopFont();

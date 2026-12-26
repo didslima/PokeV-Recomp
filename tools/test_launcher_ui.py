@@ -115,6 +115,8 @@ void pokev_ui_test_record_button(const char *id, ImVec2 min, ImVec2 max) {
 
 bool cjk_can_draw(const std::string &s) { return !s.empty(); }
 void cjk_want_name(const char *) {}
+static std::string g_cjk_wanted;
+void cjk_want(const char *s, const ImFont *, int) { g_cjk_wanted += s; }
 
 // ---- Controllable OSK / ui_input_text harness (faithfully mimics osk.mm async buffer storage!) ----
 struct MockOsk {
@@ -1021,6 +1023,36 @@ static void test_uat_navigation_and_isolation(const fs::path &tmp) {
     ctrl.shutdown();
 }
 
+// ------------------------------------------------------------------ Test 5a: the player's own text is asked of the Chinese
+// font by the first frame that shows it, no other page needed: the party on Home, a mod's name (#165)
+static void test_player_text_wanted(const fs::path &tmp) {
+    NullUpdater upd;
+    LauncherBackendHooks hooks;
+    hooks.probe_installation = [&](GameSlot s) {
+        GameInstallation i; i.slot = s; i.readiness = GameReadiness::Ready; i.install_dir = tmp.u8string() + "/\xe6\xb8\xb8\xe6\x88\x8f";
+        return i;
+    };
+    hooks.load_party = [](GameSlot) { PartyMon m; m.species = 448; m.level = 29; m.name = "\xe8\xb7\xaf\xe5\x8d\xa1\xe5\x88\xa9\xe6\xac\xa7"; return std::vector<PartyMon>{m}; };
+    LauncherController ctrl(std::move(hooks), &upd);
+    ctrl.initialize("v0", tmp.u8string(), "Vulkan", GameSlot::Violet, UI_LANG_ZH, false);
+    views::AppShellCallbacks cb;
+    ui_design::FontSet fonts{};
+    cb.tools.get_mods = [] { ModEntry m; m.name = "\xe7\x99\xbe\xe5\x8f\x98"; return std::vector<ModEntry>{m}; };
+    g_cjk_wanted.clear();
+    for (NavSection page : {NavSection::Home, NavSection::Tools}) {
+        ctrl.set_tools_subtab(ToolsSubTab::Mods);
+        ctrl.navigate_to(page);
+        ctrl.tick();
+        begin_headless_frame(1600.0f, 1000.0f);
+        views::render_app_shell(ctrl, fonts, cb, false);
+        end_headless_frame();
+        if (page == NavSection::Home) assert(g_cjk_wanted.find("\xe8\xb7\xaf\xe5\x8d\xa1") != std::string::npos);
+    }
+    for (const char *s : {"\xe8\xb7\xaf\xe5\x8d\xa1\xe5\x88\xa9\xe6\xac\xa7", "\xe7\x99\xbe\xe5\x8f\x98", "/\xe6\xb8\xb8\xe6\x88\x8f"})
+        assert(g_cjk_wanted.find(s) != std::string::npos);
+    ctrl.shutdown();
+}
+
 // ------------------------------------------------------------------ Test 5b: Add DLC, clicked where it is drawn: Home (the
 // active game) and each game's card on the Games page start the one workflow, for the game whose button it is.
 static void test_dlc_entry_points(const fs::path &tmp) {
@@ -1447,6 +1479,7 @@ int main(int argc, char **argv) {
     test_all_views_responsive_and_i18n(tmp);
     test_pokemon_error_headings_and_states(tmp);
     test_uat_navigation_and_isolation(tmp);
+    test_player_text_wanted(tmp);
     test_dlc_entry_points(tmp);
     test_hidpi_geometry_and_i18n_layout(tmp, font_dir);
 

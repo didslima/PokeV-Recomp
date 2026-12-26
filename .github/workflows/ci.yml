@@ -347,6 +347,7 @@ jobs:
             tools/test_launcher_dpi.py
             tools/test_launcher_dlc.py
             tools/test_launcher_pickers.py
+            tools/test_cjk_font.py
             tools/test_launcher_mod_archive.py
           )
           if [ "${{ matrix.platform }}" = "linux" ]; then

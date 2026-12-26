@@ -1,6 +1,7 @@
 #include "toast_overlay.h"
 
 #include "primitives.h"
+#include "../../cjk_font.h"
 #include "../../design/icons.h"
 #include "../../design/theme.h"
 
@@ -336,11 +337,13 @@ void draw_toast_overlay(NotificationCenter &center, float bottom_inset) {
                 ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ui_design::sc(26.0f));
                 ImGui::BeginGroup();
                 const std::string title_loc = localize_toast_text(it.title);
+                cjk_want(title_loc.c_str(), nullptr);  // (a mod's or a folder's name in it)
                 ImGui::PushStyleColor(ImGuiCol_Text, t.text_primary);
                 ImGui::TextWrapped("%s", title_loc.c_str());
                 ImGui::PopStyleColor();
                 if (!it.detail.empty()) {
                     const std::string detail_loc = localize_toast_text(it.detail);
+                    cjk_want(detail_loc.c_str(), nullptr);
                     ImGui::PushStyleColor(ImGuiCol_Text, t.text_secondary);
                     ImGui::TextWrapped("%s", detail_loc.c_str());
                     ImGui::PopStyleColor();

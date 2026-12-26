@@ -246,7 +246,7 @@ int main(int argc, char **argv) {
         auto add = [&](const char *f, float sz) {
             ImFont *r = io.Fonts->AddFontFromFileTTF((fonts_dir / "DejaVu" / f).u8string().c_str(), sz * 2.0f);
             ImFontConfig m; m.MergeMode = true; m.OversampleH = 1;
-            io.Fonts->AddFontFromFileTTF((fonts_dir / "NotoSansSC/NotoSansSC-Medium.otf").u8string().c_str(), sz * 2.0f, &m, cjk);
+            io.Fonts->AddFontFromFileTTF((fonts_dir / "NotoSansSC/NotoSansSC-Medium.otf").u8string().c_str(), sz * 2.0f * ui_design::CJK_SIZE, &m, cjk);
             return r;
         };
         fonts.body = add("DejaVuSans.ttf", ui_design::TYPE_BODY);

@@ -8,6 +8,7 @@
 #include "../../design/icons.h"
 #include "../../design/theme.h"
 #include "../../design/tokens.h"
+#include "../../cjk_font.h"
 #include "../../option_rows.h"
 #include "../../osk.h"
 #include "../components/dialogs.h"
@@ -425,9 +426,23 @@ void render_confirm_modal_host(LauncherController &ctrl) {
 
 }  // namespace
 
+// The fonts hold the translation's Chinese and no other: what comes from the player (their party, mods, folders) is asked
+// for here, before any page draws it (mods and Nuzlocke: tools_view.cpp, which has their lists), or it shows as "?" until some page that asks for it was opened (#165).
+static void want_player_text(const LauncherAppState &st) {
+    const auto want = [](const std::string &s) { cjk_want(s.c_str(), nullptr); };
+    for (int i = 0; i < kGameSlotCount; i++) {
+        for (const auto &m : st.party[i]) want(m.name);
+        want(st.games[i].install_dir);
+        want(st.games[i].foreign_description);
+    }
+    for (const std::string *s : {&st.data_root, &st.setup_source_dir, &st.plugin_mod_name, &st.build.failure_detail,
+                                 &st.update_recovery_error, &st.confirm_modal.target_label, &st.confirm_modal.target_path}) want(*s);
+}
+
 void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
                       const AppShellCallbacks &cb, bool draw_toasts) {
     const auto &st = ctrl.state();
+    want_player_text(st);
     const auto &t = ui_design::tokens();
     const bool is_scarlet = (st.active_game == GameSlot::Scarlet);
     const bool shell_busy = st.build.busy || st.maintenance_busy || st.save_op_busy || st.plugin_preparing;

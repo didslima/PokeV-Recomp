@@ -1,5 +1,6 @@
 #include "tools_view.h"
 
+#include "../../cjk_font.h"
 #include "../../design/icons.h"
 #include "../../design/theme.h"
 #include "../../design/tokens.h"
@@ -128,6 +129,7 @@ void render_mods_subtab(LauncherController &ctrl, const ui_design::FontSet &font
     const auto &st = ctrl.state();
     const auto &t = ui_design::tokens();
     std::vector<ModEntry> mods = cb.get_mods ? cb.get_mods() : std::vector<ModEntry>{};
+    for (const auto &m : mods) cjk_want(m.name.c_str(), nullptr);  // (their characters, for the next frame)
     const bool have_ptbr = mods_has_ptbr_translation(mods);
     const bool mod_busy = cb.is_mod_install_busy ? cb.is_mod_install_busy() : false;
     const std::string mod_status = cb.mod_install_status ? cb.mod_install_status() : std::string{};
@@ -1026,6 +1028,8 @@ void render_nuzlocke_subtab(LauncherController &ctrl, const ui_design::FontSet &
     }
     last_nuz_frame = cur_frame;
     const NuzlockeSummary &nuz = cached_nuz;
+    for (const auto &d : nuz.dead) cjk_want(d.name.c_str(), nullptr);
+    for (const auto &e : nuz.recent_events) cjk_want(e.text.c_str(), nullptr);
 
     // Run status card (strictly read-only on nuzlocke.txt)
     if (ui::card_begin("##tools_nuz_card", ImVec2(0.0f, 0.0f),

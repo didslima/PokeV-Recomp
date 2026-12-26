@@ -54,6 +54,9 @@ inline constexpr float TYPE_H2 = 16.0f;
 inline constexpr float TYPE_BODY = 14.0f;
 inline constexpr float TYPE_CAPTION = 12.0f;
 inline constexpr float TYPE_KICKER = 11.0f;
+// Noto Sans SC beside DejaVu: ImGui's size is a font's whole line, and Noto's is 1.448 em against 1.164. At the same size
+// the Chinese came out a fifth smaller than the Latin next to it.
+inline constexpr float CJK_SIZE = 1.448f / 1.164f;
 
 struct UiTokens {
     // Neutral obsidian / slate surfaces
