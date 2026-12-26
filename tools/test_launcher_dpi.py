@@ -418,7 +418,7 @@ int main(int argc, char **argv) {
     const float scales[] = {1.0f, 1.25f, 1.5f, 1.75f, 2.0f};
     const struct { int id; const char *name; } langs[] = {{UI_LANG_EN, "en"}, {UI_LANG_PT, "pt"}, {UI_LANG_ES, "es"}, {UI_LANG_ZH, "zh"}};
     const char *nav_ids[] = {"##nav_home", "##nav_games", "##nav_pokemon", "##nav_enhancements", "##nav_tools", "##nav_settings", "##nav_updates"};
-    int layouts = 0, controls = 0;
+    int layouts = 0, controls = 0, aligned = 0;
 
     int cell = 0;
     for (const auto &sz : sizes) for (float s : scales) {
@@ -492,6 +492,20 @@ int main(int argc, char **argv) {
                 const bool dlc_shown = p.sec == NavSection::Home ? p.dlc != INSTALLED : !std::strncmp(p.name, "games", 5);
                 if (dlc_seen != dlc_shown) fail("Add DLC %s", dlc_shown ? "can't be brought on screen" : "is on a page that has no use for it");
                 if (p.sec == NavSection::Pokemon && !saved) fail("Save can't be brought on screen");
+
+                // Home's cards side by side: the same top and the same bottom
+                if (p.sec == NavSection::Home) for (const auto &pair : {std::pair{"##home_hero", "##home_summary_card"}, std::pair{"##home_party_card", "##home_actions_card"}}) {
+                    const ImGuiWindow *l = nullptr, *r = nullptr;
+                    for (const ImGuiWindow *w : GImGui->Windows) if (w->WasActive) {
+                        if (std::strstr(w->Name, pair.first)) l = w;
+                        if (std::strstr(w->Name, pair.second)) r = w;
+                    }
+                    if (!l || !r) { fail("no %s or %s", pair.first, pair.second); continue; }
+                    if (l->Pos.x + l->Size.x > r->Pos.x) continue;  // (one under the other)
+                    aligned++;
+                    if (std::fabs(l->Pos.y - r->Pos.y) > 0.5f || std::fabs(l->Pos.y + l->Size.y - r->Pos.y - r->Size.y) > 0.5f)
+                        fail("%s is y %.0f-%.0f, %s y %.0f-%.0f", pair.first, l->Pos.y, l->Pos.y + l->Size.y, pair.second, r->Pos.y, r->Pos.y + r->Size.y);
+                }
 
                 // 4. the audit's findings
                 for (const char *n : nav_ids) {
@@ -608,6 +622,7 @@ int main(int argc, char **argv) {
     ctrl.shutdown();
     if (g_fail) { std::printf("%d failures\n", g_fail); return 1; }
     assert(layouts == (int)(IM_ARRAYSIZE(langs) * IM_ARRAYSIZE(pages)) && controls > layouts * 10);
+    assert(aligned > 0 || (only != 0 && only != 5));  // (100%: the cards are side by side)
     ImGui::DestroyContext();
     return 0;
 }

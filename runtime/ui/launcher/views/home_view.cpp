@@ -9,6 +9,7 @@
 #include "../components/progress.h"
 
 #include "imgui.h"
+#include "imgui_internal.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -243,6 +244,12 @@ void render_build_progress_block(LauncherController &ctrl, const BuildStateSnaps
     if (fonts.caption) ImGui::PopFont();
 }
 
+// The height the card being drawn needs for what is in it, whatever height it was given (called before its card_end()).
+float card_content_height() {
+    const ImGuiWindow *w = ImGui::GetCurrentWindow();
+    return std::ceil(w->DC.CursorMaxPos.y - w->DC.CursorStartPos.y) + w->WindowPadding.y * 2.0f;
+}
+
 }  // namespace
 
 void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
@@ -262,7 +269,11 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
 
     const float avail_w = ImGui::GetContentRegionAvail().x;
     const bool split_top = avail_w >= ui_design::sc(760.0f);
-    const float top_min_h = (split_top && !this_busy) ? ui_design::sc(212.0f) : 0.0f;
+    // Cards side by side end on the same line: each one is at least as tall as what the other had to show a frame ago.
+    ImGuiStorage *mem = ImGui::GetStateStorage();
+    const ImGuiID hero_h = ImGui::GetID("##hero_h"), summary_h = ImGui::GetID("##summary_h");
+    const ImGuiID party_h = ImGui::GetID("##party_h"), actions_h = ImGui::GetID("##actions_h");
+    const float top_min_h = split_top ? std::max({this_busy ? 0.0f : ui_design::sc(212.0f), mem->GetFloat(hero_h), mem->GetFloat(summary_h)}) : 0.0f;
 
     // ------------------------------------------------------------------ 1. Independent Active Game & Session Summary Cards
     auto render_active_game_card = [&]() {
@@ -450,6 +461,7 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                     }
                 }
             }
+            mem->SetFloat(hero_h, card_content_height());
         }
         ui::card_end();
     };
@@ -516,6 +528,7 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                            true, std::nullopt, change_w, chg_h)) {
                 ctrl.navigate_to(NavSection::GameplayEnhancements);
             }
+            mem->SetFloat(summary_h, card_content_height());
         }
         ui::card_end();
     };
@@ -579,8 +592,11 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
 
     // ------------------------------------------------------------------ 3. Lower 65 / 35 Workspace (Concept B)
     const bool two_col = avail_w >= ui_design::sc(760.0f);
+    const float low_min_h = two_col ? std::max(mem->GetFloat(party_h), mem->GetFloat(actions_h)) : 0.0f;
 
     auto render_party_card = [&]() {
+        float grown = 0.0f;  // (what the tiles took of the room beside the quick actions: not the party's own height)
+        if (low_min_h > 0.0f) ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, low_min_h), ImVec2(FLT_MAX, FLT_MAX));
         if (ui::card_begin("##home_party_card", ImVec2(0.0f, 0.0f), std::nullopt, ImGuiWindowFlags_NoScrollbar)) {
             if (fonts.h2) ImGui::PushFont(fonts.h2);
             ImGui::TextColored(t.text_primary, "%s", UI_TR("Active Party", "Equipe ativa"));
@@ -636,7 +652,12 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                 const float gap = ui_design::sc(ui_design::SP_3);
                 const float tile_w = std::floor((grid_w - gap * (cols - 1)) / cols);
                 // (as tall as the quick actions beside them: the picture above, its name and level under it)
-                const float tile_h = std::floor(std::clamp(tile_w * 0.62f, ui_design::sc(134.0f), ui_design::sc(168.0f)));
+                const float own_h = std::floor(std::clamp(tile_w * 0.62f, ui_design::sc(134.0f), ui_design::sc(168.0f)));
+                const int rows = (6 + cols - 1) / cols;
+                const float more = low_min_h > 0.0f && mem->GetFloat(party_h) > 0.0f
+                                       ? std::floor(std::clamp((low_min_h - mem->GetFloat(party_h)) / rows, 0.0f, ui_design::sc(48.0f))) : 0.0f;
+                const float tile_h = own_h + more;
+                grown = more * rows;
                 const float rad_md = ui_design::sc(ui_design::RAD_MD);
                 ImDrawList *dl = ImGui::GetWindowDrawList();
 
@@ -710,11 +731,13 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                     }
                 }
             }
+            mem->SetFloat(party_h, card_content_height() - grown);
         }
         ui::card_end();
     };
 
     auto render_actions_card = [&]() {
+        if (low_min_h > 0.0f) ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, low_min_h), ImVec2(FLT_MAX, FLT_MAX));
         if (ui::card_begin("##home_actions_card", ImVec2(0.0f, 0.0f), std::nullopt, ImGuiWindowFlags_NoScrollbar)) {
             ImVec2 hp = ImGui::GetCursorScreenPos();
             draw_pulse_icon(ImGui::GetWindowDrawList(), ImVec2(hp.x + ui_design::sc(8.0f), hp.y + ui_design::sc(9.0f)), ui_design::sc(14.0f),
@@ -788,6 +811,7 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
             dl->AddText(cf, cfsz, ImVec2(pp.x + ui_design::sc(22.0f), pp.y + (pill_h - tsz.y) * 0.5f),
                         ui_design::to_u32(dot_col), status_txt.c_str());
             dl->PopClipRect();
+            mem->SetFloat(actions_h, card_content_height());
         }
         ui::card_end();
     };
