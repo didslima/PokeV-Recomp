@@ -720,7 +720,8 @@ still require a visible match. The audit area
 is the proposal area, which can include gaps within a cell.
 
 The fixture diagnostic also saves fixture_hits.png. On an emitting
-pixel, green marks a matching mesh proposal, yellow a cached non-emitting
+pixel, green marks a matching mesh proposal, orange an emitting hit
+without a sampling slot, yellow a cached non-emitting
 region, blue an unmarked opaque surface, magenta a shadow proxy, cyan
 other geometry and red no hit near camera depth. This measures geometric
 coverage, not whether a shadow ray to the proposal is unobstructed.

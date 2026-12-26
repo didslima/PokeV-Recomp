@@ -643,6 +643,14 @@ if args.log:
                       {tag: n for tag, n in enumerate(histogram) if n})
         if "[vk] saved build/fixture_hits.png" in log:
             assert not ImageChops.difference(mask("fixture_hits.png"), source).getbbox()
+            with Image.open(folder / "fixture_hits.png") as hits:
+                colors = hits.convert("RGB").getcolors(maxcolors=16)
+                if colors:
+                    counts = {rgb: n for n, rgb in colors}
+                    unsampled = sum(counts.get((255, g, 0), 0) for g in (127, 128))
+                    if unsampled:
+                        print("Fixture pixels with a proposal", counts.get((0, 255, 0), 0),
+                              "emitting without a proposal", unsampled)
         for filename in ("fixture_color.png", "fixture_material.png"):
             observed = mask(filename)
             assert observed.size == source.size

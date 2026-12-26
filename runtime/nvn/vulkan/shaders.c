@@ -1859,8 +1859,12 @@ static const char *builtin_src(const char *name, int *stage) {
             "    uint tag=mesh.v[i].w>>24;\n"
             "    uvec4 parts=uvec4(max(vec4(0.),texelFetch(params,ivec2(1,0),0)));\n"
             "    uvec2 address=parts.xz|(parts.yw<<16);\n"
-            "    debug=tag==254u?(hitGlow(mesh,i,address)>0u?vec4(0,1,0,1):vec4(1,1,0,1)):\n"
-            "          tag==255u?vec4(0,0,1,1):tag==253u?vec4(1,0,1,1):vec4(0,1,1,1);\n"
+            "    if(tag==254u){\n"
+            "        uint id=(mesh.v[i+2].w>>8)&8191u;\n"
+            "        bool sampled=id>0u&&id<=4096u;\n"
+            "        debug=hitGlow(mesh,i,address)==0u?vec4(1,1,0,1):\n"
+            "              sampled?vec4(0,1,0,1):vec4(1,.5,0,1);\n"
+            "    }else debug=tag==255u?vec4(0,0,1,1):tag==253u?vec4(1,0,1,1):vec4(0,1,1,1);\n"
             "}\n";
     }
     if (!strcmp(name, "world_rejected.frag")) {
