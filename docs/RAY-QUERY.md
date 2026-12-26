@@ -435,10 +435,20 @@ sample for single scattering, and direct sunlight on the bottom. Mirror
 hits use cached diffuse and emission, direct sun and shadowed point
 lights. With a nonzero local radius, reflection rays also see the
 projected disk of in-range lamps before the first blocker. No local
-light scattering underwater, multiple internal reflections, foam or
+light scattering underwater, multiple internal reflections, shoreline foam or
 displacement yet. The depth
 test can miss shore pixels or accept other horizontal depth writes.
 Without a matching outdoor world pass the original surface stays.
+
+For waterfalls a short ray through the depth sample must intersect a
+steep water triangle in the captured scene (material tag 18). The search
+extends 0.8% of camera distance on either side, clamped to 8 cm–4 m.
+This rejects unrelated slopes written by other forward passes. Aerated
+water uses the triangle normal, cloud and geometry visibility, and two
+sky directions. Animated world-space noise approximates descending foam
+with less detail at distance. This is an opaque scattering approximation.
+Unconfirmed pixels retain their original shading, so a thin bright edge
+can remain where raster coverage extends beyond captured geometry.
 `LARECOMP_WORLD_WATER_PAIR=1` at the sun dump frame exports
 `water_before.png` and `water_after.png`. Both share the traced opaque
 scene. Run `tools/test_ray_world.py --log PATH --water visible` or
