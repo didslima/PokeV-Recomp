@@ -53,6 +53,25 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
   exchanges in one game, by who is talked to. The other game's person is let in and placed on the free one of two spots
   (the map's, and one by the fountain); this game's own is never moved. The game saves where they stand, so the same save
   in the other game shows its own person by the fountain. `[crossver]` log lines. `tools/test_sv_cross_version.py`.
+- `runtime/hle/sv_opposite_legendary.c`: a prototype (`LARECOMP_SV_OPPOSITE_LEGENDARY=1`, off by default, no menu row):
+  Area Zero's second legendary (event `sub_018`) once more as the other game's, after this game's own is caught (from
+  the next start of the game: the scene is read once). Its scene file is a layer (`cache/opposite_legendary/`, made by
+  `tools/za/sv_opposite_legendary.py` from the player's files), its species changed as the game reads it; the version
+  answers go through `sv_cross_version.c`. Never write the event's state (save data: InProgress would bring this game's
+  own back). That the other one was caught: `sv_opposite_save.c`. `[opposite]` log lines.
+  `tools/test_sv_opposite_legendary.py`.
+- `runtime/hle/sv_opposite_save.c`: `save_0/opposite_legendary.txt`, the saves that have the other game's legendary
+  already, each by the first half of the SHA-256 it ends in: never by folder or trainer, so a save swapped, restored or
+  older isn't taken for one that has it. Added to after a commit, once the save on the disk is whole and holds a
+  Pokémon of the event's by the save's own trainer (one traded isn't) that the one loaded hadn't, and with every
+  later save of the same trainer ID (option off too). The save played is the one the game read last: the title's backup
+  screen (Up + B + X) reads `backup`, going back reads `main` again. Any doubt (no file, damaged, a later version's): not
+  caught (met again rather than lost). Whoever changes a save in place carries its line over: the start screen's editors
+  go through `launcher::edit_save_in_place` (`runtime/ui/launcher/infra/save_edit.h`; not part of `SaveEditGuard`: an import
+  or a restore puts another save there). `tools/test_sv_save_edit.py`. Apart from the list, and never written down:
+  whether the player has a Koraidon / Miraidon in the party or the 32 boxes, whatever it came from
+  (`sv_opposite_save_owned`; the one they ride, form argument 1, isn't counted); then nobody stands there either.
+  The save's format: `sv_save_format.h`. `tools/test_sv_opposite_save.py`.
 - `runtime/nvn/vulkan/device.c`: present, `[mem]` and `[scale]` log lines, screenshots.
 - `runtime/nvn/maxwell/translate.c`: Maxwell shader -> GLSL/MSL.
 - `runtime/ui/launcher.mm`: the start screen (game-file setup, save import, update check).

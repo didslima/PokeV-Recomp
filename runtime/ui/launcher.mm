@@ -53,6 +53,7 @@
 #include "launcher/infra/font_store.h"
 #include "launcher/infra/mod_archive.h"
 #include "launcher/infra/render_host.h"
+#include "launcher/infra/save_edit.h"
 #include "launcher/infra/texture_store.h"
 #include "launcher/infra/updater_adapter.h"
 #include "launcher/infra/utf8_path.h"
@@ -1378,6 +1379,7 @@ static void ensure_save_root(const std::string &root) {
 // Held while the start screen rewrites a save (import, restore, cheats): refused while a copy of the game runs on it
 // (save_lock.h; game_in_play() knows only Link's Awakening, and only this process). Without locks (NONE) it goes on as
 // it always did.
+// (An editor, which changes the save in place, needs more than the lock: launcher/infra/save_edit.h)
 struct SaveEditGuard {
     SaveLock l = {};
     SaveLockResult r;
@@ -2280,6 +2282,7 @@ static bool cheats_apply(const char *slot, const std::vector<int> &indices, cons
     for (auto &sp : specs) argv.push_back(remove_id ? "--remove" : "--apply"), argv.push_back(sp.c_str());
     argv.push_back(NULL);
 
+    launcher::SaveRecordCarry carry(s0);
     PlatProc p = plat_spawn(argv.data(), log.c_str(), false);
     if (!p) {
         g_cheat_msg = TR("Failed to start save editor helper.", "Falha ao iniciar o utilitário de edição de save.");
@@ -3996,14 +3999,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
             return key;
         };
         cdeps.with_save_edit_lock = [](const std::string &save_root, bool &out_busy, const std::function<void()> &body) {
-            SaveEditGuard guard(save_root);
-            if (guard.busy()) {
-                out_busy = true;
-                return false;
-            }
-            out_busy = false;
-            body();
-            return true;
+            ensure_save_root(save_root);
+            return launcher::edit_save_in_place(save_root, out_busy, body);
         };
         cdeps.create_backup = [](launcher::GameSlot s, std::string &out_dir) {
             return cheat_backup_save(launcher::slot_key(s), out_dir);
@@ -4028,14 +4025,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         pdeps.now_ms = []() { return plat_now_ns() / 1000000ull; };
         pdeps.localized_stat_name = [](int k) { return std::string(pk_stat(k)); };
         pdeps.with_save_edit_lock = [](const std::string &save_root, bool &out_busy, const std::function<void()> &body) {
-            SaveEditGuard guard(save_root);
-            if (guard.busy()) {
-                out_busy = true;
-                return false;
-            }
-            out_busy = false;
-            body();
-            return true;
+            ensure_save_root(save_root);
+            return launcher::edit_save_in_place(save_root, out_busy, body);
         };
         pdeps.create_backup = [](launcher::GameSlot s, std::string &out_dir) {
             return cheat_backup_save(launcher::slot_key(s), out_dir);

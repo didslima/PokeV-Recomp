@@ -87,12 +87,30 @@ bool romfs_layout(const char *p, RomfsLayout *l, char *why, size_t n) { abort();
 uint8_t *romfs_build_flat_mem(const RomfsMemFile *f, int nf, uint64_t *os, uint64_t *oc) { (void)f, (void)nf, (void)os, (void)oc; abort(); }
 #endif
 bool rando_romfs_override(const char *p, char *out, size_t n) { abort(); }
-void romfs_file_read_hook(const char *p) { abort(); }
+void romfs_file_read_hook(const char *p) { (void)p; }
 void enemy_random_filter(const char *p, uint64_t off, uint8_t *d, uint64_t n) {}
 const char *sv_tower_layer(void) { return NULL; }
 void sv_tower_table_read(uint64_t addr, uint64_t off, uint64_t size) { (void)addr, (void)off, (void)size; }
 void rt_sv_prologue_saved(const char *dir, const char *slot) { (void)dir, (void)slot; }  // (sv_prologue.c: the save was written)
 void sv_tower_talk_read(uint64_t addr, const char *path, uint64_t off, uint64_t size) { (void)addr; (void)path; (void)off; (void)size; }
+// Area Zero's second legendary (runtime/hle/sv_opposite_legendary.c, sv_opposite_save.c): what fs.c tells them, kept for
+// test_save_opposite_hooks.c
+typedef struct { int n; char path[1300]; uint64_t addr, off, size; } Told;
+static Told scene_told, read_told, written_told;
+static const char *opposite_layer;
+static void tell_test(Told *t, const char *path, uint64_t addr, uint64_t off, uint64_t size) {
+    t->n++, t->addr = addr, t->off = off, t->size = size;
+    snprintf(t->path, sizeof t->path, "%s", path);
+}
+const char *sv_opposite_layer(void) { return opposite_layer; }
+void sv_opposite_scene_read(uint64_t addr, const char *path, uint64_t off, uint64_t size) { tell_test(&scene_told, path, addr, off, size); }
+void sv_opposite_save_read(const char *path, uint64_t addr, uint64_t size) { tell_test(&read_told, path, addr, 0, size); }
+static int first_byte(const char *p);
+void sv_opposite_save_written(const char *dir) {  // (size: the first byte of the save on the disk by then)
+    char p[1300];
+    snprintf(p, sizeof p, "%s/main", dir);
+    tell_test(&written_told, dir, 0, 0, access(p, F_OK) ? 0 : (uint64_t)first_byte(p));
+}
 void rt_fatal_msg(const char *fmt, ...) { abort(); }
 void rt_fatal_trace(void) { abort(); }
 void save_editor_file_read(const char *p, uint64_t a, int64_t o, int64_t n) {}

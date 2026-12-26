@@ -278,7 +278,8 @@ static void rom_dir_path(const uint8_t *dmeta, uint32_t dsize, uint32_t dir, cha
 // The game keeps its files in packs (arc/data.trpfs) listed by arc/data.trpfd, and reads a file from the RomFS
 // only when the list doesn't have it: so the game's data.trpfd is served without the layered files' entries
 // (trpfd_unlist). A mod's own data.trpfd is never used (it's made for the mod's game version).
-static char layer_root[19][1100];  // seed + optional Xbox presentation + 15 user mods + Pokédex units + Battle Tower
+// seed + optional Xbox presentation + 15 user mods + Pokédex units + Battle Tower + Area Zero's second legendary
+static char layer_root[20][1100];
 static int nlayers = -1;
 static bool trinity;  // the RomFS has arc/data.trpfd
 static uint8_t *xbox_arc;
@@ -374,6 +375,14 @@ static void tower_layer(void) {
     if (p) strlcpy(layer_root[nlayers++], p, sizeof *layer_root);
 }
 
+// Area Zero's second legendary (runtime/hle/sv_opposite_legendary.c, off by default): the scene it stands in, the game's own
+// stored so that the species can be changed as it is read. After the mods too: one with its own scene keeps it.
+static void legendary_layer(void) {
+    extern const char *sv_opposite_layer(void);
+    const char *p = sv_opposite_layer();
+    if (p) strlcpy(layer_root[nlayers++], p, sizeof *layer_root);
+}
+
 static void layer_init(void) {
     if (nlayers >= 0) return;
     nlayers = 0;
@@ -382,7 +391,7 @@ static void layer_init(void) {
     const char *seed = rando_seed_dir();
     if (seed) snprintf(layer_root[nlayers++], sizeof *layer_root, "%s/romfs", seed);
     DIR *d = opendir("mods");
-    if (!d) { units_layer(), tower_layer(); return; }
+    if (!d) { units_layer(), tower_layer(), legendary_layer(); return; }
     char names[15][256];
     int n = 0;
     settings_load();  // (the start screen's Mods page: mods_off, mods_order)
@@ -407,7 +416,7 @@ static void layer_init(void) {
         snprintf(layer_root[nlayers++], sizeof *layer_root, "mods/%s/romfs", names[i]);
         LOG("[fs] mod: %s\n", names[i]);
     }
-    units_layer(), tower_layer();
+    units_layer(), tower_layer(), legendary_layer();
 }
 
 static bool layer_file(const char *path, char *out, size_t cap) {
@@ -927,6 +936,9 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
             if (n > 0 && path && !strcmp(path, "world/data/trainer/trdata/trdata_array.bin"))
                 sv_tower_table_read(b->addr, off - base, (uint64_t)n);
             extern void sv_tower_talk_read(uint64_t addr, const char *path, uint64_t off, uint64_t size);
+            extern void sv_opposite_scene_read(uint64_t addr, const char *path, uint64_t off, uint64_t size);
+            if (n > 0 && path && !strncmp(path, "world/scene/", 12))
+                sv_opposite_scene_read(b->addr, path, off - base, (uint64_t)n);
             if (n > 0 && path && !strncmp(path, "message/dat/", 12)) sv_tower_talk_read(b->addr, path, off - base, (uint64_t)n);
         }
         if (n < 0) LOG("[fs] storage read failed at %llx: %s\n", (unsigned long long)off, strerror(errno));
@@ -1139,7 +1151,7 @@ static void save_failed(HostFs *fs, const char *what, const char *path, int erro
     plat_notice(text);
 }
 
-static void sync_dir_of(const char *path) {
+void fs_sync_dir_of(const char *path) {
     char d[1100];
     snprintf(d, sizeof d, "%s", path);
     char *slash = strrchr(d, '/');
@@ -1153,7 +1165,7 @@ static void sync_dir_of(const char *path) {
 
 // the working copy over the file in one step (Windows' rename doesn't replace an existing file; with the UTF-8
 // code page the A function takes our paths as they are)
-static int replace_file(const char *from, const char *to) {
+int fs_replace_file(const char *from, const char *to) {
 #ifdef _WIN32
     if (MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return 0;
     LOG("[save] replace %s failed (Windows error %lu)\n", to, (unsigned long)GetLastError());
@@ -1247,14 +1259,14 @@ static bool commit_slot(const char *path) {
     if (!has_flags && errno != ENOENT) return false;
     if (has_flags && !sync_save_file(flags_pending)) return false;
     if (!stat(pending, &st)) {
-        if (!sync_save_file(pending) || replace_file(pending, path)) return false;
-        sync_dir_of(path);
+        if (!sync_save_file(pending) || fs_replace_file(pending, path)) return false;
+        fs_sync_dir_of(path);
     } else if (errno != ENOENT || !has_flags) return false;
     // A missing working copy with pending flags means the data rename already succeeded. Finish that pair
     // on retry; never discard its flags or let a fresh mount read the new data with the old flags.
     if (has_flags) {
-        if (replace_file(flags_pending, flags)) return false;
-        sync_dir_of(flags);
+        if (fs_replace_file(flags_pending, flags)) return false;
+        fs_sync_dir_of(flags);
     }
     return true;
 }
@@ -1602,6 +1614,10 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
         if (f->dropped && f->fd < 0) { OUT(int64_t, 0) = 0; resp_size(resp, 8); break; }  // (nothing open: empty)
         ssize_t n = pread(f->fd, (void *)(uintptr_t)b->addr, (size_t)size, off);
         if (n < 0) resp->result = errno_result();
+        struct stat sb;
+        extern void sv_opposite_save_read(const char *path, uint64_t addr, uint64_t size);  // runtime/hle/sv_opposite_save.c
+        if ((n || !off) && !g_game_is_la)  // (0 further on: past the end, nothing read)
+            sv_opposite_save_read(f->path, b->addr, n > 0 && !off && !fstat(f->fd, &sb) && sb.st_size == n ? (uint64_t)n : 0);
         if (n > 0 && !f->scratch && strstr(f->path, "savedata")) {
             LOG("[save] read %s off %lld size %lld -> guest %llx\n", f->path, (long long)off, (long long)size, (unsigned long long)b->addr);
             extern void save_editor_file_read(const char *path, uint64_t addr, int64_t off, int64_t size);
@@ -1797,6 +1813,8 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         commit(fs);
         extern void rt_sv_prologue_saved(const char *root, const char *slot);  // runtime/hle/sv_prologue.c
         if (!fs->journaled) rt_sv_prologue_saved(fs->root, g_game_slot);  // (Scarlet / Violet write in place)
+        extern void sv_opposite_save_written(const char *dir);  // runtime/hle/sv_opposite_save.c
+        if (!g_game_is_la) sv_opposite_save_written(fs->root);
         break;
     }
     case 11: case 12: OUT(int64_t, 0) = 0x40000000; resp_size(resp, 8); break;

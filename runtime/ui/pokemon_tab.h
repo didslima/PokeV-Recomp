@@ -112,6 +112,7 @@ static void *pk_thread(void *) {
         if (f) {
             bool wrote = fwrite(j.edits.data(), 1, j.edits.size(), f) == j.edits.size();
             wrote = fclose(f) == 0 && wrote;
+            std::unique_ptr<launcher::SaveRecordCarry> carry(j.kind == PKJ_APPLY ? new launcher::SaveRecordCarry(sr + "/save_0") : nullptr);
             if (wrote) j.ok = pk_run(sr, {"--save", main_path, "--game", j.slot, "--lang", j.lang, j.kind == PKJ_APPLY ? "--apply" : "--check", file}, out, j.error);
             else j.error = TR("the save folder can't be written", "não dá para gravar na pasta do save");
             remove(file.c_str());
