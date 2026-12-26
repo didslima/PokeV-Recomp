@@ -345,6 +345,8 @@ frames. Other rendering paths may still use the base renderer.
 | `LARECOMP_WORLD_ROOM_BOUNCES` | inherited | Override the diffuse and glossy path limit only in recognized rooms, 1–6 |
 | `LARECOMP_WORLD_ROOM_EMISSION` | 0 | Enable geometry-based night emission from the starting house fabric shades |
 | `LARECOMP_WORLD_SHADE_EV` | 1 | Scale emitted radiance from those shades in stops, −8 to +12 |
+| `LARECOMP_WORLD_FABRIC` | 0 | Widen selected dielectric outfit highlights in the traced material inputs |
+| `LARECOMP_WORLD_DERMAL` | 0 | Outdoor direct diffuse exchange on visible skin, 0 to 1 |
 | `LARECOMP_WORLD_TRANSMISSION` | 0 | Strength of the outdoor backlighting approximation for skin and red creature body material, 0 to 1 |
 | `LARECOMP_WORLD_VARIANCE` | 0 | Adapt isolated temporal history and spatial filtering to luminance variance, requires temporal accumulation |
 | `LARECOMP_WORLD_WIDE_FILTER` | 0 | Use four display passes for each variance-filtered lighting buffer |
@@ -975,6 +977,31 @@ decoded metallic channel as the renderer.
 Pixels with no scene depth are black. Only enable these diagnostics
 for local testing.
 
+### Outfit finish and skin shading
+
+`LARECOMP_WORLD_FABRIC=1` broadens the microfacet lobe on stencil 0x04.
+The mask fades out for polished surfaces, metals and already rough cloth.
+It includes some leather and accessories because the stencil identifies
+a draw class. This option allocates an extra full-resolution RGBA16F
+image to keep the traced inputs and reconstruction guides consistent.
+Receiver dumps include `receiver_original.png` for direct comparison
+with `receiver_finish.png` on the same frame.
+
+`LARECOMP_WORLD_DERMAL=1` redistributes directional diffuse irradiance
+before transmission and reconstruction. The five-by-five filter exchanges
+light between visible samples of stencil 0x15. It weights pairs by
+world-space distance and normal agreement, with widths of 4, 2 and
+1.2 mm for red, green and blue. Rejected weight stays at the center.
+A uniform incident field gives zero correction. Glossy highlights and
+indirect lighting bypass this filter. The two-pixel radius limits the
+physical reach at close range. The filter cannot see hidden surfaces.
+
+To validate a capture with a lit face, enable the receiver dump and
+set `LARECOMP_WORLD_PAIR` and `LARECOMP_SUN_DUMP` to the same frame.
+Run `python tools/test_ray_world.py --log game.log --dermal`. The test
+requires both gains and losses in `dermal_on.png` versus `dermal_off.png`
+and checks that all changes lie within the skin stencil.
+
 ### Outdoor transmission
 
 The optional transmission pass runs on the full-resolution depth grid.
@@ -989,7 +1016,8 @@ previous screen-space diffusion filter remains excluded in isolated mode.
 
 A sun dump records eligibility, accepted exit and visibility in the
 red, green and blue channels of `build/transmission.png`. On a paired
-frame it also records `build/transmission_off.png` before transmission.
+frame it records `build/transmission_off.png` and `build/transmission_on.png`
+on either side of the pass, both before Ray Reconstruction.
 The comparison test verifies that changes stay inside illuminated exits.
 
 ### House validation

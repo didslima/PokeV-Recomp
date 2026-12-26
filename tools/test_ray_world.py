@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 
 parser = argparse.ArgumentParser()
+parser.add_argument("--dermal", action="store_true", help="Require bidirectional diffuse exchange confined to visible skin")
 parser.add_argument("--dark", action="store_true", help="Verify an isolated light-off capture")
 parser.add_argument("--terminal", choices=("lit", "empty"), help="Check the last-segment lighting pair")
 parser.add_argument("--all-proposals", action="store_true", help="Require a nonempty mesh audit with no dropped proposals")
@@ -45,6 +46,8 @@ if args.offscreen_light or args.offscreen_fixtures:
         parser.error("offscreen lighting checks require --log and --plaza without other fixture checks")
 if args.unlit_fixtures and not args.plaza:
     parser.error("--unlit-fixtures requires --plaza")
+if args.dermal and not args.log:
+    parser.error("--dermal requires --log")
 if (args.denoise or args.rr) and not args.log:
     parser.error("--denoise and --rr require --log")
 if args.terminal and not args.log:
@@ -80,7 +83,7 @@ src = src.replace("            WORLD_FINISH_GLSL", finish_source)
 display = (root / "runtime/nvn/vulkan/world_display_glsl.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_DISPLAY_GLSL", display)
 with tempfile.TemporaryDirectory() as folder:
-    for name in ("world", "world_water", "world_dome", "world_air_sources", "world_beams", "world_beam_view", "world_adapt", "world_night_curve", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_finish", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_fixture", "world_fabric", "world_receiver", "world_rejected", "world_source_hits", "world_material", "world_emission"):
+    for name in ("world", "world_water", "world_dome", "world_air_sources", "world_beams", "world_beam_view", "world_adapt", "world_night_curve", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_finish", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_dermal", "world_transmission", "world_gloss", "world_fixture", "world_fabric", "world_receiver", "world_rejected", "world_source_hits", "world_material", "world_emission"):
         path = Path(folder) / (name + ".frag")
         body = src.split('if (!strcmp(name, "' + path.name + '")) {', 1)[1].split("\n    }", 1)[0]
         shader = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
@@ -95,6 +98,8 @@ with tempfile.TemporaryDirectory() as folder:
             air_bits = shader[shader.index("uint airHalf("):shader.index("// Integrate compact")]
         if name == "world_beam_view":
             air_bits += shader[shader.index("float airSpline("):shader.index("void main(")]
+        if name == "world_dermal":
+            dermal = shader[shader.index("vec3 dermalWeight("):shader.index("vec3 unpackN(")]
         if name == "world_fabric":
             fabric = shader[shader.index("float fabricRoughness("):shader.index("void main(")]
         if name == "world_night_curve":
@@ -407,7 +412,7 @@ layout(buffer_reference,std430) buffer Results {vec4 sums[];};
 layout(push_constant) uniform Test {uvec2 outAddr;} pc;
 vec3 airLight(vec3 d,vec3 l){return vec3(0);}
 float random01(inout uint state);
-""" + glossy + fabric + decode + downlight + volume + air_bits + curve + glass_layer + """
+""" + glossy + dermal + fabric + decode + downlight + volume + air_bits + curve + glass_layer + """
 // Exercise the live mirror code with one unit source, no falloff
 // clamp, range 2, radius 0.25, behind a tree node containing the eye.
 const int weather=0,emitters=1,WORLD_LIGHT_COUNT=2;
@@ -650,6 +655,16 @@ void main(){
         residual+=abs(finalRGB.g-(1.-coverage+coverage*(1.-coatF)*passThrough));
         if(finalRGB.b>1.00001||layer.a>coverage||layer.a<0.)residual+=1.;
     }
+    vec3 mass=vec3(0.);
+    for(int i=-2;i<=2;i++)for(int j=-2;j<=2;j++){
+        ivec2 d=ivec2(i,j);
+        mass+=dermalWeight(d,0.,1.);
+        vec3 w=dermalWeight(d,float(k)*1.e-6,1.);
+        residual+=length(w-dermalWeight(-d,float(k)*1.e-6,1.));
+        if(w.r<w.g || w.g<w.b || w.b<0.)residual+=1.;
+        residual+=length(dermalWeight(d,0.,.1));
+    }
+    residual+=length(mass-vec3(1.));
     float rCloth=float(k)/127.;
     for(uint tag=0u;tag<32u;tag++){
         if(tag!=4u)residual+=abs(fabricRoughness(tag,rCloth,0.)-rCloth);
@@ -810,6 +825,8 @@ if args.log:
             if args.dark:
                 assert not new.getbbox(), "Night curve added light in darkness"
             print("Night curve bounds", ImageChops.difference(old, new).getbbox())
+    if args.dermal:
+        assert "[vk] saved build/receiver_tags.png" in log and "[vk] saved build/dermal_off.png" in log, "Enable the receiver dump, dermal diffusion and the lighting pair"
     if "[vk] saved build/receiver_" in log:
         folder = args.log.parent / "build"
         shape = None
@@ -835,6 +852,21 @@ if args.log:
                 keep = ImageChops.multiply(keep, r.point(lambda x: 255 if 40 <= x <= 179 else 0))
                 assert not ImageChops.subtract(change, keep).getbbox(), "Fabric changed a protected finish"
                 print("Outfit roughness changed", sum(change.histogram()[1:]))
+        if "[vk] saved build/dermal_off.png" in log:
+            from PIL import ImageChops
+            assert "[vk] saved build/dermal_on.png" in log
+            with Image.open(folder / "dermal_off.png") as control, Image.open(folder / "dermal_on.png") as fixed, Image.open(folder / "receiver_tags.png") as tags:
+                keep = tags.getchannel(0).point(lambda x: 255 if x == 21 else 0)
+                for label, high, low in (("gains", fixed, control), ("losses", control, fixed)):
+                    r, g, b = ImageChops.subtract(high.convert("RGB"), low.convert("RGB")).split()
+                    change = ImageChops.lighter(r, ImageChops.lighter(g, b))
+                    assert not ImageChops.subtract(change, keep).getbbox(), "Diffusion crossed a skin boundary"
+                    if args.dermal:
+                        assert change.getbbox(), f"Missing skin diffusion {label}"
+                    print("Skin diffusion", label, sum(change.histogram()[1:]), "peak", change.getextrema()[1])
+                if "[vk] saved build/transmission_off.png" in log:
+                    with Image.open(folder / "transmission_off.png") as slab:
+                        assert fixed.convert("RGB").tobytes() == slab.convert("RGB").tobytes(), "Skin controls used different inputs"
     if "[vk] saved build/gather_before.png" in log:
         from PIL import ImageChops
         folder = args.log.parent / "build"
