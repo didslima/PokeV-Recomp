@@ -4,6 +4,7 @@
 #include "ray_scene.h"
 #include "ray_view.h"
 #include <stdatomic.h>
+#include <stdio.h>
 #include "record.h"
 #include <stdlib.h>
 #include <string.h>
@@ -465,7 +466,7 @@ static struct {
     VkPipeline resolve,hidden,color,distribution;
     VkPipelineLayout color_layout;
     VkDescriptorSetLayout colors;
-    bool retain;
+    bool retain, audit;
     float eye[4],inverse[16];
     uint64_t seq, sampled;
     bool built;
@@ -485,6 +486,7 @@ static void world_sync(VkCommandBuffer cmd) {
                          0, 1, &b, 0, NULL, 0, NULL);
 }
 
+enum { AUDIT_BYTES = 4096*32 };
 enum { HISTORY_SLOTS = 1u<<22, HISTORY_MAX = 3000000 };
 static const char history_source[] =
     "#version 460\n"
@@ -587,6 +589,14 @@ static const char history_source[] =
     "                vec3 rgb=vec3(g&63u,(g>>6)&63u,(g>>12)&63u)*(exp2(float(g>>18)-32.)/63.);\n"
     "                float power=area*dot(rgb,vec3(.2126,.7152,.0722));\n"
     "                table.v[base+2u+id]=uvec4(target,floatBitsToUint(area),floatBitsToUint(power),0u);\n"
+    "                if(pc.eye.w>1.){\n"
+    "                    vec3 center=a+(b+c)/3.;\n"
+    "                    vec4 h=pc.relativeVP*vec4(center-pc.eye.xyz,1.);\n"
+    "                    vec2 st=h.w>0.?h.xy/h.w*vec2(.5,-.5)+.5:vec2(-1);\n"
+    "                    uint dst=base+4098u+2u*id;\n"
+    "                    table.v[dst]=floatBitsToUint(vec4(center,area));\n"
+    "                    table.v[dst+1u]=uvec4(floatBitsToUint(st),floatBitsToUint(power),entry.w);\n"
+    "                }\n"
     "                mesh.v[target+2].w=finish|((id+1u)<<8);\n"
     "            }\n"
     "        }\n"
@@ -767,7 +777,7 @@ static bool history_init(VkDevice dev) {
         vkDestroyShaderModule(dev,ci.stage.module,NULL);
     }
     return r==VK_SUCCESS &&
-        ray_buffer(&live.index, HISTORY_SLOTS*16+32+4096*16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false) &&
+        ray_buffer(&live.index, HISTORY_SLOTS*16+32+4096*16+(live.audit?AUDIT_BYTES:0), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false) &&
         ray_buffer(&live.history, HISTORY_SLOTS*TRI_BYTES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
 }
 
@@ -778,7 +788,7 @@ static void history_resolve(VkCommandBuffer cmd,VkImageView depth) {
         float eye[4],relativeVP[16];
     } pc = {capture.addr,live.index.addr,live.history.addr,WORLD_MAX+WATER_MAX,HISTORY_MAX,{0},{0}};
     memcpy(pc.eye, live.eye, sizeof pc.eye);
-    pc.eye[3]=live.distribution ? 1.f : 0.f;
+    pc.eye[3]=live.distribution ? (live.audit ? 2.f : 1.f) : 0.f;
     // A single well-conditioned projection for all stale casters. On a
     // singular view, keep nearby geometry rather than evicting it.
     float to_world[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, pc.eye[0],pc.eye[1],pc.eye[2],1};
@@ -817,11 +827,12 @@ static bool world_init(void) {
         .flags = VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT, .pInheritanceInfo = &inherit};
     VkBufferUsageFlags input = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
     live.retain = !ENV("LARECOMP_WORLD_HISTORY") || atoi(ENV("LARECOMP_WORLD_HISTORY"));
+    live.audit = live.retain && ENV("LARECOMP_WORLD_PAIR") && ENV("LARECOMP_WORLD_FIXTURE_DUMP") && atoi(ENV("LARECOMP_WORLD_FIXTURE_DUMP"));
     if (live.retain && !history_init(dev)) goto fail;
     uint32_t slots = live.retain ? WORLD_MAX + WATER_MAX + HISTORY_MAX : WORLD_MAX;
     if (!ray_buffer(&capture, WORLD_HEADER + (slots + WATER_MAX) * TRI_BYTES, input | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                     VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false) ||
-        !ray_buffer(&live.stats, WORLD_HEADER+32, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true) ||
+        !ray_buffer(&live.stats, WORLD_HEADER+32+(live.audit?AUDIT_BYTES:0), VK_BUFFER_USAGE_TRANSFER_DST_BIT, true) ||
         !ray_buffer(&live.instance, sizeof(VkAccelerationStructureInstanceKHR), input, true)) goto fail;
     // A water surface is submitted after lighting. Keep its vertices for the
     // next build only. A map/reset starts with an inactive tail, and fewer
@@ -900,11 +911,28 @@ static uint64_t world_build(const float *camera,VkImageView depth) {
     return live.scene.address;
 }
 
+// Read only the proposals sampled for the requested frame. No GPU wait.
+static void save_mesh_sources(const uint32_t *p) {
+    FILE *f=fopen("build/mesh_sources.csv","w");
+    if (!f) return;
+    fputs("x,y,z,area,u,v,power,rgb,finish\n",f);
+    for (unsigned i=0;i<p[21] && i<4096;i++) {
+        const uint32_t *src=p+24+i*8;
+        float a[7];
+        memcpy(a,src,sizeof a);
+        fprintf(f,"%.7f,%.7f,%.7f,%.8g,%.7g,%.7g,%.8g,%02X%02X%02X,%u\n",
+                a[0],a[1],a[2],a[3],a[4],a[5],a[6],src[7]&255,(src[7]>>8)&255,(src[7]>>16)&255,src[7]>>24);
+    }
+    fclose(f);
+    LOG("[world] saved build/mesh_sources.csv at %llu\n",(unsigned long long)live.sampled);
+}
+
 static void world_present(uint64_t frame) {
     if (live.seq && vk_completed_seq() >= live.seq) {
-        if (vmaInvalidateAllocation(g_vk.vma, live.stats.allocation, 0, WORLD_HEADER+32) == VK_SUCCESS) {
+        if (vmaInvalidateAllocation(g_vk.vma, live.stats.allocation, 0, VK_WHOLE_SIZE) == VK_SUCCESS) {
             uint32_t *p = live.stats.mapped;
             if (live.distribution) {
+                if (live.audit && live.sampled==vk_world_pair) save_mesh_sources(p);
                 float power;
                 memcpy(&power,p+22,sizeof power);
                 LOG("[world] mesh lights %u/%u weight %.6g\n",p[21],p[19],power);
@@ -918,7 +946,9 @@ static void world_present(uint64_t frame) {
         }
         live.seq = 0;
     }
-    if (!live.seq && live.built && frame % 30 == 0) {
+    bool audit=live.audit && live.distribution && frame==vk_world_pair;
+    bool regular=frame%30==0 && !(live.audit && frame<vk_world_pair && vk_world_pair-frame<8);
+    if (!live.seq && live.built && (audit || regular)) {
         // Water writes after the build barrier. Make those counters visible
         // to the transfer before asynchronously sampling the header.
         vk_full_barrier(vk_cmd());
@@ -927,6 +957,10 @@ static void world_present(uint64_t frame) {
         if (live.retain) {
             VkBufferCopy counters={HISTORY_SLOTS*16,WORLD_HEADER,32};
             rec_CmdCopyBuffer(vk_cmd(), live.index.buffer, live.stats.buffer, 1, &counters);
+            if (audit) {
+                VkBufferCopy records={HISTORY_SLOTS*16+32+4096*16,WORLD_HEADER+32,AUDIT_BYTES};
+                rec_CmdCopyBuffer(vk_cmd(),live.index.buffer,live.stats.buffer,1,&records);
+            }
         }
         live.seq = vk_pending_seq();
         live.sampled = frame;

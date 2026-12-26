@@ -408,7 +408,12 @@ display, caching and path sampling. It does not inject point lights.
 With both LARECOMP_WORLD_LIGHT_DUMP=1 and LARECOMP_WORLD_FIXTURE_DUMP=1
 the diagnostic frame also writes fixture_color.png (linear RGB8)
 and fixture_material.png (roughness, metallic, specular) inside
-the emitting mask. Use LARECOMP_WORLD_FIXTURES=RRGGBB:EV for an exact
+the emitting mask. With mesh lights and LARECOMP_WORLD_PAIR set,
+build/mesh_sources.csv records each sampled proposal at the requested
+frame. It lists world centroid XYZ, area, projected UV (possibly
+offscreen), linear luminance times area, cached RGB and packed finish.
+Readback is asynchronous, so leave a few frames after the capture.
+Use LARECOMP_WORLD_FIXTURES=RRGGBB:EV for an exact
 color match, for example AABBCC:1.0,112233:-0.5. Up to seven rules
 are accepted. The first match wins. LARECOMP_WORLD_LAMP_EV targets
 warm emitting surfaces with metallic above 0.67 and roughness below

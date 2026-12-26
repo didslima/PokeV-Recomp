@@ -16,7 +16,7 @@
         }                                                                                                              \
     } while (0)
 
-enum { FRAMES = 2048, TABLE = 128, BYTES = 256 * 1024 };
+enum { FRAMES = 2048, TABLE = 128, BYTES = 512 * 1024 };
 typedef struct {
     VkDeviceAddress mesh, index, history;
     uint32_t first, capacity;
@@ -103,7 +103,7 @@ int main(int argc, char **argv) {
     VkBufferDeviceAddressInfo info = {.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = buffer};
     VkDeviceAddress start = vkGetBufferDeviceAddress(dev, &info);
     Params pc = {
-        .mesh = start, .index = start + 128 * 1024, .history = start + 224 * 1024, .first = 1, .capacity = FRAMES};
+        .mesh = start, .index = start + 128 * 1024, .history = start + 384 * 1024, .first = 1, .capacity = FRAMES};
     for (int i = 0; i < 4; i++)
         pc.relativeVP[i * 5] = 1;
     uint32_t *mesh = base, *index = mesh + 128 * 1024 / 4;
@@ -119,7 +119,7 @@ int main(int argc, char **argv) {
     if (glow || finish) {
         mesh[19] = 0xff102030;
         mesh[23] = mesh[27] = UINT32_MAX;
-        if (glow) { index[2] = 0x80abc000; pc.eye[3]=1.f; }
+        if (glow) { index[2] = 0x80abc000; pc.eye[3]=2.f; }
         if (finish) index[3] = 0x72778899;
     }
     if (cdf) {
@@ -268,6 +268,13 @@ int main(int argc, char **argv) {
                 memcpy(&area,index+TABLE*4+9,sizeof area);
                 memcpy(&power,index+TABLE*4+10,sizeof power);
                 assert(index[TABLE*4+8]==0 && area==.25f && power>0.f);
+                const uint32_t *record=index+(TABLE+4098)*4;
+                float sample[7];
+                memcpy(sample,record,sizeof sample);
+                assert(sample[0]>2.333f && sample[0]<2.334f && sample[1]>.166f && sample[1]<.167f);
+                assert(sample[2]==0.f && sample[3]==area && sample[6]==power);
+                assert(sample[4]>1.666f && sample[4]<1.667f && sample[5]>.416f && sample[5]<.417f);
+                assert(record[7]==0xff778899u);
                 assert(index[2] == 0x80abc010);
             }
             if (finish) {

@@ -327,6 +327,16 @@ if args.log:
             else:
                 assert any(high > 0 for low, high in peaks), "No glossy transport"
             print("Glossy radiance range", peaks)
+    if "[world] saved build/mesh_sources.csv" in log:
+        import csv, math
+        with (args.log.parent / "build" / "mesh_sources.csv").open(newline="") as stream:
+            records = list(csv.DictReader(stream))
+        assert len(records) <= 4096
+        for row in records:
+            assert all(math.isfinite(float(row[k])) for k in ("x", "y", "z", "area", "u", "v", "power"))
+            assert float(row["area"]) >= 0 and float(row["power"]) >= 0
+            assert len(row["rgb"]) == 6 and 0 <= int(row["finish"]) <= 255
+        print(len(records), "sampled mesh light records")
     if "[vk] saved build/fixture_color.png" in log:
         from PIL import ImageChops
         folder = args.log.parent / "build"
