@@ -10,6 +10,7 @@ import tempfile
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--dark", action="store_true", help="Verify an isolated light-off capture")
+parser.add_argument("--terminal", choices=("lit", "empty"), help="Check the last-segment lighting pair")
 parser.add_argument("--all-proposals", action="store_true", help="Require a nonempty mesh audit with no dropped proposals")
 parser.add_argument("--plaza", action="store_true", help="Check urban geometry and a material emission dump")
 parser.add_argument("--room", action="store_true", help="Check a house capture with traced window lighting")
@@ -42,6 +43,8 @@ if args.unlit_fixtures and not args.plaza:
     parser.error("--unlit-fixtures requires --plaza")
 if (args.denoise or args.rr) and not args.log:
     parser.error("--denoise and --rr require --log")
+if args.terminal and not args.log:
+    parser.error("--terminal requires --log")
 if args.all_proposals and not args.log:
     parser.error("--all-proposals requires --log")
 if args.water and not args.log:
@@ -807,6 +810,27 @@ if args.log:
             total = math.fsum(float(row["power"]) for row in records)
             assert math.isclose(total, float(info[5]), rel_tol=2e-5, abs_tol=1e-8), "PDF normalization mismatch"
         print(len(records), "sampled mesh light records")
+    if args.terminal:
+        from PIL import ImageChops
+        folder = args.log.parent / "build"
+        assert "[world] saved build/mesh_sources.csv" in log
+        for phase in ("before", "after"):
+            assert f"[vk] saved build/terminal_{phase}.png" in log
+        with Image.open(folder / "terminal_before.png") as control, Image.open(folder / "terminal_after.png") as fixed:
+            assert control.size == fixed.size
+            old, new = control.convert("RGB"), fixed.convert("RGB")
+            assert old.getbbox(), "Expected an illuminated control scene"
+            if args.terminal == "empty":
+                assert not any(float(r["power"]) > 0 for r in records)
+                assert not ImageChops.difference(old, new).getbbox(), "Unexpected energy without emitters"
+            else:
+                assert any(float(r["power"]) > 0 for r in records)
+                # Foliage transmission on a closest-hit path is stochastic.
+                # A few paths through leaves can lose sky radiance.
+                def preview_sum(image):
+                    return sum(i % 256 * count for i, count in enumerate(image.histogram()))
+                assert preview_sum(new) > preview_sum(old), "No net increase from terminal emitters"
+                print("Terminal connection increases integrated preview brightness", control.size)
     if "[vk] saved build/fixture_color.png" in log:
         from PIL import ImageChops
         folder = args.log.parent / "build"

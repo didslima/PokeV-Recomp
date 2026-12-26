@@ -794,8 +794,25 @@ weights for the PDF. If that difference rounds to zero, the triangle
 can still be reached by a BRDF sample without a competing light sample.
 At each eligible path vertex, a sample
 on a triangle is tested against the BVH. Light and BRDF sampling
-use the power heuristic in solid angle. The terminal environment
-segment does not add another surface sample. Triangles outside the
+use the power heuristic in solid angle. With
+`LARECOMP_WORLD_TERMINAL_LIGHTS=1`, the last scattering vertex also
+samples emissive triangles. Its outgoing BRDF ray can reach an emitter
+or the sky. Both estimates use the same MIS as earlier segments.
+The terminal ray stops before another scattering event. The traced
+launcher enables this feature. Without a positive mesh distribution
+the last segment still uses the original sky visibility query.
+
+Set `LARECOMP_WORLD_TERMINAL_PAIR=1` with a sun dump to compare the
+raw diffuse estimates in `build/terminal_before.png` and
+`build/terminal_after.png`. Both captures use the same primary paths.
+The last ray uses stochastic coverage through leaves instead of the
+shadow query's fractional visibility, so individual pixels can get
+darker. Use `--terminal lit` on a known lit capture to check for a net
+increase in preview brightness or `--terminal empty` to require identical
+results when there are no available sources. The previews are tone
+mapped and cannot measure linear energy.
+
+Triangles outside the
 proposal set are still reachable by ordinary paths. Coverage can
 change as the cache is populated, including a one-frame delay for
 newly observed surfaces. Small or masked details can be missed.

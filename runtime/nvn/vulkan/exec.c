@@ -8507,6 +8507,7 @@ static void prep_check(const PipeKey *k, uint64_t vh, uint64_t fh, const ShaderR
 
 static void draw_(CmdRec *r, bool indexed);
 static uint64_t water_path_frame;
+static TexBackend *terminal_pair[2];
 static TexBackend *water_pair[4], *gather_pair[2], *night_pair[2];
 static bool water_path_enabled(void) {
     return vk_ray_world && ENV("LARECOMP_WORLD_WATER") && atoi(ENV("LARECOMP_WORLD_WATER")) &&
@@ -10985,7 +10986,8 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[76]; // 73-75: night exposure curve and controls.
+    static TexBackend img[78]; // 76-77: terminal emitter comparison.
+     // 73-75: night exposure curve and controls.
      // 71-72: diffuse gather controls.
      // 68: compact bright-source mask. 69-70: rejected auxiliary samples.
      // 66: quarter-resolution air scattering, 67: control capture.
@@ -12455,6 +12457,11 @@ void vk_save_skin_pair(uint64_t frame) {
         world_pair[0]=world_pair[1]=NULL;
         LOG("[world] paired deferred lighting at %llu\n",(unsigned long long)vk_world_pair);
     }
+    if (terminal_pair[0] && terminal_pair[1]) {
+        renderer_save_texture_tex(terminal_pair[0],"build/terminal_before.png");
+        renderer_save_texture_tex(terminal_pair[1],"build/terminal_after.png");
+        terminal_pair[0]=terminal_pair[1]=NULL;
+    }
     if (connection_dump) {
         renderer_save_texture_tex(connection_dump,"build/connections.png");
         connection_dump=NULL;
@@ -12984,7 +12991,20 @@ static void ssgi_apply(TexBackend *tb) {
             world_pc[29]=audit;
             world_pc[28]=bounces;
         }
+        bool terminal=world_relight && emission && gtao_env("LARECOMP_WORLD_TERMINAL_LIGHTS",0);
+        bool terminal_compare=terminal && sun_dump && gtao_env("LARECOMP_WORLD_TERMINAL_PAIR",0);
+        VkImageView raw_view=post_view(raw);
+        if (terminal_compare) {
+            post_pass(cb,"bounce.frag",src,8,raw,NULL,false);
+            terminal_pair[0]=post_image(76,hw,hh);
+            post_pass(cb,"bounce_view.frag",&raw_view,1,terminal_pair[0],NULL,false);
+        }
+        if (terminal) world_pc[29]+=8388608.f;
         post_pass(cb, "bounce.frag", src, 8, raw, NULL, false);
+        if (terminal_compare) {
+            terminal_pair[1]=post_image(77,hw,hh);
+            post_pass(cb,"bounce_view.frag",&raw_view,1,terminal_pair[1],NULL,false);
+        }
         TexBackend *reflection=NULL;
         if (glossy) {
             world_pc[29]+=131072.f*glossy;
