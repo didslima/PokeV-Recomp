@@ -162,7 +162,10 @@ The game, texture packs and saves are external.
 
 On the tested outdoor renderer the mesh capture runs after skinning and
 wind deformation. It covers the five-output material draws with compatible
-camera buffers and up to eight vec4 varyings. It also collects the two
+camera buffers and vec4 outputs in locations 0 through 12. The capture
+stage reserves locations 13 through 15 for position, classification and
+identity. This includes the sparse ten-output vertex layout used by
+arched windows and the upper academy facade. It also collects the two
 sun cascade submissions to include casters outside the camera frustum.
 Those draws emit no raster primitives in world mode. The half-size guest
 cascade resolve is bypassed. The lighting pass reads a new t7 visibility
@@ -547,6 +550,12 @@ pixel, green marks a matching mesh proposal, yellow a cached non-emitting
 region, blue an unmarked opaque surface, magenta a shadow proxy, cyan
 other geometry and red no hit near camera depth. This measures geometric
 coverage, not whether a shadow ray to the proposal is unobstructed.
+To diagnose a miss, set LARECOMP_WORLD_FIXTURE_DEPTH to a positive
+search distance in metres (maximum 20). In that mode the same image
+shows the first intersection within that distance on either side of
+camera depth. Green matches depth. Red is closer, blue farther and
+magenta indicates no hit. A brighter red or blue means a larger error.
+
 For radiance rays a material-bearing hit within 15 mm behind a simplified
 shadow caster takes precedence. An isolated proxy still occludes the
 path. This tie break does not change shadow-ray visibility.

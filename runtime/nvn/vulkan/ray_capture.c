@@ -298,9 +298,9 @@ char *world_vertex(const char *source, bool terrain) {
         strstr(source, "gl_Layer") || !strstr(source, terrain ? "out vec4 v1;" : "cb5[0]")) return NULL;
     static const char prefix[] =
         "layout(std140,set=0,binding=18) uniform RayRow {vec4 row;};\n"
-        "layout(location=10) flat out uint objectKey;\n"
-        "layout(location=8) out vec4 world;\n"
-        "layout(location=9) flat out uint enabled;\n"
+        "layout(location=15) flat out uint objectKey;\n"
+        "layout(location=13) out vec4 world;\n"
+        "layout(location=14) flat out uint enabled;\n"
         "void main(){shellOriginal();enabled=uint(row.z);world=vec4(0);objectKey=row.x>0.?uint(row.x)+uint(gl_InstanceIndex)*2654435761u:0u;\n";
     static const char inverse_camera[] =
         " if(enabled!=0u){\n"
@@ -328,7 +328,7 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
     if (mode && (mode!=WORLD_THRESHOLD && mode!=WORLD_SOLID)) return NULL;
     if (mode && !(cutout&7)) return NULL;
     if (mode) cutout&=7;
-    if (outputs > 255 || kind < 0 || kind > 5 || (cutout < 0 && cutout != -3 && cutout != -5) || cutout > 6 ||
+    if (outputs > 0x1fff || kind < 0 || kind > 5 || (cutout < 0 && cutout != -3 && cutout != -5) || cutout > 6 ||
         (cutout && !(outputs & 1))) return NULL;
     char *s = calloc(1, 12288);
     if (!s) return NULL;
@@ -364,11 +364,11 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
         "    }\n"
         "    return false;\n"
         "}\n"
-        "layout(location=10) flat in uint objectKey[];\n"
-        "layout(location=8) in vec4 world[]; layout(location=9) flat in uint enabled[];\n"
+        "layout(location=15) flat in uint objectKey[];\n"
+        "layout(location=13) in vec4 world[]; layout(location=14) flat in uint enabled[];\n"
         "layout(set=0,binding=23,std430) buffer Mesh {uint count,cap,stats[14];uvec4 v[];} mesh;\n"
         "const int category=%d;\n", kind);
-    for (int i=0;i<8;i++) if (outputs & (1u<<i))
+    for (int i=0;i<13;i++) if (outputs & (1u<<i))
         pos+=snprintf(s+pos,12288-pos,"layout(location=%d) in vec4 a%d[]; layout(location=%d) out vec4 v%d;\n",i,i,i,i);
     if (cutout)
         pos+=snprintf(s+pos,12288-pos,
@@ -434,7 +434,7 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
         " mesh.v[3*idx+2]=uvec4(floatBitsToUint(p[2]),opacity.y);\n"
         "}\n"
         "void main(){capture();if(enabled[0]==3u)return;for(int i=0;i<3;i++){gl_Position=gl_in[i].gl_Position;\n");
-    for (int i=0;i<8;i++) if (outputs & (1u<<i))
+    for (int i=0;i<13;i++) if (outputs & (1u<<i))
         pos+=snprintf(s+pos,12288-pos,"v%d=a%d[i];\n",i,i);
     strcpy(s+pos,"EmitVertex();}EndPrimitive();}\n");
     return s;

@@ -223,7 +223,7 @@ void main(){
             capture = (root / "runtime/nvn/vulkan/ray_capture.c").read_text(encoding="utf-8")
             body = capture.split("char *world_geometry(", 1)[1]
             lines = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
-            claim = lines[lines.index("layout(buffer_reference"):lines.index("layout(location=10)")]
+            claim = lines[lines.index("layout(buffer_reference"):lines.index("layout(location=15)")]
             path = Path(folder) / "publish.comp"
             path.write_text("""#version 460
 #extension GL_EXT_buffer_reference2 : require

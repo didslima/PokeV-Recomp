@@ -2754,7 +2754,7 @@ static bool translate_program_now(Prog *p) {
         p->world_inline = p->fi->ntex==16 && hash==0x7219c78ab8093a5aull;
         p->world_probe = p->world_inline || (p->fi->ntex==14 && hash==0xaa68a5939321c84aull);
     }
-    if (vk_ray_world && !p->vi->writes_layer && p->vi->out_mask < 256 && strstr(p->vi->msl, "cb5[0]") && p->code[1]) {
+    if (vk_ray_world && !p->vi->writes_layer && p->vi->out_mask < 8192 && strstr(p->vi->msl, "cb5[0]") && p->code[1]) {
         uint64_t hash = p->cmax[1] < 0x230 ? 0 :
             hmix(1469598103934665603ull, (const void *)(uintptr_t)(p->code[1] + 0x30), 0x200);
         p->world_point = hash==0x495e27f1801a04c3ull && p->fi->ntex==2;
@@ -12606,7 +12606,11 @@ static void ssgi_apply(TexBackend *tb) {
         if (emission && fixture_dump[0] && sun_dump) {
             VkImageView views[]={gtao.depth,src[7],atmosphere.params};
             fixture_dump[2]=post_image(52,w,h);
+            float distance=gtao_env("LARECOMP_WORLD_FIXTURE_DEPTH",0);
+            float saved=world_pc[28];
+            if (distance>0) world_pc[28]=-fminf(distance,20.f);
             post_pass(cb,"world_source_hits.frag",views,3,fixture_dump[2],NULL,false);
+            world_pc[28]=saved;
         }
         if (emission && sun_dump && gtao_env("LARECOMP_WORLD_CONNECTION_DUMP",0)) {
             connection_dump=post_image(54,hw,hh);
