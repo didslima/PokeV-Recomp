@@ -236,9 +236,13 @@ or emits its absent offscreen triangle into a separate three-million-primitive
 region before the BLAS build. The current frame always takes priority.
 Actor and cascade draws do not populate history. For a cached static
 triangle that returns to the frustum without a live draw, the resolver
-checks the current depth at its vertices and centroid. If all four
-neighborhoods are fully in front of the triangle, it can still cast a
-shadow behind that foreground surface. This also covers static geometry
+checks the current depth at its vertices and centroid. A fully hidden
+triangle still casts shadows behind the foreground. If exactly one of
+the twelve vertex depth samples straddles a silhouette, the resolver
+retries that vertex up to 1.5 pixels toward the projected centroid,
+with perspective-correct depth. The retry and centroid must both have
+four blocking samples. An exposed tip or a gap at the center still
+suppresses the stale triangle. This also covers static geometry
 culled by occlusion within the frustum. The counter `occluded casters`
 is a subset of the retained triangle count. With no depth view, or
 `LARECOMP_WORLD_OCCLUDED=0`, this extra retention is disabled.

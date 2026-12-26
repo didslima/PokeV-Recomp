@@ -168,16 +168,31 @@ with tempfile.TemporaryDirectory() as folder:
             # Validate the production depth sampler, then replace just its input
             # with deterministic 2x2 neighborhoods for the buffer-only harness.
             occluded = path.read_text(encoding="utf-8").replace("#version 460", "#version 460\n#define WORLD_OCCLUDED")
-            for depth in (None, "vec4(.8)", "vec4(.8,.8,0.,.8)", "vec4(.3)", "vec4(0.)"):
+            # One tip projects to (0.65, 0.5). Distinguish an isolated
+            # 2x2 gather straddling a silhouette from actual exposure.
+            depths = (
+                (None, False),
+                ("vec4(.8)", True),
+                ("vec4(.8,.8,0.,.8)", False),
+                ("vec4(.3)", False),
+                ("vec4(0.)", False),
+                ("(uv.x>.6499?vec4(.8,.8,.8,0.):vec4(.8))", True),
+                ("(uv.x>.648?vec4(.8,.8,.8,0.):vec4(.8))", False),
+                ("(uv.x>.6499?vec4(0.):vec4(.8))", False),
+                ("(uv.y>.4999?vec4(.8,.8,.8,0.):vec4(.8))", False),
+                ("(abs(uv.y-.41667)<.001?vec4(0.):vec4(.8))", False),
+            )
+            for depth, hidden in depths:
                 fixture = occluded
                 if depth:
                     fixture = fixture.replace("layout(binding=0) uniform sampler2D cameraDepth;", "")
                     fixture = fixture.replace("textureGather(cameraDepth,uv)", depth)
+                    fixture = fixture.replace("textureSize(cameraDepth,0)", "ivec2(1920,1080)")
                 path.write_text(fixture, encoding="utf-8")
                 subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
                 subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
                 if depth:
-                    subprocess.run([exe, spv] + (["hidden"] if depth == "vec4(.8)" else []), check=True)
+                    subprocess.run([exe, spv] + (["hidden"] if hidden else []), check=True)
             path = Path(folder) / "distribution.comp"
             body = source.split("static const char distribution_source[] =", 1)[1].split("static bool history_init", 1)[0]
             path.write_text("".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M)), encoding="utf-8")
