@@ -60,7 +60,7 @@ src = src.replace("            WORLD_CLOUD_DENSITY", density).replace("         
 brdf = (root / "runtime/nvn/vulkan/world_brdf_glsl.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_BRDF_GLSL", brdf)
 with tempfile.TemporaryDirectory() as folder:
-    for name in ("world", "world_water", "world_dome", "world_air_sources", "world_beams", "world_beam_view", "world_adapt", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_fixture", "world_source_hits", "world_material", "world_emission"):
+    for name in ("world", "world_water", "world_dome", "world_air_sources", "world_beams", "world_beam_view", "world_adapt", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_fixture", "world_rejected", "world_source_hits", "world_material", "world_emission"):
         path = Path(folder) / (name + ".frag")
         body = src.split('if (!strcmp(name, "' + path.name + '")) {', 1)[1].split("\n    }", 1)[0]
         shader = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
@@ -595,6 +595,19 @@ if args.log:
                 r, g, b = im.convert("RGB").split()
                 return ImageChops.lighter(r, ImageChops.lighter(g, b)).point(lambda x: 255 if x else 0)
         source = mask("emitters.png")
+        if "[vk] saved build/rejected_aux.png" in log:
+            assert "[vk] saved build/rejected_finish.png" in log
+            for name in ("rejected_aux.png", "rejected_finish.png"):
+                rejected = mask(name)
+                assert rejected.size == source.size
+                assert not ImageChops.multiply(rejected, source).getbbox(), name
+                print(name, rejected.histogram()[255], "nonzero pixels")
+            with Image.open(folder / "rejected_finish.png") as finish:
+                tags = finish.convert("RGB").getchannel(0)
+                # Tag zero is meaningful. Restrict its count to nonzero RGB.
+                histogram = tags.histogram(mask=mask("rejected_aux.png"))
+                print("Rejected auxiliary RGB by stencil tag",
+                      {tag: n for tag, n in enumerate(histogram) if n})
         if "[vk] saved build/fixture_hits.png" in log:
             assert not ImageChops.difference(mask("fixture_hits.png"), source).getbbox()
         for filename in ("fixture_color.png", "fixture_material.png"):

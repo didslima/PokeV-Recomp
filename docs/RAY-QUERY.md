@@ -545,7 +545,17 @@ display, caching and path sampling. It does not inject point lights.
 With both LARECOMP_WORLD_LIGHT_DUMP=1 and LARECOMP_WORLD_FIXTURE_DUMP=1
 the diagnostic frame also writes fixture_color.png (linear RGB8)
 and fixture_material.png (roughness, metallic, specular) inside
-the emitting mask. With mesh lights and LARECOMP_WORLD_PAIR set,
+the emitting mask. For outdoor captures add
+`LARECOMP_WORLD_REJECTED_DUMP=1` to inspect nonzero auxiliary RGB
+where the renderer accepted no emission. `rejected_aux.png` encodes
+each positive channel as x/(1+x). `rejected_finish.png` stores the
+stencil tag, roughness and decoded metalness as RGB bytes. The
+capture test groups nonzero rejected RGB by tag, including tag zero. These images never feed lighting. Use them to investigate
+possible omissions against both day and night references. Other shading
+models also write auxiliary data, so a bright value alone is insufficient
+evidence of a light.
+
+With mesh lights and LARECOMP_WORLD_PAIR set,
 build/mesh_sources.csv records each sampled proposal at the requested
 frame. It lists world centroid XYZ, area, projected UV (possibly
 offscreen), final sampling weight, cached RGB, packed finish, first vertex

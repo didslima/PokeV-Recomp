@@ -8514,7 +8514,7 @@ static bool water_path_enabled(void) {
 }
 
 
-static TexBackend *rr_depth, *sun_dump, *bounce_dump, *gloss_dump, *emission_dump, *fixture_dump[3], *live_dump, *blade_dump, *bias_dump, *filtered_sun_dump, *connection_dump, *balance_dump;
+static TexBackend *rr_depth, *sun_dump, *bounce_dump, *gloss_dump, *emission_dump, *fixture_dump[3], *rejected_dump[2], *live_dump, *blade_dump, *bias_dump, *filtered_sun_dump, *connection_dump, *balance_dump;
 static NvnTexEntry *gtao_tex_entry(ShaderInfo *si, int i);
 static struct {
     uint64_t frame;
@@ -10985,7 +10985,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[69]; // 68: compact bright-source mask.
+    static TexBackend img[71]; // 68: compact bright-source mask. 69-70: rejected auxiliary samples.
      // 66: quarter-resolution air scattering, 67: control capture.
      // 65: decoded material. 58-62: RR guides, motion, output. 63: control.  // 22-25: ping-pong diffuse and depth/normal history
      // 17: signed skin correction, 18/19: optional comparison, 20: sun visibility
@@ -12475,6 +12475,11 @@ void vk_save_skin_pair(uint64_t frame) {
             renderer_save_texture_tex(fixture_dump[1],"build/fixture_material.png");
             if (fixture_dump[2]) renderer_save_texture_tex(fixture_dump[2],"build/fixture_hits.png");
             fixture_dump[0]=fixture_dump[1]=fixture_dump[2]=NULL;
+            if (rejected_dump[0] && rejected_dump[1]) {
+                renderer_save_texture_tex(rejected_dump[0],"build/rejected_aux.png");
+                renderer_save_texture_tex(rejected_dump[1],"build/rejected_finish.png");
+                rejected_dump[0]=rejected_dump[1]=NULL;
+            }
         }
     }
     if (gloss_dump) {
@@ -12835,6 +12840,18 @@ static void ssgi_apply(TexBackend *tb) {
                         source_pc[0]=(float)i;
                         fixture_dump[i]=post_image(50+i,w,h);
                         post_pass(cb,"world_fixture.frag",mats,4,fixture_dump[i],NULL,false);
+                    }
+                    // Other shading models can put unrelated data in aux.
+                    // Expose rejected samples for audits only, never as lights.
+                    if (!room_active && gtao_env("LARECOMP_WORLD_REJECTED_DUMP",0)) {
+                        VkImageView views[]={world_aux,world_stencil,ssgi.albedo,material,src[7]};
+                        post_nearest_count=5;
+                        for (int i=0;i<2;i++) {
+                            source_pc[0]=(float)i;
+                            rejected_dump[i]=post_image(69+i,w,h);
+                            post_pass(cb,"world_rejected.frag",views,5,rejected_dump[i],NULL,false);
+                        }
+                        post_nearest_count=saved_count;
                     }
                     post_pc_big=pc;
                 }

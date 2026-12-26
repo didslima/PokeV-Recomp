@@ -1863,6 +1863,28 @@ static const char *builtin_src(const char *name, int *stage) {
             "          tag==255u?vec4(0,0,1,1):tag==253u?vec4(1,0,1,1):vec4(0,1,1,1);\n"
             "}\n";
     }
+    if (!strcmp(name, "world_rejected.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 460\n"
+            "layout(binding=0) uniform sampler2D aux;\n"
+            "layout(binding=1) uniform usampler2D stencilTex;\n"
+            "layout(binding=2) uniform sampler2D base;\n"
+            "layout(binding=3) uniform sampler2D mat;\n"
+            "layout(binding=4) uniform sampler2D accepted;\n"
+            "layout(push_constant) uniform Source {float mode;} pc;\n"
+            "layout(location=0) out vec4 debug;\n"
+            "void main(){\n"
+            "    ivec2 p=ivec2(gl_FragCoord.xy);\n"
+            "    vec3 raw=max(texelFetch(aux,p,0).rgb,vec3(0));\n"
+            "    vec3 e=texelFetch(accepted,p,0).rgb;\n"
+            "    debug=vec4(0,0,0,1);\n"
+            "    if(any(greaterThan(e,vec3(0)))||!any(greaterThan(raw,vec3(0))))return;\n"
+            "    if(pc.mode==0.)debug.rgb=raw/(1.+raw);\n"
+            "    else debug.rgb=vec3(float(texelFetch(stencilTex,p,0).r)/255.,\n"
+            "                        texelFetch(base,p,0).a,texelFetch(mat,p,0).g);\n"
+            "}\n";
+    }
     if (!strcmp(name, "world_fixture.frag")) {
         *stage = STAGE_FRAGMENT;
         return
