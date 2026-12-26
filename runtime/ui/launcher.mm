@@ -51,6 +51,7 @@
 #include "launcher/infra/dialog_paths.h"
 #include "launcher/infra/file_size_cache.h"
 #include "launcher/infra/font_store.h"
+#include "launcher/infra/mod_archive.h"
 #include "launcher/infra/render_host.h"
 #include "launcher/infra/texture_store.h"
 #include "launcher/infra/updater_adapter.h"
@@ -1532,6 +1533,13 @@ static std::string system_tar(void) {
     return file_exists("/usr/bin/bsdtar") ? "/usr/bin/bsdtar" : "/usr/bin/tar";
 #endif
 }
+static bool system_tar_is_bsdtar(void) {
+#ifdef __linux__
+    return system_tar() == "/usr/bin/bsdtar";
+#else
+    return true;
+#endif
+}
 static bool run_tool(const std::vector<const char *> &args, const char *log) {
     std::vector<const char *> av = args;
     av.push_back(NULL);
@@ -1844,13 +1852,21 @@ static void *mod_install_thread(void *) {
     if (archive) {
         mkdir(tmp.c_str(), 0755);
         std::string log = std::string(rt_data_root()) + "/mods/.install.log";
-        if (!run_tar_extract(pick, tmp, log.c_str())) {
-            remove(log.c_str());
-            msg = TR("That file couldn't be opened (a .zip, .rar or .7z is expected).",
-                     "Não deu para abrir esse arquivo (precisa ser .zip, .rar ou .7z).");
+        std::string detail;
+        const launcher::ModArchiveResult opened = launcher::extract_mod_archive(
+            pick, tmp, system_tar_is_bsdtar(), [&] { return run_tar_extract(pick, tmp, log.c_str()); }, detail);
+        remove(log.c_str());
+        if (!detail.empty()) log_err("[launcher] mod archive: %s\n", detail.c_str());
+        if (opened == launcher::ModArchiveResult::NeedsTool) {
+            msg = TR("This system can't open .rar or .7z files here. Extract it first, then use Install folder.",
+                     "Este sistema não abre arquivos .rar ou .7z por aqui. Extraia antes e use Instalar pasta.");
             goto done;
         }
-        remove(log.c_str());
+        if (opened != launcher::ModArchiveResult::Extracted) {
+            msg = TR("That file couldn't be opened: it's damaged, isn't a .zip, .rar or .7z, or there's no room to extract it.",
+                     "Não deu para abrir esse arquivo: está corrompido, não é .zip, .rar ou .7z, ou falta espaço para extrair.");
+            goto done;
+        }
         base = tmp;
     }
     {
@@ -1859,6 +1875,9 @@ static void *mod_install_thread(void *) {
         if (romfs.empty()) {
             msg = exefs ? TR("This mod changes the game's code (exefs/pchtxt). Performance mods like 60 FPS are already built into PokeV-Recomp! For visual mods, use RomFS.",
                              "Esse mod altera o código binário (exefs/pchtxt). Ajustes como 60 FPS já são nativos do PokeV-Recomp! Para texturas e modelos, use mods com RomFS.")
+                  : launcher::is_trinity_loose_files(base)
+                      ? TR("These are the mod's loose files, made for the Trinity mod loader. Download the version of the mod that has a romfs folder (often called Standalone).",
+                           "Estes são os arquivos soltos do mod, feitos para o carregador Trinity. Baixe a versão do mod que tem a pasta romfs (costuma se chamar Standalone).")
                         : TR("No romfs folder in it: this doesn't look like a mod of the game's files.",
                              "Não tem pasta romfs: não parece um mod dos arquivos do jogo.");
             goto done;
