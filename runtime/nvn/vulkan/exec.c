@@ -7511,7 +7511,7 @@ static float world_night_grade, world_night_weight;
 static bool room_active;
 static float room_exposure;
 static VkImageView world_air, water_emitters;
-static float world_pc[32], water_path_pc[32];
+static float world_pc[32], water_path_pc[32], world_cloud[2];
 static struct {
     uint64_t frame;
     TexBackend *target;
@@ -7689,6 +7689,7 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
                     rs[20][3]=((unsigned)water_path_pc[27]&4u)!=0;
                     uint64_t lights=vk_ray_mesh_lights();
                     memcpy(rs[21],&lights,sizeof lights);
+                    memcpy(&rs[21][2],world_cloud,sizeof world_cloud);
                     static bool logged;
                     if (!logged) LOG("[world] traced forward glass %ux%u\n",window_scene.target->width,window_scene.target->height);
                     logged=true;
@@ -12064,7 +12065,11 @@ static void sun_visibility(Prog *pr, VkFormat depth_format, VkImageView depth, V
             if (gtao_env("LARECOMP_WORLD_LANTERN_PROXY",0)) params_pc[9]+=256.f;
             if (gtao_env("LARECOMP_WORLD_GLOSSY_ADAPTIVE",0)) params_pc[9]+=512.f;
             params_pc[10]=fminf(2.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_LOCAL_RADIUS",0)));
-            // The first weather vector remains zero to disable the native mask.
+            // x=0 bypasses the native mask. Share one field across all ray paths.
+            world_cloud[0]=!portals && water_path_enabled() && gtao_env("LARECOMP_WORLD_DOME",0)
+                ? fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_CLOUDS",0))) : 0.f;
+            world_cloud[1]=(float)(frame%2592000u)/60.f;
+            memcpy(params_pc+1,world_cloud,sizeof world_cloud);
             for (int i=0;i<4;i++) params_pc[4+i]=(float)((address>>(16*i))&65535u);
         }
         params_pc[12]=(float)vk_ray_history_first();
@@ -13461,8 +13466,8 @@ static void water_apply_pending(void) {
             post_pass(vk_cmd(),"bounce_view.frag",&target,1,water_pair[1],NULL,false);
         }
         if (gtao_env("LARECOMP_WORLD_DOME",0)) {
-            VkImageView sky[]={dnow,world_air};
-            post_pass_ex(vk_cmd(),"world_dome.frag",sky,2,tb,NULL,false,NULL,5);
+            VkImageView sky[]={dnow,world_air,atmosphere.params};
+            post_pass_ex(vk_cmd(),"world_dome.frag",sky,3,tb,NULL,false,NULL,5);
             if (pair) {
                 water_pair[2]=post_image(46,tb->width,tb->height);
                 post_pass(vk_cmd(),"bounce_view.frag",&target,1,water_pair[2],NULL,false);

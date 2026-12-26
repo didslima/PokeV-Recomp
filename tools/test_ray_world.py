@@ -48,6 +48,9 @@ query = (root / "runtime/nvn/vulkan/world_query.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_QUERY", query)
 sky = (root / "runtime/nvn/vulkan/world_sky_glsl.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_SKY_GLSL", sky)
+cloud = (root / "runtime/nvn/vulkan/world_cloud_glsl.h").read_text(encoding="utf-8")
+density, view = cloud.split("#define WORLD_CLOUD_VIEW")
+src = src.replace("            WORLD_CLOUD_DENSITY", density).replace("            WORLD_CLOUD_VIEW", view)
 brdf = (root / "runtime/nvn/vulkan/world_brdf_glsl.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_BRDF_GLSL", brdf)
 with tempfile.TemporaryDirectory() as folder:
@@ -62,6 +65,9 @@ with tempfile.TemporaryDirectory() as folder:
         if name in ("world", "bounce", "world_water"):
             assert b"SPV_KHR_ray_query" in spv.read_bytes()
             assert "rayQueryConfirmIntersectionEXT" in shader
+        if name == "world_dome":
+            volume = shader[shader.index("float cloudRand("):shader.index("layout(binding=0)")]
+            volume += shader[shader.index("vec3 cloudSky("):shader.index("void main(")]
         if name == "world_emission":
             downlight = shader[shader.index("bool recessedLight("):shader.index("void main(")]
         if name == "world_material":
@@ -183,7 +189,8 @@ void main(){
 layout(local_size_x=128) in;
 layout(buffer_reference,std430) buffer Results {vec4 sums[];};
 layout(push_constant) uniform Test {uvec2 outAddr;} pc;
-""" + glossy + decode + downlight + """
+vec3 airLight(vec3 d,vec3 l){return vec3(0);}
+""" + glossy + decode + downlight + volume + """
 // Exercise the live mirror code with one unit source, no falloff
 // clamp, range 2, radius 0.25, behind a tree node containing the eye.
 const int weather=0,emitters=1,WORLD_LIGHT_COUNT=2;
@@ -263,6 +270,16 @@ void main(){
     vec3 p=vec3(0),d=vec3(0,0,1);
     vec3 energy=reflectedSources(p,d,2.)*(pi*.25*.25);
     float residual=length(energy-vec3(.5,.25,.125));
+    // With no scattering source, a view toward the sun must see the
+    // shadow transmittance for the same ray and integration step count.
+    vec3 up=vec3(0,1,0), at=vec3(float(k)*61.,100.,512.);
+    vec2 weatherTest=vec2(.8,13.);
+    float trans=cloudShadow(at,up,weatherTest);
+    vec3 seen=cloudSky(at,up,up,vec3(0),vec3(1),weatherTest,6);
+    if(!(trans>0. && trans<=1.) || abs(seen.r-trans)>.004 ||
+       cloudShadow(at,up,vec2(0))!=1. ||
+       cloudShadow(at,up,vec2(.4,13.))<trans ||
+       cloudSky(at,up,up,vec3(1),vec3(.5),vec2(0),6).r!=.5) residual+=1.;
     if(glossySamples(1,512,.1,0.)!=2 || glossySamples(1,512,.4,.9)!=2 ||
        glossySamples(1,512,.4,0.)!=1 || glossySamples(1,512,.8,1.)!=1 ||
        glossySamples(1,256,.1,1.)!=1 || glossySamples(0,512,.1,1.)!=0 ||

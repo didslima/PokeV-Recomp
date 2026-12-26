@@ -44,6 +44,7 @@ PRESET = {
     "LARECOMP_WORLD_SHADE_EV": "1",
     # Sky and night exposure
     "LARECOMP_WORLD_DOME": "1",
+    "LARECOMP_WORLD_CLOUDS": "0.55",
     "LARECOMP_WORLD_RAYLEIGH": "0.1",
     "LARECOMP_WORLD_MOONLIGHT": "2",
     "LARECOMP_WORLD_NIGHT_EV": "-2.85",
@@ -70,11 +71,15 @@ PRESET = {
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rr", action="store_true", help="request NVIDIA Ray Reconstruction")
+    parser.add_argument("--clouds", type=float, default=float(PRESET["LARECOMP_WORLD_CLOUDS"]),
+                        help="volumetric coverage from 0 (clear) to 1 (default %(default)s)")
     parser.add_argument("--moonlight", type=float, default=float(PRESET["LARECOMP_WORLD_MOONLIGHT"]),
                         help="night beam multiplier from 0 to 8 (default %(default)s)")
     parser.add_argument("executable", type=Path, help="path to the built game executable")
     parser.add_argument("args", nargs=argparse.REMAINDER, help="game arguments")
     options = parser.parse_args()
+    if not 0 <= options.clouds <= 1:
+        parser.error("--clouds must be between 0 and 1")
     if not 0 <= options.moonlight <= 8:
         parser.error("--moonlight must be between 0 and 8")
     game = options.executable.resolve()
@@ -83,6 +88,7 @@ def main():
 
     env = os.environ.copy()
     env.update(PRESET)
+    env["LARECOMP_WORLD_CLOUDS"] = str(options.clouds)
     env["LARECOMP_WORLD_MOONLIGHT"] = str(options.moonlight)
     env["LARECOMP_WORLD_RR"] = env["LARECOMP_WORLD_RR_RAW"] = "1" if options.rr else "0"
     args = options.args or ["--play", "--game-slot", "scarlet"]

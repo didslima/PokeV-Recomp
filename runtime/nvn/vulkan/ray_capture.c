@@ -1,5 +1,6 @@
 #include "world_query.h"
 #include "world_sky_glsl.h"
+#include "world_cloud_glsl.h"
 #include "ray_capture.h"
 #include "grass.h"
 #include <stdio.h>
@@ -533,6 +534,8 @@ char *world_glass(const char *source) {
         WORLD_QUERY
         "#define scattered t6\n"
         WORLD_SKY_GLSL
+        WORLD_CLOUD_DENSITY
+        WORLD_CLOUD_VIEW
         "#undef scattered\n"
             "vec3 glassMirror(){\n"
             "    vec2 uv=gl_FragCoord.xy/rscale[20].xy;\n"
@@ -554,6 +557,7 @@ char *world_glass(const char *source) {
             "        if(D.y>=0.)radiance=airLight(D,L);\n"
             "        float radius=rscale[19].x;\n"
             "        if(dot(D,L)>1.-.5*radius*radius)radiance+=rscale[18].rgb/(3.14159265*radius*radius);\n"
+            "        radiance=cloudSky(P,D,L,rscale[18].rgb,radiance,rscale[21].zw,16);\n"
             "    }else{\n"
             "        Mesh mesh=Mesh(WORLD_MESH);\n"
             "        vec3 a=uintBitsToFloat(mesh.v[i].xyz);\n"
@@ -565,7 +569,7 @@ char *world_glass(const char *source) {
             "        }\n"
             "        float nl=dot(N,L);\n"
             "        if(nl>0.)radiance+=unpackUnorm4x8(mesh.v[i].w).rgb*rscale[18].rgb*\n"
-            "            (nl*sunlit(origin+D*dist+.008*N,L)/3.14159265);\n"
+            "            (nl*sunlit(origin+D*dist+.008*N,L)*cloudShadow(origin+D*dist,L,rscale[21].zw)/3.14159265);\n"
             "    }\n"
             "    return radiance*(F*gain);\n"
             "}\n";

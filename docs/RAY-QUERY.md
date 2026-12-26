@@ -383,6 +383,7 @@ or map is hard-coded. The diagnostic log prints the weight.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
+| `LARECOMP_WORLD_CLOUDS` | 0 | Exterior cloud coverage from 0 (clear) to 1 with relighting, water and dome replacement active. The traced launcher uses 0.55. Pass `--clouds 0` before the executable to disable the volume. |
 | `LARECOMP_WORLD_MOONLIGHT` | 1 | Nighttime multiplier (0–8) on the existing cold directional beam after night EV. Fades with the night weight. The traced launcher uses 2. Pass `--moonlight 1` before the executable to restore the earlier intensity. This does not depend on a visible lunar disc or change lamp power. |
 | `LARECOMP_WORLD_NIGHT_EV` | 0 | Attenuate the cold beam by up to eight stops, before calculating the atmosphere, reflections and GI. |
 | `LARECOMP_WORLD_NIGHT_CHROMA` | 1 | Retain this fraction of the incoming beam chroma at fixed luminance. |
@@ -952,3 +953,21 @@ two frames where the renderer replayed every draw, including grass.
 An explicit `LARECOMP_OBJMV_WIND` list overrides grass discovery.
 For a daytime city with all lamp surfaces off, use
 `--plaza --unlit-fixtures` to test the absence of residual emission.
+
+### Volumetric sky
+
+In the traced outdoor preset, weather row zero keeps the native cloud
+shadow mask disabled. Its next two components carry coverage and wind
+time. The replacement sky integrates a 340 m thick noise field starting
+at 980 m world height. The layer has soft, rounded forms with larger
+regions of clear air. Extinction along the light direction affects
+surface shadows, secondary lighting and transmission. The same field
+is sampled on sky misses in water, glossy transport and the recognized
+forward glass shader. Shorter paths use fewer integration steps than
+the sky view, so reflection detail can differ.
+
+Coverage is manual and independent of rain particles. Wind advances
+with rendered frames. This first version assumes an observer below
+the layer, excludes room portals, and fades the volume near the horizon.
+It adds shader cost, especially with several glossy samples. The native
+and hybrid presets retain their previous weather paths.

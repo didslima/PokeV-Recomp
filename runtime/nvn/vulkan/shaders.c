@@ -1,5 +1,6 @@
 #include "world_query.h"
 #include "world_sky_glsl.h"
+#include "world_cloud_glsl.h"
 #include "world_brdf_glsl.h"
 // GLSL -> SPIR-V (shaderc), descriptor layouts from the SPIR-V itself, translated NVN programs, built-in shaders.
 #include <pthread.h>
@@ -309,6 +310,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "#extension GL_EXT_ray_query : require\n"
             "#extension GL_EXT_buffer_reference2 : require\n"
             "#extension GL_EXT_buffer_reference_uvec2 : require\n"
+            WORLD_CLOUD_DENSITY
             "layout(binding=0) uniform sampler2D dep;\n"
             "layout(binding=1) uniform sampler2D norms;\n"
             "\n"
@@ -360,7 +362,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "    // Straight-through slab approximation, RGB attenuation lengths in metres.\n"
             "    vec3 lengths=tag==21u?vec3(.008,.0035,.002):vec3(.012,.005,.003);\n"
             "    vec3 through=exp(-d/lengths);\n"
-            "    color.rgb=pc.dims.rgb*rho*through*(min(back,incident)*reached*pc.dims.w/3.14159265);\n"
+            "    color.rgb=pc.dims.rgb*rho*through*(min(back,incident)*reached*cloudShadow(P,L,texelFetch(weather,ivec2(0),0).yz)*pc.dims.w/3.14159265);\n"
             "}\n";
     }
     if (!strcmp(name, "world_adapt.frag")) {
@@ -400,11 +402,14 @@ static const char *builtin_src(const char *name, int *stage) {
         *stage = STAGE_FRAGMENT;
         return
             "#version 460\n"
+            WORLD_CLOUD_DENSITY
             "layout(binding=0) uniform sampler2D surface;\n"
             "layout(binding=1) uniform sampler2D scattered;\n"
             "layout(push_constant) uniform Params {mat4 invVP;vec4 eye;vec4 sun;vec4 dims;vec4 opts;} pc;\n"
             "layout(location=0) out vec4 color;\n"
+            "layout(binding=2) uniform sampler2D weather;\n"
             WORLD_SKY_GLSL
+            WORLD_CLOUD_VIEW
             "void main(){\n"
             "    ivec2 p=ivec2(gl_FragCoord.xy);\n"
             "    if(texelFetch(surface,p,0).r>0.)discard;\n"
@@ -415,7 +420,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "    float r=pc.opts.x;\n"
             "    vec3 radiance=(int(pc.dims.w)&1)==0?vec3(0):airLight(D,L);\n"
             "    if(D.y>0.&&dot(D,L)>1.-.5*r*r)radiance+=pc.dims.rgb/(3.14159265*r*r);\n"
-            "    color=vec4(radiance,1.);\n"
+            "    color=vec4(cloudSky(pc.eye.xyz,D,L,pc.dims.rgb,radiance,texelFetch(weather,ivec2(0),0).yz,28),1.);\n"
             "}\n";
     }
     if (!strcmp(name, "world_water.frag")) {
@@ -425,6 +430,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "#extension GL_EXT_ray_query : require\n"
             "#extension GL_EXT_buffer_reference2 : require\n"
             "#extension GL_EXT_buffer_reference_uvec2 : require\n"
+            WORLD_CLOUD_DENSITY
             "layout(binding=0) uniform sampler2D surface;\n"
             "layout(binding=1) uniform sampler2D dep;\n"
             "layout(binding=2) uniform sampler2D scattered;\n"
@@ -440,6 +446,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "#define WORLD_LIGHT_COUNT (int(pc.dims.w)>>3)\n"
             WORLD_BRDF_GLSL
             WORLD_SKY_GLSL
+            WORLD_CLOUD_VIEW
             "const float eta=1./1.333;\n"
             "const float pi=3.14159265;\n"
             "vec3 positionAt(ivec2 p){\n"
@@ -514,7 +521,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "    if(!hit){\n"
             "        float r=pc.opts.x;\n"
             "        vec3 disk=dot(D,L)>1.-.5*r*r?pc.dims.rgb/(pi*r*r):vec3(0);\n"
-            "        return sky(D,L)+disk+sources;\n"
+            "        return cloudSky(P,D,L,pc.dims.rgb,sky(D,L)+disk,texelFetch(weather,ivec2(0),0).yz,16)+sources;\n"
             "    }\n"
             "    Mesh mesh=Mesh(WORLD_MESH);\n"
             "    vec3 a=uintBitsToFloat(mesh.v[i].xyz);\n"
@@ -524,7 +531,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "    float nl=max(0.,dot(N,L));\n"
             "    vec3 result=vec3(0);\n"
             "    vec3 albedo=unpackUnorm4x8(mesh.v[i].w).rgb;\n"
-            "    if(nl>0.)result=albedo*pc.dims.rgb*(nl*sunlit(point,L)/pi);\n"
+            "    if(nl>0.)result=albedo*pc.dims.rgb*(nl*sunlit(point,L)*cloudShadow(point,L,texelFetch(weather,ivec2(0),0).yz)/pi);\n"
             "    uint seed=i;\n"
             "    result+=sources+localLight(point,N,albedo,-D,vec3(0),0.,0.,seed);\n"
             "    if((int(pc.dims.w)&4)!=0&&(mesh.v[i].w>>24)==254u){\n"
@@ -542,7 +549,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "    if(above<=0.)return vec3(0.);\n"
             "    vec3 S=-refract(-L,N,eta);\n"
             "    float below=dot(S,N);\n"
-            "    vec3 incident=pc.dims.rgb*((1.-dielectric(above))*above/below);\n"
+            "    vec3 incident=pc.dims.rgb*cloudShadow(P,L,texelFetch(weather,ivec2(0),0).yz)*((1.-dielectric(above))*above/below);\n"
             "    vec3 sigmaS=vec3(.012,.025,.032);\n"
             "    vec3 sigma=vec3(.38,.09,.055)+sigmaS;\n"
             "    vec3 k=sigma*(1.+abs(dot(N,D))/below);\n"
@@ -602,6 +609,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "#extension GL_EXT_ray_query : require\n"
             "#extension GL_EXT_buffer_reference2 : require\n"
             "#extension GL_EXT_buffer_reference_uvec2 : require\n"
+            WORLD_CLOUD_DENSITY
             "layout(binding=0) uniform sampler2D dep;\n"
             "layout(binding=1) uniform sampler2D norms;\n"
             "\n"
@@ -632,7 +640,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "}\n"
             "float transmittance(vec3 P){\n"
             "    vec4 tr=texelFetch(weather,ivec2(0),0);\n"
-            "    if(tr.x==0.)return 1.;\n"
+            "    if(tr.x==0.)return cloudShadow(P,normalize(pc.sun.xyz),tr.yz);\n"
             "    vec2 fade=texelFetch(weather,ivec2(1,0),0).xy;\n"
             "    float amount=texelFetch(weather,ivec2(2,0),0).x;\n"
             "    vec2 uv=fract(P.xz*tr.xy+tr.zw);\n"
@@ -712,6 +720,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "#extension GL_EXT_ray_query : require\n"
             "#extension GL_EXT_buffer_reference2 : require\n"
             "#extension GL_EXT_buffer_reference_uvec2 : require\n"
+            WORLD_CLOUD_DENSITY
             "layout(binding=0) uniform sampler2D dep;\n"
             "layout(binding=1) uniform sampler2D norms;\n"
             "\n"
@@ -741,7 +750,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "}\n"
             "float transmittance(vec3 P){\n"
             "    vec4 tr=texelFetch(weather,ivec2(0),0);\n"
-            "    if(tr.x==0.)return 1.;\n"
+            "    if(tr.x==0.)return cloudShadow(P,normalize(pc.sun.xyz),tr.yz);\n"
             "    vec2 fade=texelFetch(weather,ivec2(1,0),0).xy;\n"
             "    float amount=texelFetch(weather,ivec2(2,0),0).x;\n"
             "    vec2 uv=fract(P.xz*tr.xy+tr.zw);\n"
@@ -757,6 +766,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "#define WORLD_LIGHT_COUNT ((int(pc.opts.y)&65535)>>5)\n"
             WORLD_BRDF_GLSL
             WORLD_SKY_GLSL
+            WORLD_CLOUD_VIEW
             "// Balance the diffuse and rectangular sampling densities in solid angle.\n"
             "// The squared heuristic bounds weights even when the surface touches glass.\n"
             "float portalMIS(vec3 P,vec3 D,float density,int count){\n"
@@ -952,7 +962,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "        ratio=ndf*inversePdf/(2.*(nv+sv));\n"
             "        contribution=fresnel(f,dot(V,H))*(.5*nl*ndf*inversePdf/max(1e-8,nl*sv+nv*smithRoot(nl,a2)));\n"
             "    }\n"
-            "    return airLight(D,L)*contribution/(1.+ratio*ratio)*sunlit(P,D);\n"
+            "    return cloudSky(P,D,L,pc.dims.rgb,airLight(D,L),texelFetch(weather,ivec2(0),0).yz,8)*contribution/(1.+ratio*ratio)*sunlit(P,D);\n"
             "}\n"
             "void main(){\n"
             "    ivec2 pixel=ivec2(gl_FragCoord.xy);\n"
@@ -1095,14 +1105,14 @@ static const char *builtin_src(const char *name, int *stage) {
             "        int bounces=clamp(int(pc.opts.x),1,6);\n"
             "        for(int b=0;b<=bounces;b++){\n"
             "            if(b==bounces){\n"
-            "                if(air&&D.y>0.)sum+=throughput*airLight(D,L)*portalMIS(start,D,density,windows)*sunlit(start,D);\n"
+            "                if(air&&D.y>0.)sum+=throughput*cloudSky(start,D,L,pc.dims.rgb,airLight(D,L),texelFetch(weather,ivec2(0),0).yz,specular?14:6)*portalMIS(start,D,density,windows)*sunlit(start,D);\n"
             "                if(!isolated&&D.y>0.)sum+=throughput*sky*(.55+.45*D.y)*sunlit(start,D);\n"
             "                break;\n"
             "            }\n"
             "            uint i;float d,unused;\n"
             "            if(!trace(start,D,300.,false,i,d,unused)){\n"
             "                if(air&&D.y>0.){\n"
-            "                    sum+=throughput*airLight(D,L)*portalMIS(start,D,density,windows);\n"
+            "                    sum+=throughput*cloudSky(start,D,L,pc.dims.rgb,airLight(D,L),texelFetch(weather,ivec2(0),0).yz,specular?14:6)*portalMIS(start,D,density,windows);\n"
             "                }\n"
             "                if(!isolated&&b>0&&D.y>0.)sum+=throughput*sky*(.55+.45*D.y);\n"
             "                if(!isolated&&b==0&&D.y>0.)sum+=replaceSky*environment*(.55+.45*D.y);\n"
