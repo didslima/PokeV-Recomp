@@ -13,44 +13,90 @@ DlcWorkflow::DlcWorkflow(JobRunner &jobs, DlcBackendHooks hooks) : jobs_(jobs), 
 
 bool DlcWorkflow::start_import(GameSlot slot, const std::string &game_dir, const std::vector<std::string> &packages,
                                const std::string &keys_file) {
-    if (game_dir.empty() || packages.empty() || !hooks_.import_packages) return false;
-    DlcSlotState before;
+    return start_import({DlcTarget{slot, game_dir, packages}}, keys_file);
+}
+
+bool DlcWorkflow::start_import(const std::vector<DlcTarget> &targets, const std::string &keys_file) {
+    if (targets.empty() || !hooks_.import_packages) return false;
+    for (const DlcTarget &t : targets)
+        if (t.game_dir.empty() || t.packages.empty()) return false;
+    DlcSlotState before[kGameSlotCount];
     {
         std::lock_guard<std::mutex> lk(mu_);
         if (state_.busy) return false;
-        DlcSlotState &s = state_.slots[slot_index(slot)];
-        before = s;
-        s = DlcSlotState{};
-        s.packages = packages;
+        for (int i = 0; i < kGameSlotCount; i++) before[i] = state_.slots[i];
+        for (const DlcTarget &t : targets) {
+            DlcSlotState &s = state_.slots[slot_index(t.slot)];
+            s = DlcSlotState{};
+            s.packages = t.packages;
+        }
         state_.busy = true;
-        state_.target_slot = slot;
+        state_.target_slot = targets[0].slot;
     }
 
-    auto task = [this, slot, game_dir, packages, keys_file](const JobContext &ctx) -> JobResult {
-        DlcImportResult res;
-        try {
-            res = hooks_.import_packages(slot, game_dir, packages, keys_file, ctx);
-        } catch (const std::exception &ex) {
-            log_err("[launcher] DLC import failed: %s\n", ex.what());
-            res = DlcImportResult{};
-            res.message = "The DLC couldn't be added.";
-        } catch (...) {
-            log_err("[launcher] DLC import failed: unknown error\n");
-            res = DlcImportResult{};
-            res.message = "The DLC couldn't be added.";
+    auto task = [this, targets, keys_file](const JobContext &ctx) -> JobResult {
+        std::vector<DlcImportResult> results;
+        bool any = false;
+        for (const DlcTarget &t : targets) {
+            if (!results.empty() && ctx.is_cancelled()) break;
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                state_.target_slot = t.slot;
+            }
+            if (!results.empty()) ctx.report_progress(0.0f, "");  // (the bar is this game's)
+            results.push_back(import_one(t, keys_file, ctx));
+            any |= results.back().ok;
         }
-        if (!res.ok && ctx.is_cancelled()) res.cancelled = true;
-        finish(slot, res);
-        return {res.ok, res.cancelled, res.message};
+        // What is told: every game that got its DLC, and each different reason of those that didn't, once
+        std::vector<std::pair<GameSlot, DlcImportResult>> told;
+        for (size_t i = 0; i < targets.size(); i++) {
+            DlcImportResult skipped;  // (cancelled before its turn)
+            skipped.cancelled = true;
+            const DlcImportResult &res = i < results.size() ? results[i] : skipped;
+            if (res.not_its_dlc && (any || i > 0)) {
+                std::lock_guard<std::mutex> lk(mu_);
+                state_.slots[slot_index(targets[i].slot)] = DlcSlotState{};
+                continue;
+            }
+            record_result(targets[i].slot, targets[i].packages, res);
+            bool said = i >= results.size();
+            for (const auto &o : told) said |= !res.ok && !o.second.ok && o.second.cancelled == res.cancelled && o.second.message == res.message;
+            if (!said) told.push_back({targets[i].slot, res});
+        }
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            state_.busy = false;
+        }
+        if (hooks_.on_finished)
+            for (const auto &o : told) hooks_.on_finished(o.first, o.second);
+        const DlcImportResult &last = results.back();
+        return {any, last.cancelled, last.message};
     };
 
     if (!jobs_.start(kJobKey, std::move(task))) {
         std::lock_guard<std::mutex> lk(mu_);
         state_.busy = false;
-        state_.slots[slot_index(slot)] = std::move(before);
+        for (int i = 0; i < kGameSlotCount; i++) state_.slots[i] = std::move(before[i]);
         return false;
     }
     return true;
+}
+
+DlcImportResult DlcWorkflow::import_one(const DlcTarget &t, const std::string &keys_file, const JobContext &ctx) {
+    DlcImportResult res;
+    try {
+        res = hooks_.import_packages(t.slot, t.game_dir, t.packages, keys_file, ctx);
+    } catch (const std::exception &ex) {
+        log_err("[launcher] DLC import failed: %s\n", ex.what());
+        res = DlcImportResult{};
+        res.message = "The DLC couldn't be added.";
+    } catch (...) {
+        log_err("[launcher] DLC import failed: unknown error\n");
+        res = DlcImportResult{};
+        res.message = "The DLC couldn't be added.";
+    }
+    if (!res.ok && ctx.is_cancelled()) res.cancelled = true;
+    return res;
 }
 
 void DlcWorkflow::record_result(GameSlot slot, const std::vector<std::string> &packages, const DlcImportResult &res) {
@@ -67,16 +113,6 @@ void DlcWorkflow::record_result(GameSlot slot, const std::vector<std::string> &p
 void DlcWorkflow::clear_result(GameSlot slot) {
     std::lock_guard<std::mutex> lk(mu_);
     if (!state_.busy) state_.slots[slot_index(slot)] = DlcSlotState{};
-}
-
-void DlcWorkflow::finish(GameSlot slot, const DlcImportResult &res) {
-    std::vector<std::string> packages = snapshot().slots[slot_index(slot)].packages;
-    record_result(slot, packages, res);
-    {
-        std::lock_guard<std::mutex> lk(mu_);
-        state_.busy = false;
-    }
-    if (hooks_.on_finished) hooks_.on_finished(slot, res);
 }
 
 void DlcWorkflow::request_cancel() {

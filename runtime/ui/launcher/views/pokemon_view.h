@@ -18,6 +18,9 @@ struct PokemonViewCallbacks {
     std::function<void()> kick_icons;
     // Looks up/loads a Pokémon icon texture; decrements `budget` whenever a new GPU texture is uploaded.
     std::function<uint64_t(int species, int form, bool shiny, bool egg, int &budget)> lookup_icon;
+    // The same for the items they hold, by the item's number (0: not made yet, or it has none).
+    std::function<void()> kick_item_icons;
+    std::function<uint64_t(int item, int &budget)> lookup_item_icon;
 };
 
 // Returns the localized empty-state heading / body corresponding to a load error category.

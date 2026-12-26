@@ -209,6 +209,15 @@ def check_game(t, src, game):
     m = t.edit(save, game, [edit_of(a, shiny=False, nickname='')])['pokemon'][0]
     assert not m['shiny'] and not m['nicknamed'] and m['nickname'] == 'Lechonk'
 
+    # neutral natures: Serious has a mint; the others have none and are the Pokémon's own nature, as the editor sends them
+    # (runtime/ui/pokemon_data.h, nature_by_birth)
+    mons = fresh()
+    own = mons[0, 7]['nature']
+    for neutral in (0, 6, 12, 18, 24):
+        values = dict(nature=own if neutral == 12 else neutral, statNature=neutral)
+        n = t.edit(save, game, [edit_of(mons[0, 7], **values)], '--check')['pokemon'][0]
+        assert n['legal'] and n['statNature'] == neutral, (neutral, n['issues'])
+
     # a held item that is the form
     mons = fresh()
     og = t.edit(save, game, [edit_of(mons[3, 29], heldItem=2407)], '--check')['pokemon'][0]  # (Wellspring / a mask)

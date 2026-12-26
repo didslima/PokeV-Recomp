@@ -394,19 +394,20 @@ int main(int argc, char **argv) {
             if (w->Active && has(w->Name, "##shell_content_") && !has(std::strstr(w->Name, "##shell_content_"), "/")) return w;
         return nullptr;
     };
-    auto sweep = [&](float w, float h, float s, const std::function<void(int)> &visit) {
+    // (screens: how many to look at, the last at the page's end; 0 = as many as the page has)
+    auto sweep = [&](float w, float h, float s, size_t screens, const std::function<void(int)> &visit) {
         settle(w, h);
         const float step = std::floor(h / s * 0.6f) * s;
         for (int pass = 0; pass < 2; pass++) {
             for (int k = 0; k < 40; k++) {
                 ImGuiWindow *pw = page_window();
                 if (!pw) { fail("no page"); return; }
-                const float y = std::min(k * step, pw->ScrollMax.y);
+                const bool last = screens ? k + 1 >= (int)screens : k * step >= pw->ScrollMax.y;
+                const float y = last ? pw->ScrollMax.y : k * step;
                 ImGui::SetScrollY(pw, y);
                 frame(w, h); frame(w, h);
                 if (pass) visit(k);
-                pw = page_window();
-                if (k * step >= pw->ScrollMax.y) break;
+                if (last) break;
             }
             if (ImGuiWindow *pw = page_window()) ImGui::SetScrollY(pw, 0.0f);
             settle(w, h);
@@ -437,7 +438,7 @@ int main(int argc, char **argv) {
                 std::vector<float> ref_scroll;
                 if (s != 1.0f) {
                     set_scale(1.0f);
-                    sweep(sz.w / s, sz.h / s, 1.0f, [&](int) {
+                    sweep(sz.w / s, sz.h / s, 1.0f, 0, [&](int) {
                         ref.emplace_back();
                         ref_scroll.push_back(page_window()->Scroll.y);
                         for (const Item &it : g_items) ref.back().emplace(it.id, it);
@@ -446,7 +447,8 @@ int main(int argc, char **argv) {
                 set_scale(s);
                 size_t at = 0;
                 bool saved = false, dlc_seen = false;
-                sweep(sz.w, sz.h, s, [&](int k) {
+                // (as many screens as at 100%: a few pixels of rounding on a long page are no screen of their own)
+                sweep(sz.w, sz.h, s, ref.size(), [&](int k) {
                     at++;
                     check_items();  // 2 and 3
                     controls += (int)g_items.size();
@@ -461,7 +463,10 @@ int main(int argc, char **argv) {
                     }
                     if (shots != "-") write_ppm(fs::u8path(shots) / (std::to_string((int)sz.w) + "_" + std::to_string((int)(s * 100)) + "_" + lang.name + "_" + p.name + "_" + std::to_string(k) + ".ppm"));
                     if (s == 1.0f) return;
-                    if (at > ref.size()) { fail("the page is longer than at 100%%"); return; }
+                    if (at == ref.size() && std::fabs(page_window()->ScrollMax.y - ref_scroll.back() * s) > 6.0f + 0.01f * page_window()->ScrollMax.y) {
+                        fail("the page scrolls %.1f, %.1f at 100%%", page_window()->ScrollMax.y / s, ref_scroll.back());
+                        return;
+                    }
                     // (the last position is the page's end: compared from there, whatever the rounding added on the way)
                     const float dscroll = page_window()->Scroll.y - ref_scroll[at - 1] * s;
                     if (std::fabs(dscroll) > 6.0f + 0.01f * page_window()->Scroll.y) { fail("the page scrolls to %.0f, expected %.0f", page_window()->Scroll.y, ref_scroll[at - 1] * s); return; }
@@ -560,7 +565,7 @@ int main(int argc, char **argv) {
             ctrl.set_ui_language(lang.id);
             set_scale(s);
             open_page({"cheats", NavSection::Tools, 1, 0});
-            sweep(sz.x * s, sz.y * s, s, [&](int) {
+            sweep(sz.x * s, sz.y * s, s, 0, [&](int) {
                 check_items();
                 // (the text's column is the row's width when stacked, and never less than it needs)
                 for (const TextFit &t : g_texts) if (t.id == "##cheat_row_text") {

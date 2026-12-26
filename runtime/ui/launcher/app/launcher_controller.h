@@ -141,9 +141,10 @@ public:
     bool request_recompile(GameSlot slot);
     void request_cancel_build();
 
-    // Add DLC (Home and the Games page's cards: the same workflow, for the game named here and not the active one).
+    // Add DLC (Home: the same workflow, for the game named here and not the active one).
     bool has_game_files(GameSlot slot) const;  // set up, compiled or not: the DLC has a game to go to
     bool request_add_dlc(GameSlot slot);       // the button: Ryujinx's packages, a file dialog, or the prod.keys' dialog
+    bool request_add_dlc_games();             // the Games page's: for every game that is set up, each taking its own
     bool request_import_dlc(GameSlot slot, const std::vector<std::string> &packages);  // (picked)
     bool request_import_dlc_keys(GameSlot slot, const std::string &keys_file);         // (picked, for the same packages)
     void request_cancel_dlc();
@@ -217,6 +218,7 @@ private:
     void refresh_updater_snapshot();
     void sync_size_caches();
     void look_for_ryujinx_dlc();
+    bool start_dlc_import(std::vector<DlcTarget> targets, const std::string &keys_file);
     bool start_dlc_import(GameSlot slot, const std::vector<std::string> &packages, const std::string &keys_file);
     void notify_dlc_result(GameSlot slot, const DlcImportResult &res);
 
@@ -239,6 +241,7 @@ private:
     std::unique_ptr<BuildWorkflow> build_workflow_;
     std::unique_ptr<SaveWorkflow> save_workflow_;
     std::unique_ptr<DlcWorkflow> dlc_workflow_;
+    bool dlc_for_games_ = false;  // the open file dialog is request_add_dlc_games()'s
     JobRunner jobs_;
 };
 

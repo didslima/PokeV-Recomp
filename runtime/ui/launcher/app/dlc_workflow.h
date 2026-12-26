@@ -1,10 +1,12 @@
 // "Add DLC": the player's own DLC packages into a game that is set up already. One workflow for every entry point (Home,
-// the Games page's cards), on a JobRunner worker. Pure C++17 (no ImGui / SDL).
+// the Games page), on a JobRunner worker. Pure C++17 (no ImGui / SDL).
 //
 // The steps, as one button (LauncherController::request_add_dlc):
 // - Ryujinx has this game's DLC: its packages, at once;
 // - else the player picks the files;
 // - no prod.keys found for them: the same button asks for that file next, for the same packages.
+// The Games page's button (request_add_dlc_games) is for every game that is set up: what is picked is offered to each, which
+// takes its own (Violet's DLC and Scarlet's are separate packages, sold separately).
 #pragma once
 
 #include "../domain/game_slot.h"
@@ -21,6 +23,7 @@ struct DlcImportResult {
     bool ok = false;
     bool cancelled = false;
     bool needs_keys = false;  // not imported: the packages are encrypted and no prod.keys was found
+    bool not_its_dlc = false; // not imported: nothing in the packages is this game's DLC
     std::string message;      // the reason when it failed
 };
 
@@ -58,6 +61,12 @@ struct DlcSnapshot {
     DlcSlotState slots[kGameSlotCount];
 };
 
+struct DlcTarget {
+    GameSlot slot = GameSlot::Violet;
+    std::string game_dir;
+    std::vector<std::string> packages;
+};
+
 class DlcWorkflow {
 public:
     static constexpr const char *kJobKey = "dlc_import";
@@ -66,6 +75,9 @@ public:
 
     bool start_import(GameSlot slot, const std::string &game_dir, const std::vector<std::string> &packages,
                       const std::string &keys_file);
+    // One game after the other, as one job. A game that finds nothing of its own in the packages is no failure when
+    // another one did.
+    bool start_import(const std::vector<DlcTarget> &targets, const std::string &keys_file);
     void request_cancel();
 
     // How an import that ran elsewhere went (a setup reads the DLC it finds next to an extracted game).
@@ -78,7 +90,7 @@ public:
     DlcSnapshot snapshot() const;
 
 private:
-    void finish(GameSlot slot, const DlcImportResult &res);
+    DlcImportResult import_one(const DlcTarget &target, const std::string &keys_file, const JobContext &ctx);
 
     JobRunner &jobs_;
     DlcBackendHooks hooks_;

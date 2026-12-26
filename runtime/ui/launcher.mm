@@ -3112,28 +3112,29 @@ static void raid_tables_kick(void) {
     log_err("[launcher] raid tables: %s\n", g_raid_tables_proc ? "being made (" RAID_TABLES ".log)" : "zaprompts didn't start");
 }
 
-// The cheats' icons: the bag's own (item_<number>), the same way, into cache/item_icons/<number>.png. The list of items is
-// in .made: another one (a new cheat) makes them again.
+// The items' icons, for the cheats and what the Pokémon hold: all the bag's (item_<number>), the same way, into
+// cache/item_icons/<number>.png (~20 MB, about ten seconds). ITEM_ICONS_SET is what .made then says: an older version made
+// the cheats' alone.
 #define ITEM_ICONS "cache/item_icons"
+#define ITEM_ICONS_SET "all"
 static PlatProc g_item_icons_proc;
 static std::vector<std::pair<int, uint64_t>> g_item_icons;  // (item -> texture, 0 = none: emptied when made)
 static void item_icons_kick_for(const std::string &root) {
     static std::string last_root;
     if (root.empty() || g_item_icons_proc || last_root == root) return;
-    const std::string items = launcher::cheat_icon_item_list();
-    char made[256] = "", tool[1100];
+    char made[8] = "", tool[1100];
     if (FILE *f = fopen(ITEM_ICONS "/.made", "rb")) {
         if (!fgets(made, sizeof made, f)) made[0] = 0;
         fclose(f);
     }
-    if (items == made) { last_root = root; return; }
+    if (!strcmp(made, ITEM_ICONS_SET)) { last_root = root; return; }
     std::string romfs = file_exists(root + "/romfs.bin") ? root + "/romfs.bin" : root + "/romfs";
     if (!file_exists(romfs + (is_dir(romfs) ? "/arc/data.trpfs" : "")) ||
         !rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool))
         return;
     last_root = root;  // (once a run of the start screen: a failure isn't tried again until the next)
     mkdir("cache", 0755);
-    const char *argv[] = {tool, "--romfs", romfs.c_str(), "--item-icons", ITEM_ICONS, "--items", items.c_str(), NULL};
+    const char *argv[] = {tool, "--romfs", romfs.c_str(), "--item-icons", ITEM_ICONS, "--items", ITEM_ICONS_SET, NULL};
     g_item_icons_proc = plat_spawn(argv, ITEM_ICONS ".log", false);
     log_err("[launcher] item icons: %s\n", g_item_icons_proc ? "being made (" ITEM_ICONS ".log)" : "zaprompts didn't start");
 }
@@ -3562,6 +3563,8 @@ static launcher::DlcImportResult dlc_import_for_shell(launcher::GameSlot slot, c
     res.ok = dlc_import(game_dir, packages, slash == std::string::npos ? "." : first.substr(0, slash), res.message, keys_file,
                         is_cancelled);
     res.needs_keys = !res.ok && g_dlc_need_keys;
+    res.not_its_dlc = !res.ok && res.message.find("DLC packages") != std::string::npos &&
+                      res.message.find("found in these files") != std::string::npos;  // (zaimport's: ZaImportLogic.Classify)
     return res;
 }
 
@@ -4505,6 +4508,14 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     }
                 };
                 shell_cb.tools.lookup_item_icon = item_icon;
+                shell_cb.pokemon.kick_item_icons = shell_cb.tools.kick_item_icons;
+                shell_cb.pokemon.lookup_item_icon = [](int item, int &budget) -> uint64_t {  // (budget: as lookup_icon's)
+                    for (const auto &l : g_item_icons)
+                        if (l.first == item) return l.second;
+                    if (budget <= 0) return 0;
+                    budget--;
+                    return item_icon(item);
+                };
 
                 // Stage 3D: Native Tools callbacks (Mods, Cheats, HD Textures, Nuzlocke)
                 shell_cb.tools.get_mods = []() {
