@@ -322,6 +322,7 @@ frames. Other rendering paths may still use the base renderer.
 | `LARECOMP_WORLD_WIDE_FILTER` | 0 | Use four display passes for each variance-filtered lighting buffer |
 | `LARECOMP_WORLD_FULL_SUN` | 0 | Match directional shadow rays to the full depth buffer in isolated mode without increasing diffuse or glossy ray counts |
 | `LARECOMP_WORLD_FULL` | 0 | In isolated mode trace at the full depth-buffer size. This quadruples the number of ray origins and increases memory usage |
+| `LARECOMP_WORLD_MATERIALS` | 1 | Decode the deferred shading model before isolated lighting. Skin and hair models (2 and 3 in stencil bits 3–5) retain diffuse color and dielectric reflectance. Set to 0 for comparison with raw green as metalness. |
 | `LARECOMP_WORLD_GGX` | 1 | In isolated mode, evaluate the direct sun with material roughness, metalness and Smith GGX when the verified G-buffer is present |
 | `LARECOMP_WORLD_SECONDARY_GGX` | 0 | Enable GGX at later hits when glossy paths are enabled and material data is available |
 | `LARECOMP_WORLD_GLOSSY` | 1 | Additional glossy paths per ray pixel (0–4) on matched GGX materials. Zero disables glossy paths and local highlights |

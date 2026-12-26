@@ -1581,6 +1581,26 @@ static const char *builtin_src(const char *name, int *stage) {
             "    debug=vec4(any(greaterThan(e,vec3(0)))?(pc.mode>0.?b:a.rgb):vec3(0),1.);\n"
             "}\n";
     }
+    if (!strcmp(name, "world_material.frag")) {
+        *stage = STAGE_FRAGMENT;
+        // Deferred models 2 and 3 repurpose green for skin and hair.
+        // They retain diffuse albedo and use dielectric F0, even at G=1.
+        return
+            "#version 460\n"
+            "layout(binding=0) uniform usampler2D stencilTex;\n"
+            "layout(binding=1) uniform sampler2D packedTex;\n"
+            "layout(location=0) out vec4 surface;\n"
+            "vec4 decodeSurface(uint tag,vec4 packedValue){\n"
+            "    uint model=(tag>>3u)&7u;\n"
+            "    if(model==2u || model==3u) packedValue.g=0.;\n"
+            "    return packedValue;\n"
+            "}\n"
+            "void main(){\n"
+            "    ivec2 p=ivec2(gl_FragCoord.xy);\n"
+            "    surface=decodeSurface(texelFetch(stencilTex,p,0).r,texelFetch(packedTex,p,0));\n"
+            "}\n";
+    }
+
     if (!strcmp(name, "world_emission.frag")) {
         *stage = STAGE_FRAGMENT;
         return

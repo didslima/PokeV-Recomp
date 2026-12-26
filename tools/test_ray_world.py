@@ -51,7 +51,7 @@ src = src.replace("            WORLD_SKY_GLSL", sky)
 brdf = (root / "runtime/nvn/vulkan/world_brdf_glsl.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_BRDF_GLSL", brdf)
 with tempfile.TemporaryDirectory() as folder:
-    for name in ("world", "world_water", "world_dome", "world_adapt", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_fixture", "world_source_hits", "world_emission"):
+    for name in ("world", "world_water", "world_dome", "world_adapt", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_fixture", "world_source_hits", "world_material", "world_emission"):
         path = Path(folder) / (name + ".frag")
         body = src.split('if (!strcmp(name, "' + path.name + '")) {', 1)[1].split("\n    }", 1)[0]
         shader = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
@@ -62,6 +62,8 @@ with tempfile.TemporaryDirectory() as folder:
         if name in ("world", "bounce", "world_water"):
             assert b"SPV_KHR_ray_query" in spv.read_bytes()
             assert "rayQueryConfirmIntersectionEXT" in shader
+        if name == "world_material":
+            decode = shader[shader.index("vec4 decodeSurface("):shader.index("void main(")]
         if name == "world_sun_history":
             shadow = shader[shader.index("vec2 octAt("):]
         if name == "world_water":
@@ -179,7 +181,7 @@ void main(){
 layout(local_size_x=128) in;
 layout(buffer_reference,std430) buffer Results {vec4 sums[];};
 layout(push_constant) uniform Test {uvec2 outAddr;} pc;
-""" + glossy + """
+""" + glossy + decode + """
 // Exercise the live mirror code with one unit source, no falloff
 // clamp, range 2, radius 0.25, behind a tree node containing the eye.
 const int weather=0,emitters=1,WORLD_LIGHT_COUNT=2;
@@ -259,6 +261,14 @@ void main(){
     vec3 p=vec3(0),d=vec3(0,0,1);
     vec3 energy=reflectedSources(p,d,2.)*(pi*.25*.25);
     float residual=length(energy-vec3(.5,.25,.125));
+    // Two stencil values per lane cover all 256 tags, including flag bits.
+    for(uint tag=uint(k);tag<256u;tag+=128u){
+        vec4 packedValue=vec4(.7,.9,.3,.2);
+        uint low=tag%64u;
+        vec4 expected=packedValue;
+        if(low>=16u && low<32u) expected.g=0.;
+        residual+=length(decodeSurface(tag,packedValue)-expected);
+    }
     residual+=length(reflectedSources(p,d,.74));
     residual+=length(reflectedSources(p,-d,2.));
     residual+=length(reflectedSources(p,d.yzx,2.));

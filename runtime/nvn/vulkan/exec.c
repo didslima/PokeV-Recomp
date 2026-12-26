@@ -10967,7 +10967,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[65]; // 58-62: RR guides, motion, output. 63: control.  // 22-25: ping-pong diffuse and depth/normal history
+    static TexBackend img[66]; // 65: decoded material. 58-62: RR guides, motion, output. 63: control.  // 22-25: ping-pong diffuse and depth/normal history
      // 17: signed skin correction, 18/19: optional comparison, 20: sun visibility
     // (11 / 12: pvao_apply's raw and filtered AO, 13 / 14 its normals, 15 / 16 its closed depth, at the character image's size)
     TexBackend *d = &img[i];
@@ -12637,8 +12637,8 @@ static void pvao_apply(void) {
 
 // SSGI, when the lighting pass has ended (its image tb is the bounce light's source and its target): the bounce light
 // at half size from the depth and the lit image, a depth-aware filter, then x the albedo, added onto the lit image
-static void world_rr(VkCommandBuffer cb, TexBackend *tb, VkImageView lit, uint64_t frame, bool pair, bool room, TexBackend *hit) {
-    if (!vk_rr_available() || !rr_depth || !ssgi.material || !sss_normals) return;
+static void world_rr(VkCommandBuffer cb, TexBackend *tb, VkImageView lit, uint64_t frame, bool pair, bool room, TexBackend *hit, VkImageView material) {
+    if (!vk_rr_available() || !rr_depth || !material || !sss_normals) return;
     uint32_t w=tb->width,h=tb->height;
     if (rr_depth->width!=w || rr_depth->height!=h) return;
     VkRrGuides g={0};
@@ -12655,7 +12655,7 @@ static void world_rr(VkCommandBuffer cb, TexBackend *tb, VkImageView lit, uint64
     pc[17]=reuse; pc[18]=fsr2_jx; pc[19]=fsr2_jy;
     const float *saved=post_pc_big;
     post_pc_big=pc;
-    VkImageView inputs[]={gtao.depth,sss_normals,ssgi.albedo,ssgi.material};
+    VkImageView inputs[]={gtao.depth,sss_normals,ssgi.albedo,material};
     const VkFormat fmt=VK_FORMAT_R16G16B16A16_SFLOAT;
     TexBackend *mv=post_image_f(61,w,h,VK_FORMAT_R16G16_SFLOAT);
     for (int i=0;i<4;i++) {
@@ -12715,26 +12715,38 @@ static void ssgi_apply(TexBackend *tb) {
     VkImageView in[2] = {gtao.depth, lit};
     if (vk_ray_world && sun_mask && sss_normals) {
 
+        // A single decode keeps primary shading, secondary hits and RR guides
+        // consistent. Leave the guest G-buffer untouched for subsequent draws.
+        VkImageView material=ssgi.material;
+        if (world_relight && material && world_stencil && gtao_env("LARECOMP_WORLD_MATERIALS",1)) {
+            TexBackend *decoded=post_image(65,w,h);
+            VkImageView inputs[]={world_stencil,material};
+            int saved_count=post_nearest_count;
+            post_nearest_count=2;
+            post_pass(cb,"world_material.frag",inputs,2,decoded,NULL,false);
+            post_nearest_count=saved_count;
+            material=post_view(decoded);
+        }
         VkImageView src[8] = {gtao.depth,sss_normals,ssgi.albedo,atmosphere.map,atmosphere.params,world_air,atmosphere.params,ssgi.albedo};
         float shade_gain=0.f;
-        bool shades=world_relight && room_active && ssgi.material && world_night_weight>0.f &&
+        bool shades=world_relight && room_active && material && world_night_weight>0.f &&
                     gtao_env("LARECOMP_WORLD_ROOM_EMISSION",0) && vk_ray_mesh_lights() &&
                     gtao_env("LARECOMP_WORLD_COLOR_CACHE",1) && gtao_env("LARECOMP_WORLD_EMISSION_CACHE",1);
         bool emission=world_relight && (!room_active || shades) && (shades || world_aux) && world_stencil &&
                       gtao_env("LARECOMP_WORLD_EMISSION",1) && !gtao_env("LARECOMP_WORLD_DARK_TEST",0);
-        bool ggx=world_relight && ssgi.material && gtao_env("LARECOMP_WORLD_GGX",1)>0;
+        bool ggx=world_relight && material && gtao_env("LARECOMP_WORLD_GGX",1)>0;
         int glossy=ggx ? (int)fminf(4.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_GLOSSY",1))) : 0;
-        if (glossy) src[7]=ssgi.material;
+        if (glossy) src[7]=material;
         if (emission) {
             TexBackend *radiance=post_image_f(34,w,h,VK_FORMAT_R16G16B16A16_SFLOAT);
-            VkImageView inputs[]={world_aux,world_stencil,ssgi.material ? ssgi.material : ssgi.albedo,ssgi.albedo};
+            VkImageView inputs[]={world_aux,world_stencil,material ? material : ssgi.albedo,ssgi.albedo};
             int saved_count=post_nearest_count;
             post_nearest_count=2;
             // Scale only measured surface radiance, once, before both
             // direct display and all subsequent mesh/BSDF path sampling.
             float stops=fminf(8.f,fmaxf(-8.f,gtao_env("LARECOMP_WORLD_EMISSION_EV",0)));
             float lamp=fminf(12.f,fmaxf(-8.f,gtao_env("LARECOMP_WORLD_LAMP_EV",0)));
-            float source_pc[32]={exp2f(stops),0,ssgi.material?exp2f(lamp):1.f};
+            float source_pc[32]={exp2f(stops),0,material?exp2f(lamp):1.f};
             // Calibrate specific constant-colour emitting materials. A match
             // can only scale existing light. It cannot turn an object on.
             const char *entry=shades?NULL:ENV("LARECOMP_WORLD_FIXTURES");
@@ -12778,8 +12790,8 @@ static void ssgi_apply(TexBackend *tb) {
             if (sun_dump && gtao_env("LARECOMP_WORLD_LIGHT_DUMP",0)) {
                 emission_dump=post_image(47,w,h);
                 post_pass(cb,"bounce_view.frag",&src[7],1,emission_dump,NULL,false);
-                if (ssgi.material && gtao_env("LARECOMP_WORLD_FIXTURE_DUMP",0)) {
-                    VkImageView mats[]={src[7],ssgi.albedo,ssgi.material,sss_normals};
+                if (material && gtao_env("LARECOMP_WORLD_FIXTURE_DUMP",0)) {
+                    VkImageView mats[]={src[7],ssgi.albedo,material,sss_normals};
                     post_pc_big=source_pc;
                     for (int i=0;i<2;i++) {
                         source_pc[0]=(float)i;
@@ -12923,7 +12935,7 @@ static void ssgi_apply(TexBackend *tb) {
         VkImageView f[2] = {post_view(raw),post_view(meta)};
         // A separate experiment lets RR see stochastic radiance before
         // spatial or temporal accumulation. Keep camera jitter and ray seeds.
-        bool rr_raw=world_relight && vk_rr_available() && rr_depth && ssgi.material && sss_normals &&
+        bool rr_raw=world_relight && vk_rr_available() && rr_depth && material && sss_normals &&
                     rr_depth->width==tb->width && rr_depth->height==tb->height &&
                     gtao_env("LARECOMP_WORLD_RR_RAW",0) && !gtao_env("LARECOMP_WORLD_DEBUG",0);
         if (!rr_raw) {
@@ -13037,7 +13049,7 @@ static void ssgi_apply(TexBackend *tb) {
             if (!logged_relight) LOG("[world] isolated sun transport frame %llu\n",(unsigned long long)frame);
             logged_relight=true;
         }
-        VkImageView a[8] = {post_view(raw),gtao.depth,ssgi.albedo,sss_normals,post_view(meta),world_relight ? (ssgi.material ? ssgi.material : ssgi.albedo) : lit,sun_mask};
+        VkImageView a[8] = {post_view(raw),gtao.depth,ssgi.albedo,sss_normals,post_view(meta),world_relight ? (material ? material : ssgi.albedo) : lit,sun_mask};
         if (reflection) {
             // Pack visibility alongside filtered glossy radiance for the
             // eight sampled images available to the full-resolution pass.
@@ -13125,7 +13137,7 @@ static void ssgi_apply(TexBackend *tb) {
             }
             post_pc_big=pc;
         }
-        if (world_relight && !pc[30]) world_rr(cb,tb,lit,frame,pair,room_active,rr_hit);
+        if (world_relight && !pc[30]) world_rr(cb,tb,lit,frame,pair,room_active,rr_hit,material);
         if (pair) {
             world_pair[1]=post_image(41,tb->width,tb->height);
             post_pass(cb,"bounce_view.frag",&lit,1,world_pair[1],NULL,false);
