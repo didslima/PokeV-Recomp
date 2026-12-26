@@ -263,7 +263,7 @@ int main(int argc, char **argv) {
     // visible miss suppresses drawing, but must preserve the cache for
     // a return offscreen. Sixteen consecutive visible misses retire it.
     const int phases[] = {0, 1, 2, 1, 2, 2, 3, 4, 5};
-    for (int pass = 0; pass < (history && !hidden ? 9 : history ? 6 : surface ? 3 : 1); pass++) {
+    for (int pass = 0; pass < (history && !hidden ? 9 : history ? 6 : surface ? 5 : 1); pass++) {
         int test = history && !hidden ? phases[pass] : pass;
         if (collision) {
             // A long camera sweep can leave deleted markers in every slot.
@@ -290,7 +290,7 @@ int main(int argc, char **argv) {
         if (!surface && test == 2) pc.eye[0]=0.f;
         if (!surface && test == 2)
             pc.relativeVP[14] = .3f; // back in view, possibly behind an occluder
-        if (test == 3) {
+        if (history && test == 3) {
             index[0] = 42;
             index[1] = 1;
             pc.eye[0] = 100;
@@ -317,8 +317,20 @@ int main(int argc, char **argv) {
         CHECK(vkQueueSubmit(q, 1, &submit, VK_NULL_HANDLE));
         CHECK(vkQueueWaitIdle(q));
         if (surface) {
-            assert((index[2]!=0)==(test!=2));
-            assert(index[(TABLE+35842)*4]==(test==2 ? 0u : 1u));
+            // Full patch, left half hidden, visible right half turns
+            // off, fully occluded, finally visible and entirely off.
+            assert((index[2]!=0)==(test!=4));
+            const uint32_t *saved = index+(TABLE+35842)*4;
+            assert(saved[0]==(test==4 ? 0u : 1u));
+            if (test<4) {
+                // Half white, half 0.5. Allow one quantization step
+                // for log2/exp2 rounding at the exponent boundary.
+                uint32_t channel=(index[2]>>8)&63u;
+                assert(test==0 ? channel==63u : (channel==47u || channel==48u));
+                assert(index[2]==((32u<<26)|(channel<<20)|(channel<<14)|(channel<<8)));
+                assert(saved[4]==(test<2 ? 0x00030003u : 0x00010001u));
+                assert(saved[11]==(test<2 ? 0xc000c000u : 0x80008000u));
+            }
             assert(index[4*TABLE+3]==1);
             assert(mesh[19]>>24==254 && (mesh[23]&0xffffffu)!=0 && (mesh[23]>>24)==1);
             assert(mesh[27]>>24==0 && ((mesh[27]>>8)&8191u)==1 && (mesh[27]&0x800000u));

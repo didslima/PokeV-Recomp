@@ -17,6 +17,7 @@ parser.add_argument("--gpu", action="store_true", help="Run headless Vulkan rete
 parser.add_argument("--log", type=Path)
 parser.add_argument("--water", choices=("visible", "absent"), help="Require a paired water capture")
 parser.add_argument("--history", action="store_true", help="Require a paired offscreen-caster test after a camera turn")
+parser.add_argument("--offscreen-fixtures", action="store_true", help="Require only offscreen light proposals after a turn")
 parser.add_argument("--unlit-fixtures", action="store_true", help="Daytime plaza with all sampled lamps off")
 parser.add_argument("--denoise", action="store_true", help="Require a reprojected, nontrivial sun mask")
 parser.add_argument("--wind", action="store_true", help="Require repeated wind motion replay with active RR")
@@ -34,6 +35,9 @@ if args.shades and not args.room:
     parser.error("--shades requires --room")
 if args.wind and not args.rr:
     parser.error("--wind requires --rr")
+if args.offscreen_fixtures:
+    if not (args.log and args.plaza) or args.dark or args.room or args.unlit_fixtures or args.lit_pane or args.unlit_pane:
+        parser.error("--offscreen-fixtures requires --log and --plaza without other fixture checks")
 if args.unlit_fixtures and not args.plaza:
     parser.error("--unlit-fixtures requires --plaza")
 if (args.denoise or args.rr) and not args.log:
@@ -115,11 +119,11 @@ with tempfile.TemporaryDirectory() as folder:
             # patch in the lower-left and foreground over the face center.
             fixture = re.sub(r"layout\(binding=[0-9]\) uniform sampler2D \w+;", "", path.read_text())
             fixture = fixture.replace("textureSize(dep,0)", "ivec2(256)")
-            fixture = fixture.replace("texelFetch(dep,pixel,0).r", ".25").replace("texelFetch(dep,s,0).r", "(pc.audit==2u?.25:.5)")
+            fixture = fixture.replace("texelFetch(dep,pixel,0).r", "(pc.audit==3u?.5:.25)").replace("texelFetch(dep,s,0).r", "(pc.audit==4u||((pc.audit==2u||pc.audit==3u)&&s.x<44)?.25:.5)")
             for loc in ("pixel", "s"):
                 fixture = fixture.replace(f"texelFetch(albedo,{loc},0)", "vec4(.8)")
                 fixture = fixture.replace(f"texelFetch(normals,{loc},0)", "vec4(.5)")
-                fixture = fixture.replace(f"texelFetch(radiance,{loc},0)", f"vec4(pc.audit==1u&&{loc}.x<59&&{loc}.y>196?1.:0.)")
+                fixture = fixture.replace(f"texelFetch(radiance,{loc},0)", f"vec4(pc.audit<=2u&&{loc}.x<59&&{loc}.y>196?(pc.audit==1u?1.:.5):0.)")
             path.write_text(fixture)
             subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
             subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
@@ -682,7 +686,7 @@ if args.log:
             observed = mask(filename)
             assert observed.size == source.size
             assert not ImageChops.subtract(observed, source).getbbox(), filename
-            if args.plaza and not args.unlit_fixtures:
+            if args.plaza and not args.unlit_fixtures and not args.offscreen_fixtures:
                 assert observed.getbbox(), filename
     if args.denoise:
         from PIL import ImageChops, ImageStat
@@ -748,12 +752,20 @@ if args.log:
                     coverage = sum(region.convert("L").histogram()[90:]) / (region.width * region.height)
                     assert (coverage >= .02 if lit else coverage <= .001), (box, lit, coverage)
                     print("Pane", box, f"{coverage:.2%} emissive")
-            if args.unlit_fixtures:
+            if args.offscreen_fixtures:
+                assert not im.convert("RGB").getbbox(), "Visible emission after turn"
+                assert "[world] saved build/mesh_sources.csv" in log, "Missing mesh audit"
+                active = [r for r in records if float(r["power"]) > 0]
+                assert active and "original_power" in active[0], "No retained proposals with final weights"
+                assert all(not (0 <= float(r["u"]) <= 1 and 0 <= float(r["v"]) <= 1)
+                           for r in active), "Projected light center still in frame"
+                print(len(active), "active offscreen light proposals")
+            elif args.unlit_fixtures:
                 assert not im.convert("RGB").getbbox(), "Unexpected lit fixture"
                 assert re.search(r"diffuse paths \d+x\d+, sun [1-9]", log), "No daylight"
             else:
                 assert im.convert("RGB").getbbox(), "No material sources"
-        print(len(counts), "plaza samples with fixtures", "off" if args.unlit_fixtures else "on")
+        print(len(counts), "plaza samples with fixtures", "offscreen" if args.offscreen_fixtures else "off" if args.unlit_fixtures else "on")
     else:
         print(outdoor, "outdoor samples with active geometry")
 print("World shaders validated")

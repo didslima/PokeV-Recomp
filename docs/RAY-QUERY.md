@@ -723,7 +723,12 @@ retain the fine mask when it leaves the view. A 3 MiB sparse table
 stores ownership and two 128-bit masks per slot. Each frame the mask
 is copied into that frame's sampling distribution with a new proposal
 ID. Occupied area and shared-exponent radiance are retained, including
-for water reflection hits. If all 7,168 sampling slots are occupied,
+for water reflection hits. When a pane is partially visible, each
+previously lit cell missing from the new samples is checked against
+scene depth. An exposed dark cell retires immediately. Cells behind
+occluders or outside the view keep their previous coverage. The face
+shares one radiance estimate weighted by retained and fresh cell counts.
+If all 7,168 sampling slots are occupied,
 a retained fine face instead carries its 22-bit history key. Ordinary
 path hits and water reflections consult the original 16×16 mask only
 while the sparse bucket still belongs to that face. This avoids
@@ -1070,6 +1075,10 @@ two frames where the renderer replayed every draw, including grass.
 An explicit `LARECOMP_OBJMV_WIND` list overrides grass discovery.
 For a daytime city with all lamp surfaces off, use
 `--plaza --unlit-fixtures` to test the absence of residual emission.
+Use `--plaza --offscreen-fixtures` after turning away from a lit street.
+It requires a black source buffer and a mesh audit with positive final
+sampling weights only for light centers outside the viewport. This checks
+proposal retention, without asserting that light reaches the camera.
 
 ### Volumetric sky
 
