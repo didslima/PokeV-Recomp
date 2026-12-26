@@ -224,6 +224,53 @@ static void bf_draw_end(void) {
     vk_full_barrier(cb);
 }
 
+// draw(), frame 3: the lights' draw is next. Their data as the CPU has it, and the probe on (light_probe.h; off again in bf_report)
+static void lp_draw(const CmdRec *r, bool indexed) {
+    if (!lp_ptr || !st.program || !st.program->stages[1].code_addr || lp_hash(st.program->stages[1].code_addr) != LP_FS) return;
+    TexBackend *b = st.rt.ncolor && st.rt.color[0] ? st.rt.color[0]->backend : NULL;
+    if (!b || lp_ptr[0]) return;
+    const char *e = ENV("LARECOMP_LIGHT_PROBE");
+    const float over = e && atof(e) > 0 ? (float)atof(e) : 1000.0f;
+    lp_ptr[1] = lp_ptr[20] = 0, lp_ptr[2] = (uint32_t)bf_npx;
+    memcpy(&lp_ptr[3], &over, 4);
+    for (int p = 0; p < bf_npx; p++)
+        lp_ptr[4 + 2 * p] = (uint32_t)(bf_px[p][0] * (float)b->width), lp_ptr[5 + 2 * p] = (uint32_t)(bf_px[p][1] * (float)b->height);
+    __atomic_store_n(&lp_ptr[0], 1u, __ATOMIC_SEQ_CST);
+    // (constant block k of a stage is the game's buffer k - 3)
+    const float *M = (const float *)(uintptr_t)st.ubuf[0][10].addr, *C = (const float *)(uintptr_t)st.ubuf[0][11].addr;
+    const float *V = (const float *)(uintptr_t)st.ubuf[1][2].addr, *D = (const float *)(uintptr_t)st.ubuf[1][1].addr;
+    uint64_t inst = indexed ? r->x[6] : r->x[4], base = indexed ? r->x[5] : r->x[3];
+    LOG("[light] draw: indexed %d, %llu lights from %llu, blocks %llu %llu %llu %llu bytes, target %ux%u, scale %g %g\n", indexed, (unsigned long long)inst,
+        (unsigned long long)base, (unsigned long long)st.ubuf[0][10].size, (unsigned long long)st.ubuf[0][11].size,
+        (unsigned long long)st.ubuf[1][2].size, (unsigned long long)st.ubuf[1][1].size, b->width, b->height, (double)b->sx, (double)b->sy);
+    if (V && st.ubuf[1][2].size >= 256) { LOG("[light] view inverse:"); for (int i = 48; i < 64; i++) LOG(" %.9g", (double)V[i]); LOG("\n"); }
+    if (D && st.ubuf[1][1].size >= 12) LOG("[light] direction: %.9g %.9g %.9g\n", (double)D[0], (double)D[1], (double)D[2]);
+    for (uint64_t i = base; M && C && i < base + inst && i < base + 256; i++) {
+        if ((i + 1) * 64 > st.ubuf[0][10].size || 16384 + (i + 1) * 16 > st.ubuf[0][11].size) { LOG("[light] %llu: past its block\n", (unsigned long long)i); break; }
+        const float *m = M + i * 16, *c = C + i * 4, *s = C + 4096 + i * 4;
+        LOG("[light] %llu at %.9g %.9g %.9g reach %.6g colour %.6g %.6g %.6g size %.6g spot %.6g %.6g %.6g %.6g\n", (unsigned long long)i, (double)m[12], (double)m[13],
+            (double)m[14], (double)(0.951f * sqrtf(m[0] * m[0] + m[1] * m[1] + m[2] * m[2])), (double)c[0], (double)c[1], (double)c[2], (double)c[3],
+            (double)s[0], (double)s[1], (double)s[2], (double)s[3]);
+    }
+}
+static void lp_report(void) {
+    if (!lp_ptr || !lp_ptr[0]) return;
+    lp_ptr[0] = 0;
+    const uint32_t half = LP_RECS / 2, n = lp_ptr[1] < half ? lp_ptr[1] : half, m = lp_ptr[20] < half ? lp_ptr[20] : half;
+    LOG("[light] notes from the GPU: %u at the pixels, %u strong ones elsewhere\n", lp_ptr[1], lp_ptr[20]);
+    const uint32_t step = m / 60 + 1;  // (a flare is many pixels: some of all of it)
+    for (uint32_t i = 0; i < n + (m + step - 1) / step; i++) {
+        const uint32_t *u = lp_ptr + LP_HDR + (i < n ? i : half + (i - n) * step) * LP_WORDS;
+        const float *f = (const float *)u;
+        LOG("[light] note %u front %u |", u[0], u[1]);
+        for (int k = 4; k < 56; k++) {
+            if (k == 31 || k == 35 || k == 39) continue;
+            LOG("%s %.7g", k == 8 || k == 12 || k == 16 || k == 20 || k == 24 || k == 28 || k == 32 || k == 36 || k == 40 || k == 48 ? " |" : "", (double)f[k]);
+        }
+        LOG("\n");
+    }
+}
+
 static void bf_add_px(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const char *why, double v) {
     if (bf_npx == BF_PX) return;
     float u = ((float)x + 0.5f) / (float)w, q = ((float)y + 0.5f) / (float)h;
@@ -234,6 +281,7 @@ static void bf_add_px(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const char
 
 static void bf_report(void) {
     renderer_flush();
+    lp_report();
     LOG("[bright] frame 3: %u draws, %u copies%s\n", bf_draw, bf_nrec, bf_lost ? ", some draws not kept" : "");
     for (int p = 0; p < bf_npx; p++) {
         struct { const void *img; uint8_t v[16]; } last[BF_MAXT];

@@ -184,3 +184,10 @@ and which draw (shader hashes) gave the suspect pixels each of their values. Num
 pixels that frame 2 doesn't, waiting for the GPU cures them: look for a missing barrier. `LARECOMP_FIND_BRIGHT=0`: F9 saves the
 passes as PNGs, as before. `LARECOMP_FIND_BRIGHT_AT=<frame>`: by itself at that frame. `LARECOMP_FIND_BRIGHT_TEST=nan` or a
 number: draws a square of that value into the scene, to check the search.
+
+The same F9 writes `[light]` lines about Scarlet / Violet's local lights (`runtime/nvn/vulkan/light_probe.h`): every light's data
+as the game wrote it, and what the GPU read and computed for them at the suspect pixels and wherever a light goes over 1000. A
+`note` line is: the interpolated values (v0..v3), depth, d², reach, attenuation, the stored normal, the normal, the colour written,
+then the same sum made again twice (place, d², colour, attenuation): through 1/w as the game does, and without. Data that differs
+from the lights' lines points to what the GPU was given; sums that differ from each other, to the shader compiler.
+`LARECOMP_LIGHT_PROBE=0`: the shader as translated; a number: lights over it are noted instead of 1000.

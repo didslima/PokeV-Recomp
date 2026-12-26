@@ -2565,6 +2565,7 @@ static void glsl_override(ShaderInfo *si, uint64_t addr, const char *ext) {
     fclose(f);
 }
 
+#include "light_probe.h"
 static void gmem_window_get(uint64_t *lo, uint64_t *len);  // (the guest-heap import window, below)
 static void far_blur_find(ShaderInfo *si);  // (the distance blur's pass, below)
 // Translates both stages (false: failed, logged). Holds the translator for the whole program.
@@ -2583,6 +2584,7 @@ static bool translate_program_now(Prog *p) {
     glsl_override(p->vi, p->code[0], "vert");
     if (p->code[1]) glsl_override(p->fi, p->code[1], "frag");
     if (p->code[1]) far_blur_find(p->fi);
+    if (p->code[1]) lp_instrument(p->fi, p->code[1]);
     if (ENV("LARECOMP_DUMP_GLSL")) {  // (debug) build/glsl/<code address>.{vert,frag}[.asm]: source and disassembly
         mkdir("build/glsl", 0755);
         for (int sg = 0; sg < 2; sg++) {
@@ -8757,6 +8759,7 @@ static void draw(CmdRec *r, bool indexed) {
                 (unsigned long long)xfb_size[0], (unsigned long long)xfb_addr[1], (unsigned long long)xfb_size[1],
                 (unsigned long long)xfb_addr[2], (unsigned long long)xfb_size[2]);
     }
+    if (bf_state == 3) lp_draw(r, indexed);  // (F9: bright_finder.h)
     NvnProgram *bound = st.program;  // (issue #22: draw_ may draw E with a substitute program - i22fix_apply - the game's
     draw_(r, indexed);               // program back after every draw, whatever draw_ did)
     st.program = bound;
