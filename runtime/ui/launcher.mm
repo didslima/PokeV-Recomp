@@ -48,6 +48,7 @@
 #include "launcher/app/cheat_workflow.h"
 #include "launcher/app/plugin_prep.h"
 #include "launcher/app/pokemon_workflow.h"
+#include "launcher/infra/dialog_paths.h"
 #include "launcher/infra/file_size_cache.h"
 #include "launcher/infra/font_store.h"
 #include "launcher/infra/render_host.h"
@@ -1112,16 +1113,15 @@ static void dlc_start(const std::vector<std::string> &pkgs, const std::string &k
     pthread_mutex_unlock(&g_lock);
 }
 static void SDLCALL picked_dlc(void *, const char *const *files, int) {
-    std::vector<std::string> pkgs;
-    for (int i = 0; files && files[i]; i++) pkgs.push_back(files[i]);
-    dlc_start(pkgs, "");
+    dlc_start(launcher::dialog_paths(files), "");
 }
 static void SDLCALL picked_dlc_keys(void *, const char *const *files, int) {  // (for the packages picked before)
-    if (!files || !files[0]) return;
+    const std::vector<std::string> picks = launcher::dialog_paths(files);
+    if (picks.empty()) return;
     pthread_mutex_lock(&g_lock);
     std::vector<std::string> pkgs = g_dlc_pick;
     pthread_mutex_unlock(&g_lock);
-    dlc_start(pkgs, files[0]);
+    dlc_start(pkgs, picks[0]);
 }
 
 // Imports or copies game files from source_dir into target_root (never mutates global g_root or g_src).
@@ -1283,10 +1283,11 @@ done:
 
 // ------------------------------------------------------------------ folder dialog (SDL calls back on any thread)
 static void SDLCALL picked(void *, const char *const *files, int) {
-    if (!files || !files[0]) return;
+    const std::vector<std::string> picks = launcher::dialog_paths(files);
+    if (picks.empty()) return;
     pthread_mutex_lock(&g_lock);
-    g_src = files[0];
-    g_picked_dir = files[0];
+    g_src = picks[0];
+    g_picked_dir = picks[0];
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -1299,9 +1300,10 @@ static std::string g_save_pick, g_save_msg;
 static bool g_save_failed;
 
 static void SDLCALL picked_save(void *, const char *const *files, int) {
-    if (!files || !files[0]) return;
+    const std::vector<std::string> picks = launcher::dialog_paths(files);
+    if (picks.empty()) return;
     pthread_mutex_lock(&g_lock);
-    g_save_pick = files[0];
+    g_save_pick = picks[0];
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -1495,9 +1497,9 @@ static bool have_font(const char *const *names, int n) {
 }
 
 static void SDLCALL picked_fonts(void *, const char *const *files, int) {
-    if (!files) return;
+    const std::vector<std::string> picks = launcher::dialog_paths(files);
     pthread_mutex_lock(&g_lock);
-    for (int i = 0; files[i]; i++) g_font_picks.push_back(files[i]);
+    g_font_picks.insert(g_font_picks.end(), picks.begin(), picks.end());
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -1911,7 +1913,8 @@ static void mod_install(const std::string &path) {
     else g_mod_busy = false;
 }
 static void SDLCALL picked_mod(void *, const char *const *files, int) {
-    if (files && files[0]) mod_install(files[0]);
+    const std::vector<std::string> picks = launcher::dialog_paths(files);
+    if (!picks.empty()) mod_install(picks[0]);
 }
 
 // ------------------------------------------------------------------ saves (save/save_0 for Violet, save/scarlet/save_0 for Scarlet)
@@ -1975,9 +1978,10 @@ static void save_restore(const std::string &dir) {
                     "Backup restaurado. O save que estava antes também virou backup.");
 }
 static void SDLCALL picked_export(void *, const char *const *files, int) {
-    if (!files || !files[0]) return;
+    const std::vector<std::string> picks = launcher::dialog_paths(files);
+    if (picks.empty()) return;
     pthread_mutex_lock(&g_lock);
-    g_export_pick = files[0];
+    g_export_pick = picks[0];
     pthread_mutex_unlock(&g_lock);
 }
 static void save_export(void) {
@@ -3417,42 +3421,45 @@ static struct {
 } g_shell_setup_dlc;
 
 static void SDLCALL picked_save_shell(void *userdata, const char *const *files, int) {
-    if (!files || !files[0]) return;
+    const std::vector<std::string> picks = launcher::dialog_paths(files);
+    if (picks.empty()) return;
     pthread_mutex_lock(&g_lock);
     g_shell_save_import_slot = (userdata != nullptr) ? launcher::GameSlot::Scarlet : launcher::GameSlot::Violet;
-    g_shell_save_import_pick = files[0];
+    g_shell_save_import_pick = picks[0];
     pthread_mutex_unlock(&g_lock);
 }
 
 static void SDLCALL picked_export_shell(void *userdata, const char *const *files, int) {
-    if (!files || !files[0]) return;
+    const std::vector<std::string> picks = launcher::dialog_paths(files);
+    if (picks.empty()) return;
     pthread_mutex_lock(&g_lock);
     g_shell_save_export_slot = (userdata != nullptr) ? launcher::GameSlot::Scarlet : launcher::GameSlot::Violet;
-    g_shell_save_export_pick = files[0];
+    g_shell_save_export_pick = picks[0];
     pthread_mutex_unlock(&g_lock);
 }
 
 static void SDLCALL picked_fonts_shell(void *, const char *const *files, int) {
-    if (!files) return;
+    const std::vector<std::string> picks = launcher::dialog_paths(files);
     pthread_mutex_lock(&g_lock);
-    for (int i = 0; files[i]; i++) g_shell_font_picks.push_back(files[i]);
+    g_shell_font_picks.insert(g_shell_font_picks.end(), picks.begin(), picks.end());
     pthread_mutex_unlock(&g_lock);
 }
 
 static void SDLCALL picked_dlc_shell(void *userdata, const char *const *files, int) {
-    if (!files || !files[0]) return;
+    const std::vector<std::string> picks = launcher::dialog_paths(files);
+    if (picks.empty()) return;
     pthread_mutex_lock(&g_lock);
     g_shell_dlc_slot = (userdata != nullptr) ? launcher::GameSlot::Scarlet : launcher::GameSlot::Violet;
-    g_shell_dlc_pick.clear();
-    for (int i = 0; files[i]; i++) g_shell_dlc_pick.push_back(files[i]);
+    g_shell_dlc_pick = picks;
     pthread_mutex_unlock(&g_lock);
 }
 
 static void SDLCALL picked_dlc_keys_shell(void *userdata, const char *const *files, int) {
-    if (!files || !files[0]) return;
+    const std::vector<std::string> picks = launcher::dialog_paths(files);
+    if (picks.empty()) return;
     pthread_mutex_lock(&g_lock);
     g_shell_dlc_keys_slot = (userdata != nullptr) ? launcher::GameSlot::Scarlet : launcher::GameSlot::Violet;
-    g_shell_dlc_keys_pick = files[0];
+    g_shell_dlc_keys_pick = picks[0];
     pthread_mutex_unlock(&g_lock);
 }
 

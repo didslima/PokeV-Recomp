@@ -439,6 +439,7 @@ IMPORT_HEAD = COMMON + r'''
 #include <pthread.h>
 #include <sys/stat.h>
 #include "launcher/app/dlc_workflow.h"
+#include "launcher/infra/dialog_paths.h"
 #include "launcher/domain/dlc_model.h"
 extern "C" {
 #include "log_private.h"
