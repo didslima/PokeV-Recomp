@@ -182,7 +182,7 @@ program for your processor.
 <details>
 <summary><strong>Can I use my Switch save?</strong></summary>
 
-Yes, if you have exported it from your console. Import it in the **Saves** tab of the start screen, which also makes
+Yes, if you have exported it from your console. Import it in **Games > Saves & Backups** on the start screen, which also makes
 backups. **New game** there starts from the beginning and keeps your save as a backup.
 
 </details>
@@ -200,8 +200,8 @@ No, but you need to have unlocked the Academy Ace Tournament and to bring a leve
 <summary><strong>Can I play Pokémon Compass?</strong></summary>
 
 Yes, from v0.26.0. Download the **Standalone 2.1.1.1** file from
-[the mod's page](https://www.nexusmods.com/pokemonscarletandviolet/mods/21), add it on the start screen's **Mods** page and
-click Play. Compass needs a **new save**: back up yours first and move it away. With a save made without Compass, the game
+[the mod's page](https://www.nexusmods.com/pokemonscarletandviolet/mods/21), add it in **Tools > Mods** on the start screen and
+click Play. Compass needs a **new save**: press **New game** in **Games > Saves & Backups**, which keeps yours as a backup. With a save made without Compass, the game
 says "Unable to load save", but the save is not damaged. It has been tested in Violet on Linux only.
 [More about Compass](docs/COMPASS.md).
 
