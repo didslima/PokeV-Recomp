@@ -8523,7 +8523,7 @@ static bool water_path_enabled(void) {
 }
 
 
-static TexBackend *receiver_dump[3];
+static TexBackend *receiver_dump[4];
 static TexBackend *rr_depth, *sun_dump, *bounce_dump, *gloss_dump, *emission_dump, *fixture_dump[3], *rejected_dump[2], *live_dump, *blade_dump, *bias_dump, *filtered_sun_dump, *connection_dump, *balance_dump;
 static NvnTexEntry *gtao_tex_entry(ShaderInfo *si, int i);
 static struct {
@@ -10995,7 +10995,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[84]; // 83: pre-RR transmission result. 80-82: receiver audit.
+    static TexBackend img[86]; // 85: unmodified finish. 84: optional outfit roughness. 83: pre-RR transmission result. 80-82: receiver audit.
      // 78-79: glossy surface guides.
      // 76-77: terminal emitter comparison.
      // 73-75: night exposure curve and controls.
@@ -12478,6 +12478,10 @@ void vk_save_skin_pair(uint64_t frame) {
         renderer_save_texture_tex(receiver_dump[0],"build/receiver_color.png");
         renderer_save_texture_tex(receiver_dump[1],"build/receiver_finish.png");
         renderer_save_texture_tex(receiver_dump[2],"build/receiver_tags.png");
+        if (receiver_dump[3]) {
+            renderer_save_texture_tex(receiver_dump[3],"build/receiver_original.png");
+            receiver_dump[3]=NULL;
+        }
         receiver_dump[0]=receiver_dump[1]=receiver_dump[2]=NULL;
     }
     if (connection_dump) {
@@ -12709,7 +12713,7 @@ static void pvao_apply(void) {
 
 // SSGI, when the lighting pass has ended (its image tb is the bounce light's source and its target): the bounce light
 // at half size from the depth and the lit image, a depth-aware filter, then x the albedo, added onto the lit image
-static void world_rr(VkCommandBuffer cb, TexBackend *tb, VkImageView lit, uint64_t frame, bool pair, bool room, TexBackend *hit, VkImageView material) {
+static void world_rr(VkCommandBuffer cb, TexBackend *tb, VkImageView lit, uint64_t frame, bool pair, bool room, TexBackend *hit, VkImageView material, VkImageView base) {
     if (!vk_rr_available() || !rr_depth || !material || !sss_normals) return;
     uint32_t w=tb->width,h=tb->height;
     if (rr_depth->width!=w || rr_depth->height!=h) return;
@@ -12727,7 +12731,7 @@ static void world_rr(VkCommandBuffer cb, TexBackend *tb, VkImageView lit, uint64
     pc[17]=reuse; pc[18]=fsr2_jx; pc[19]=fsr2_jy;
     const float *saved=post_pc_big;
     post_pc_big=pc;
-    VkImageView inputs[]={gtao.depth,sss_normals,ssgi.albedo,material};
+    VkImageView inputs[]={gtao.depth,sss_normals,base,material};
     const VkFormat fmt=VK_FORMAT_R16G16B16A16_SFLOAT;
     TexBackend *mv=post_image_f(61,w,h,VK_FORMAT_R16G16_SFLOAT);
     for (int i=0;i<4;i++) {
@@ -12799,8 +12803,19 @@ static void ssgi_apply(TexBackend *tb) {
             post_nearest_count=saved_count;
             material=post_view(decoded);
         }
+        VkImageView base=ssgi.albedo;
+        if (world_relight && material && world_stencil && gtao_env("LARECOMP_WORLD_FABRIC",0)) {
+            // Share the adjusted roughness between transport, history and RR.
+            TexBackend *fabric=post_image_f(84,w,h,VK_FORMAT_R16G16B16A16_SFLOAT);
+            VkImageView inputs[]={world_stencil,base,material};
+            int saved_count=post_nearest_count;
+            post_nearest_count=3;
+            post_pass(cb,"world_fabric.frag",inputs,3,fabric,NULL,false);
+            post_nearest_count=saved_count;
+            base=post_view(fabric);
+        }
         if (sun_dump && world_relight && material && world_stencil && gtao_env("LARECOMP_WORLD_RECEIVER_DUMP",0)) {
-            VkImageView inputs[]={gtao.depth,sss_normals,ssgi.albedo,material,world_stencil};
+            VkImageView inputs[]={gtao.depth,sss_normals,base,material,world_stencil};
             float audit[32];
             memcpy(audit,world_pc,sizeof audit);
             int saved_count=post_nearest_count;
@@ -12811,10 +12826,16 @@ static void ssgi_apply(TexBackend *tb) {
                 receiver_dump[i]=post_image(80+i,w,h);
                 post_pass(cb,"world_receiver.frag",inputs,5,receiver_dump[i],NULL,false);
             }
+            if (base!=ssgi.albedo) {
+                inputs[2]=ssgi.albedo;
+                audit[28]=1.f;
+                receiver_dump[3]=post_image(85,w,h);
+                post_pass(cb,"world_receiver.frag",inputs,5,receiver_dump[3],NULL,false);
+            }
             post_pc_big=pc;
             post_nearest_count=saved_count;
         }
-        VkImageView src[8] = {gtao.depth,sss_normals,ssgi.albedo,atmosphere.map,atmosphere.params,world_air,atmosphere.params,ssgi.albedo};
+        VkImageView src[8] = {gtao.depth,sss_normals,base,atmosphere.map,atmosphere.params,world_air,atmosphere.params,base};
         float shade_gain=0.f;
         bool shades=world_relight && room_active && material && world_night_weight>0.f &&
                     gtao_env("LARECOMP_WORLD_ROOM_EMISSION",0) && vk_ray_mesh_lights() &&
@@ -12826,7 +12847,7 @@ static void ssgi_apply(TexBackend *tb) {
         if (glossy) src[7]=material;
         if (emission) {
             TexBackend *radiance=post_image_f(34,w,h,VK_FORMAT_R16G16B16A16_SFLOAT);
-            VkImageView inputs[]={world_aux,world_stencil,material ? material : ssgi.albedo,ssgi.albedo};
+            VkImageView inputs[]={world_aux,world_stencil,material ? material : base,base};
             int saved_count=post_nearest_count;
             post_nearest_count=2;
             // Scale only measured surface radiance, once, before both
@@ -12893,7 +12914,7 @@ static void ssgi_apply(TexBackend *tb) {
                 emission_dump=post_image(47,w,h);
                 post_pass(cb,"bounce_view.frag",&src[7],1,emission_dump,NULL,false);
                 if (material && gtao_env("LARECOMP_WORLD_FIXTURE_DUMP",0)) {
-                    VkImageView mats[]={src[7],ssgi.albedo,material,sss_normals};
+                    VkImageView mats[]={src[7],base,material,sss_normals};
                     post_pc_big=source_pc;
                     for (int i=0;i<2;i++) {
                         source_pc[0]=(float)i;
@@ -12903,7 +12924,7 @@ static void ssgi_apply(TexBackend *tb) {
                     // Other shading models can put unrelated data in aux.
                     // Expose rejected samples for audits only, never as lights.
                     if (!room_active && gtao_env("LARECOMP_WORLD_REJECTED_DUMP",0)) {
-                        VkImageView views[]={world_aux,world_stencil,ssgi.albedo,material,src[7]};
+                        VkImageView views[]={world_aux,world_stencil,base,material,src[7]};
                         post_nearest_count=5;
                         for (int i=0;i<2;i++) {
                             source_pc[0]=(float)i;
@@ -12993,7 +13014,7 @@ static void ssgi_apply(TexBackend *tb) {
             // Upper 24 bits carry linear shade gain (12 fractional bits).
             if ((flags&1u) && shade_gain>0.f)
                 flags|=(uint32_t)fminf(16777215.f,fmaxf(1.f,roundf(shade_gain*4096.f)))<<8;
-            vk_ray_remember_color(gtao.depth,ssgi.albedo,src[7],sss_normals,flags,pc);
+            vk_ray_remember_color(gtao.depth,base,src[7],sss_normals,flags,pc);
         }
         bool temporal = gtao_env("LARECOMP_WORLD_TEMPORAL",1) != 0;
         uint64_t frame = vk_frame_counter();
@@ -13057,7 +13078,7 @@ static void ssgi_apply(TexBackend *tb) {
         TexBackend *rr_hit=NULL;
         if (reflection && vk_rr_available() && world_relight && gtao_env("LARECOMP_WORLD_RR_HIT",1)) {
             rr_hit=post_image_f(64,w,h,VK_FORMAT_R16_SFLOAT);
-            VkImageView guides[]={gtao.depth,sss_normals,post_view(meta),post_view(reflection),ssgi.albedo};
+            VkImageView guides[]={gtao.depth,sss_normals,post_view(meta),post_view(reflection),base};
             post_pass(cb,"world_rr_hit.frag",guides,5,rr_hit,NULL,false);
         }
         VkImageView f[3] = {post_view(raw),post_view(meta),post_view(meta)};
@@ -13068,7 +13089,7 @@ static void ssgi_apply(TexBackend *tb) {
                     gtao_env("LARECOMP_WORLD_RR_RAW",0) && !gtao_env("LARECOMP_WORLD_DEBUG",0);
         bool guided=reflection && material && world_relight && !rr_raw;
         if (guided) {
-            VkImageView inputs[]={ssgi.albedo,material};
+            VkImageView inputs[]={base,material};
             TexBackend *finish=post_image(78+k,hw,hh);
             post_pass(cb,"world_finish.frag",inputs,2,finish,NULL,false);
             f[2]=post_view(finish);
@@ -13201,7 +13222,7 @@ static void ssgi_apply(TexBackend *tb) {
             if (!logged_relight) LOG("[world] isolated sun transport frame %llu\n",(unsigned long long)frame);
             logged_relight=true;
         }
-        VkImageView a[8] = {post_view(raw),gtao.depth,ssgi.albedo,sss_normals,post_view(meta),world_relight ? (material ? material : ssgi.albedo) : lit,sun_mask};
+        VkImageView a[8] = {post_view(raw),gtao.depth,base,sss_normals,post_view(meta),world_relight ? (material ? material : base) : lit,sun_mask};
         if (reflection) {
             // Pack visibility alongside filtered glossy radiance for the
             // eight sampled images available to the full-resolution pass.
@@ -13303,7 +13324,7 @@ static void ssgi_apply(TexBackend *tb) {
             ti[27]=fminf(1,transmission);
             ti[28]=0;
             post_pc_big=ti;
-            VkImageView layers[]={gtao.depth,sss_normals,ssgi.albedo,world_stencil,atmosphere.params};
+            VkImageView layers[]={gtao.depth,sss_normals,base,world_stencil,atmosphere.params};
             post_pass_ex(cb,"world_transmission.frag",layers,5,tb,NULL,false,NULL,4);
             if (sun_dump) {
                 // Compare both sides before RR mixes in history and neighbours.
@@ -13317,7 +13338,7 @@ static void ssgi_apply(TexBackend *tb) {
             }
             post_pc_big=pc;
         }
-        if (world_relight && !pc[30]) world_rr(cb,tb,lit,frame,pair,room_active,rr_hit,material);
+        if (world_relight && !pc[30]) world_rr(cb,tb,lit,frame,pair,room_active,rr_hit,material,base);
         if (pair) {
             world_pair[1]=post_image(41,tb->width,tb->height);
             post_pass(cb,"bounce_view.frag",&lit,1,world_pair[1],NULL,false);

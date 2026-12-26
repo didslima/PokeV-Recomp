@@ -2033,6 +2033,28 @@ static const char *builtin_src(const char *name, int *stage) {
             "                        texelFetch(base,p,0).a,texelFetch(mat,p,0).g);\n"
             "}\n";
     }
+    if (!strcmp(name, "world_fabric.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 460\n"
+            "layout(binding=0) uniform usampler2D stencilTex;\n"
+            "layout(binding=1) uniform sampler2D base;\n"
+            "layout(binding=2) uniform sampler2D mat;\n"
+            "layout(location=0) out vec4 surface;\n"
+            "float fabricRoughness(uint tag,float r,float metal){\n"
+            "    // Outfit stencil also covers trim, zippers and polished accessories.\n"
+            "    if(tag!=4u || metal>=.18 || r<=.16 || r>=.7)return r;\n"
+            "    float weight=(1.-smoothstep(.03,.18,metal))*smoothstep(.16,.32,r)*(1.-smoothstep(.48,.7,r));\n"
+            "    // Broaden the microfacet lobe in alpha squared, retaining texture variation.\n"
+            "    float alpha=r*r;\n"
+            "    return mix(r,sqrt(sqrt(alpha*alpha+.48*.48*.48*.48)),weight);\n"
+            "}\n"
+            "void main(){\n"
+            "    ivec2 p=ivec2(gl_FragCoord.xy);\n"
+            "    surface=texelFetch(base,p,0);\n"
+            "    surface.a=fabricRoughness(texelFetch(stencilTex,p,0).r,surface.a,texelFetch(mat,p,0).g);\n"
+            "}\n";
+    }
     if (!strcmp(name, "world_receiver.frag")) {
         *stage = STAGE_FRAGMENT;
         return

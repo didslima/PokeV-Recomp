@@ -80,7 +80,7 @@ src = src.replace("            WORLD_FINISH_GLSL", finish_source)
 display = (root / "runtime/nvn/vulkan/world_display_glsl.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_DISPLAY_GLSL", display)
 with tempfile.TemporaryDirectory() as folder:
-    for name in ("world", "world_water", "world_dome", "world_air_sources", "world_beams", "world_beam_view", "world_adapt", "world_night_curve", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_finish", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_fixture", "world_receiver", "world_rejected", "world_source_hits", "world_material", "world_emission"):
+    for name in ("world", "world_water", "world_dome", "world_air_sources", "world_beams", "world_beam_view", "world_adapt", "world_night_curve", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_finish", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_fixture", "world_fabric", "world_receiver", "world_rejected", "world_source_hits", "world_material", "world_emission"):
         path = Path(folder) / (name + ".frag")
         body = src.split('if (!strcmp(name, "' + path.name + '")) {', 1)[1].split("\n    }", 1)[0]
         shader = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
@@ -95,6 +95,8 @@ with tempfile.TemporaryDirectory() as folder:
             air_bits = shader[shader.index("uint airHalf("):shader.index("// Integrate compact")]
         if name == "world_beam_view":
             air_bits += shader[shader.index("float airSpline("):shader.index("void main(")]
+        if name == "world_fabric":
+            fabric = shader[shader.index("float fabricRoughness("):shader.index("void main(")]
         if name == "world_night_curve":
             curve = shader[shader.index("float shadowStops("):shader.index("void main(")]
         if name == "world_dome":
@@ -405,7 +407,7 @@ layout(buffer_reference,std430) buffer Results {vec4 sums[];};
 layout(push_constant) uniform Test {uvec2 outAddr;} pc;
 vec3 airLight(vec3 d,vec3 l){return vec3(0);}
 float random01(inout uint state);
-""" + glossy + decode + downlight + volume + air_bits + curve + glass_layer + """
+""" + glossy + fabric + decode + downlight + volume + air_bits + curve + glass_layer + """
 // Exercise the live mirror code with one unit source, no falloff
 // clamp, range 2, radius 0.25, behind a tree node containing the eye.
 const int weather=0,emitters=1,WORLD_LIGHT_COUNT=2;
@@ -648,6 +650,15 @@ void main(){
         residual+=abs(finalRGB.g-(1.-coverage+coverage*(1.-coatF)*passThrough));
         if(finalRGB.b>1.00001||layer.a>coverage||layer.a<0.)residual+=1.;
     }
+    float rCloth=float(k)/127.;
+    for(uint tag=0u;tag<32u;tag++){
+        if(tag!=4u)residual+=abs(fabricRoughness(tag,rCloth,0.)-rCloth);
+    }
+    residual+=abs(fabricRoughness(4u,rCloth,.18)-rCloth);
+    float widened=fabricRoughness(4u,rCloth,0.);
+    if(widened<rCloth || widened>1. || fabricRoughness(4u,.35,0.)<.49)residual+=1.;
+    if(widened>fabricRoughness(4u,min(1.,rCloth+1./255.),0.))residual+=1.;
+    if(rCloth<=.16||rCloth>=.7)residual+=abs(widened-rCloth);
     vec4 frosted=vec4(.2,.3,.6,1.);
     residual+=abs(paneMask(frosted,0.,1.,warm)-1.);
     residual+=abs(paneMask(frosted,.5,1.,warm)-1.);
@@ -811,6 +822,19 @@ if args.log:
                 if key == "tags":
                     counts_by_tag = data.getchannel(0).histogram()
                     print("Receiver stencil counts", {i: count for i, count in enumerate(counts_by_tag) if count})
+        if "[vk] saved build/receiver_original.png" in log:
+            from PIL import ImageChops
+            with Image.open(folder / "receiver_original.png") as control, Image.open(folder / "receiver_finish.png") as fixed, Image.open(folder / "receiver_tags.png") as tags:
+                r, m, f = control.convert("RGB").split()
+                new, metal, spec = fixed.convert("RGB").split()
+                assert m.tobytes() == metal.tobytes() and f.tobytes() == spec.tobytes()
+                assert not ImageChops.subtract(r, new).getbbox(), "Fabric narrowed a lobe"
+                change = ImageChops.subtract(new, r)
+                keep = tags.getchannel(0).point(lambda x: 255 if x == 4 else 0)
+                keep = ImageChops.multiply(keep, m.point(lambda x: 255 if x <= 46 else 0))
+                keep = ImageChops.multiply(keep, r.point(lambda x: 255 if 40 <= x <= 179 else 0))
+                assert not ImageChops.subtract(change, keep).getbbox(), "Fabric changed a protected finish"
+                print("Outfit roughness changed", sum(change.histogram()[1:]))
     if "[vk] saved build/gather_before.png" in log:
         from PIL import ImageChops
         folder = args.log.parent / "build"
@@ -927,7 +951,9 @@ if args.log:
             result = "transmission_on.png" if "[vk] saved build/transmission_on.png" in log else "pair_traced.png"
             with Image.open(folder / "transmission_off.png") as before, Image.open(folder / result) as after:
                 delta = ImageChops.difference(before.convert("RGB"), after.convert("RGB"))
-                print("Transmission pixels changed", sum(delta.convert("L").histogram()[1:]))
+                dr, dg, db = delta.split()
+                changed = ImageChops.lighter(dr, ImageChops.lighter(dg, db))
+                print("Transmission pixels changed", sum(changed.histogram()[1:]))
                 delta.paste((0, 0, 0), (0, 0, *delta.size), b.point(lambda x: 255 if x else 0))
                 assert not delta.getbbox(), "Transmission outside illuminated exits"
     if "[world] glossy paths " in log:
