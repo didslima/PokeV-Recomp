@@ -383,6 +383,8 @@ or map is hard-coded. The diagnostic log prints the weight.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
+| `LARECOMP_WORLD_HAZE` | 0 | Exterior aerial perspective. Pass `--haze 0.75` before the executable to try it. Range 0 to 4. |
+| `LARECOMP_WORLD_BEAMS` | 0 | Experimental direct and local scattering. Pass `--beams 1` before the executable. Range 0 to 4. |
 | `LARECOMP_WORLD_RAIN` | 0 | Soften coverage on the observed straight-alpha rain particle shaders. The traced launcher enables this. Pass `--native-rain` before the executable to keep original opacity. Weather timing, movement and depth fade remain game-controlled. This does not trace refraction through particles. |
 | `LARECOMP_WORLD_CLOUDS` | 0 | Exterior cloud coverage from 0 (clear) to 1 with relighting, water and dome replacement active. The traced launcher uses 0.55. Pass `--clouds 0` before the executable to disable the volume. |
 | `LARECOMP_WORLD_MOONLIGHT` | 1 | Nighttime multiplier (0–8) on the existing cold directional beam after night EV. Fades with the night weight. The traced launcher uses 2. Pass `--moonlight 1` before the executable to restore the earlier intensity. This does not depend on a visible lunar disc or change lamp power. |
@@ -451,6 +453,25 @@ runs. It depends on a recognized outdoor water submission even if the
 water itself is outside the viewport. It can cover effects with no
 depth writes. `dome_after.png` is saved as a third diagnostic view with
 the water pair. The capture test checks for overlap with changed water.
+
+### Exterior light scattering
+
+Both options use the traced dome and water path. Haze integrates a
+camera-relative exponential height profile beyond 18 metres and uses
+the atmospheric lookup table for its color. The beam pass runs at a
+quarter of each image dimension. Eight samples along each view ray
+test directional visibility through the triangle scene and cloud field.
+The local approximation integrates the angular extent of bright mesh
+sources and tests visibility at one point per candidate. It skips
+screen-only sources and subsamples tables above 512 entries. Depth-aware
+upsampling limits light bleeding across silhouettes. It can still show
+noise or miss small lights. This is a camera effect and does not add
+volume scattering to secondary rays.
+
+With either effect enabled, a water pair capture also writes
+`build/air_before.png` after the sky and before scattering. Compare
+with `build/dome_after.png` from the same frame. Set
+`LARECOMP_WORLD_AIR_PAIR=1` to capture a disabled control as well.
 
 ### Emission and local lights
 

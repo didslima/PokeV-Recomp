@@ -60,7 +60,7 @@ src = src.replace("            WORLD_CLOUD_DENSITY", density).replace("         
 brdf = (root / "runtime/nvn/vulkan/world_brdf_glsl.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_BRDF_GLSL", brdf)
 with tempfile.TemporaryDirectory() as folder:
-    for name in ("world", "world_water", "world_dome", "world_adapt", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_fixture", "world_source_hits", "world_material", "world_emission"):
+    for name in ("world", "world_water", "world_dome", "world_beams", "world_beam_view", "world_adapt", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_fixture", "world_source_hits", "world_material", "world_emission"):
         path = Path(folder) / (name + ".frag")
         body = src.split('if (!strcmp(name, "' + path.name + '")) {', 1)[1].split("\n    }", 1)[0]
         shader = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
@@ -68,7 +68,7 @@ with tempfile.TemporaryDirectory() as folder:
         spv = path.with_suffix(".spv")
         subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
         subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
-        if name in ("world", "bounce", "world_water"):
+        if name in ("world", "bounce", "world_water", "world_beams"):
             assert b"SPV_KHR_ray_query" in spv.read_bytes()
             assert "rayQueryConfirmIntersectionEXT" in shader
         if name == "world_dome":
@@ -437,7 +437,16 @@ if args.log:
                 with Image.open(folder / "dome_after.png") as sky:
                     assert sky.size == after.size
                     final = sky.convert("RGB")
-                    r, g, b = ImageChops.difference(after, final).split()
+                    sky_only = final
+                    if "saved build/air_before.png" in log:
+                        with Image.open(folder / "air_before.png") as control:
+                            assert control.size == after.size
+                            sky_only = control.convert("RGB")
+                        air = ImageChops.difference(sky_only, final)
+                        if args.dark:
+                            assert not air.getbbox(), "Residual atmospheric light"
+                        print("Air scattering bounds", air.getbbox())
+                    r, g, b = ImageChops.difference(after, sky_only).split()
                     sky_mask = ImageChops.lighter(r, ImageChops.lighter(g, b)).point(lambda x: 255 if x else 0)
                     assert not ImageChops.multiply(changed, sky_mask).getbbox(), "Sky overwrote water"
                     if args.dark:

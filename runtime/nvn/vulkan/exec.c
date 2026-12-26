@@ -8507,7 +8507,7 @@ static void prep_check(const PipeKey *k, uint64_t vh, uint64_t fh, const ShaderR
 
 static void draw_(CmdRec *r, bool indexed);
 static uint64_t water_path_frame;
-static TexBackend *water_pair[3];
+static TexBackend *water_pair[4];
 static bool water_path_enabled(void) {
     return vk_ray_world && ENV("LARECOMP_WORLD_WATER") && atoi(ENV("LARECOMP_WORLD_WATER")) &&
            ENV("LARECOMP_WORLD_RELIGHT") && atoi(ENV("LARECOMP_WORLD_RELIGHT"));
@@ -10985,7 +10985,8 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[66]; // 65: decoded material. 58-62: RR guides, motion, output. 63: control.  // 22-25: ping-pong diffuse and depth/normal history
+    static TexBackend img[68]; // 66: quarter-resolution air scattering, 67: control capture.
+     // 65: decoded material. 58-62: RR guides, motion, output. 63: control.  // 22-25: ping-pong diffuse and depth/normal history
      // 17: signed skin correction, 18/19: optional comparison, 20: sun visibility
     // (11 / 12: pvao_apply's raw and filtered AO, 13 / 14 its normals, 15 / 16 its closed depth, at the character image's size)
     TexBackend *d = &img[i];
@@ -12428,7 +12429,8 @@ void vk_save_skin_pair(uint64_t frame) {
         renderer_save_texture_tex(water_pair[0],"build/water_before.png");
         renderer_save_texture_tex(water_pair[1],"build/water_after.png");
         if (water_pair[2]) renderer_save_texture_tex(water_pair[2],"build/dome_after.png");
-        water_pair[0]=water_pair[1]=water_pair[2]=NULL;
+        if (water_pair[3]) renderer_save_texture_tex(water_pair[3],"build/air_before.png");
+        water_pair[0]=water_pair[1]=water_pair[2]=water_pair[3]=NULL;
     }
     if (rr_control) {
         renderer_save_texture_tex(rr_control,"build/pair_pre_rr.png");
@@ -13484,7 +13486,28 @@ static void water_apply_pending(void) {
         }
         if (gtao_env("LARECOMP_WORLD_DOME",0)) {
             VkImageView sky[]={dnow,world_air,atmosphere.params};
+            float dome[32];
+            memcpy(dome,water_path_pc,sizeof dome);
+            post_pc_big=dome;
+            // For a same-frame comparison, draw the sky with no foreground
+            // extinction first. The regular pass replaces the sky identically.
+            if (pair && (gtao_env("LARECOMP_WORLD_HAZE",0)>0 || gtao_env("LARECOMP_WORLD_BEAMS",0)>0 ||
+                         gtao_env("LARECOMP_WORLD_AIR_PAIR",0))) {
+                dome[29]=0.f;
+                post_pass_ex(vk_cmd(),"world_dome.frag",sky,3,tb,NULL,false,NULL,5);
+                water_pair[3]=post_image(67,tb->width,tb->height);
+                post_pass(vk_cmd(),"bounce_view.frag",&target,1,water_pair[3],NULL,false);
+            }
+            dome[29]=fminf(4.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_HAZE",0)));
             post_pass_ex(vk_cmd(),"world_dome.frag",sky,3,tb,NULL,false,NULL,5);
+            dome[29]=fminf(4.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_BEAMS",0)));
+            if (dome[29]>0 && ((unsigned)dome[27]&1u)) {
+                TexBackend *beams=post_image_f(66,(tb->width+3)/4,(tb->height+3)/4,VK_FORMAT_R16G16B16A16_SFLOAT);
+                post_pass(vk_cmd(),"world_beams.frag",layers,5,beams,NULL,false);
+                VkImageView air[]={dnow,post_view(beams)};
+                post_pass_ex(vk_cmd(),"world_beam_view.frag",air,2,tb,NULL,false,NULL,4);
+            }
+            post_pc_big=water_path_pc;
             if (pair) {
                 water_pair[2]=post_image(46,tb->width,tb->height);
                 post_pass(vk_cmd(),"bounce_view.frag",&target,1,water_pair[2],NULL,false);

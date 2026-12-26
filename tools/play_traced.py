@@ -72,6 +72,8 @@ PRESET = {
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rr", action="store_true", help="request NVIDIA Ray Reconstruction")
+    parser.add_argument("--haze", type=float, default=0., help="aerial perspective strength (0 to 4)")
+    parser.add_argument("--beams", type=float, default=0., help="experimental volumetric lighting (0 to 4)")
     parser.add_argument("--native-rain", action="store_true", help="keep the original rain opacity")
     parser.add_argument("--clouds", type=float, default=float(PRESET["LARECOMP_WORLD_CLOUDS"]),
                         help="volumetric coverage from 0 (clear) to 1 (default %(default)s)")
@@ -80,6 +82,8 @@ def main():
     parser.add_argument("executable", type=Path, help="path to the built game executable")
     parser.add_argument("args", nargs=argparse.REMAINDER, help="game arguments")
     options = parser.parse_args()
+    if not 0 <= options.haze <= 4 or not 0 <= options.beams <= 4:
+        parser.error("--haze and --beams must be between 0 and 4")
     if not 0 <= options.clouds <= 1:
         parser.error("--clouds must be between 0 and 1")
     if not 0 <= options.moonlight <= 8:
@@ -90,6 +94,8 @@ def main():
 
     env = os.environ.copy()
     env.update(PRESET)
+    env["LARECOMP_WORLD_HAZE"] = str(options.haze)
+    env["LARECOMP_WORLD_BEAMS"] = str(options.beams)
     if options.native_rain:
         env["LARECOMP_WORLD_RAIN"] = "0"
     env["LARECOMP_WORLD_CLOUDS"] = str(options.clouds)
