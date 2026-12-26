@@ -1,4 +1,4 @@
-// tools/test_save_edit_record.py: the saves and the "game" of test_save_edit_record.cpp (C: sv_save_format.h isn't C++)
+// tools/test_sv_save_edit.py: the saves and the "game" of test_sv_save_edit.cpp (C: sv_save_format.h isn't C++)
 #include "test_sv_saves.h"
 #include <errno.h>
 #include <stdarg.h>

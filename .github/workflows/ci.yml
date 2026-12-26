@@ -362,7 +362,7 @@ jobs:
               tools/test_sv_cross_version.py
               tools/test_sv_opposite_legendary.py
               tools/test_sv_opposite_save.py
-              tools/test_save_edit_record.py
+              tools/test_sv_save_edit.py
               tools/test_sv_event_wait.py
               tools/test_sv_timeline.py
               tools/test_sv_turn_steps.py

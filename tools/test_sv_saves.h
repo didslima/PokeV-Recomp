@@ -1,4 +1,4 @@
-// Saves of Scarlet / Violet made by the tests (test_sv_opposite_save.c, test_save_edit_record.c): a trainer, a party and boxes, in
+// Saves of Scarlet / Violet made by the tests (test_sv_opposite_save.c, test_sv_save_edit.c): a trainer, a party and boxes, in
 // the game's format. No game data.
 #pragma once
 #include "hle/sv_save_format.h"

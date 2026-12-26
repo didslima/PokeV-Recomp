@@ -1,4 +1,4 @@
-// tools/test_save_edit_record.py: the start screen's two save editors as they are (CheatWorkflow and PokemonWorkflow, through
+// tools/test_sv_save_edit.py: the start screen's two save editors as they are (CheatWorkflow and PokemonWorkflow, through
 // edit_save_in_place, save_lock.c and sv_opposite_save.c), on saves on the disk. Only the helper program is made up here: it
 // does to the file what zaimport does, which is to put a changed save in its place.
 #include "launcher/app/cheat_workflow.h"
@@ -77,7 +77,7 @@ struct Helper final : IZaImportClient {
     }
 };
 
-struct StartScreen {  // as launcher.mm sets the two up (tools/test_save_edit_record.py holds it to that)
+struct StartScreen {  // as launcher.mm sets the two up (tools/test_sv_save_edit.py holds it to that)
     JobRunner jobs;
     NotificationCenter toasts;
     Helper helper;
@@ -173,5 +173,5 @@ int main(int, char **argv) {
         StartScreen other(base + "/" + std::to_string(n++));
         t_write(other.main().c_str(), 80, true), assert(s.edit(mons) && other.edit(mons) && s.known() && !other.known() && other.list().empty());
     }
-    std::puts("test_save_edit_record: OK");
+    std::puts("test_sv_save_edit: OK");
 }

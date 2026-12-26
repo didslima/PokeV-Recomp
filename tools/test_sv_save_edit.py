@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The start screen's save editors, and what is known of a save beside the game's own data (runtime/hle/sv_opposite_save.c: that the
-other game's legendary was caught in it). An edited save has another hash, by which it is known: test_save_edit_record.cpp runs
-both editors' own code on saves made by the test. Linux. usage: python tools/test_save_edit_record.py"""
+other game's legendary was caught in it). An edited save has another hash, by which it is known: test_sv_save_edit.cpp runs
+both editors' own code on saves made by the test. Linux. usage: python tools/test_sv_save_edit.py"""
 import os, re, shutil, subprocess, tempfile
 from pathlib import Path
 
@@ -19,10 +19,10 @@ def test_editors():
         (td / 'rt.h').write_text('#pragma once\n#include <stdint.h>\nvoid rt_log(const char *fmt, ...);\n#define LOG(...) rt_log(__VA_ARGS__)\n')
         (td / 'hle.h').write_text('#pragma once\n#define RT_ON_RESET(fn) void fn(void); void fn(void)\n')
         objs = []
-        for src, inc in ((ROOT / 'tools/test_save_edit_record.c', td), (td / 'hle/sv_opposite_save.c', td), (RT / 'save_lock.c', RT)):
+        for src, inc in ((ROOT / 'tools/test_sv_save_edit.c', td), (td / 'hle/sv_opposite_save.c', td), (RT / 'save_lock.c', RT)):
             objs.append(str(td / (src.stem + '.c.o')))
             subprocess.run([os.environ.get('CC', 'gcc'), '-std=gnu11', *flags, '-Wno-unused-function', '-I', str(inc), '-c', str(src), '-o', objs[-1]], check=True)
-        cpp = [ROOT / 'tools/test_save_edit_record.cpp', *(UI / 'launcher' / f for f in (
+        cpp = [ROOT / 'tools/test_sv_save_edit.cpp', *(UI / 'launcher' / f for f in (
             'app/cheat_workflow.cpp', 'app/pokemon_workflow.cpp', 'app/notifications.cpp', 'domain/cheats_model.cpp',
             'infra/job_runner.cpp', 'infra/save_edit.cpp'))]
         exe = td / 'test'
