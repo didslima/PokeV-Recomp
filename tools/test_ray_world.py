@@ -73,6 +73,8 @@ with tempfile.TemporaryDirectory() as folder:
             assert "rayQueryConfirmIntersectionEXT" in shader
         if name == "world_beams":
             air_bits = shader[shader.index("uint airHalf("):shader.index("// Integrate compact")]
+        if name == "world_beam_view":
+            air_bits += shader[shader.index("float airSpline("):shader.index("void main(")]
         if name == "world_dome":
             volume = shader[shader.index("float cloudRand("):shader.index("layout(binding=0)")]
             volume += shader[shader.index("vec3 cloudSky("):shader.index("void main(")]
@@ -313,6 +315,17 @@ void main(){
         }
         if(!(abs(total*rate-(1.-exp(-limit*rate)))<.00001))residual+=1.;
     }
+    // Upsampling should reproduce linear ramps without a grid and
+    // reject a 25% depth jump even if no other sample is available.
+    vec2 phaseUV=vec2(float(k)/127.,float((k*17u)%128u)/127.)-.5;
+    vec3 moment=vec3(0.);
+    for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+        vec2 d=vec2(x,y)-phaseUV;
+        moment+=vec3(d,1.)*airWeight(d,20.,20.);
+    }
+    if(!(length(moment-vec3(0,0,1))<.00001) ||
+       airWeight(vec2(0),25.,20.)!=0. || airWeight(vec2(0),20.,25.)!=0. ||
+       airWeight(vec2(0),1400.,1.)!=0.)residual+=1.;
     vec2 chord=airInterval(8.,0.,20.,1.);
     vec2 clipped=airInterval(8.,0.,7.,1.);
     vec2 behind=airInterval(-1.,0.,7.,1.);

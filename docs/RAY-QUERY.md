@@ -495,8 +495,9 @@ The local approximation clips the view segment to a four-metre sphere
 around each bright triangle and checks visibility at two angular
 quadrature points. Sources fade between 56 and 64 metres. It skips
 screen-only sources. A 64-texel mask selects nearby bright triangles
-from all 4096 possible entries, independent of publication order. Depth-aware
-upsampling limits light bleeding across silhouettes. It can still show
+from all 4096 possible entries, independent of publication order. Upsampling uses a
+quadratic B-spline with a compact depth gate. Distant background
+samples cannot contribute to an isolated foreground silhouette. It can still show
 noise or miss small lights. This is a camera effect and does not add
 volume scattering to secondary rays.
 
