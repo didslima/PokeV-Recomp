@@ -276,6 +276,7 @@ frames. Other rendering paths may still use the base renderer.
 | `LARECOMP_WORLD_ROOM_EV` | automatic | Override indoor metering with a fixed exposure gain in stops, 0–14 |
 | `LARECOMP_WORLD_TRANSMISSION` | 0 | Strength of the outdoor backlighting approximation for skin and red creature body material, 0 to 1 |
 | `LARECOMP_WORLD_VARIANCE` | 0 | Adapt isolated temporal history and spatial filtering to luminance variance, requires temporal accumulation |
+| `LARECOMP_WORLD_WIDE_FILTER` | 0 | Use four display passes for each variance-filtered lighting buffer |
 | `LARECOMP_WORLD_FULL_SUN` | 0 | Match directional shadow rays to the full depth buffer in isolated mode without increasing diffuse or glossy ray counts |
 | `LARECOMP_WORLD_FULL` | 0 | In isolated mode trace at the full depth-buffer size. This quadruples the number of ray origins and increases memory usage |
 | `LARECOMP_WORLD_GGX` | 1 | In isolated mode, evaluate the direct sun with material roughness, metalness and Smith GGX when the verified G-buffer is present |
@@ -596,6 +597,13 @@ and wider neighborhood clipping. An additional spatial pass only filters
 the displayed estimate, leaving the reprojected samples untouched.
 Disocclusion rejection still uses depth, normal, and material agreement.
 Animation without object motion vectors can leave some lag.
+
+With variance enabled, `LARECOMP_WORLD_WIDE_FILTER=1` runs the adaptive
+filter at strides 1, 2, 4 and 8 in lighting-buffer pixels. Starting
+with adjacent samples reduces gaps around rare bright lamp paths.
+The passes reuse the existing scratch image. They do not clamp sample
+energy or change emitter power. The three extra passes per lobe cost
+bandwidth and can soften small reflections or contact shadows.
 
 The first glossy segment samples visible GGX normals in stretched
 view space. Fresnel and the correlated Smith masking ratio weight its

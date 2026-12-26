@@ -12705,15 +12705,20 @@ static void ssgi_apply(TexBackend *tb) {
             if (variance) {
                 // Filter a display copy only. Never feed spatial blur back
                 // into temporal history or the variance will collapse.
-                pc[20]=-4;
-                f[0]=post_view(raw);
-                raw=post_image_f(9,hw,hh,fmt);
-                post_pass(cb,"world_filter.frag",f,2,raw,NULL,false);
-                if (reflection) {
-                    pc[20]=-2;
-                    f[0]=post_view(reflection);
-                    reflection=post_image_f(35,hw,hh,fmt);
-                    post_pass(cb,"world_filter.frag",f,2,reflection,NULL,false);
+                bool wide=gtao_env("LARECOMP_WORLD_WIDE_FILTER",0)!=0;
+                // Both histories are now independent of scratch 10. Filter
+                // contiguous texels before spreading noisy estimates over
+                // a wider radius. End each chain in its own display buffer.
+                for (int lobe=0;lobe<(reflection?2:1);lobe++) {
+                    TexBackend **light=lobe?&reflection:&raw;
+                    TexBackend *display=post_image_f(lobe?35:9,hw,hh,fmt);
+                    int passes=wide?4:1;
+                    for (int i=0;i<passes;i++) {
+                        f[0]=post_view(*light);
+                        pc[20]=wide?-(1<<i):(lobe?-2:-4);
+                        *light=(passes-i)%2?display:filt;
+                        post_pass(cb,"world_filter.frag",f,2,*light,NULL,false);
+                    }
                 }
             }
         }
