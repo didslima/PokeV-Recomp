@@ -13192,6 +13192,8 @@ static void ssgi_apply(TexBackend *tb) {
             pc[31]=.25f;
             pc[28]=fminf(1024.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_EMISSION_KNEE",0)));
             if (material && ENV("LARECOMP_WORLD_SIGN_EV")) pc[28]=-pc[28];
+            if (material && !room_active && world_relight)
+                pc[29]=fminf(4.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_PANE_KNEE",0)));
         }
         if (room_active && world_relight && !ENV("LARECOMP_WORLD_ROOM_EV")) {
             static uint64_t meter_frame;
@@ -13240,9 +13242,15 @@ static void ssgi_apply(TexBackend *tb) {
         if (gather) {
             bool specular=gtao_env("LARECOMP_WORLD_GATHER_PAIR",0)==2;
             if (specular) LOG("[world] glossy material gather comparison\n");
-            pc[30]=specular?4.f:3.f;
+            bool glass=gtao_env("LARECOMP_WORLD_GATHER_PAIR",0)==3 && pc[29]>0 && pc[31]==.25f;
+            float pane=pc[29];
+            if (glass) {
+                LOG("[world] glass highlight comparison knee %.5f\n",pane);
+                pc[29]=0.f;
+            } else pc[30]=specular?4.f:3.f;
             post_pass_ex(cb,"world_apply.frag",a,8,tb,NULL,false,NULL,7);
             pc[30]=0.f;
+            pc[29]=pane;
             gather_pair[0]=post_image(71,tb->width,tb->height);
             post_pass(cb,"bounce_view.frag",&lit,1,gather_pair[0],NULL,false);
         }

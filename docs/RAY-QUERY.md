@@ -625,8 +625,20 @@ The existing RGB rules still apply afterward.
 For these displays only, the camera uses a logarithmic shoulder above
 7.5% of the emission knee to keep product and lettering detail visible.
 This second operation leaves sampled energy unchanged. Set
-`LARECOMP_WORLD_EMISSION_KNEE=0` to bypass both camera shoulders.
+`LARECOMP_WORLD_EMISSION_KNEE=0` to bypass all emission shoulders.
 The classifier can still mistake other emissive metal finishes for signs.
+
+The traced launcher sets `LARECOMP_WORLD_PANE_KNEE=0.11` to retain
+texture and gradients in warm backlit windows. Above this luminance the
+camera can use a logarithmic shoulder, limited by the general emission
+curve. The selector checks specular level and the observed roughness and
+metallic combinations for frosted, smooth and coated panes. It only
+affects directly viewed emission on exterior surfaces. Other objects
+with the same finish and emission can match. Set this control to zero
+to disable it independently. With a world pair, emission and light dump
+on the same frame, `LARECOMP_WORLD_GATHER_PAIR=3` stores the original
+and adjusted opaque passes in the gather image paths. These precede
+reconstruction, transparent layers and the game's own exposure.
 
 LARECOMP_WORLD_DOWNLIGHT_EV calibrates the rough gold reflectors above
 outdoor counters. It requires an already emitting warm surface and a

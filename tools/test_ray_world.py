@@ -630,6 +630,20 @@ void main(){
     residual+=abs(fixtureGain(key,panel,.2,vec3(1.))-1.);
     residual+=abs(fixtureGain(key,vec4(.1),0.,warm)-1.);
     residual+=abs(fixtureGain(0.,panel,.2,warm)-1.);
+    vec4 frosted=vec4(.2,.3,.6,1.);
+    residual+=abs(paneMask(frosted,0.,1.,warm)-1.);
+    residual+=abs(paneMask(frosted,.5,1.,warm)-1.);
+    residual+=abs(paneMask(vec4(.3,.2,.1,.1),0.,1.,warm)-1.);
+    residual+=abs(paneMask(vec4(.1,.2,.4,.125),.55,1.,warm)-1.);
+    residual+=abs(paneMask(pane,0.,1.,vec3(6.,5.,1.2))-1.);
+    residual+=paneMask(pane,0.,1.,vec3(6.,5.,0.));
+    residual+=paneMask(panel,.2,1.,warm)+paneMask(frosted,.8,1.,warm);
+    residual+=paneMask(frosted,0.,1.,warm.bgr)+paneMask(frosted,0.,1.,vec3(0));
+    residual+=paneMask(frosted,0.,.5,warm);
+    float yPane=exp2(float(k)/8.-8.);
+    float exposed=yPane*paneScale(yPane,.04,1.,1.);
+    if(exposed>yPane||exposed<.95*yPane*paneScale(.95*yPane,.04,1.,1.)||
+       paneScale(yPane,0.,1.,1.)!=1.||paneScale(yPane,.04,.5,0.)!=.5)residual+=1.;
     // 7 RGB rules plus an independent +5 EV metallic display gain.
     vec3 cfg=vec3(7.+(1.+13.*64.)/2048.,256.,key);
     vec4 printInk=vec4(.17,.05,.03,.314);
@@ -772,11 +786,19 @@ if args.log:
             channels = ImageChops.difference(old, new).split()
             changed = ImageChops.lighter(channels[0], ImageChops.lighter(*channels[1:]))
             specular = "[world] glossy material gather comparison" in log
-            print("Glossy" if specular else "Diffuse", "gather changed",
+            glass = "[world] glass highlight comparison" in log
+            print("Glass shoulder" if glass else "Glossy gather" if specular else "Diffuse gather", "changed",
                   control.width * control.height - changed.histogram()[0], "pixels")
             if args.dark:
                 assert not new.getbbox(), "Residual gather lighting"
-            if not args.room and not specular:
+            if glass:
+                assert not ImageChops.subtract(new, old, offset=-1).getbbox(), "Glass shoulder brightened a pixel"
+                assert "[vk] saved build/emitters.png" in log, "Glass check requires a matching light dump"
+                with Image.open(folder / "emitters.png") as sources:
+                    assert sources.size == old.size
+                    dark = sources.convert("RGB").convert("L").point(lambda x: 255 if x == 0 else 0)
+                    assert not ImageChops.multiply(dark, changed).getbbox(), "Changed non-emissive pixel"
+            elif not args.room and not specular:
                 # The exterior pass adds missing diffuse energy. The indoor
                 # exposure shoulder can redistribute individual channels.
                 assert not ImageChops.subtract(old, new, offset=-1).getbbox(), "Gather darkened an exterior"
