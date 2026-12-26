@@ -62,8 +62,8 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
 - `runtime/hle/sv_opposite_save.c`: `save_0/opposite_legendary.txt`, the saves that have the other game's legendary
   already, each by the first half of the SHA-256 it ends in: never by folder or trainer, so a save swapped, restored or
   older isn't taken for one that has it. Added to after a commit, once the save on the disk is whole and holds such a
-  Pokémon that the one before hadn't, and with every later save of the same trainer ID (option off too). Any doubt (no
-  file, damaged, a later version's): not caught, never the other way round. Whoever changes a save in place carries its line over (`sv_opposite_edit_before` /
+  Pokémon that the one last looked at hadn't, and with every later save of the same trainer ID (option off too). Any doubt (no
+  file, damaged, a later version's): not caught (met again rather than lost). Whoever changes a save in place carries its line over (`sv_opposite_edit_before` /
   `_after`). The save's format: `sv_save_format.h`. `tools/test_sv_opposite_save.py`.
 - `runtime/nvn/vulkan/device.c`: present, `[mem]` and `[scale]` log lines, screenshots.
 - `runtime/nvn/maxwell/translate.c`: Maxwell shader -> GLSL/MSL.

@@ -246,6 +246,20 @@ static void another_adventure(void) {
     saves(A, 3, NOBODY), assert(!after_start(A));
     make(5, NOBODY), file[700] ^= 1, put(A "/backup", file, len + 32), make(2, MIRAIDON), put(A "/main", file, len + 32);
     starts(), loads(A), loads_as(A, "backup"), assert(sv_opposite_save_has());
+    // ... and in every order: both read, only what both have
+    for (int with = 0; with < 2; with++) {  // (which of the two has it: main, or backup)
+        caught_and_saved(A), copy(A, "keep/save_0"), put(with ? A "/backup" : A "/main", file, len + 32), make(1, NOBODY), put(with ? A "/main" : A "/backup", file, len + 32);
+        starts(), loads_as(A, "backup"), loads(A), assert(!sv_opposite_save_has());
+        starts(), loads(A), loads_as(A, "backup"), loads(A), assert(!sv_opposite_save_has());
+        saves(A, 9, NOBODY), assert(!after_start(A));
+    }
+    // ... main with one like it that backup hasn't: the capture isn't confirmed by that one
+    folder(A), make(1, NOBODY), put(A "/backup", file, len + 32), writes(A, 2, MIRAIDON), starts(), loads(A), loads_as(A, "backup");
+    sv_opposite_save_caught(), sv_opposite_save_written(A), assert(!there(LIST)), ec += 99, saves(A, 3, MIRAIDON), ec -= 99, assert(after_start(A));
+    // ... each with one of its own
+    folder(A), ec += 5, make(1, MIRAIDON), put(A "/backup", file, len + 32), ec -= 5, writes(A, 2, MIRAIDON), starts(), loads(A), loads_as(A, "backup");
+    sv_opposite_save_caught(), sv_opposite_save_written(A), assert(!there(LIST));
+    caught_and_saved(A);
     // another main put in the folder, and loaded: that one's record alone counts
     writes(A, 1, NOBODY), loads(A), assert(!sv_opposite_save_has()), make(2, MIRAIDON), put(A "/main", file, len + 32), loads(A), assert(sv_opposite_save_has());
     // a listed save whose trainer can't be told, then one that can or not: nothing carried over
