@@ -1,4 +1,31 @@
-# Vulkan ray query diagnostic
+# Vulkan path tracing
+
+## Play Scarlet with the integrated preset
+
+From the repository root, pass the path to your built executable. Use
+your normal data directory and an existing Scarlet installation. The
+preset applies to the child process only. Launching normally leaves
+path tracing off.
+
+```sh
+python tools/play_traced.py path/to/PokeV-Recomp.exe
+```
+
+This enables the scene cache, traced sun, diffuse and glossy bounces,
+emissive lights, night and indoor lighting fixes, shadow denoising and
+temporal filtering together. Add `--rr` **before** the executable to
+request NVIDIA Ray Reconstruction on compatible hardware. Both use the
+same lighting settings. See [reconstruction requirements and diagnostics](#shadow-filtering-and-ray-reconstruction).
+Arguments after the executable replace the default `--play --game-slot scarlet`.
+
+This experimental preset traces sunlight at render resolution and
+indirect lighting at half width and height. It is GPU intensive.
+The opaque pass cannot replace lighting in every forward effect or
+recover scenery never submitted by the game. Lamp material settings
+were calibrated in the Academy plaza and the starting house. Check
+other locations for false emitters.
+
+## Vulkan ray query diagnostic
 
 Set `LARECOMP_RAY_QUERY=1` before launch to run a small compute test on
 the selected Vulkan device. It is off by default. This diagnostic does

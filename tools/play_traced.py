@@ -1,0 +1,83 @@
+"""Run an existing Scarlet installation with the integrated Vulkan PT preset."""
+
+import argparse
+import os
+import subprocess
+from pathlib import Path
+
+
+PRESET = {
+    # Scene capture and offscreen history
+    "LARECOMP_RAY_QUERY": "1",
+    "LARECOMP_RAY_WORLD": "1",
+    "LARECOMP_WORLD_HISTORY": "1",
+    "LARECOMP_WORLD_COLOR_CACHE": "1",
+    "LARECOMP_WORLD_HISTORY_RADIUS": "96",
+    "LARECOMP_WORLD_PATCH_HISTORY": "1",
+    # Opaque lighting and material response
+    "LARECOMP_WORLD_RELIGHT": "1",
+    "LARECOMP_WORLD_SKIP_NATIVE": "1",
+    "LARECOMP_WORLD_LOCAL": "0",
+    "LARECOMP_WORLD_GLASS": "1",
+    "LARECOMP_WORLD_GRASS_TRANSMISSION": "0.25",
+    "LARECOMP_WORLD_WATER": "1",
+    "LARECOMP_WORLD_GGX": "1",
+    "LARECOMP_WORLD_GLOSSY": "1",
+    "LARECOMP_WORLD_SECONDARY_GGX": "1",
+    # Emitting geometry and light sampling
+    "LARECOMP_WORLD_MESH_LIGHTS": "1",
+    "LARECOMP_WORLD_EMISSION_EV": "1.35",
+    "LARECOMP_WORLD_LAMP_EV": "8.55",
+    "LARECOMP_WORLD_FIXTURES": "D6CEAD-ABA48B:8.6",
+    "LARECOMP_WORLD_EMISSION_KNEE": "1.5",
+    "LARECOMP_WORLD_EMISSION_PATCHES": "1",
+    "LARECOMP_WORLD_LIGHT_GRID": "1",
+    "LARECOMP_WORLD_UNIQUE_LIGHTS": "1",
+    "LARECOMP_WORLD_LIGHT_RAYS": "2",
+    "LARECOMP_WORLD_LIGHT_CANDIDATES": "1",
+    "LARECOMP_WORLD_WIDE_FILTER": "1",
+    "LARECOMP_WORLD_WIDE_GLOW": "28",
+    "LARECOMP_WORLD_ROOM_EMISSION": "1",
+    "LARECOMP_WORLD_SHADE_EV": "1",
+    # Sky and night exposure
+    "LARECOMP_WORLD_DOME": "1",
+    "LARECOMP_WORLD_RAYLEIGH": "0.1",
+    "LARECOMP_WORLD_NIGHT_EV": "-2.85",
+    "LARECOMP_WORLD_NIGHT_CHROMA": "0.36",
+    "LARECOMP_WORLD_NIGHT_GRADE": "0.62",
+    "LARECOMP_WORLD_NIGHT_KEY": "0.012",
+    "LARECOMP_BLOOM": "0",
+    # Sampling and reconstruction
+    "LARECOMP_WORLD_FULL_SUN": "1",
+    "LARECOMP_WORLD_FULL": "0",
+    "LARECOMP_SUN_RADIUS": "0.005",
+    "LARECOMP_WORLD_RAYS": "6",
+    "LARECOMP_WORLD_PATHS": "3",
+    "LARECOMP_WORLD_BOUNCES": "2",
+    "LARECOMP_WORLD_ROOM_BOUNCES": "5",
+    "LARECOMP_WORLD_DENOISE": "1",
+    "LARECOMP_WORLD_TEMPORAL": "1",
+    "LARECOMP_WORLD_VARIANCE": "1",
+    "LARECOMP_DLSSNR": "0",
+}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rr", action="store_true", help="request NVIDIA Ray Reconstruction")
+    parser.add_argument("executable", type=Path, help="path to the built game executable")
+    parser.add_argument("args", nargs=argparse.REMAINDER, help="game arguments")
+    options = parser.parse_args()
+    game = options.executable.resolve()
+    if not game.is_file():
+        parser.error(f"missing executable {game}")
+
+    env = os.environ.copy()
+    env.update(PRESET)
+    env["LARECOMP_WORLD_RR"] = env["LARECOMP_WORLD_RR_RAW"] = "1" if options.rr else "0"
+    args = options.args or ["--play", "--game-slot", "scarlet"]
+    return subprocess.call([str(game), *args], env=env)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
