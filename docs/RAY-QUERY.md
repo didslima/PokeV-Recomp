@@ -460,7 +460,19 @@ radiance and depth-validated on-screen secondary hits. It excludes the
 room's baked target and character materials. The additional pane
 selector requires roughness near 0.1 and the observed dielectric
 finish. It passes through only the recorded emission, so daytime
-panes with zero emission remain unlit. With `LARECOMP_WORLD_EMISSION_CACHE=1` (default), the static
+panes with zero emission remain unlit.
+
+To check individual windows in a plaza capture, pass repeated
+`--lit-pane LEFT TOP RIGHT BOTTOM` or `--unlit-pane LEFT TOP RIGHT BOTTOM`
+options to `tools/test_ray_world.py --log game.log --plaza`. Use pixel
+coordinates from the top left of `build/emitters.png` with exclusive
+right and bottom bounds. Keep signs and other fixtures outside each box.
+For example, the 1920×1080 Levincia North view looking down the street
+from the counter uses `--lit-pane 423 266 487 309` behind the palm and
+`--lit-pane 750 182 866 230` for the roof windows. Repeat at daytime
+with `--unlit-pane` at the same camera pose.
+
+With `LARECOMP_WORLD_EMISSION_CACHE=1` (default), the static
 geometry cache remembers emission at depth-validated triangle centers.
 It packs RGB and a shared exponent into 24 bits alongside the age
 counter. Only fully opaque triangles within two meters of their

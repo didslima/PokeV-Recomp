@@ -22,7 +22,13 @@ parser.add_argument("--wind", action="store_true", help="Require repeated wind m
 parser.add_argument("--rr", action="store_true", help="Require repeated successful HDR Ray Reconstruction")
 parser.add_argument("--shades", choices=("entry", "stairs", "off"),
                     help="Check night lamp coverage or an unlit control in the starting house")
+for state in ("lit", "unlit"):
+    parser.add_argument(f"--{state}-pane", type=int, nargs=4, action="append", default=[],
+                        metavar=("LEFT", "TOP", "RIGHT", "BOTTOM"),
+                        help=f"Check a {state} window region in the emission dump (repeatable)")
 args = parser.parse_args()
+if (args.lit_pane or args.unlit_pane) and not (args.log and args.plaza):
+    parser.error("window checks require --log and --plaza")
 if args.shades and not args.room:
     parser.error("--shades requires --room")
 if args.wind and not args.rr:
@@ -594,6 +600,15 @@ if args.log:
                 print(f"{visible} visible and {128-visible} offscreen fabric triangles")
     elif args.plaza:
         with Image.open(args.log.parent / "build" / "emitters.png") as im:
+            for lit, boxes in ((True, args.lit_pane), (False, args.unlit_pane)):
+                for box in boxes:
+                    x, y, right, bottom = box
+                    assert 0 <= x < right <= im.width and 0 <= y < bottom <= im.height, box
+                    # Test the source before reconstruction, bloom or reflections.
+                    region = im.crop(box).convert("RGB")
+                    coverage = sum(region.convert("L").histogram()[90:]) / (region.width * region.height)
+                    assert (coverage >= .02 if lit else coverage <= .001), (box, lit, coverage)
+                    print("Pane", box, f"{coverage:.2%} emissive")
             if args.unlit_fixtures:
                 assert not im.convert("RGB").getbbox(), "Unexpected lit fixture"
                 assert re.search(r"diffuse paths \d+x\d+, sun [1-9]", log), "No daylight"
