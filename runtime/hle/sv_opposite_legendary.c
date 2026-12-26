@@ -27,6 +27,8 @@
 // A save has no place for "the other one was caught too": a file next to it has (sv_opposite_save.c), written once the game
 // has saved the Pokémon. Until then it is remembered here: the game stopped without saving, the Pokémon is gone too, and
 // the next start has it there again.
+// Nor is it there for a player who has one already, however they came by it (sv_opposite_save_owned: a trade, HOME, or a save that
+// was played in the other game, whose own event gave it): the event isn't to give a second.
 // Knocked out, or the battle lost, it is back when the player has been out of Area Zero (the game does this for its own by the
 // state and the flag, which are both past it here).
 #include "../hle.h"
@@ -70,7 +72,7 @@ bool rt_lua_ask(uint64_t L, const uint8_t *f, const LuaValue *args, int n, LuaVa
 
 enum { NO_MODEL, OWN, OTHER };
 void sv_opposite_save_caught(void);  // sv_opposite_save.c (its lock is taken under this one's, never the other way round)
-bool sv_opposite_save_has(void);
+bool sv_opposite_save_has(void), sv_opposite_save_owned(void);
 // The file is read on the game's loader threads, the rest runs on the scripts' one.
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static struct {
@@ -85,7 +87,8 @@ static struct {
 } s;
 static uint32_t g_look;
 RT_ON_RESET(sv_opposite_reset) { memset(&s, 0, sizeof s), g_look = 0; }
-static bool done(void) { return s.done || sv_opposite_save_has(); }  // (under the lock)
+// (under the lock) nobody is to stand there any more: it was caught, or the player has one
+static bool done(void) { return s.done || sv_opposite_save_has() || sv_opposite_save_owned(); }
 
 static uint64_t rd64(uint64_t a) { return *(const uint64_t *)(uintptr_t)a; }
 static uint32_t rd32(uint64_t a) { return *(const uint32_t *)(uintptr_t)a; }
@@ -129,7 +132,8 @@ void sv_opposite_scene_read(uint64_t addr, const char *path, uint64_t off, uint6
         else {
             s.model = s.caught && !done() ? OTHER : OWN;
             if (s.model == OTHER) for (int i = 0; i < 2; i++) d[SPECIES_AT[i]] = SPECIES_LOW[!own];
-            LOG("[opposite] the area is loading: %s\n", s.model == OTHER ? "the other game's legendary" : "this game's own");
+            LOG("[opposite] the area is loading: %s%s\n", s.model == OTHER ? "the other game's legendary" : "this game's own",
+                s.caught && !s.done && !sv_opposite_save_has() && s.model == OWN ? " (the player has one of the other game's)" : "");
         }
     }
     pthread_mutex_unlock(&lock);

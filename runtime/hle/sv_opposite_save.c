@@ -24,6 +24,13 @@
 // legendary may be met again. The next save doesn't mend that, only another capture does.
 //
 // The start screen's save tools change a save in place: edit_before / edit_after carry its line over.
+//
+// WHETHER THE PLAYER HAS ONE is another question, with an answer of its own (sv_opposite_save_owned): is a Koraidon (Violet)
+// or a Miraidon (Scarlet) in the party or the boxes, however it came there? A trade, HOME, the event itself in the other
+// game: the event isn't to give a second one. That is only looked at, each time the save is loaded and saved, and never
+// written down: it says nothing of a capture, and once the Pokémon is gone from the save, neither is there any. (The species is
+// enough: neither can be bred or met in the wild, no other encounter gives the other game's. But for the one the player rides, which is
+// the very species in a save of Violet opened in Scarlet, or the other way round: is_ride.)
 #include "../hle.h"
 #include "../rt.h"
 #include "sv_opposite_save.h"
@@ -42,6 +49,7 @@
 #define BOXES_KEY 0x0d66012cu
 #define TRAINER_KEY 0xe3e89bd1u  // the player's: starts with the trainer's ID, 32 bits, for good from the adventure's start
 #define MON 344u        // a Pokémon in either
+// (32 boxes of 30. The block goes on for 30 more: the first of those is where the one the player rides is kept)
 enum { PARTY = 6, BOXES = 960, KORAIDON = 998, MIRAIDON = 999, FROM_SCARLET = 50, FROM_VIOLET = 51 };  // (the game's own numbers)
 enum { SCARLET = 1, VIOLET = 2 };  // whose event it was caught in
 
@@ -57,6 +65,7 @@ typedef struct {
     uint32_t trainer;
     int n;             // the Pokémon in it, as it was read last, that are the event's, the other game's one, by EC
     struct { uint32_t ec, species; } mon[PARTY + BOXES];
+    uint8_t owned;     // the games whose event would give one more of what is in it (as `games`; the option off: as it was loaded)
 } Seen;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;  // s: held for moments only (the scripts' thread asks)
 static pthread_mutex_t io = PTHREAD_MUTEX_INITIALIZER;    // one at a time with the files; taken before `lock`
@@ -201,31 +210,38 @@ static uint8_t *clear_block(const Save *save, uint32_t key, uint32_t *len) {
 }
 
 // A Pokémon as it is stored: from +8 on, XORed with a sequence started from its first word (EC), and its four parts of 80
-// bytes in an order the EC tells. The species is in the first part (+8), the level it was met at in the last (+0x125).
-// Its species if it is what this event gives as the other game's, or 0: met at that level, by the save's own trainer (+0xc),
-// in the game that hasn't it (+0xce). So one received in a trade is none, though it is the same Pokémon in all else.
-static uint32_t event_mon(const uint8_t *m, uint32_t trainer) {
+// bytes in an order the EC tells. d: in the clear, the parts in their own order. false: an empty place, or damaged
+static bool clear_mon(const uint8_t *m, uint8_t d[MON]) {
     uint32_t ec = rd32(m), x = ec, order = (ec >> 13 & 31) % 24;
-    uint8_t part[4] = {0, 1, 2, 3}, place[4] = {0}, d[MON];
-    if (!ec) return 0;  // (an empty place)
-    memcpy(d, m, 8);
+    uint8_t part[4] = {0, 1, 2, 3}, mixed[MON];
+    if (!ec) return false;
     uint16_t sum = 0;
     for (uint32_t i = 8; i < 328; i += 2) {
         x = x * 0x41c64e6du + 0x6073u;
         uint16_t w = (uint16_t)((m[i] | m[i + 1] << 8) ^ x >> 16);
-        d[i] = (uint8_t)w, d[i + 1] = (uint8_t)(w >> 8), sum = (uint16_t)(sum + w);
+        mixed[i] = (uint8_t)w, mixed[i + 1] = (uint8_t)(w >> 8), sum = (uint16_t)(sum + w);
     }
-    if (sum != (d[6] | d[7] << 8)) return 0;
+    if (sum != (m[6] | m[7] << 8)) return false;
     static const uint8_t STEP[4] = {6, 2, 1, 1};
     for (uint32_t i = 0; i < 4; order %= STEP[i++]) {  // the order-th of the 24, as in a dictionary
         uint32_t k = order / STEP[i];
-        place[part[k]] = (uint8_t)i;
+        memcpy(d + 8 + 80 * part[k], mixed + 8 + 80 * i, 80);
         memmove(part + k, part + k + 1, 3 - k);
     }
-    const uint8_t *a = d + 8 + 80 * place[0], *third = d + 8 + 80 * place[2], *last = d + 8 + 80 * place[3];
-    uint32_t species = a[0] | (uint32_t)a[1] << 8, from = third[0xce - 8 - 160];
-    return species == (from == FROM_SCARLET ? MIRAIDON : from == FROM_VIOLET ? KORAIDON : 0) && rd32(a + 4) == trainer && (last[0x125 - 8 - 240] & 0x7f) == MET_LEVEL ? species : 0;
+    return true;
 }
+static uint32_t species_of(const uint8_t *d) { return d[8] | (uint32_t)d[9] << 8; }
+
+// Is it what this event gives as the other game's: met at its level (+0x125), by the save's own trainer (+0xc), in the game
+// that hasn't it (+0xce)? So one received in a trade is none, though it is the same Pokémon in all else.
+static bool event_mon(const uint8_t *d, uint32_t trainer) {
+    uint32_t from = d[0xce];
+    return species_of(d) == (from == FROM_SCARLET ? MIRAIDON : from == FROM_VIOLET ? KORAIDON : 0) && rd32(d + 0xc) == trainer &&
+           (d[0x125] & 0x7f) == MET_LEVEL;
+}
+// The one the player rides: the game's own mark for it, its form argument (+0xd0) is 1; 0 for the caught ones (seen in saves of
+// both; as PKHeX has it). It has a place of its own after the boxes, but the mark is what goes with it if it is in the party
+static bool is_ride(const uint8_t *d) { return rd32(d + 0xd0) == 1; }
 
 // What a save tells of itself. save: as save_open left it; its blocks are changed
 static void look(const Save *save, Seen *to) {
@@ -234,12 +250,15 @@ static void look(const Save *save, Seen *to) {
     const uint8_t *p = clear_block(save, TRAINER_KEY, &len);
     if (p && len >= 4) to->whose = true, to->trainer = rd32(p);
     static const uint32_t WHERE[] = {PARTY_KEY, BOXES_KEY};
-    for (int w = 0; w < 2 && to->whose; w++) {
+    for (int w = 0; w < 2; w++) {
         uint32_t max = w ? BOXES : PARTY;
         p = clear_block(save, WHERE[w], &len);
         for (uint32_t i = 0; p && i < max && (i + 1) * MON <= len; i++) {
-            uint32_t species = event_mon(p + i * MON, to->trainer);
-            if (species) to->mon[to->n].species = species, to->mon[to->n++].ec = rd32(p + i * MON);
+            uint8_t d[MON];
+            if (!clear_mon(p + i * MON, d)) continue;
+            uint32_t species = species_of(d);
+            if ((species == MIRAIDON || species == KORAIDON) && !is_ride(d)) to->owned |= species == MIRAIDON ? SCARLET : VIOLET;
+            if (to->whose && event_mon(d, to->trainer)) to->mon[to->n].species = species, to->mon[to->n++].ec = rd32(p + i * MON);
         }
     }
 }
@@ -270,7 +289,11 @@ void sv_opposite_save_read(const char *path, uint64_t addr, uint64_t size) {
     Save save = {size >= 1024 && size <= 64 << 20 ? malloc(size) : NULL, 0};
     if (save.p) memcpy(save.p, (const void *)(uintptr_t)addr, size);
     bool whole = save.p && save_open(&save, size);
-    if (whole) look(&save, &now), games = list_find(dir, now.id);
+    if (whole) {
+        look(&save, &now);
+        if (now.owned) LOG("[opposite] in the save's party or boxes:%s%s\n", now.owned & VIOLET ? " Koraidon" : "", now.owned & SCARLET ? " Miraidon" : "");
+        games = list_find(dir, now.id);
+    }
     free(save.p);
     struct stat st;
     bool disk_unread = !save_id(main_path, disk) && !stat(main_path, &st);
@@ -355,6 +378,12 @@ bool sv_opposite_save_has(void) {  // the save being played, as loaded or since 
     bool has = s.games & game_bit(fs_game_slot());
     pthread_mutex_unlock(&lock);
     return has;
+}
+bool sv_opposite_save_owned(void) {  // ... and has one of those this game's event would give, wherever it is from
+    pthread_mutex_lock(&lock);
+    bool owned = s.seen.owned & game_bit(fs_game_slot());
+    pthread_mutex_unlock(&lock);
+    return owned;
 }
 
 // ---- from the start screen: its tools change dir's save in place (the game isn't running on it: save_lock). The changed save

@@ -68,7 +68,9 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
   screen (Up + B + X) reads `backup`, going back reads `main` again. Any doubt (no file, damaged, a later version's): not
   caught (met again rather than lost). Whoever changes a save in place carries its line over: the start screen's editors
   go through `launcher::edit_save_in_place` (`runtime/ui/launcher/infra/save_edit.h`; not part of `SaveEditGuard`: an import
-  or a restore puts another save there). `tools/test_save_edit_record.py`.
+  or a restore puts another save there). `tools/test_save_edit_record.py`. Apart from the list, and never written down:
+  whether the player has a Koraidon / Miraidon in the party or the 32 boxes, whatever it came from
+  (`sv_opposite_save_owned`; the one they ride, form argument 1, isn't counted); then nobody stands there either.
   The save's format: `sv_save_format.h`. `tools/test_sv_opposite_save.py`.
 - `runtime/nvn/vulkan/device.c`: present, `[mem]` and `[scale]` log lines, screenshots.
 - `runtime/nvn/maxwell/translate.c`: Maxwell shader -> GLSL/MSL.

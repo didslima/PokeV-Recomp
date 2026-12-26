@@ -14,7 +14,7 @@ void sv_opposite_save_reset(void);
 void sv_opposite_save_read(const char *path, uint64_t addr, uint64_t size);
 void sv_opposite_save_written(const char *dir);
 void sv_opposite_save_caught(void);
-bool sv_opposite_save_has(void);
+bool sv_opposite_save_has(void), sv_opposite_save_owned(void);
 
 static const char *slot = "scarlet";
 const char *fs_game_slot(void) { return slot; }
@@ -345,6 +345,51 @@ static void both_games(void) {
     slot = "scarlet";
 }
 
+// Whether the player has one already: by what is in the save, not by the list, and nothing of it gets into the list
+static void has_one(const char *dir, int number, Has h, bool want) {
+    writes(dir, number, h), starts(), loads(dir), assert(sv_opposite_save_owned() == want && !sv_opposite_save_has() && !there(LIST));
+    saves(dir, number + 1000, h), assert(sv_opposite_save_owned() == want && !there(LIST)), starts(), assert(!sv_opposite_save_owned());
+}
+static void owned(void) {
+    for (int v = 0; v < 2; v++) for (int from = 0; from < 2; from++) {  // each game, a save of either: rides a Koraidon or a Miraidon
+        slot = v ? "violet" : "scarlet", rides = from ? 999 : 998;
+        const unsigned its = v ? 998 : 999, other = v ? 999 : 998;
+        folder(A);
+        has_one(A, 1, NOBODY, false);  // (the one the player rides alone)
+        // anywhere in the party, and in every box; the place after them isn't one
+        for (int i = 0; i < 6; i++) has_one(A, 2, (Has){its, 72, i}, true);
+        for (int i = 0; i < 32; i++) has_one(A, 3, (Has){its, 72, 6 + 30 * i + i % 30}, true);
+        has_one(A, 4, (Has){its, 72, 6 + 959}, true), has_one(A, 5, (Has){its, 72, 6 + 960}, false);
+        // however it came: another trainer's, of either game, met anywhere
+        other_trainer = 77, has_one(A, 6, (Has){its, 72, 3}, true), other_trainer = 0;
+        origin = 50, has_one(A, 7, (Has){its, 68, 300}, true), origin = 51, has_one(A, 8, (Has){its, 1, 300}, true), origin = 0;
+        no_trainer = true, has_one(A, 9, (Has){its, 72, 3}, true), no_trainer = false;
+        // this game's own, others next to it in number, and one that is damaged: not
+        has_one(A, 10, (Has){other, 72, 3}, false), has_one(A, 11, (Has){997, 72, 3}, false), has_one(A, 12, (Has){1000, 72, 400}, false);
+        has_one(A, 13, (Has){its + 256, 72, 3}, false), spoil = true, has_one(A, 14, (Has){its, 72, 3}, false), spoil = false;
+        // the one the player rides, wherever it is
+        ride = true, has_one(A, 15, (Has){its, 68, 0}, false), has_one(A, 16, (Has){its, 68, 5}, false), has_one(A, 17, (Has){its, 68, 400}, false), ride = false;
+        // got and let go, without a restart: as the save says. With the option off it is as it was loaded
+        writes(A, 20, NOBODY), starts(), loads(A), saves(A, 21, (Has){its, 72, 3}), assert(sv_opposite_save_owned()), saves(A, 22, NOBODY), assert(!sv_opposite_save_owned());
+        option = false, saves(A, 23, (Has){its, 72, 3}), assert(!sv_opposite_save_owned()), starts(), loads(A), option = true, assert(sv_opposite_save_owned() && !there(LIST));
+        // the same save in the other game, whose event gives the other one
+        slot = v ? "scarlet" : "violet", assert(!sv_opposite_save_owned()), starts(), loads(A), assert(!sv_opposite_save_owned()), slot = v ? "violet" : "scarlet";
+        // from one save to another, "backup" played, one that isn't whole or can't be read
+        folder("b/save_0"), writes("b/save_0", 30, NOBODY), writes(A, 31, (Has){its, 72, 700}), put("b/save_0/backup", file, len + 32), starts();
+        for (int i = 0; i < 2; i++) loads(A), assert(sv_opposite_save_owned()), loads("b/save_0"), assert(!sv_opposite_save_owned());
+        loads_as("b/save_0", "backup"), assert(sv_opposite_save_owned()), loads("b/save_0"), assert(!sv_opposite_save_owned());
+        loads(A), sv_opposite_save_read(A "/main", 0, 0), assert(!sv_opposite_save_owned());
+        // caught in the event: both are so, after a restart too. Let go: it was caught all the same, and the player has none
+        caught_and_saved(A), assert(after_start(A) && sv_opposite_save_owned());
+        saves(A, 3, NOBODY), assert(after_start(A) && !sv_opposite_save_owned());
+        // had one, and another caught (before a restart saw to it): written down as ever
+        folder(A), writes(A, 1, (Has){its, 68, 500}), starts(), loads(A), sv_opposite_save_caught(), saves(A, 2, v ? KORAIDON : MIRAIDON), assert(after_start(A) && sv_opposite_save_owned());
+        // another adventure begun over it
+        trainer++, saves(A, 3, NOBODY), assert(!sv_opposite_save_owned() && !sv_opposite_save_has());
+    }
+    slot = "scarlet", rides = 999;
+}
+
 static void damaged(void) {
     static char good[4096], bad[4096];
     caught_and_saved(A);
@@ -362,7 +407,7 @@ static void damaged(void) {
                                "opposite_legendary 1\n0123456789ABCDEF0123456789abcdef scarlet\n", "opposite_legendary 1\n0123456789abcdef0123456789abcdef shield\n",
                                "opposite_legendary -1\n", "nuzlocke 1\n", "opposite_legendary 1 \n"};
     for (size_t i = 0; i < sizeof NOT / sizeof *NOT; i++) relist(NOT[i]), assert(!after_start(A) && says("damaged"));
-    relist("opposite_legendary 1\n"), logged[0] = 0, assert(!after_start(A) && !logged[0]);
+    relist("opposite_legendary 1\n"), logged[0] = 0, assert(!after_start(A) && says("party or boxes: Miraidon"));  // (and no word of the list)
     // damaged, and caught again: it is kept aside, and a new one made
     put(LIST, good, n / 2), starts(), loads(A), sv_opposite_save_caught(), ec++, saves(A, 3, MIRAIDON), assert(after_start(A) && lines() == 3);
     assert(get(LIST ".damaged", bad, sizeof bad) == n / 2);
@@ -437,6 +482,6 @@ static void stopped(void) {
 
 int main(void) {
     (void)save_read, (void)find_block;
-    the_capture(), the_saves_after(), whose_save(), another_adventure(), backup_screen(), traded(), both_games(), damaged(), not_written(), stopped();
+    the_capture(), the_saves_after(), whose_save(), another_adventure(), backup_screen(), traded(), both_games(), owned(), damaged(), not_written(), stopped();
     puts("sv_opposite_save: ok");
 }

@@ -29,8 +29,10 @@ void sv_tower_call(u64 L, u64 f, u64 ci, u64 n) { (void)L, (void)f, (void)ci, (v
 void rt_log(const char *fmt, ...) { (void)fmt; }
 static const char *slot = "scarlet";
 static bool kept;    // sv_opposite_save.c's (test_sv_opposite_save.py): the save has the other one already
+static bool owns;    // ... or the player has one, wherever it is from
 static int noted;
 bool sv_opposite_save_has(void) { return kept; }
+bool sv_opposite_save_owned(void) { return owns; }
 void sv_opposite_save_caught(void) { noted++; }
 const char *fs_game_slot(void) { return slot; }
 
@@ -317,6 +319,23 @@ int main(void) {
         assert(area(game) == 0xe6 + game && !w.reopened && !start_over("sub_018", "End")), caught_in(EVENT_), assert(!noted), setenv(FLAG, "1", 1);
     }
     kept = false;
+    // the player has one of the other game's already, not from this event: nobody comes either, and nothing is noted
+    for (int game = 0; game < 2; game++) {
+        const char *name = game ? "violet" : "scarlet";
+        owns = true, noted = 0, on(name, true), a_save(true, "End"), frames(16);
+        assert(area(game) == 0xe6 + game), frames(LONG), item(w.in_field, 2, 0, TRUE_), frames(LONG);
+        assert(!w.reopened && start_over("sub_018", "End") && !noted), nothing_is_told();
+        // ... let go, the save loaded again: the other one is there
+        owns = false, a_save(true, "End"), frames(16), assert(area(game) == 0xe7 - game), frames(LONG), assert(w.reopened == 1);
+        // ... got and saved while the other one stands there (a trade): not to be talked to any more, and gone with the next read
+        owns = true, frames(LONG), assert(nobody_talks() && area(game) == 0xe6 + game), frames(LONG), assert(w.reopened == 1);
+        // ... this game's own not caught yet: that is this game's own event, as ever
+        on(name, true), a_save(false, "InProgress"), frames(16), assert(area(game) == 0xe6 + game), frames(LONG), assert(!w.reopened);
+        assert(version(BATTLE, (u64)game) == (u64)game), caught_in(EVENT_), assert(!noted), owns = false;
+        // caught in the event: noted, though the save made then has the Pokémon before the event says so
+        on(name, true), a_save(true, "End"), frames(16), area(game), frames(LONG), assert(version(BATTLE, (u64)game) == !(u64)game);
+        owns = true, frames(LONG), assert(version(WORDS, (u64)game) == !(u64)game), caught_in(EVENT_), assert(noted == 1), owns = false;
+    }
     // the scripts aren't as expected: nothing missing here is taken for "caught"
     on("scarlet", true), a_save(true, "End"), set(w.g, "C10578806AC30DCA3", 0, 0), frames(LONG), assert(area(0) == 0xe6 && !w.reopened);
     on("scarlet", true), a_save(true, "End"), set(w.g, "C9AA363B3CCC264AA", 0, 0), frames(LONG), assert(area(0) == 0xe6 && !w.reopened);
