@@ -51,10 +51,13 @@ GEN_OBJ  := $(patsubst %.c,$(B)/obj/%.o,$(patsubst $(GEN)/%,%,$(GEN_SRC))) $(B)/
 RT_SRC   := $(wildcard runtime/*.c runtime/*.cpp) $(wildcard runtime/hle/*.c) $(wildcard runtime/services/*.c) \
             $(wildcard runtime/nvn/*.c) $(wildcard runtime/nvn/maxwell/*.c) runtime/platform/$(PLATFORM).c
 RT_HDRS  := $(wildcard runtime/*.h runtime/game_addresses/*.h runtime/services/*.h) $(wildcard runtime/platform/*.h) $(wildcard runtime/nvn/*.h) \
-            $(wildcard runtime/nvn/maxwell/*.h) $(wildcard runtime/nvn/vulkan/*.h) $(wildcard runtime/ui/*.h)
-UI_SRC   := $(wildcard runtime/ui/*.mm) $(wildcard runtime/ui/*.cpp)
-UI_OBJ   := $(patsubst runtime/%.mm,$(B)/rt/%.o,$(wildcard runtime/ui/*.mm)) \
-            $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(wildcard runtime/ui/*.cpp))
+            $(wildcard runtime/nvn/maxwell/*.h) $(wildcard runtime/nvn/vulkan/*.h) \
+            $(wildcard runtime/ui/*.h runtime/ui/design/*.h runtime/ui/launcher/*/*.h)
+UI_MM    := $(wildcard runtime/ui/*.mm runtime/ui/launcher/infra/*.mm)
+UI_CPP   := $(wildcard runtime/ui/*.cpp runtime/ui/design/*.cpp runtime/ui/launcher/*/*.cpp)
+UI_SRC   := $(UI_MM) $(UI_CPP)
+UI_OBJ   := $(patsubst runtime/%.mm,$(B)/rt/%.o,$(UI_MM)) \
+            $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(UI_CPP))
 IMGUI_OBJ := $(B)/imgui/imgui.o $(B)/imgui/imgui_draw.o $(B)/imgui/imgui_tables.o $(B)/imgui/imgui_widgets.o \
              $(B)/imgui/imgui_impl_sdl3.o
 
@@ -166,6 +169,8 @@ $(B)/obj/tools/gamelib_entry.o: tools/gamelib_entry.c $(GAMELIB_SRCS) $(wildcard
 	$(CC) $(GENFLAGS) -DGAMELIB_ID='"$(GAMELIB_FULL_ID)"' -c $< -o $@
 $(B)/rt/gamelib.o: $(GAMELIB_SRCS)
 $(B)/rt/gamelib.o: RTFLAGS += -DGAMELIB_ID='"$(GAMELIB_ID)"'
+$(B)/rt/ui/launcher.o: $(GAMELIB_SRCS)
+$(B)/rt/ui/launcher.o: UIFLAGS += -DGAMELIB_ID='"$(GAMELIB_ID)"'
 # the start screen's build of it (runtime/gamebuild.c) uses the same flags
 $(B)/rt/gamebuild.o: $(GAMELIB_SRCS) $(GAMELIB_BASE_SRCS) Makefile
 $(B)/rt/gamebuild.o: RTFLAGS += -DGAMELIB_ID='"$(GAMELIB_ID)"' -DGAMELIB_BASE_ID='"$(GAMELIB_BASE_ID)"' \
@@ -250,7 +255,7 @@ $(B)/rt/ui/%.o: runtime/ui/%.mm $(RT_HDRS)
 
 $(B)/rt/ui/%.o: runtime/ui/%.cpp $(RT_HDRS)
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
+	$(CXX) $(CXXFLAGS) $(OSFLAGS) -c $< -o $@
 
 ifeq ($(PLATFORM),windows)
 $(B)/PokeV-Recomp-updater.exe: tools/win_updater_helper.cpp

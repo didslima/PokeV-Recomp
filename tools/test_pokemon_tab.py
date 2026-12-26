@@ -15,12 +15,13 @@ MON = dict(box=0, slot=3, fingerprint='ab12', species=25, form=0, name='Pikachu'
            abilities=[dict(slot=0, id=9), dict(slot=1, id=9), dict(slot=2, id=31)], ivs=[1, 2, 3, 4, 5, 6], evs=[0] * 6,
            stats=[50, 40, 30, 20, 10, 60], moves=[84, 98, 0, 0], heldItem=0, teraType=12, teraOriginal=12, teraEditable=True,
            ball=4, trainer='レッド', trainerId=1, maxNickname=12, locked=False, legal=False, issues=['a', 'b'],
-           types=[12], legalMoves=[33, 84, 98])
+           types=[12], legalMoves=[33, 84, 98], unknownOrigin=True, metLevel=54, metPlace='Área Zero')
 
 CPP = r'''
 #include "ui/pokemon_data.h"
 #undef NDEBUG
 #include <assert.h>
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 #include <iostream>
@@ -34,8 +35,28 @@ int main(int, char **a) {
     const pk::Mon *m = s.at(0, 3);
     assert(m && !s.at(0, 4) && !s.at(-1, 3) && m->species == 25 && m->v.nickname == "Z\xC3\xA9 \"P\"\\" && !m->legal);
     assert(m->issues.size() == 2 && m->abilities[2] == 31 && m->v.ivs[5] == 6 && m->stats[0] == 50 && m->tera_editable);
-    assert(m->types.size() == 1 && m->types[0] == 12);
+    assert(m->unknown_origin && m->met_level == 54 && m->met_place == "\xC3\x81rea Zero");
+    assert(m->types.size() == 1 && m->types[0] == 12 && !m->has_base_stats);
     assert(m->can_learn(98) && !m->can_learn(99));
+    // optional baseStats parsing (when emitted by current zaimport)
+    {
+        pk::Json j2;
+        assert(pk::json_parse(
+            "{\"box\":-1,\"slot\":0,\"fingerprint\":\"ff00\",\"species\":25,\"form\":0,\"name\":\"Pikachu\",\"nickname\":\"Pikachu\","
+            "\"nicknamed\":false,\"egg\":false,\"level\":50,\"gender\":0,\"shiny\":false,\"nature\":12,\"statNature\":12,"
+            "\"ability\":9,\"abilitySlot\":0,\"abilities\":[],\"ivs\":[31,31,31,31,31,31],\"evs\":[101,53,3,0,0,0],"
+            "\"stats\":[123,82,61,70,70,110],\"baseStats\":[35,55,40,50,50,90],\"moves\":[85,0,0,0],\"heldItem\":0,"
+            "\"teraType\":12,\"teraOriginal\":12,\"teraEditable\":true,\"ball\":4,\"trainer\":\"Red\",\"trainerId\":1,"
+            "\"maxNickname\":12,\"locked\":false,\"legal\":true,\"issues\":[],\"types\":[12],\"legalMoves\":[85]}", j2));
+        pk::Mon m2;
+        assert(pk::read_mon(j2, m2) && m2.has_base_stats);
+        assert(m2.base_stats[0] == 35 && m2.base_stats[1] == 55 && m2.base_stats[2] == 40 &&
+               m2.base_stats[3] == 50 && m2.base_stats[4] == 50 && m2.base_stats[5] == 90);
+        // Non-multiple-of-4 existing EVs preserved on untouched edits
+        pk::Values v2 = m2.v;
+        v2.level = 51;
+        assert(pk::edit_json(m2, v2).find("\"evs\"") == std::string::npos);
+    }
     // searching: accents and case don't matter; the edited and the saved values both count
     assert(pk::fold("Flab\xC3\xA9" "b\xC3\xA9 \xC3\x89") == "flabebe e" && pk::fold("\xC3") == "\xC3" && pk::fold("\xC3\xB1\xC3\x91\xC3\xBC\xC3\x87") == "nnuc");
     {
@@ -61,6 +82,20 @@ int main(int, char **a) {
     // natures: Modest 15 (+SpA -Atk), Adamant 3 (+Atk -SpA), Jolly 13 (+Spe -SpA), Bold 5 (+Def -Atk), Serious 12
     assert(pk::nature_label({15, "Modest"}) == "Modest (+SpA/-Atk)" && pk::nature_label({13, "Jolly"}) == "Jolly (+Spe/-SpA)");
     assert(pk::nature_label({12, "Serious"}) == "Serious" && pk::nature_up(12) == 0 && pk::nature_up(-1) == 0);
+    {   // the list: by what goes up, then by what goes down, each in the game's order; the neutral ones last, all five
+        std::vector<int> ids;
+        for (const auto &n : pk::nature_choices(c.natures)) ids.push_back(n.id);
+        for (size_t i = 1; i < ids.size(); i++) {
+            const int a = pk::nature_up(ids[i - 1]), b = pk::nature_up(ids[i]);
+            assert(!b || (a && (a < b || (a == b && pk::nature_down(ids[i - 1]) < pk::nature_down(ids[i])))));
+        }
+        assert(ids.size() == 25 && pk::nature_up(ids[0]) == 1 && pk::nature_down(ids[0]) == 2);
+        assert(std::count(ids.begin(), ids.end(), 12) == 1 && std::count(ids.begin(), ids.end(), 0) == 1);
+        // a mint keeps the nature by birth; a neutral one has none but Serious, so the Pokémon takes it itself
+        assert(pk::nature_by_birth(3, 15) == 15 && pk::nature_by_birth(12, 15) == 15 && pk::nature_by_birth(0, 15) == 0 && pk::nature_by_birth(0, 0) == 0);
+        const auto az = pk::by_name({{1, "Water"}, {2, "Bug"}, {3, "Fire"}});
+        assert(az[0].id == 2 && az[1].id == 3 && az[2].id == 1);
+    }
     assert(pk::nature_click(15, 3, true) == 12 && pk::nature_click(15, 1, false) == 12);  // (its own halves: neutral)
     assert(pk::nature_click(15, 1, true) == 3 && pk::nature_click(3, 3, true) == 15);     // (the other half: swapped)
     assert(pk::nature_click(15, 2, true) == 5 && pk::nature_click(12, 3, true) == 15 && pk::nature_click(12, 1, true) == 3);
@@ -74,6 +109,34 @@ int main(int, char **a) {
     assert(pk::ev_cap(ev, 3) == 6 && pk::ev_cap(ev, 1) == 248 && pk::ev_cap(full, 4) == 0);
     ev[2] = 0;
     assert(pk::ev_cap(ev, 0) == 248 && pk::ev_cap(ev, 1) == 252);
+    // Smogon EV slider (0..63 -> 0..252, step 4 EVs, max effective budget 127 units = 508 EVs, non-destructive on non-mult-of-4)
+    assert(pk::ev_to_slider(-5) == 0 && pk::ev_to_slider(0) == 0 && pk::ev_to_slider(3) == 0 && pk::ev_to_slider(4) == 1);
+    assert(pk::ev_to_slider(128) == 32 && pk::ev_to_slider(252) == 63 && pk::ev_to_slider(999) == 63);
+    assert(pk::slider_to_ev(-1) == 0 && pk::slider_to_ev(0) == 0 && pk::slider_to_ev(1) == 4 && pk::slider_to_ev(32) == 128 && pk::slider_to_ev(63) == 252 && pk::slider_to_ev(99) == 252);
+    {
+        int s_ev[6] = {0, 0, 0, 0, 0, 0};
+        assert(pk::ev_remaining_effective(s_ev) == 508 && pk::ev_is_valid(s_ev) && !pk::ev_has_non_multiple_of_4(s_ev));
+        assert(pk::ev_apply_slider_step(s_ev, 0, 63) && s_ev[0] == 252 && pk::ev_remaining_effective(s_ev) == 256);
+        assert(pk::ev_apply_slider_step(s_ev, 1, 63) && s_ev[1] == 252 && pk::ev_remaining_effective(s_ev) == 4);
+        assert(pk::ev_apply_slider_step(s_ev, 5, 63) && s_ev[5] == 4 && pk::ev_total(s_ev) == 508 && pk::ev_remaining_effective(s_ev) == 0);
+        // Budget exhausted at 127 units (508 EVs): cannot add any step to another stat
+        assert(pk::ev_slider_max_step(s_ev, 2) == 0 && !pk::ev_apply_slider_step(s_ev, 2, 1) && s_ev[2] == 0);
+        assert(pk::ev_is_valid(s_ev) && pk::ev_total(s_ev) == 508);
+    }
+    {
+        // Existing non-multiple-of-4 EV values are never silently rounded when untouched or when editing other stats
+        int nm4[6] = {101, 53, 3, 0, 0, 0};
+        assert(pk::ev_has_non_multiple_of_4(nm4) && pk::ev_is_valid(nm4) && pk::ev_total(nm4) == 157);
+        assert(!pk::ev_apply_slider_step(nm4, 0, pk::ev_to_slider(101)) && nm4[0] == 101);
+        assert(pk::ev_apply_slider_step(nm4, 3, 10) && nm4[3] == 40 && nm4[0] == 101 && nm4[1] == 53 && nm4[2] == 3);
+        assert(pk::ev_apply_slider_step(nm4, 0, 26) && nm4[0] == 104 && nm4[1] == 53 && nm4[2] == 3);
+        // Near-budget non-multiple-of-4: total 507 cannot accept +4 on an empty stat (would be 511 > 510)
+        int edge[6] = {252, 252, 3, 0, 0, 0};
+        assert(pk::ev_slider_max_step(edge, 3) == 0 && !pk::ev_apply_slider_step(edge, 3, 1) && edge[3] == 0);
+        assert(pk::ev_slider_max_step(edge, 2) == 1 && pk::ev_apply_slider_step(edge, 2, 1) && edge[2] == 4 && pk::ev_total(edge) == 508);
+        // HP (stat 0) is unaffected by nature clicks
+        assert(pk::nature_click(15, 0, true) == 15 && pk::nature_click(15, 0, false) == 15);
+    }
     // every truncation of the answer is refused, never read past its end
     std::string t = slurp(a[1]);
     while (!t.empty() && t.back() != '}') t.pop_back();
@@ -124,7 +187,13 @@ def test_wiring():
     assert sorted(steps, key=run.index) == steps, 'lock, backup, write, unlock: in that order'
     ui = (ROOT / 'runtime/ui/launcher.mm').read_text(encoding='utf-8')
     assert 'pokemon_page(dl, bar);' in ui and ui.index('#include "pokemon_tab.h"') > ui.index('static uint64_t party_icon(')
-    print('ok   the page: locked and backed up before it writes')
+    # Redesigned native PokemonWorkflow: lock -> backup -> --apply (and never kills Apply mid-write)
+    pwf = (ROOT / 'runtime/ui/launcher/app/pokemon_workflow.cpp').read_text(encoding='utf-8')
+    apply_sec = pwf[pwf.index('if (kind == PokemonJobKind::Apply)'):pwf.index('void PokemonWorkflow::poll()')]
+    assert 'deps_.create_backup' in apply_sec and '"--apply"' in apply_sec and 'deps_.with_save_edit_lock' in apply_sec
+    pview = (ROOT / 'runtime/ui/launcher/views/pokemon_view.cpp').read_text(encoding='utf-8')
+    assert '##pk_save' in pview and '##pk_undo' in pview and '##pk_f_shiny' in pview and '##pk_f_illegal' in pview
+    print('ok   the page (legacy & redesigned): locked and backed up before it writes')
 
 
 def test_ids():

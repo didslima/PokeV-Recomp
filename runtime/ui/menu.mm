@@ -580,7 +580,7 @@ static void tab_display(bool in_game) {
 #endif
     {   // The game's dynamic resolution (runtime/nvn/vulkan/exec.c vk_counter_mode)
         extern bool g_za_frame_hook;
-        if (g_za_frame_hook) {
+        if (!in_game || g_za_frame_hook) {
             int dr = g_settings.game_drs ? 1 : 0;
             const char *drs[] = {TR("Off (full)", "Desligada (cheia)"), TR("Game's", "Do jogo")};
             if (opt_choice(TR("Dynamic resolution", "Resolução dinâmica"), &dr, drs, 2, 0,
@@ -593,7 +593,7 @@ static void tab_display(bool in_game) {
     }
     {   // the mode the game is told it runs in (runtime/services/am.c): read when the game starts
         extern bool g_za_frame_hook;
-        if (g_za_frame_hook) {
+        if (!in_game || g_za_frame_hook) {
             int hh = g_settings.opmode;
             const char *modes[] = {TR("Auto (handheld on a Steam Deck)", "Auto (portátil no Steam Deck)"),
                                    TR("Docked (1080p)", "Na base (1080p)"), TR("Handheld (720p)", "Portátil (720p)")};
@@ -1444,19 +1444,16 @@ static void tab_game(bool in_game) {
     opt_end();
 }
 
-// Scarlet / Violet: the cheats (runtime/hle/sv_cheats.c: this session's only; runtime/hle/sv_iv_judge.c: a setting).
+// Scarlet / Violet: the cheats that work at once while playing, both kept in larecomp.ini (runtime/hle/sv_cheats.c,
+// runtime/hle/sv_iv_judge.c).
 static void sv_cheats_draw(float scale) {
     opt_begin("##sv_cheats", scale);
-    opt_section(TR("Session Cheats", "Cheats da Sessão"));
-    bool on = sv_cheat_trade_evo_get();
-    if (opt_toggle("Trade Evolution -> Level Evolution", &on, false,
-                   TR("Trade evolutions (haunter, scyther, slowpoke, porygon, etc.) trigger on level up. "
-                      "Item-holding rules apply; resets on restart.",
-                      "Evoluções por troca passam a ocorrer por nível ao atingir os requisitos. "
-                      "Reseta ao reiniciar o jogo."))) {
-        sv_cheat_trade_evo_set(on);  // session-only: never saved to larecomp.ini
-    }
-    // (kept in larecomp.ini, unlike the one above; both work at once while playing)
+    opt_section(TR("Evolution", "Evolução"));
+    opt_toggle(TR("Trade evolutions by level", "Evoluções por troca por nível"), &g_settings.sv_trade_evo_level, false,
+               TR("Pokémon that evolve by trade (Haunter, Scyther, Slowpoke, Porygon...) evolve on level up instead. "
+                  "Those that need an item must still be holding it.",
+                  "Pokémon que evoluem por troca (Haunter, Scyther, Slowpoke, Porygon...) passam a evoluir ao subir de nível. "
+                  "Os que precisam de um item ainda têm que estar segurando ele."));
     opt_section(TR("Boxes", "Caixas"));
     opt_toggle(TR("Judge with numbers", "Avaliação com números"), &g_settings.sv_iv_judge, false,  // (runtime/hle/sv_iv_judge.c)
                TR("The Boxes' Judge from the start of the game, with each individual value (IV) as a number, 0 to 31, "
@@ -1607,7 +1604,7 @@ static void nuzlocke_draw(ImGuiIO &io, float scale) {
     ImGui::End();
 }
 
-// A new adventure, the player enrolled (or its first save): normal or Nuzlocke? And for a Nuzlocke: skip the prologue?
+// A new adventure, the player enrolled (or its first save): normal or Nuzlocke? And then: skip the prologue?
 static void prologue_draw(ImGuiIO &io, float scale) {
     static int last_frame = -2, up;
     static uint64_t since;
@@ -1646,8 +1643,7 @@ static void prologue_draw(ImGuiIO &io, float scale) {
         if (fresh) ImGui::SetKeyboardFocusHere(-1);
         if (ImGui::Button("Nuzlocke", ImVec2(-FLT_MIN, 0))) mode = 1;
         if (mode >= 0 && SDL_GetTicks() - since > 700) {  // (as below)
-            rt_sv_prologue_choose(mode == 1);
-            if (!mode) input_reset();
+            rt_sv_prologue_choose(mode == 1);  // (the skip is asked next)
         }
         ImGui::PopTextWrapPos();
         ImGui::End();
@@ -2134,6 +2130,43 @@ void menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, v
     ImGui::GetStyle().ScaleAllSizes(scale);
     tabs_body(scale, in_game, prelaunch);
     ImGui::GetStyle() = saved;
+    g_font = f0, g_font_big = f1;
+}
+
+// Draws a single pre-launch settings category (Controls=8, Video=0, Audio=1, Game=10, Link Play=12,
+// Battle Tower=13) natively inside the redesigned launcher's SettingsView / ToolsView while sharing
+// 100% single-source-of-truth state and behavior with the F1 in-game menu.
+void menu_draw_category_content(int tab_id, float scale, ImFont *font, ImFont *font_big) {
+    ImFont *f0 = g_font, *f1 = g_font_big;
+    g_font = font, g_font_big = font_big;
+    menu_la_tabs = false;
+    opt_launcher_look(font_big);  // (this start screen's own look; the F1 menu keeps its capitals)
+
+    const bool any_popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+    const bool typing = ui_text_busy();
+    const bool down = !any_popup && !typing && (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown) ||
+                                                ImGui::IsKeyPressed(ImGuiKey_GamepadLStickDown) ||
+                                                ImGui::IsKeyPressed(ImGuiKey_DownArrow));
+    const bool up = !any_popup && !typing && (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp) ||
+                                              ImGui::IsKeyPressed(ImGuiKey_GamepadLStickUp) ||
+                                              ImGui::IsKeyPressed(ImGuiKey_UpArrow));
+    if ((down || up) && opt_nav_step(down ? 1 : -1)) ImGui::NavMoveRequestCancel();
+    opt_frame_reset();
+
+    if (font) ImGui::PushFont(font);
+    switch (tab_id) {
+        case 0:  tab_display(false); break;
+        case 1:  tab_audio(); break;
+        case 8:  controls_tab_draw(scale); break;
+        case 10: tab_game(false); break;
+        case 12: tab_link_play(false); break;
+        case 13: tab_tower(false); break;
+        default: tab_display(false); break;
+    }
+    if (font) ImGui::PopFont();
+    opt_focus_first_left();
+
+    opt_launcher_look(nullptr);
     g_font = f0, g_font_big = f1;
 }
 

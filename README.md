@@ -68,7 +68,7 @@ Choose it when you start a new adventure, and the game itself keeps the rules:
 - **Level cap** that rises as you beat Gyms, Titans and Team Star bosses.
 - **Tougher battles:** Set mode, and no items except Poké Balls.
 
-You can skip the opening and follow your run in **F1 > Nuzlocke**. Battle Tower faints don't count, and Link Play is off
+You can skip the opening (in a normal adventure too) and follow your run in **F1 > Nuzlocke**. Battle Tower faints don't count, and Link Play is off
 during a run. [Read all the rules](docs/NUZLOCKE.md).
 
 ## Download
@@ -102,7 +102,7 @@ Privacy & Security** and choose **Open Anyway**. You can also [build it yourself
 | What you have | Keys needed? |
 |---|---|
 | A `.nup` file with the game, update and DLC (made with [NUP](https://github.com/a55uka/nup)) | No |
-| The extracted game (`exefs` and `romfs` folders) | No |
+| The extracted game (`exefs` and `romfs` folders); it has no DLC, see below | No |
 | Your dump: the base game (`.xci` or `.nsp`) and the 4.0.0 update (`.nsp`) | Yes, `prod.keys` from your own console |
 
 **2. Open PokeV-Recomp.**
@@ -111,6 +111,10 @@ Privacy & Security** and choose **Open Anyway**. You can also [build it yourself
 
 **3. Choose the folder with your game and click Set up the game.** The first setup takes 10 to 30 minutes, depending on
 your processor. Some later updates need to rebuild part of it.
+
+**DLC.** It is read from its own `.nsp`, with your `prod.keys`: put both in the folder you choose in step 3, or add it at any
+time with **Add DLC**, on **Home** or in **Games**. Installing it in an emulator, or copying a save made with it, doesn't add it here. A `.nup`
+that already has the DLC needs nothing else.
 
 **4. Click Play.** Press **F1** at any time for the settings.
 
@@ -179,7 +183,7 @@ program for your processor.
 <summary><strong>Can I use my Switch save?</strong></summary>
 
 Yes, if you have exported it from your console. Import it in the **Saves** tab of the start screen, which also makes
-backups.
+backups. **New game** there starts from the beginning and keeps your save as a backup.
 
 </details>
 

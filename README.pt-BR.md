@@ -69,7 +69,7 @@ Escolha ao começar uma nova aventura, e o próprio jogo aplica as regras:
 - **Limite de nível** que sobe conforme você vence Ginásios, Titãs e chefes da Equipe Estrela (Team Star).
 - **Batalhas mais difíceis:** modo Set, e nenhum item além das Poké Balls.
 
-Dá para pular a abertura e acompanhar a jornada em **F1 > Nuzlocke**. Desmaios na Battle Tower não contam, e o Link Play
+Dá para pular a abertura (numa aventura normal também) e acompanhar a jornada em **F1 > Nuzlocke**. Desmaios na Battle Tower não contam, e o Link Play
 fica bloqueado durante a jornada. [Veja todas as regras (em inglês)](docs/NUZLOCKE.md).
 
 ## Download
@@ -104,7 +104,7 @@ Sistema > Privacidade e Segurança** e escolha **Abrir Mesmo Assim**. Você tamb
 | O que você tem | Precisa de chaves? |
 |---|---|
 | Um arquivo `.nup` com o jogo, a atualização e a DLC (feito com o [NUP](https://github.com/a55uka/nup)) | Não |
-| O jogo extraído (pastas `exefs` e `romfs`) | Não |
+| O jogo extraído (pastas `exefs` e `romfs`); vem sem a DLC, veja abaixo | Não |
 | O seu dump: o jogo base (`.xci` ou `.nsp`) e a atualização 4.0.0 (`.nsp`) | Sim, o `prod.keys` do seu próprio console |
 
 **2. Abra o PokeV-Recomp.**
@@ -113,6 +113,10 @@ Sistema > Privacidade e Segurança** e escolha **Abrir Mesmo Assim**. Você tamb
 
 **3. Escolha a pasta com o seu jogo e clique em Preparar o jogo.** A primeira preparação leva de 10 a 30 minutos,
 dependendo do seu processador. Algumas atualizações futuras precisam refazer parte dela.
+
+**DLC.** Ela é lida do próprio `.nsp`, com o seu `prod.keys`: deixe os dois na pasta que você escolher no passo 3, ou adicione
+quando quiser em **Adicionar DLC**, no **Início** ou em **Jogos**. Instalar a DLC em um emulador, ou copiar um save feito com ela, não a adiciona
+aqui. Um `.nup` que já tem a DLC não precisa de mais nada.
 
 **4. Clique em Jogar.** Pressione **F1** a qualquer momento para abrir as configurações.
 
@@ -181,6 +185,7 @@ programa para o seu processador.
 <summary><strong>Posso usar o meu save do Switch?</strong></summary>
 
 Sim, se você o exportou do seu console. Importe na aba **Saves** da tela inicial, que também faz backups.
+Lá, **Novo jogo** começa do zero e guarda o seu save como backup.
 
 </details>
 

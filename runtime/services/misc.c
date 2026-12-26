@@ -1,8 +1,10 @@
 // Small services: parental control, add-on content, and other mostly-stubbed interfaces.
 #include <dirent.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "../hle.h"
 #include "../ipc.h"
@@ -203,13 +205,45 @@ static int aoc_ids(uint64_t *ids, int max) {
     return n;
 }
 
+// What is installed, once, for a report about the DLC (issue #202: only the count was there): each file's title id and
+// size, whether it starts like a RomFS image (its header is 0x50 long), and how the start screen's last import went
+// (aoc/.import.txt, runtime/ui/launcher.mm dlc_import)
+static void aoc_log(const uint64_t *ids, int n) {
+    char dir[1100], path[1200], line[400];
+    snprintf(dir, sizeof dir, "%s", g_romfs_dir ? g_romfs_dir : "extracted/romfs");
+    char *slash = strrchr(dir, '/');
+    snprintf(slash ? slash + 1 : dir, sizeof dir - (slash ? (size_t)(slash + 1 - dir) : 0), "aoc");
+    LOG("[aoc] %d add-on content(s) installed in %s\n", n, dir);
+    for (int i = 0; i < n; i++) {
+        uint64_t head = 0;
+        struct stat sb = {0};
+        snprintf(path, sizeof path, "%s/%016llx.bin", dir, (unsigned long long)ids[i]);
+        FILE *f = fopen(path, "rb");
+        bool read = f && fread(&head, 1, sizeof head, f) == sizeof head;
+        if (f) fclose(f);
+        stat(path, &sb);
+        LOG("[aoc]   %016llx: %lld bytes, %s\n", (unsigned long long)ids[i], (long long)sb.st_size,
+            !f ? "can't be opened" : read && head == 0x50 ? "RomFS" : "NOT a RomFS image");
+    }
+    snprintf(path, sizeof path, "%s/.import.txt", dir);
+    FILE *f = fopen(path, "rb");
+    if (!f) { LOG("[aoc]   no import from the start screen recorded\n"); return; }
+    for (int i = 0; i < 40 && fgets(line, sizeof line, f); i++) {
+        line[strcspn(line, "\r\n")] = 0;
+        LOG("[aoc]   last import: %s\n", line);
+    }
+    fclose(f);
+}
+
 SERVICE("aoc:u", aoc_u) {
     (void)s;
     uint64_t ids[64];
     int n = aoc_ids(ids, 64);
     uint64_t base = n ? ids[0] & ~0xFFFull : 0x01006BB00C6F1000ull;
     static int logged;
-    if (!logged++) LOG("[aoc] %d add-on content(s) installed\n", n);
+    if (!logged++) aoc_log(ids, n);
+    static atomic_int calls;  // (what the game asks, and when: at boot, at a fast travel to the DLC's areas)
+    if (atomic_fetch_add(&calls, 1) < 60) LOG("[aoc] cmd %u: %d installed, base %016llx\n", req->cmd, n, (unsigned long long)base);
     switch (req->cmd) {
     case 2: OUT(uint32_t, 0) = (uint32_t)n; resp_size(resp, 4); break;  // CountAddOnContent
     case 3: {  // ListAddOnContent(offset, count) -> their indices

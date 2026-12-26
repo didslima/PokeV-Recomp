@@ -1,0 +1,106 @@
+#include "dlc_panel.h"
+
+#include "../../design/icons.h"
+#include "../../design/theme.h"
+#include "../../design/tokens.h"
+#include "../components/primitives.h"
+#include "../components/progress.h"
+#include "../components/toast_overlay.h"
+
+#include "imgui.h"
+#include <algorithm>
+#include <cstdio>
+#include <string>
+
+extern "C" {
+#include "settings.h"
+}
+
+namespace launcher::views {
+
+bool dlc_panel_visible(const LauncherController &ctrl, GameSlot slot, DlcPanelPlace place) {
+    const LauncherAppState &st = ctrl.state();
+    if (place == DlcPanelPlace::GamesPage)
+        return st.dlc.busy || ctrl.has_game_files(GameSlot::Violet) || ctrl.has_game_files(GameSlot::Scarlet);
+    if (st.dlc.busy && st.dlc.target_slot == slot) return true;
+    return ctrl.has_game_files(slot) && st.games[slot_index(slot)].dlc_count == 0;
+}
+
+void render_dlc_panel(LauncherController &ctrl, const ui_design::FontSet &fonts, GameSlot slot, DlcPanelPlace place) {
+    if (!dlc_panel_visible(ctrl, slot, place)) return;
+    const LauncherAppState &st = ctrl.state();
+    const auto &t = ui_design::tokens();
+    const bool both = place == DlcPanelPlace::GamesPage;
+    if (both) {  // (the game being served, else the one with something to say)
+        slot = GameSlot::Violet;
+        for (GameSlot s : {GameSlot::Scarlet, GameSlot::Violet}) {
+            const DlcSlotState &l = st.dlc.slots[slot_index(s)];
+            if (st.dlc.busy ? st.dlc.target_slot == s : l.failed) slot = s;
+        }
+        for (GameSlot s : {GameSlot::Scarlet, GameSlot::Violet})
+            if (!st.dlc.busy && st.dlc.slots[slot_index(s)].needs_keys) slot = s;
+    }
+    const int idx = slot_index(slot);
+    const DlcSlotState &last = st.dlc.slots[idx];
+    const float btn_h = ui_design::sc(36.0f);
+
+    char id_add[48], id_cancel[48];
+    std::snprintf(id_add, sizeof id_add, "##%s_dlc_add%s%s", both ? "games" : "home", both ? "" : "_", both ? "" : slot_key(slot));
+    std::snprintf(id_cancel, sizeof id_cancel, "##%s_dlc_cancel%s%s", both ? "games" : "home", both ? "" : "_", both ? "" : slot_key(slot));
+    if (st.dlc.busy && st.dlc.target_slot == slot) {
+        const float f = std::min(st.dlc.progress, 0.99f);
+        char label[96];
+        const int n = std::snprintf(label, sizeof label, UI_TR("Adding the DLC... %d%%", "Adicionando a DLC... %d%%"),
+                                    static_cast<int>(std::max(f, 0.0f) * 100.0f));
+        if (both && n > 0 && n < static_cast<int>(sizeof label))
+            std::snprintf(label + n, sizeof label - static_cast<size_t>(n), " · %s", slot_display_name(slot));
+        if (fonts.caption) ImGui::PushFont(fonts.caption);
+        ImGui::TextColored(t.text_secondary, "%s", label);
+        if (fonts.caption) ImGui::PopFont();
+        ui::progress_bar(f, nullptr, 8.0f);
+        ImGui::Spacing();
+        if (ui::button(id_cancel, st.dlc.cancel_requested ? UI_TR("Cancelling...", "Cancelando...")
+                                                         : UI_TR("Cancel", "Cancelar"),
+                       ui::ButtonVariant::Secondary, !st.dlc.cancel_requested, ui_design::Icon::Close, 0.0f, btn_h)) {
+            ctrl.request_cancel_dlc();
+        }
+    } else {
+        const bool keys = last.needs_keys;
+        const char *label = keys ? UI_TR("Choose prod.keys", "Escolher prod.keys") : UI_TR("Add DLC", "Adicionar DLC");
+        if (ui::button(id_add, label, ui::ButtonVariant::Secondary, !ctrl.is_exclusive_action_blocked(),
+                       keys ? ui_design::Icon::Folder : ui_design::Icon::Import, 0.0f, btn_h)) {
+            if (both) ctrl.request_add_dlc_games();
+            else ctrl.request_add_dlc(slot);
+        }
+
+        std::string failed;
+        const char *hint;
+        if (last.failed) {
+            failed = ui::localize_toast_text(last.message);
+            hint = failed.c_str();
+        } else if (both ? st.ryujinx_has_dlc[0] || st.ryujinx_has_dlc[1] : st.games[idx].dlc_count == 0 && st.ryujinx_has_dlc[idx]) {
+            hint = UI_TR("Your DLC was found in Ryujinx: one click adds it here too.",
+                         "A sua DLC foi encontrada no Ryujinx: um clique a adiciona aqui também.");
+        } else if (place == DlcPanelPlace::Home) {
+            hint = UI_TR("Do you have the DLC? Choose its file (.nsp) to play The Teal Mask and The Indigo Disk.",
+                         "Você tem a DLC? Escolha o arquivo dela (.nsp) para jogar The Teal Mask e The Indigo Disk.");
+        } else {
+            hint = UI_TR("One button for both games: choose Violet's DLC, Scarlet's, or both files at once (.nsp, .xci or .nup). Each goes to its own game.",
+                         "Um botão para os dois jogos: escolha a DLC do Violet, a do Scarlet ou os dois arquivos de uma vez (.nsp, .xci ou .nup). Cada uma vai para o seu jogo.");
+        }
+        // (beside the button where a readable column is left, under it otherwise)
+        const float below = ImGui::GetCursorScreenPos().y, top = ImGui::GetItemRectMin().y;
+        ui::same_row(ui_design::sc(220.0f), ui_design::sc(ui_design::SP_3));
+        if (fonts.caption) ImGui::PushFont(fonts.caption);
+        const float text_h = ImGui::CalcTextSize(hint, nullptr, false, ImGui::GetContentRegionAvail().x).y;
+        if (ImGui::GetCursorScreenPos().y < below && text_h < btn_h) {  // (one or two lines: level with the button)
+            ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x, top + (btn_h - text_h) * 0.5f));
+        }
+        ImGui::PushStyleColor(ImGuiCol_Text, last.failed ? t.status_danger : t.text_secondary);
+        ImGui::TextWrapped("%s", hint);
+        ImGui::PopStyleColor();
+        if (fonts.caption) ImGui::PopFont();
+    }
+}
+
+}  // namespace launcher::views

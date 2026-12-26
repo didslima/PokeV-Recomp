@@ -1,6 +1,8 @@
-// Scarlet / Violet: session-only Trade Evolution -> Level Evolution cheat (F1 > Cheats, menu.mm).
-// Purely volatile: always starts false on boot and resets on RT_ON_RESET; never persisted in larecomp.ini or saves.
+// Scarlet / Violet: Trade Evolution -> Level Evolution cheat (start screen: Cheats > Training; F1 > Cheats, menu.mm).
+// g_settings.sv_trade_evo_level, kept in larecomp.ini (off by default); read at every evolution check, so turning it on or off
+// while playing works at once. Saves are only changed by the evolutions themselves.
 #include "../hle.h"
+#include "../settings.h"
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -35,7 +37,6 @@ typedef struct {
     uint64_t seq;
 } PendingEvoApproval;
 
-static _Atomic bool g_cheat_trade_evo_level = false;
 static atomic_flag g_pending_lock = ATOMIC_FLAG_INIT;
 static PendingEvoApproval g_pending[MAX_PENDING_EVOS];
 static uint64_t g_pending_seq = 0;
@@ -165,7 +166,6 @@ static bool pending_consume(uint32_t ec, uint16_t species, uint8_t form, bool *o
 }
 
 RT_ON_RESET(sv_cheats_reset) {
-    atomic_store_explicit(&g_cheat_trade_evo_level, false, memory_order_relaxed);
     pending_lock();
     memset(g_pending, 0, sizeof g_pending);
     g_pending_seq = 0;
@@ -175,11 +175,7 @@ RT_ON_RESET(sv_cheats_reset) {
 }
 
 bool sv_cheat_trade_evo_get(void) {
-    return atomic_load_explicit(&g_cheat_trade_evo_level, memory_order_relaxed);
-}
-
-void sv_cheat_trade_evo_set(bool on) {
-    atomic_store_explicit(&g_cheat_trade_evo_level, on, memory_order_relaxed);
+    return g_settings.sv_trade_evo_level;
 }
 
 // Called from CheckEvoCore (0x7000bf40f8) before CanEvolve and the route loop.

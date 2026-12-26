@@ -10,7 +10,8 @@ isn't part of PokeV-Recomp and isn't shipped with it: players download it from i
 2. Start screen > Mods: drop the file on the window, or *Install a folder* if you extracted it.
 3. Press PLAY. The first time, the mod's code is prepared (a few seconds).
 
-- Compass needs a new save. Back yours up first (start screen > Saves) and move it away: with a save made without Compass
+- Compass needs a new save: start screen > Games > Saves & Backups > New game (your save becomes a backup, and Restore
+  brings it back; turn Compass off before you play it again). With a save made without Compass
   the game says "An error occurred. Unable to load save." That is Compass's own check (its boot script looks for
   `Compass_TrainerSeed` in the save), not a damaged save; with the mod off it loads again.
 - With other mods on, the one higher in the list wins where both change the same file. A translation above Compass replaces

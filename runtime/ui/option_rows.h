@@ -13,14 +13,28 @@
 // program - a window with no size yet, or a pane with no width left, made the start screen's buttons and the option
 // rows 0 wide in the middle of a game code build (#39, #53, #69). A zero (or NaN) side takes 1 pixel; negative sides
 // keep ImGui's "up to the edge" meaning.
+#ifdef POKEV_UI_TEST_RECORD_BUTTON
+void pokev_ui_test_record_button(const char *id, ImVec2 min, ImVec2 max);
+void pokev_ui_test_record_badge(const char *label, ImVec2 min, ImVec2 max);
+void pokev_ui_test_record_text(const char *id, float need, float have);  // (ui::button: its content's width, its own)
+#endif
 static inline bool ui_invisible_button(const char *id, ImVec2 size, ImGuiButtonFlags flags = 0) {
     if (size.x == 0 || size.x != size.x) size.x = 1;
     if (size.y == 0 || size.y != size.y) size.y = 1;
-    return ImGui::InvisibleButton(id, size, flags);
+    const bool pressed = ImGui::InvisibleButton(id, size, flags);
+#ifdef POKEV_UI_TEST_RECORD_BUTTON
+    pokev_ui_test_record_button(id, ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+#endif
+    return pressed;
 }
 #endif
 
 void opt_begin(const char *id, float scale);
+#ifdef IMGUI_VERSION
+// The start screen's Settings: labels and section titles as written, the titles in `title` (its other pages' heading
+// font), and the description under its row's name at the text's own size. NULL: the F1 menu's look (capitals).
+void opt_launcher_look(ImFont *title);
+#endif
 void opt_section(const char *title);
 bool opt_toggle(const char *label, bool *v, bool def, const char *desc);
 // wrap: past the last value back to the first (and the other way); false: stops at the ends

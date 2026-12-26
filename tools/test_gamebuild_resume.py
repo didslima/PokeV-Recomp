@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -73,14 +74,16 @@ extern "C" int plat_rename(const char *a,const char *b) { return rename(a,b); }
 extern "C" bool plat_remove_tree(const char *) { return true; }
 '''
 GENERATOR = r'''
-import pathlib,sys,time
+import os,pathlib,sys,time
 name,source,base,out=sys.argv[1:5]
+if os.environ.get('SLOW_GENERATOR'): time.sleep(20)
 out=pathlib.Path(out);out.mkdir(parents=True,exist_ok=True)
 for i in range(3):
     (out/f'{name}_{i:03}.c').write_text(f'int {name}_{i:03}(void) {{ return {i}; }}\n')
     print(f'{name}: progress {i+1}/3 files {i+1}',file=sys.stderr,flush=True)
     time.sleep(.03)
-(out/f'{name}_table.c').write_text(f'int {name}_table(void) {{ return 3; }}\n')
+(out/f'{name}_table.c').write_text(f'int {name}_table(void) {{ return 3; }}\n' if name != 'subsdk9' else
+    'const unsigned long long subsdk9_fn_addrs[1] = {0}, subsdk9_fn_count = 1; void *const subsdk9_fn_ptrs[1] = {0};\n')
 '''
 
 with tempfile.TemporaryDirectory() as temporary:
@@ -220,6 +223,30 @@ with tempfile.TemporaryDirectory() as temporary:
         (resources/'runtime/cpu.h').write_text('/* changed header */\n')
         assert run(),why.value
         assert len(generators())==2 and len(compiles())==9
+        # a mod's code: cancelled in the generator, between two compiles and in the linker, and built when it isn't. Nothing
+        # is left running (the start screen joins this at exit) and no half library is left behind.
+        library.gamebuild_plugin.argtypes=[ct.c_char_p,ct.c_char_p,ct.c_char_p,ct.POINTER(Options),ct.c_void_p,ct.c_size_t]
+        library.gamebuild_plugin.restype=ct.c_bool
+        nso=tmp/'subsdk9'; nso.write_bytes(b'NSO0')
+        for name in ('cpu.h','simd.h','simd_fp.h','gamelib.h'):  # (its entry is compiled against the real ones)
+            shutil.copy(ROOT/'runtime'/name, resources/'runtime'/name)
+        lib=tmp/('plugin.dll' if os.name=='nt' else 'plugin.so')
+        os.chdir(tmp)  # (its work folder is cache/plugins under the data folder)
+        def step(a): return 'gen' if a[0]==str(generator) else 'cc' if '-c' in a else 'link'
+        def plugin(stop_at):
+            launched.clear(); why.value=b''
+            asked=CANCEL(lambda: bool(launched) and step(launched[-1])==stop_at)
+            o=Options(PROGRESS(),1,asked)
+            return library.gamebuild_plugin(str(nso).encode(),str(lib).encode(),b'plugin-id',ct.byref(o),why,len(why))
+        for at in ('gen','cc','link'):
+            os.environ['SLOW_GENERATOR']='1' if at=='gen' else ''  # (stopped, not waited for)
+            began=time.monotonic()
+            assert not plugin(at) and b'ancelled' in why.value,(at,why.value)
+            assert at!='gen' or time.monotonic()-began<10
+            assert step(launched[-1])==at and not processes and not lib.exists(),(at,launched[-1],processes)
+        assert plugin(None),why.value
+        assert lib.exists() and not processes
+        os.chdir(ROOT)
         print('Build scheduler: cancellation/resume, cleanup, repair, failed-build preservation, compiler relocation and invalidation passed')
     finally:
         for pid in list(processes): kill(pid)

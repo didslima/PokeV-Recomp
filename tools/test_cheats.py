@@ -63,14 +63,19 @@ def test_launcher_cheats_wiring():
     assert 'g_cheats[idx].runtime)\n            continue;' in launcher, 'a runtime option must never reach zaimport'
     row = launcher[launcher.index('if (c.runtime) {'):launcher.index('} else if (c.toggle) {')]
     assert 'bool *flag = cheat_runtime_flag(c);' in row and '*flag = !on;' in row and 'settings_save();' in row
-    # issue #183: Higher Shiny Rate's row picks the base odds; 1/4096 is the option off, and both keys are saved
+    # issue #183 + per-game isolation: Higher Shiny Rate's row picks the base odds per active slot; 1/4096 is off
     odds = launcher[launcher.index('if (c.runtime && !strcmp(c.id, "higher_shiny_rate")) {'):launcher.index('} else if (c.runtime) {')]
-    for needle in ('"##odds_less"', '"##odds_more"', '*flag = want > 1;', 'g_settings.sv_shiny_rate = (int)want;', 'settings_save();'):
+    for needle in ('"##odds_less"', '"##odds_more"',
+                   'settings_sv_higher_shiny_rate_for(&g_settings, cur_cheat_slot)',
+                   'settings_sv_shiny_rate_for(&g_settings, cur_cheat_slot)',
+                   'settings_set_sv_shiny_rate_for(&g_settings, cur_cheat_slot, (int)want);',
+                   'settings_save();'):
         assert needle in odds, needle
     # each runtime entry has its own setting: Higher Shiny Rate and the Tera Raid Shiny Cheat are independent
     flag_fn = launcher[launcher.index('static bool *cheat_runtime_flag('):]
     flag_fn = flag_fn[:flag_fn.index('\n}\n')]
     assert 'if (!strcmp(c.id, "tera_raid_shiny")) return &g_settings.sv_tera_raid_shiny;' in flag_fn
+    assert 'if (!strcmp(c.id, "trade_evolution")) return &g_settings.sv_trade_evo_level;' in flag_fn
     assert 'return &g_settings.sv_higher_shiny_rate;' in flag_fn
     assert '{"tera_raid_shiny", CHEAT_CAT_SHINY, "Tera Raid Shiny Cheat", "Tera Raid Shiny Cheat",' in launcher
     tera = launcher[launcher.index('{"tera_raid_shiny"'):]
@@ -104,6 +109,12 @@ def test_launcher_cheats_wiring():
     assert 'pts[8]' in card and 'AddConcavePolyFilled(pts, 8, C_GOLD_HI)' in card and card.count('{') >= 4
     assert 'five-pointed' not in card and 'pts[10]' not in launcher[launcher.index('struct PartyMon'):]
 
+    assert 'bool job_busy = g_busy;' in launcher, 'Cheats must gate on g_busy, never !g_job.empty() (post-setup lockout bug)'
+    # Redesigned native Tools -> Cheats view must also wire 5-tier Higher Shiny Rate + async CheatWorkflow.
+    tview = (ROOT / 'runtime/ui/launcher/views/tools_view.cpp').read_text(encoding='utf-8')
+    for needle in ('"##odds_less"', '"##odds_more"', 'cb.set_shiny_rate', 'cb.cheat_workflow->apply_cheats',
+                   'rt_sv_shiny_tier_step', 'rt_sv_shiny_tier_label'):
+        assert needle in tview, f'missing {needle!r} in runtime/ui/launcher/views/tools_view.cpp'
     zaimport_prog = (ROOT / 'tools/zaimport/Program.cs').read_text()
     assert '--cheat' in zaimport_prog
     assert 'SaveCheatEngine.Run' in zaimport_prog
@@ -111,14 +122,11 @@ def test_launcher_cheats_wiring():
 
 
 def test_cheat_qty_parser():
-    # Extract cheat_parse_clamp_qty from runtime/ui/launcher.mm and test it directly with clang/gcc
-    launcher = (ROOT / 'runtime/ui/launcher.mm').read_text()
-    start = launcher.index('static int cheat_parse_clamp_qty(')
-    end = launcher.index('\n}', start) + 2
-    fn_src = launcher[start:end]
-
-    c_src = fn_src + r'''
+    # Compile directly against the extracted domain module (runtime/ui/launcher/domain/cheats_model.{h,cpp})
+    cpp_src = r'''
 #include <assert.h>
+#include "runtime/ui/launcher/domain/cheats_model.h"
+using launcher::cheat_parse_clamp_qty;
 int main(void) {
     /* Valid manual entries */
     assert(cheat_parse_clamp_qty("1", 99, 999) == 1);
@@ -143,25 +151,25 @@ int main(void) {
     return 0;
 }
 '''
-    cc = os.environ.get('CC', shutil.which('clang') or shutil.which('gcc') or 'cc')
+    cxx = os.environ.get('CXX', shutil.which('clang++') or shutil.which('g++') or 'c++')
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
-        src = tmp / 'test_qty.c'
+        src = tmp / 'test_qty.cpp'
         exe = tmp / 'test_qty'
-        src.write_text(c_src)
-        subprocess.run([cc, '-std=gnu11', str(src), '-o', str(exe)], check=True)
+        src.write_text(cpp_src)
+        subprocess.run([cxx, '-std=c++17', '-I', str(ROOT), str(src),
+                        str(ROOT / 'runtime/ui/launcher/domain/cheats_model.cpp'), '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
     print('ok   cheat_parse_clamp_qty manual quantity validation & clamping')
 
 
 def test_cheat_parse_state():
-    # Extract CheatToggleState + cheat_parse_state from launcher.mm and test them with a host C++ compiler
-    launcher = (ROOT / 'runtime/ui/launcher.mm').read_text()
-    a = launcher.index('struct CheatToggleState {')
-    a_end = launcher.index('};', a) + 2
-    b = launcher.index('static bool cheat_parse_state(')
-    b_end = launcher.index('\n}', b) + 2
-    src = '#include <string>\n#include <string.h>\n#include <assert.h>\n' + launcher[a:a_end] + '\n' + launcher[b:b_end] + r'''
+    # Compile directly against runtime/ui/launcher/domain/cheats_model.{h,cpp}
+    src = r'''
+#include <assert.h>
+#include "runtime/ui/launcher/domain/cheats_model.h"
+using launcher::CheatToggleState;
+using launcher::cheat_parse_state;
 int main() {
     CheatToggleState st = {};
     assert(cheat_parse_state("state: owned=1 pokedex_known=1 pokedex_complete=0 can_remove=1 caught=5/400", st));
@@ -186,14 +194,15 @@ int main() {
     return 0;
 }
 '''
-    cxx = shutil.which('clang++') or shutil.which('g++') or shutil.which('c++')
+    cxx = os.environ.get('CXX', shutil.which('clang++') or shutil.which('g++') or shutil.which('c++'))
     if not cxx:
         print('SKIP: no C++ compiler for cheat_parse_state')
         return
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         (tmp / 'p.cpp').write_text(src)
-        subprocess.run([cxx, '-std=c++17', str(tmp / 'p.cpp'), '-o', str(tmp / 'p')], check=True)
+        subprocess.run([cxx, '-std=c++17', '-I', str(ROOT), str(tmp / 'p.cpp'),
+                        str(ROOT / 'runtime/ui/launcher/domain/cheats_model.cpp'), '-o', str(tmp / 'p')], check=True)
         subprocess.run([str(tmp / 'p')], check=True)
     print('ok   cheat_parse_state (Shiny Charm toggle state from zaimport --query)')
 

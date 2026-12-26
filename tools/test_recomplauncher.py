@@ -738,6 +738,17 @@ var rNoDlc = ZaImportLogic.Classify(new[] {
 }, aocOnly: true);
 Debug.Assert(rNoDlc.Error != null);
 
+// 6b. --game: only that game's DLC, when the files hold both games' (issue #202: Files > Add DLC)
+const ulong ScarletBase = 0x0100A3D008C5C000;
+var both = new[] {
+    new NcaEntry(VioletDlc1, false, false, true),
+    new NcaEntry(ScarletBase + 0x1001, false, false, true),
+};
+var rGame = ZaImportLogic.Classify(both, aocOnly: true, game: ScarletBase);
+Debug.Assert(rGame.Error == null && rGame.BaseTitleId == ScarletBase && rGame.DlcIndices.SequenceEqual(new[] { 1 }));
+var rOther = ZaImportLogic.Classify(new[] { both[0] }, aocOnly: true, game: ScarletBase);
+Debug.Assert(rOther.Error == "no Pokémon Scarlet DLC packages found in these files");
+
 // 7. Output path stays under aoc/
 string outDir = Path.Combine(Path.GetTempPath(), "zaimport_test_out");
 string p = ZaImportLogic.ResolveAocOutputPath(outDir, VioletDlc1);

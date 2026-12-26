@@ -1,5 +1,5 @@
-// Pokémon Scarlet / Violet: a new adventure's questions, normal or Nuzlocke and, for a Nuzlocke, "skip the prologue"
-// (user 2026-12-23). The player is asked as soon as the language, the name and the looks are chosen, on the "Enrollment complete!" screen: two minutes of scenes come before the
+// Pokémon Scarlet / Violet: a new adventure's questions, normal or Nuzlocke and then, for either, "skip the prologue"
+// (user 2026-12-23; for a normal one too since 2026-12-25). The player is asked as soon as the language, the name and the looks are chosen, on the "Enrollment complete!" screen: two minutes of scenes come before the
 // game's own first save, so the game is made to save there and then (its scripts, below). That save is changed to what it
 // is just before the choice of the starter, at Nemona's house (scenes ended, the place, uniform, bag and menu unlocks:
 // sv_prologue_table.h), and booted. What the player chose isn't touched, nor is what the wild world did.
@@ -124,8 +124,7 @@ bool rt_sv_prologue_screen(void) { return rt_sv_prologue_question() || rt_sv_pro
 void rt_sv_prologue_choose(bool nuzlocke) {
     chosen = true;
     rt_sv_nuzlocke_choose(nuzlocke, phase != PHASE_ENROLLED);  // (asked in the bedroom: the save was just written)
-    if (!nuzlocke) phase = PHASE_NONE;  // (a normal adventure: nothing else)
-    asking = nuzlocke ? ASK_SKIP : ASK_NOTHING;
+    asking = ASK_SKIP;
 }
 void rt_sv_prologue_answer(bool skip) {
     asking = ASK_NOTHING;

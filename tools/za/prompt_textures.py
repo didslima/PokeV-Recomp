@@ -48,6 +48,8 @@ ap.add_argument('--tower-teams', metavar='FILE', help="its sets, instead of tool
 ap.add_argument('--zukan-units', metavar='DIR', help="Scarlet / Violet's Pokédex heights / weights in the other unit "
                 'system into DIR/metric and DIR/imperial (settings units: tools/za/sv_zukan_units.py; then make nothing else)')
 ap.add_argument('--party-icons', metavar='DIR', help="the Pokémon box icons into DIR as PNG (then make nothing else)")
+ap.add_argument('--item-icons', metavar='DIR', help="the bag's icons of --items (or \"all\") into DIR as <number>.png (then make nothing else)")
+ap.add_argument('--items', default='', help='item numbers, comma separated')
 ap.add_argument('--xbox-attack-layout', action='store_true', help='prepare the optional battle layout during setup')
 ap.add_argument('--xbox-attack-layout-only', action='store_true', help='prepare only the battle layout (release smoke test)')
 ap.add_argument('--xbox-attack-layout-version', action='store_true', help='check the frozen helper includes battle layout support')
@@ -331,6 +333,43 @@ def _try_parse_trpmcatalog(d):
         return out if len(out) >= 400 else None
     except Exception:
         return None
+
+if args.item_icons:  # the start screen's cheats and Pokémon editor (runtime/ui/launcher.mm): item_<number>, 160x160 BC7, a file each in two packs
+    import texture2ddecoder
+    os.makedirs(args.item_icons, exist_ok=True)
+    every, done = args.items == 'all', 0
+    left = {} if every else {'item_%04d' % int(i): int(i) for i in args.items.split(',') if i}
+    m = open_game(args.romfs[0])[0]
+    fb = FB(m)
+    root = fb.u64(8)
+    n, op = fb.vec(fb.table(root + fb.u32(root))[1])
+    for i in range(n - 1, -1, -1):  # (from the end: they are in the last ones)
+        if not left and not every: break
+        off = fb.u64(op + 8 * i)
+        nf, fp = fb.vec(fb.table(off + fb.u32(off))[1])
+        for j in range(nf):
+            e = fp + 4 * j
+            ft = fb.table(e + fb.u32(e))
+            size = fb.u64(ft[3]) if len(ft) > 3 and ft[3] else 0
+            if not 40960 < size < 65536: continue  # (the picture is 40960 bytes, and its file's header)
+            dn, dp = fb.vec(ft[4])
+            try:
+                d = unpack(m[ft[1]] if ft[1] else 0xFF, size, m[dp:dp + dn])
+            except ValueError:
+                continue
+            if d[:4] != b'BNTX': continue
+            for name, w, h, fmt, bh, data in bntx_textures(d):
+                name = name.split('^')[0]
+                if every and re.fullmatch(r'item_\d{4}', name): left.setdefault(name, int(name[5:]))
+                if name not in left or (w, h, fmt >> 8) != (160, 160, 0x20): continue
+                raw = texture2ddecoder.decode_bc7(deswizzle_np(data, 40, 40, 16, bh), w, h)
+                im = Image.frombytes('RGBA', (w, h), raw, 'raw', 'BGRA')
+                im.resize((128, 128), Image.LANCZOS).save(os.path.join(args.item_icons, '%d.png' % left.pop(name)))
+                done += 1
+    print('item icons: missing', sorted(left.values()), flush=True)
+    if not done or (left and not every): sys.exit(1)
+    with open(os.path.join(args.item_icons, '.made'), 'w') as f: f.write(args.items)
+    sys.exit(0)
 
 if args.party_icons:
     import texture2ddecoder

@@ -48,4 +48,3 @@ typedef void (*ResetFn)(void);
 
 // Scarlet / Violet session-only cheats (runtime/hle/sv_cheats.c)
 bool sv_cheat_trade_evo_get(void);
-void sv_cheat_trade_evo_set(bool on);
