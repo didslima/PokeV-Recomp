@@ -906,6 +906,19 @@ Transparent objects and later effects have no motion guide here.
   Motion and reconstruction quality need checking in motion, especially
   at thin foliage, rapid turns and newly visible surfaces.
 
+### Distant shadow regression
+
+For the specific Academy night view facing the cliffs with the academy
+on the right, capture the same-frame D24 control described above. Run
+`python tools/test_cliff_shadows.py path/to/build` on the folder with
+both raw masks. It requires Pillow. At 1080p the cliff rectangle is
+(430, 230) to (560, 400) and the near paving is (500, 600) to
+(1450, 992), excluding right and bottom edges. At 4K these double.
+The reference view must show clear diagonal stripes in the control.
+The check requires at least a 75% reduction in horizontal contrast and
+identical foreground pixels. It is specific to this composition and
+cannot detect all light leaks. Inspect the remaining cliff detail too.
+
 ### Paired diagnostics
 
 Set `LARECOMP_WORLD_PAIR` and `LARECOMP_SUN_DUMP` to the same steady
