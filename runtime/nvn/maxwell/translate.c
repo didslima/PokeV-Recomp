@@ -32,6 +32,7 @@ uint32_t maxwell_gmem_chunk_shift;  // 0: one buffer for the whole heap (GLSL; s
 bool maxwell_gmem_lazy;
 bool maxwell_flat_default = true;
 uint32_t maxwell_gather_bias_bits;  // (shader.h) 0: gathers as written
+bool maxwell_quad_swap;  // (shader.h) fragment quad xor shuffles as quad swaps
 bool maxwell_gmem_fs_miss;
 const uint8_t *maxwell_dbg_code;
 uint32_t maxwell_dbg_pc;
@@ -2087,6 +2088,16 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         int pd = (int)bits(w, 48, 3);
         if (c->stage == STAGE_VERTEX && !c->glsl) {
             set_reg(c, d, R(a));  // no SIMD-group functions in MSL vertex functions: lane-local value
+        } else if (c->glsl && maxwell_quad_swap && c->stage == STAGE_FRAGMENT && mode == 3 && bits(w, 28, 1) &&
+                   bits(w, 20, 5) >= 1 && bits(w, 20, 5) <= 3) {
+            // A quad xor in a fragment shader as a quad swap, as Metal's quad_shuffle_xor below: in Vulkan the helper
+            // invocations beside a triangle's edge pixels take part in quad operations, but a subgroupShuffleXor from
+            // one is undefined. The rocks' and ground's G-buffer shaders take the normal's screen derivatives this way
+            // (SHFL + FSWZADD): garbage there is a surface far too bright at its triangles' edges, which the bloom and
+            // the lens flares spread over the screen (#191, RADV on an RX 9070 XT). From ReTri (peiikai, MIT; its #147).
+            static const char *const qs[] = {"", "subgroupQuadSwapHorizontal", "subgroupQuadSwapVertical", "subgroupQuadSwapDiagonal"};
+            sprintf(t, "%s(%s)", qs[bits(w, 20, 5)], R(a));
+            set_reg(c, d, t);
         } else if (c->glsl) {  // (all stages: Vulkan subgroups. A quad xor - lane mask < 4 - is the subgroup xor in the quad)
             static const char *const fn_w[] = {"wshfl", "wup", "wdown", "wxor"},
                               *const fn_s[] = {"subgroupShuffle", "subgroupShuffleUp", "subgroupShuffleDown", "subgroupShuffleXor"};
@@ -2604,6 +2615,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     Str s = {0};
     sp(&s, "#version 460\n");  // (the prelude's first line; an extension directive has to follow it)
     if (info->uses_gmem && maxwell_gmem_chunk_shift && maxwell_gmem_lazy) sp(&s, "#extension GL_EXT_buffer_reference : require\n");
+    if (maxwell_quad_swap && stage == STAGE_FRAGMENT) sp(&s, "#extension GL_KHR_shader_subgroup_quad : require\n");
     {   // (test) LARECOMP_WARP_FORCE_EMU=1: the 64-lane warp code even on 32-lane subgroups (it must change nothing there)
         const char *pre = glsl_prelude + sizeof "#version 460\n" - 1;
         static int force = -1;
@@ -3270,7 +3282,7 @@ static uint64_t cache_key(const uint8_t *blob, size_t max_size, int stage, const
     // the default - AMD - or a player's LARECOMP_SHADER_FLAT must not load the other form; the gather bias likewise,
     // for a player who changes GPUs or sets LARECOMP_GATHER_BIAS)
     uint64_t v[6] = {(uint64_t)stage, max_size, maxwell_gmem_base, maxwell_gmem_size, (uint64_t)maxwell_flat_on(),
-                     (uint64_t)maxwell_gather_bias_bits};
+                     (uint64_t)maxwell_gather_bias_bits | (uint64_t)maxwell_quad_swap << 32};
     uint64_t h = fnv(fnv(fnv(0xcbf29ce484222325ull, cache_build, sizeof cache_build), v, sizeof v), key, sizeof *key);
     h = fnv(h, blob, (size_t)(code - blob) + end * 8);
     return h ? h : 1;

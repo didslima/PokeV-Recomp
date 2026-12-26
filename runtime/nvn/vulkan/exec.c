@@ -1596,6 +1596,18 @@ void vk_exec_init(void) {
                       e ? "LARECOMP_GATHER_BIAS" : "this AMD / Intel GPU; LARECOMP_GATHER_BIAS=0: off");
         else LOG("[vk] gather coordinates as written%s\n", e ? " (LARECOMP_GATHER_BIAS=0)" : "");
     }
+    {   // A fragment shader's reads of its quad neighbours as quad swaps (shader.h maxwell_quad_swap) wherever the driver
+        // has quad operations there: a subgroup shuffle from a helper invocation is undefined, and an RX 9070 XT (RADV)
+        // read garbage (#191). LARECOMP_VK_QUAD_OPS=0: subgroup shuffles, as before.
+        VkPhysicalDeviceSubgroupProperties sgp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+        VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &sgp};
+        vkGetPhysicalDeviceProperties2(g_vk.phys, &p2);
+        const char *e = getenv("LARECOMP_VK_QUAD_OPS");
+        bool have = (sgp.supportedStages & VK_SHADER_STAGE_FRAGMENT_BIT) && (sgp.supportedOperations & VK_SUBGROUP_FEATURE_QUAD_BIT);
+        maxwell_quad_swap = have && (!e || atoi(e) != 0);
+        LOG("[vk] fragment quad shuffles as %s\n", maxwell_quad_swap ? "quad swaps" :
+            have ? "subgroup shuffles (LARECOMP_VK_QUAD_OPS=0)" : "subgroup shuffles (no quad operations in fragment shaders)");
+    }
     prof = getenv("LARECOMP_VK_PROF") != NULL;
     if (prof) prof_up_ns = 0;
     // the GPU timer (LARECOMP_VK_GPU_TIMER=0: off - dynamic resolution then goes by the frame times)
