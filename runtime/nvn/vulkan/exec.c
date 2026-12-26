@@ -10995,7 +10995,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[83]; // 80-82: receiver audit.
+    static TexBackend img[84]; // 83: pre-RR transmission result. 80-82: receiver audit.
      // 78-79: glossy surface guides.
      // 76-77: terminal emitter comparison.
      // 73-75: night exposure curve and controls.
@@ -12430,12 +12430,13 @@ static void ssgi_apply(TexBackend *tb);
 // Two display-referred views of one immutable scene. Read them back only
 // at present, after the lighting command buffer has completed recording.
 static TexBackend *rr_control;
-static TexBackend *skin_pair[2], *world_pair[2], *transmission_dump, *transmission_off;
+static TexBackend *skin_pair[2], *world_pair[2], *transmission_dump, *transmission_off, *transmission_on;
 static uint64_t skin_pair_frame;
 void vk_save_skin_pair(uint64_t frame) {
     if (transmission_off) {
         renderer_save_texture_tex(transmission_off,"build/transmission_off.png");
-        transmission_off=NULL;
+        renderer_save_texture_tex(transmission_on,"build/transmission_on.png");
+        transmission_on=transmission_off=NULL;
     }
     if (transmission_dump) {
         renderer_save_texture_tex(transmission_dump,"build/transmission.png");
@@ -13305,6 +13306,11 @@ static void ssgi_apply(TexBackend *tb) {
             VkImageView layers[]={gtao.depth,sss_normals,ssgi.albedo,world_stencil,atmosphere.params};
             post_pass_ex(cb,"world_transmission.frag",layers,5,tb,NULL,false,NULL,4);
             if (sun_dump) {
+                // Compare both sides before RR mixes in history and neighbours.
+                if (pair) {
+                    transmission_on=post_image(83,w,h);
+                    post_pass(cb,"bounce_view.frag",&lit,1,transmission_on,NULL,false);
+                }
                 transmission_dump=post_image(42,tb->width,tb->height);
                 ti[28]=1;
                 post_pass(cb,"world_transmission.frag",layers,5,transmission_dump,NULL,false);

@@ -924,8 +924,10 @@ if args.log:
             assert not ImageChops.subtract(b, g).getbbox()
             print("Transmission candidates, exits and lit exits", *(sum(x.histogram()[1:]) for x in (r, g, b)))
         if "[vk] saved build/transmission_off.png" in log:
-            with Image.open(folder / "transmission_off.png") as before, Image.open(folder / "pair_traced.png") as after:
+            result = "transmission_on.png" if "[vk] saved build/transmission_on.png" in log else "pair_traced.png"
+            with Image.open(folder / "transmission_off.png") as before, Image.open(folder / result) as after:
                 delta = ImageChops.difference(before.convert("RGB"), after.convert("RGB"))
+                print("Transmission pixels changed", sum(delta.convert("L").histogram()[1:]))
                 delta.paste((0, 0, 0), (0, 0, *delta.size), b.point(lambda x: 255 if x else 0))
                 assert not delta.getbbox(), "Transmission outside illuminated exits"
     if "[world] glossy paths " in log:
