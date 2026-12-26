@@ -37,7 +37,7 @@ src = src.replace("            WORLD_SKY_GLSL", sky)
 brdf = (root / "runtime/nvn/vulkan/world_brdf_glsl.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_BRDF_GLSL", brdf)
 with tempfile.TemporaryDirectory() as folder:
-    for name in ("world", "world_water", "world_dome", "world_adapt", "world_gain", "bounce", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_emission"):
+    for name in ("world", "world_water", "world_dome", "world_adapt", "world_gain", "bounce", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_fixture", "world_emission"):
         path = Path(folder) / (name + ".frag")
         body = src.split('if (!strcmp(name, "' + path.name + '")) {', 1)[1].split("\n    }", 1)[0]
         shader = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
@@ -327,6 +327,20 @@ if args.log:
             else:
                 assert any(high > 0 for low, high in peaks), "No glossy transport"
             print("Glossy radiance range", peaks)
+    if "[vk] saved build/fixture_color.png" in log:
+        from PIL import ImageChops
+        folder = args.log.parent / "build"
+        def mask(name):
+            with Image.open(folder / name) as im:
+                r, g, b = im.convert("RGB").split()
+                return ImageChops.lighter(r, ImageChops.lighter(g, b)).point(lambda x: 255 if x else 0)
+        source = mask("emitters.png")
+        for filename in ("fixture_color.png", "fixture_material.png"):
+            observed = mask(filename)
+            assert observed.size == source.size
+            assert not ImageChops.subtract(observed, source).getbbox(), filename
+            if args.plaza:
+                assert observed.getbbox(), filename
     cascades = [line for line in log.splitlines() if line.startswith("[world-draw]") and "depth=1024x1024x2" in line]
     if cascades:
         assert all("cap=3" in line for line in cascades), "Native caster rasterized"

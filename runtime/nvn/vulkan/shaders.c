@@ -872,7 +872,8 @@ static const char *builtin_src(const char *name, int *stage) {
             "    Mesh lights=Mesh(addr);\n"
             "    uint lightCount=0u;\n"
             "    float lightPower=0.;\n"
-            "    if(emission&&any(notEqual(addr,uvec2(0)))){\n"
+            "    bool meshSources=emission&&isolated&&any(notEqual(addr,uvec2(0)));\n"
+            "    if(meshSources){\n"
             "        lightCount=lights.v[1].y;\n"
             "        lightPower=uintBitsToFloat(lights.v[1].z);\n"
             "    }\n"
@@ -963,7 +964,10 @@ static const char *builtin_src(const char *name, int *stage) {
             "                    ivec2 q=ivec2(st*vec2(textureSize(dep,0)));\n"
             "                    vec4 base=texelFetch(albedo,q,0);\n"
             "                    rho=base.rgb;\n"
-            "                    if(emission)emitted=texelFetch(radiance,q,0).rgb;\n"
+            "                    // A nearby screen pixel can refine an observed emitter, but\n"
+            "                    // must not light an unrelated triangle with no sampling PDF.\n"
+            "                    if(emission&&(!meshSources||(packed&&mesh.v[i+1].w!=0u)))\n"
+            "                        emitted=texelFetch(radiance,q,0).rgb;\n"
             "                    if(secondary){\n"
             "                        vec4 mat=texelFetch(radiance,q,0);\n"
             "                        metal=clamp(emission?mat.a:mat.g,0.,1.);\n"
@@ -1199,6 +1203,24 @@ static const char *builtin_src(const char *name, int *stage) {
             "    packedLight=vec4(texelFetch(visibility,p,0).r,glossy);\n"
             "}\n";
     }
+    if (!strcmp(name, "world_fixture.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 460\n"
+            "layout(binding=0) uniform sampler2D emission;\n"
+            "layout(binding=1) uniform sampler2D base;\n"
+            "layout(binding=2) uniform sampler2D mat;\n"
+            "layout(binding=3) uniform sampler2D norm;\n"
+            "layout(push_constant) uniform Source {float mode;} pc;\n"
+            "layout(location=0) out vec4 debug;\n"
+            "void main(){\n"
+            "    ivec2 p=ivec2(gl_FragCoord.xy);\n"
+            "    vec3 e=texelFetch(emission,p,0).rgb;\n"
+            "    vec4 a=texelFetch(base,p,0);\n"
+            "    vec3 b=vec3(a.a,texelFetch(mat,p,0).g,texelFetch(norm,p,0).a);\n"
+            "    debug=vec4(any(greaterThan(e,vec3(0)))?(pc.mode>0.?b:a.rgb):vec3(0),1.);\n"
+            "}\n";
+    }
     if (!strcmp(name, "world_emission.frag")) {
         *stage = STAGE_FRAGMENT;
         return
@@ -1206,12 +1228,29 @@ static const char *builtin_src(const char *name, int *stage) {
             "layout(binding=0) uniform sampler2D aux;\n"
             "layout(binding=1) uniform usampler2D stencilTex;\n"
             "layout(binding=2) uniform sampler2D materialTex;\n"
-            "layout(push_constant) uniform Source {float gain;} material;\n"
+            "layout(binding=3) uniform sampler2D base;\n"
+            "layout(push_constant) uniform Source {vec4 cfg;vec4 rule[7];} material;\n"
             "layout(location=0) out vec4 radiance;\n"
             "void main(){\n"
             "    ivec2 p=ivec2(gl_FragCoord.xy);\n"
             "    uint tag=texelFetch(stencilTex,p,0).r;\n"
-            "    radiance=vec4(tag==1u?min(vec3(65504.),material.gain*max(texelFetch(aux,p,0).rgb,vec3(0))):vec3(0),texelFetch(materialTex,p,0).g);\n"
+            "    vec3 e=tag==1u?max(texelFetch(aux,p,0).rgb,vec3(0)):vec3(0);\n"
+            "    float gain=material.cfg.x;\n"
+            "    float metal=texelFetch(materialTex,p,0).g;\n"
+            "    if((material.cfg.y>0.||material.cfg.z!=1.)&&any(greaterThan(e,vec3(0)))){\n"
+            "        vec4 albedo=texelFetch(base,p,0);\n"
+            "        // The observed academy lanterns use a smooth, high-metal\n"
+            "        // finish. Ordinary panes and signs do not satisfy this test.\n"
+            "        if(metal>.67&&albedo.a<.4&&e.r>=e.b)gain*=material.cfg.z;\n"
+            "        vec3 key=round(clamp(albedo.rgb,0.,1.)*255.);\n"
+            "        for(int i=0;i<int(material.cfg.y);i++){\n"
+            "            if(all(equal(key,material.rule[i].rgb))){\n"
+            "                gain*=material.rule[i].w;\n"
+            "                break;\n"
+            "            }\n"
+            "        }\n"
+            "    }\n"
+            "    radiance=vec4(min(vec3(65504.),gain*e),metal);\n"
             "}\n";
     }
     if (!strcmp(name, "world_meter.frag")) {

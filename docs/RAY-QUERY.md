@@ -395,10 +395,26 @@ geometry cache remembers emission at depth-validated triangle centers.
 It packs RGB and a shared exponent into 24 bits alongside the age
 counter. Only fully opaque triangles within two meters of their
 centroid can carry the cached sample. A reserved opacity byte (254)
-lets traversal distinguish the sample from a cutout mask. The current
-G-buffer takes priority for visible hits. This is a per-triangle
+lets traversal distinguish the sample from a cutout mask. With mesh
+lights and the emission cache active, a depth-matched screen sample
+can refine an observed emitter but cannot turn an adjacent unlit
+triangle into a light. Without the mesh proposal, visible hits use the
+depth-matched screen sample directly. This is a per-triangle
 approximation and offscreen changes are unknown until reobservation.
 Disable it for comparisons or rapidly animated sources. The dark test suppresses this source as well.
+
+Optional fixture calibration operates on existing emission before
+display, caching and path sampling. It does not inject point lights.
+With both LARECOMP_WORLD_LIGHT_DUMP=1 and LARECOMP_WORLD_FIXTURE_DUMP=1
+the diagnostic frame also writes fixture_color.png (linear RGB8)
+and fixture_material.png (roughness, metallic, specular) inside
+the emitting mask. Use LARECOMP_WORLD_FIXTURES=RRGGBB:EV for an exact
+color match, for example AABBCC:1.0,112233:-0.5. Up to seven rules
+are accepted. The first match wins. LARECOMP_WORLD_LAMP_EV targets
+warm emitting surfaces with metallic above 0.67 and roughness below
+0.4. Adjustments are additive in stops with the global emission EV,
+clamped individually to +/-8 and default to zero. Both selectors are
+material heuristics. Other objects sharing the material can match too.
 
 With `LARECOMP_WORLD_MESH_LIGHTS=1`, a GPU scan builds a cumulative
 distribution over up to 4,096 cached emissive triangles. Weights are

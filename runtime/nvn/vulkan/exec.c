@@ -8329,7 +8329,7 @@ static bool water_path_enabled(void) {
 }
 
 
-static TexBackend *sun_dump, *bounce_dump, *gloss_dump, *emission_dump, *live_dump, *balance_dump;
+static TexBackend *sun_dump, *bounce_dump, *gloss_dump, *emission_dump, *fixture_dump[2], *live_dump, *balance_dump;
 static NvnTexEntry *gtao_tex_entry(ShaderInfo *si, int i);
 static struct {
     uint64_t frame;
@@ -10779,7 +10779,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[50];  // 22-25: ping-pong diffuse and depth/normal history
+    static TexBackend img[52];  // 22-25: ping-pong diffuse and depth/normal history
      // 17: signed skin correction, 18/19: optional comparison, 20: sun visibility
     // (11 / 12: pvao_apply's raw and filtered AO, 13 / 14 its normals, 15 / 16 its closed depth, at the character image's size)
     TexBackend *d = &img[i];
@@ -11861,7 +11861,8 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
         bool valid=!world_relight && atmosphere.frame==frame+1 && atmosphere.map && gtao_env("LARECOMP_WORLD_WEATHER",1);
         if (valid) memcpy(params_pc,atmosphere.rows,12*sizeof(float));
         if (world_relight) {
-            uint64_t address=vk_ray_mesh_lights();
+            uint64_t address=gtao_env("LARECOMP_WORLD_COLOR_CACHE",1) &&
+                             gtao_env("LARECOMP_WORLD_EMISSION_CACHE",1) ? vk_ray_mesh_lights() : 0;
             params_pc[10]=fminf(2.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_LOCAL_RADIUS",0)));
             // The first weather vector remains zero to disable the native mask.
             for (int i=0;i<4;i++) params_pc[4+i]=(float)((address>>(16*i))&65535u);
@@ -12164,6 +12165,11 @@ void vk_save_skin_pair(uint64_t frame) {
     if (emission_dump) {
         renderer_save_texture_tex(emission_dump, "build/emitters.png");
         emission_dump=NULL;
+        if (fixture_dump[0] && fixture_dump[1]) {
+            renderer_save_texture_tex(fixture_dump[0],"build/fixture_color.png");
+            renderer_save_texture_tex(fixture_dump[1],"build/fixture_material.png");
+            fixture_dump[0]=fixture_dump[1]=NULL;
+        }
     }
     if (gloss_dump) {
         renderer_save_texture_tex(gloss_dump, "build/gloss.png");
@@ -12383,21 +12389,50 @@ static void ssgi_apply(TexBackend *tb) {
         if (glossy) src[7]=ssgi.material;
         if (emission) {
             TexBackend *radiance=post_image_f(34,w,h,VK_FORMAT_R16G16B16A16_SFLOAT);
-            VkImageView inputs[]={world_aux,world_stencil,ssgi.material ? ssgi.material : ssgi.albedo};
+            VkImageView inputs[]={world_aux,world_stencil,ssgi.material ? ssgi.material : ssgi.albedo,ssgi.albedo};
             int saved_count=post_nearest_count;
             post_nearest_count=2;
             // Scale only measured surface radiance, once, before both
             // direct display and all subsequent mesh/BSDF path sampling.
             float stops=fminf(8.f,fmaxf(-8.f,gtao_env("LARECOMP_WORLD_EMISSION_EV",0)));
-            float source_pc[32]={exp2f(stops)};
+            float lamp=fminf(8.f,fmaxf(-8.f,gtao_env("LARECOMP_WORLD_LAMP_EV",0)));
+            float source_pc[32]={exp2f(stops),0,ssgi.material?exp2f(lamp):1.f};
+            // Calibrate specific constant-colour emitting materials. A match
+            // can only scale existing light. It cannot turn an object on.
+            const char *entry=ENV("LARECOMP_WORLD_FIXTURES");
+            for (int i=0;entry && *entry && i<7;i++) {
+                unsigned rgb;
+                float ev;
+                int n=0;
+                if (sscanf(entry,"%6x:%f%n",&rgb,&ev,&n)!=2 || !isfinite(ev) ||
+                    n<=0 || (entry[n] && entry[n]!=',')) break;
+                float *rule=source_pc+4+4*i;
+                rule[0]=(float)((rgb>>16)&255);
+                rule[1]=(float)((rgb>>8)&255);
+                rule[2]=(float)(rgb&255);
+                rule[3]=exp2f(fminf(8.f,fmaxf(-8.f,ev)));
+                source_pc[1]=(float)(i+1);
+                entry+=n;
+                if (*entry) entry++;
+            }
             post_pc_big=source_pc;
-            post_pass(cb,"world_emission.frag",inputs,3,radiance,NULL,false);
+            post_pass(cb,"world_emission.frag",inputs,4,radiance,NULL,false);
             post_pc_big=pc;
             post_nearest_count=saved_count;
             src[7]=post_view(radiance);
             if (sun_dump && gtao_env("LARECOMP_WORLD_LIGHT_DUMP",0)) {
                 emission_dump=post_image(47,w,h);
                 post_pass(cb,"bounce_view.frag",&src[7],1,emission_dump,NULL,false);
+                if (ssgi.material && gtao_env("LARECOMP_WORLD_FIXTURE_DUMP",0)) {
+                    VkImageView mats[]={src[7],ssgi.albedo,ssgi.material,sss_normals};
+                    post_pc_big=source_pc;
+                    for (int i=0;i<2;i++) {
+                        source_pc[0]=(float)i;
+                        fixture_dump[i]=post_image(50+i,w,h);
+                        post_pass(cb,"world_fixture.frag",mats,4,fixture_dump[i],NULL,false);
+                    }
+                    post_pc_big=pc;
+                }
             }
             if (vk_frame_counter()%120==0) LOG("[world] masked emission active\n");
         }
