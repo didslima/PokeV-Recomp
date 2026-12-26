@@ -30,6 +30,11 @@ static inline bool ui_invisible_button(const char *id, ImVec2 size, ImGuiButtonF
 #endif
 
 void opt_begin(const char *id, float scale);
+#ifdef IMGUI_VERSION
+// The start screen's Settings: labels and section titles as written, the titles in `title` (its other pages' heading
+// font), and the description under its row's name at the text's own size. NULL: the F1 menu's look (capitals).
+void opt_launcher_look(ImFont *title);
+#endif
 void opt_section(const char *title);
 bool opt_toggle(const char *label, bool *v, bool def, const char *desc);
 // wrap: past the last value back to the first (and the other way); false: stops at the ends

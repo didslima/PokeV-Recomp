@@ -69,7 +69,7 @@ Escolha ao começar uma nova aventura, e o próprio jogo aplica as regras:
 - **Limite de nível** que sobe conforme você vence Ginásios, Titãs e chefes da Equipe Estrela (Team Star).
 - **Batalhas mais difíceis:** modo Set, e nenhum item além das Poké Balls.
 
-Dá para pular a abertura e acompanhar a jornada em **F1 > Nuzlocke**. Desmaios na Battle Tower não contam, e o Link Play
+Dá para pular a abertura (numa aventura normal também) e acompanhar a jornada em **F1 > Nuzlocke**. Desmaios na Battle Tower não contam, e o Link Play
 fica bloqueado durante a jornada. [Veja todas as regras (em inglês)](docs/NUZLOCKE.md).
 
 ## Download
@@ -185,6 +185,7 @@ programa para o seu processador.
 <summary><strong>Posso usar o meu save do Switch?</strong></summary>
 
 Sim, se você o exportou do seu console. Importe na aba **Saves** da tela inicial, que também faz backups.
+Lá, **Novo jogo** começa do zero e guarda o seu save como backup.
 
 </details>
 

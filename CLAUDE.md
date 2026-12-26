@@ -13,7 +13,8 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
 - `tools/gen.py`, `lifter.py`, `analyze.py`, `patches.py`, `simd_c.py`, `flagfuse.py`, `sv_patches.py`: the generator,
   which turns ARM64 into C. Players' machines run it from the start screen (`runtime/gamebuild.c`). `flagfuse.py`
   fuses a compare with its branch when nothing else reads the flags (a flag-liveness pass); `regpromote.py` keeps x19..x28 in C locals (callee-saved: written back only at exits). (`tools/passes.py`
-  is a log summarizer, not part of the generator.)
+  is a log summarizer, not part of the generator.) Players' copy (lasgen) starts at `lasgen_main.py`: gen.py with helper
+  processes for `main`, the same files byte for byte (`LARECOMP_GEN_JOBS=<n>`, 0 off; outside `GAMELIB_ID`).
 - Dev rebuild of the game code: `cd tools && PYTHONUTF8=1 ../build/gen-venv/Scripts/python.exe gen.py main
   ../testroot/extracted/exefs/main 0x7000000000 ../generated/main --simd c` (and `sdk ... 0x7008000000 ../generated/sdk
   --hle ../runtime/hle/hle_symbols.txt`, and `subsdk0 ... 0x700a000000 ../generated/subsdk0`), then `make ... build/za-dist/lasgame.dll` (~20 min).

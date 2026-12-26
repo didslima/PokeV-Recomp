@@ -1607,7 +1607,7 @@ static void nuzlocke_draw(ImGuiIO &io, float scale) {
     ImGui::End();
 }
 
-// A new adventure, the player enrolled (or its first save): normal or Nuzlocke? And for a Nuzlocke: skip the prologue?
+// A new adventure, the player enrolled (or its first save): normal or Nuzlocke? And then: skip the prologue?
 static void prologue_draw(ImGuiIO &io, float scale) {
     static int last_frame = -2, up;
     static uint64_t since;
@@ -1646,8 +1646,7 @@ static void prologue_draw(ImGuiIO &io, float scale) {
         if (fresh) ImGui::SetKeyboardFocusHere(-1);
         if (ImGui::Button("Nuzlocke", ImVec2(-FLT_MIN, 0))) mode = 1;
         if (mode >= 0 && SDL_GetTicks() - since > 700) {  // (as below)
-            rt_sv_prologue_choose(mode == 1);
-            if (!mode) input_reset();
+            rt_sv_prologue_choose(mode == 1);  // (the skip is asked next)
         }
         ImGui::PopTextWrapPos();
         ImGui::End();
@@ -2144,6 +2143,7 @@ void menu_draw_category_content(int tab_id, float scale, ImFont *font, ImFont *f
     ImFont *f0 = g_font, *f1 = g_font_big;
     g_font = font, g_font_big = font_big;
     menu_la_tabs = false;
+    opt_launcher_look(font_big);  // (this start screen's own look; the F1 menu keeps its capitals)
 
     const bool any_popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
     const bool typing = ui_text_busy();
@@ -2169,6 +2169,7 @@ void menu_draw_category_content(int tab_id, float scale, ImFont *font, ImFont *f
     if (font) ImGui::PopFont();
     opt_focus_first_left();
 
+    opt_launcher_look(nullptr);
     g_font = f0, g_font_big = f1;
 }
 

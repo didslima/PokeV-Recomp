@@ -17,6 +17,7 @@ Runs under standard -O2 -Wall -Wextra -Werror, ASan+UBSan, and ThreadSanitizer (
 """
 import io
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -422,6 +423,7 @@ static void test_controller_save_isolation_c7_and_workflows(const fs::path &tmp)
         assert(ctrl.toggle_custom_enhancement("extra-enh-0", true));   // Violet-only
         assert(!ctrl.toggle_custom_enhancement("extra-enh-1", true));  // Scarlet-only rejected on Violet (H2)
         assert(ctrl.switch_active_game(GameSlot::Scarlet));
+        assert(ctrl.state().saves_slot == GameSlot::Scarlet);  // (the Saves page follows the sidebar)
         assert(ctrl.toggle_custom_enhancement("extra-enh-1", true));   // Allowed on Scarlet
         assert(ctrl.state().resolved_profile[0].effective_count == 2); // both-seed + extra-enh-0
         assert(ctrl.state().resolved_profile[1].effective_count == 2); // both-seed + extra-enh-1
@@ -721,6 +723,39 @@ static void test_stage3a_save_workflow_and_isolation(const fs::path &tmp) {
         assert(wf.start_restore(GameSlot::Violet, outside_bak.u8string()));
         jobs.wait(SaveWorkflow::kJobKey);
         assert(!wf.last_result().ok);
+        assert(read_bytes(v_root / "save_0" / "main") == "VIOLET_ORIG_V1");
+    }
+
+    // 8. New game: save_0 becomes a backup with its bytes, nothing is deleted, Scarlet isn't touched. With the game open
+    //    on the save, or without a save, nothing changes. Restore brings it back.
+    {
+        const size_t backups = scan_save_summary(GameSlot::Violet, v_root.u8string()).backups.size();
+        lock_busy.store(true);
+        assert(wf.start_new_game(GameSlot::Violet));
+        jobs.wait(SaveWorkflow::kJobKey);
+        assert(!wf.last_result().ok && wf.last_result().lock_busy);
+        assert(read_bytes(v_root / "save_0" / "main") == "VIOLET_ORIG_V1");
+        lock_busy.store(false);
+
+        assert(wf.start_new_game(GameSlot::Violet));
+        jobs.wait(SaveWorkflow::kJobKey);
+        assert(wf.last_result().ok && wf.last_result().kind == SaveOpKind::NewGame);
+        const std::string kept = wf.last_result().backup_path;
+        assert(!fs::exists(v_root / "save_0"));
+        assert(read_bytes(fs::u8path(kept) / "main") == "VIOLET_ORIG_V1");
+        assert(read_bytes(fs::u8path(kept) / "sub" / "extra.bin") == "EXTRA_SAVE_BYTES_123456");
+        const SaveSummary none = scan_save_summary(GameSlot::Violet, v_root.u8string());
+        assert(!none.has_main && none.backups.size() == backups + 1);
+        assert(read_bytes(s_root / "save_0" / "main") == "SCARLET_UNTOUCHED_V1");
+
+        assert(wf.start_new_game(GameSlot::Violet));
+        jobs.wait(SaveWorkflow::kJobKey);
+        assert(!wf.last_result().ok && !wf.last_result().lock_busy);
+        assert(scan_save_summary(GameSlot::Violet, v_root.u8string()).backups.size() == backups + 1);
+
+        assert(wf.start_restore(GameSlot::Violet, kept));
+        jobs.wait(SaveWorkflow::kJobKey);
+        assert(wf.last_result().ok);
         assert(read_bytes(v_root / "save_0" / "main") == "VIOLET_ORIG_V1");
     }
 
@@ -1030,6 +1065,30 @@ static void test_stage3c_pokemon_workflow_isolation_and_guards(const fs::path &t
     wf.poll();
     assert(wf.state().loaded && wf.state().slot == GameSlot::Scarlet);
     assert(client.list_calls == 2 && client.catalog_calls == 1);  // catalog reused!
+
+    // 7. The editor follows the sidebar's game when it changes, and its own switcher still picks the other one. Unsaved
+    //    edits wait for their game, unless its save changed meanwhile.
+    auto load = [&] { wf.poll(); jobs.wait(PokemonWorkflow::kJobKey); wf.poll(); };
+    assert(wf.follow_active_game(GameSlot::Violet));  // (the first time)
+    load();
+    assert(wf.state().slot == GameSlot::Violet && wf.state().edits.empty());
+    pk::Values mine = wf.state().save.mons[0].v;
+    mine.level = 77;
+    wf.set_edit({-1, 0}, mine);
+    assert(!wf.follow_active_game(GameSlot::Violet) && wf.state().edits.size() == 1);
+    assert(wf.follow_active_game(GameSlot::Scarlet));
+    load();
+    assert(wf.state().slot == GameSlot::Scarlet && wf.state().loaded && wf.state().edits.empty());
+    assert(wf.select_slot(GameSlot::Violet));  // (the page's switcher)
+    load();
+    assert(!wf.follow_active_game(GameSlot::Scarlet) && wf.state().slot == GameSlot::Violet);
+    assert(wf.state().edits.size() == 1 && wf.state().edits.begin()->second.level == 77 && !wf.state().status_error);
+    assert(wf.select_slot(GameSlot::Scarlet));
+    load();
+    save_key_ver.store(2);
+    assert(wf.follow_active_game(GameSlot::Violet));
+    load();
+    assert(wf.state().loaded && wf.state().edits.empty() && wf.state().status_error);  // (dropped, and said)
 
     jobs.shutdown();
 }
@@ -2810,6 +2869,23 @@ def build_and_run_vk_glue_suite(cxx, extra_flags, label, td):
     print(f"PASS [vk_glue:{label}] ({Path(cxx[0]).name}): {run.stdout.strip()}")
 
 
+def check_cheat_icons():
+    """Every item cheat's icon is the item the save editor gives, and what the start screen asks zaprompts for."""
+    model = (ROOT / "runtime/ui/launcher/domain/cheats_model.cpp").read_text(encoding="utf-8")
+    table = model[model.index("int cheat_icon_item("):model.index("std::string cheat_icon_item_list(")]
+    icons = {k: int(v) for k, v in re.findall(r'\{"(\w+)", (\d+)\}', table)}
+    engine = (ROOT / "tools/zaimport/SaveCheatEngine.cs").read_text(encoding="utf-8")
+    items = {k: int(v) for k, v in re.findall(r'\["(\w+)"\] = new\("\w+", InventoryType\.\w+, (\d+)\)', engine)}
+    items["shiny_charm"] = int(re.search(r"const int ShinyCharmItem = (\d+);", engine).group(1))
+    assert len(items) >= 11
+    for k, v in items.items():
+        assert icons.get(k) == v, f"{k}: icon {icons.get(k)}, item {v}"
+    catalog = model[model.index("default_cheat_catalog()"):model.index("int cheat_icon_item(")]
+    for k in icons:
+        assert f'"{k}"' in catalog, f"{k}: not a cheat"
+    print("OK cheat icons")
+
+
 def build_and_run_party_icons_latch_suite(cxx, extra_flags, label, td):
     """Extracts the real party_icons_kick_for()/party_icons_kick() from runtime/ui/launcher.mm and
     proves:
@@ -3079,6 +3155,7 @@ def build_and_run_zaimport_client_suite(cxx, extra_flags, label, td):
 def main():
     require_san = os.environ.get("REQUIRE_SANITIZERS", "0") == "1"
     skip_san = os.environ.get("SKIP_SANITIZERS", "0") == "1" or os.name == "nt"
+    check_cheat_icons()
     with tempfile.TemporaryDirectory(prefix="pokev-m2-test-") as td:
         cxx = find_cxx()
         build_and_run_controller_suite(cxx, ["-O2"], "standard", td)

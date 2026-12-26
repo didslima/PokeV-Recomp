@@ -33,11 +33,13 @@ LauncherController::LauncherController(LauncherBackendHooks hooks, IUpdaterServi
         if (res.ok) {
             const char *title = res.kind == SaveOpKind::Import  ? "Save imported"
                               : res.kind == SaveOpKind::Restore ? "Backup restored"
+                              : res.kind == SaveOpKind::NewGame ? "Ready for a new game"
                                                                 : "Save exported";
             notifications_.push(ToastKind::Success, title, res.message);
         } else {
             const char *title = res.kind == SaveOpKind::Import  ? "Save import failed"
                               : res.kind == SaveOpKind::Restore ? "Backup restore failed"
+                              : res.kind == SaveOpKind::NewGame ? "Could not start over"
                                                                 : "Save export failed";
             notifications_.push(ToastKind::Error, title, res.message);
         }
@@ -312,6 +314,7 @@ bool LauncherController::switch_active_game(GameSlot slot) {
     if (state_.active_game == slot) return true;
 
     state_.active_game = slot;
+    state_.saves_slot = slot;  // (as the Pokémon editor and the cheats do: each page's own switcher picks the other game)
     state_.changing_game_folder = false;
     state_.setup_source_dir.clear();
     if (build_workflow_) build_workflow_->clear_error();
@@ -556,6 +559,14 @@ void LauncherController::open_confirm_restore_backup(GameSlot slot, const std::s
     state_.confirm_modal.open_requested = true;
 }
 
+void LauncherController::open_confirm_new_game(GameSlot slot) {
+    if (is_exclusive_action_blocked()) return;
+    state_.confirm_modal = PendingConfirmModal{};
+    state_.confirm_modal.kind = PendingConfirmKind::NewGame;
+    state_.confirm_modal.target_slot = slot;
+    state_.confirm_modal.open_requested = true;
+}
+
 void LauncherController::clear_confirm_open_flag() {
     state_.confirm_modal.open_requested = false;
 }
@@ -575,14 +586,15 @@ void LauncherController::confirm_pending_modal() {
         return;
     }
 
-    if (kind == PendingConfirmKind::RestoreBackup) {
+    if (kind == PendingConfirmKind::RestoreBackup || kind == PendingConfirmKind::NewGame) {
         if (is_exclusive_action_blocked()) {
             notifications_.push(ToastKind::Warning, "Operation already running",
                                 "Wait for the current save or build operation to finish first.");
             return;
         }
-        if (!save_workflow_ || target_path.empty()) return;
-        if (save_workflow_->start_restore(slot, target_path)) {
+        const bool restore = kind == PendingConfirmKind::RestoreBackup;
+        if (!save_workflow_ || (restore && target_path.empty())) return;
+        if (restore ? save_workflow_->start_restore(slot, target_path) : save_workflow_->start_new_game(slot)) {
             state_.save_op_busy = true;
         } else {
             notifications_.push(ToastKind::Warning, "Save operation already running",

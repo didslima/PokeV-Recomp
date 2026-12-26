@@ -68,7 +68,7 @@ Choose it when you start a new adventure, and the game itself keeps the rules:
 - **Level cap** that rises as you beat Gyms, Titans and Team Star bosses.
 - **Tougher battles:** Set mode, and no items except Poké Balls.
 
-You can skip the opening and follow your run in **F1 > Nuzlocke**. Battle Tower faints don't count, and Link Play is off
+You can skip the opening (in a normal adventure too) and follow your run in **F1 > Nuzlocke**. Battle Tower faints don't count, and Link Play is off
 during a run. [Read all the rules](docs/NUZLOCKE.md).
 
 ## Download
@@ -183,7 +183,7 @@ program for your processor.
 <summary><strong>Can I use my Switch save?</strong></summary>
 
 Yes, if you have exported it from your console. Import it in the **Saves** tab of the start screen, which also makes
-backups.
+backups. **New game** there starts from the beginning and keeps your save as a backup.
 
 </details>
 

@@ -87,7 +87,13 @@ public:
                     PokemonWorkflowDeps deps);
 
     // Switches active Violet/Scarlet target save cleanly (blocked while Apply is running).
+    // Unsaved edits are kept for when it is shown again (if its save is still the same then).
     bool select_slot(GameSlot slot);
+
+    // The game chosen for Play (the sidebar's switcher): the editor goes to it when it changes, and the first time. The
+    // editor's own switcher still picks the other game until then. True when another save is shown now; while an Apply
+    // runs nothing happens, and the next call does it.
+    bool follow_active_game(GameSlot active);
 
     // Call once per frame while Pokémon view is active: ingests completed job results and triggers
     // initial/changed save list or debounced legality check.
@@ -128,6 +134,13 @@ private:
         std::vector<pk::Mon> mons;
     };
 
+    struct KeptEdits {  // the other game's, not saved yet
+        std::string key;  // of the save they were made on
+        std::map<PkSlot, pk::Values> edits;
+        PkSlot sel{-1, 0};
+        int box = 0;
+    };
+
     bool start_job(PokemonJobKind kind);
     void drop_edits_internal();
     void mark_edited_internal();
@@ -138,6 +151,9 @@ private:
     NotificationCenter &toasts_;
     PokemonWorkflowDeps deps_;
     PokemonEditorState st_;
+    KeptEdits kept_[2];
+    bool followed_ = false;
+    GameSlot followed_game_ = GameSlot::Violet;
 
     mutable std::mutex mu_;
     PendingResult pending_;

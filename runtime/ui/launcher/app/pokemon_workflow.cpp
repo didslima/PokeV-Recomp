@@ -34,6 +34,8 @@ void PokemonWorkflow::mark_edited_internal() {
 bool PokemonWorkflow::select_slot(GameSlot slot) {
     if (st_.busy && st_.active_job == PokemonJobKind::Apply) return false;
     if (st_.slot == slot && (st_.loaded || !st_.error.empty() || st_.busy)) return false;
+    if (st_.slot != slot && st_.loaded && !st_.edits.empty())
+        kept_[slot_index(st_.slot)] = {st_.key, st_.edits, st_.sel, st_.box};
     st_.slot = slot;
     st_.loaded = false;
     st_.has_sel = false;
@@ -46,6 +48,14 @@ bool PokemonWorkflow::select_slot(GameSlot slot) {
     st_.status_error = false;
     drop_edits_internal();
     return true;
+}
+
+bool PokemonWorkflow::follow_active_game(GameSlot active) {
+    if (followed_ && followed_game_ == active) return false;
+    if (st_.busy && st_.active_job == PokemonJobKind::Apply) return false;
+    followed_ = true;
+    followed_game_ = active;
+    return st_.slot != active && select_slot(active);
 }
 
 void PokemonWorkflow::retry_load() {
@@ -354,6 +364,18 @@ void PokemonWorkflow::poll() {
                 if (done.ok) {
                     st_.save = std::move(done.save);
                     st_.key = done.key;
+                    KeptEdits kept = std::move(kept_[slot_index(st_.slot)]);
+                    kept_[slot_index(st_.slot)] = KeptEdits{};
+                    if (!kept.edits.empty() && kept.key == done.key) {
+                        st_.edits = std::move(kept.edits);
+                        st_.sel = kept.sel;
+                        st_.has_sel = true;
+                        st_.box = kept.box;
+                        mark_edited_internal();  // (checked again)
+                    } else if (!kept.edits.empty()) {
+                        st_.status_msg = "The save changed: it was read again and the unsaved edits were dropped.";
+                        st_.status_error = true;
+                    }
                 } else {
                     st_.tried_key = done.key;
                 }
