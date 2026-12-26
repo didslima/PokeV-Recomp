@@ -19,6 +19,7 @@ PRESET = {
     "LARECOMP_WORLD_SKIP_NATIVE": "1",
     "LARECOMP_WORLD_LOCAL": "0",
     "LARECOMP_WORLD_GLASS": "1",
+    "LARECOMP_WORLD_RAIN": "1",
     "LARECOMP_WORLD_GRASS_TRANSMISSION": "0.25",
     "LARECOMP_WORLD_WATER": "1",
     "LARECOMP_WORLD_GGX": "1",
@@ -71,6 +72,7 @@ PRESET = {
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rr", action="store_true", help="request NVIDIA Ray Reconstruction")
+    parser.add_argument("--native-rain", action="store_true", help="keep the original rain opacity")
     parser.add_argument("--clouds", type=float, default=float(PRESET["LARECOMP_WORLD_CLOUDS"]),
                         help="volumetric coverage from 0 (clear) to 1 (default %(default)s)")
     parser.add_argument("--moonlight", type=float, default=float(PRESET["LARECOMP_WORLD_MOONLIGHT"]),
@@ -88,6 +90,8 @@ def main():
 
     env = os.environ.copy()
     env.update(PRESET)
+    if options.native_rain:
+        env["LARECOMP_WORLD_RAIN"] = "0"
     env["LARECOMP_WORLD_CLOUDS"] = str(options.clouds)
     env["LARECOMP_WORLD_MOONLIGHT"] = str(options.moonlight)
     env["LARECOMP_WORLD_RR"] = env["LARECOMP_WORLD_RR_RAW"] = "1" if options.rr else "0"

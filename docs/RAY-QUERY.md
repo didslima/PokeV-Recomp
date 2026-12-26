@@ -383,6 +383,7 @@ or map is hard-coded. The diagnostic log prints the weight.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
+| `LARECOMP_WORLD_RAIN` | 0 | Soften coverage on the observed straight-alpha rain particle shaders. The traced launcher enables this. Pass `--native-rain` before the executable to keep original opacity. Weather timing, movement and depth fade remain game-controlled. This does not trace refraction through particles. |
 | `LARECOMP_WORLD_CLOUDS` | 0 | Exterior cloud coverage from 0 (clear) to 1 with relighting, water and dome replacement active. The traced launcher uses 0.55. Pass `--clouds 0` before the executable to disable the volume. |
 | `LARECOMP_WORLD_MOONLIGHT` | 1 | Nighttime multiplier (0–8) on the existing cold directional beam after night EV. Fades with the night weight. The traced launcher uses 2. Pass `--moonlight 1` before the executable to restore the earlier intensity. This does not depend on a visible lunar disc or change lamp power. |
 | `LARECOMP_WORLD_NIGHT_EV` | 0 | Attenuate the cold beam by up to eight stops, before calculating the atmosphere, reflections and GI. |

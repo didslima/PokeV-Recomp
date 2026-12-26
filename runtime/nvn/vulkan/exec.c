@@ -2328,7 +2328,7 @@ typedef struct {
     VkShaderModule gs;       // layered drawing without shaderOutputLayer (layer_gs.h); or NULL
     bool capture_mixed;   // only allow known opaque materials on mixed passes
     int stone;             // albedo slot for optional stone displacement
-    bool world_point, world_inline, world_probe, world_window;
+    bool world_point, world_inline, world_probe, world_window, world_rain;
     int world_kind, world_cutout;
     int capture_slots;    // diagnostic world triangle capture, zero on normal pipelines
     bool canopy;
@@ -2523,6 +2523,13 @@ static void compile_program(void *arg) {
         free(eye);
         p->starter_eyes = sf != NULL;
         if (p->starter_eyes) LOG("[fur] iris shader enabled\n");
+        if (sv && !sf && p->world_rain) {
+            char *shader = world_rain(p->fi->msl);
+            if (shader) sf = vk_glsl_to_spirv(shader, STAGE_FRAGMENT, "world rain", &nf);
+            free(shader);
+            p->world_rain = sf != NULL;
+            LOG("[world] rain transmission %s\n", sf ? "enabled" : "unavailable");
+        }
         if (sv && !sf && p->world_window) {
             char *shader=world_glass(p->fi->msl);
             if (shader) sf=vk_glsl_to_spirv(shader,STAGE_FRAGMENT,"world glass",&nf);
@@ -2743,6 +2750,16 @@ static bool translate_program_now(Prog *p) {
                                                "binding = 37) uniform sampler2D t5;"))
                 p->stone = slot;
         }
+    }
+    // Restrict transmission to the observed straight-alpha rain particle pairs.
+    if (vk_ray_world && p->fi->ntex == 4 && p->vi->out_mask == 63 &&
+        p->code[0] && p->code[1] && p->cmax[0] >= 0x230 && p->cmax[1] >= 0x230 &&
+        ENV("LARECOMP_WORLD_RAIN") && atoi(ENV("LARECOMP_WORLD_RAIN"))) {
+        uint64_t fs = hmix(1469598103934665603ull, (const void *)(uintptr_t)(p->code[1]+0x30), 0x200);
+        uint64_t vs = hmix(1469598103934665603ull, (const void *)(uintptr_t)(p->code[0]+0x30), 0x200);
+        p->world_rain = (fs == 0xd4516f7767db9a0cull &&
+                         (vs == 0x1a47ce70fdf2106eull || vs == 0x9c49fe804e027a5aull)) ||
+                        (fs == 0xded95dd2a6299fa2ull && vs == 0x0c21cfca022aa939ull);
     }
     if (vk_ray_world && p->fi->ntex==11 && p->code[1] && p->cmax[1]>=0x230 &&
         ENV("LARECOMP_WORLD_GLASS") && atoi(ENV("LARECOMP_WORLD_GLASS"))) {

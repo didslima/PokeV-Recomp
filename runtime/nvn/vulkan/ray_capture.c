@@ -507,6 +507,25 @@ char *world_point(const char *source) {
     return full;
 }
 
+char *world_rain(const char *source) {
+    if (!source || !strstr(source, "out vec4 c0;") || !strstr(source, "uniform sampler2D t3;") ||
+        strstr(source, "dropCoverage") || !strstr(source, "c0[3] = as_f(r3);")) return NULL;
+    const char *end = strrchr(source, '}');
+    if (!end || end < strstr(source, "c0[3] = as_f(r3);")) return NULL;
+    // Keep particle coverage, depth fade, motion and tint. The color attachment
+    // uses SRC_ALPHA, so attenuate coverage only once. Preserve the bright core.
+    static const char tail[] =
+        "  float dropCoverage = clamp(c0.a, 0., 1.);\n"
+        "  c0.a = dropCoverage * mix(.18, .46, smoothstep(.1, .95, dropCoverage));\n"
+        "}\n";
+    size_t n = (size_t)(end - source);
+    char *result = malloc(n + sizeof tail);
+    if (!result) return NULL;
+    memcpy(result, source, n);
+    memcpy(result + n, tail, sizeof tail);
+    return result;
+}
+
 // The 16-texture lighting variant evaluates cascades inline. Its t7 is
 // depth, not visibility. Only for the matched program, replace that block
 // with a read from t8 and take its normal no-cascade continuation. The
