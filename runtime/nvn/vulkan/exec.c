@@ -13106,6 +13106,17 @@ static void ssgi_apply(TexBackend *tb) {
                 previous_guided=guided;
                 if (reuse && guided) history[5]=post_view(post_image(79-k,hw,hh));
                 reprojection[18]=reuse ? (guided ? 2.f : 1.f) : 0.f;
+                if (guided && reuse) {
+                    // Relative inverse VP rays. Column 2 cancels at the eye.
+                    // Estimate reciprocal distance from reverse Z, neglecting
+                    // the far-plane term for this angular confidence test.
+                    for (int j=0;j<3;j++) {
+                        int column=j==2?12:4*j;
+                        for (int c=0;c<3;c++)
+                            reprojection[20+4*j+c]=pc[column+c]-pc[16+c]*pc[column+3];
+                        reprojection[23+4*j]=(pc[16+j]-eye[j])*pc[11];
+                    }
+                }
                 reprojection[19]=(variance ? -1.f : 1.f)*(room_active?.95f:.8f);
                 history[0]=post_view(reflection);
                 history[2]=reuse ? post_view(post_image_f(37-k,hw,hh,fmt)) : history[0];

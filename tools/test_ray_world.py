@@ -247,21 +247,21 @@ void main(){
             path.write_text("""#version 460
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_buffer_reference_uvec2 : require
-layout(local_size_x=17) in;
+layout(local_size_x=23) in;
 layout(buffer_reference,std430) buffer Results {vec4 sums[];};
 layout(push_constant) uniform Test {uvec2 outAddr;} outputData;
-struct Params {mat4 toPrevious; vec4 dims; vec4 prm;};
+struct Params {mat4 toPrevious; vec4 dims; vec4 prm; vec4 rayX,rayY,rayZ;};
 Params pc;
 int lane;
 #define textureSize(a,b) ivec2(4)
 #define texelFetch(a,b,c) read_ ## a(b)
 vec4 read_light(ivec2 p){return vec4(vec3(all(equal(p,ivec2(1)))?.25:2.),1.);}
-vec4 read_previous(ivec2 p){return vec4(1.,1.,1.,0.);}
+vec4 read_previous(ivec2 p){return vec4(1.,1.,1.,lane>=17?1.:0.);}
 vec4 read_finish(ivec2 p){
-    return vec4(.2,1.,.5,(lane==11||lane>=13)&&any(notEqual(p,ivec2(1)))?.9:.5);
+    return vec4(lane==19?.8:.2,1.,.5,(lane==11||lane>=13)&&any(notEqual(p,ivec2(1)))?.9:.5);
 }
 vec4 read_oldFinish(ivec2 p){
-    return vec4(lane==8?.8:.2,lane==9?0.:1.,lane==10?.9:.5,.5);
+    return vec4(lane==8||lane==19?.8:.2,lane==9?0.:1.,lane==10?.9:.5,.5);
 }
 vec4 read_oldSurface(ivec2 p){return vec4(0.,0.,.4,lane==4?.1:.5);}
 vec4 read_surface(ivec2 p){
@@ -280,8 +280,21 @@ void main(){
     pc.dims=vec4(4,4,lane==6?0:(lane>=8?2:1),lane==5||lane==7?-.8:.8);
     // Equal-depth, equal-luminance neighbors differ only in metallic tint.
     // Test fixed and adaptive blur with glossy and diffuse weights.
+    // A previous bright reflection seen on a flat receiver. A sideways
+    // eye shift moves the lobe for polished surfaces. Pure rotation, axial
+    // translation, rough reflections and diffuse light retain history.
+    pc.rayX=pc.rayY=vec4(0.);
+    pc.rayZ=vec4(0.,0.,1.,0.);
+    if(lane>=17){
+        pc.dims.w=-.8;
+        if(lane==18)pc.toPrevious[3].x=.3;
+        else if(lane==20)pc.rayZ.w=.3;
+        else pc.rayX.w=.3;
+        if(lane==21)pc.dims.z=1.;
+        if(lane==22)pc.rayX.w=.001;
+    }
     pc.prm=vec4(lane>=15?-1.:1.,float(lane&1),0.,0.);
-    if(lane>=13)blur();else resolve();
+    if(lane>=13&&lane<17)blur();else resolve();
     Results(outputData.outAddr).sums[lane]=color;
 }
 """, encoding="utf-8")

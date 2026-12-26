@@ -891,6 +891,16 @@ adaptive passes. A coplanar metal trim and matte wall can have the same
 base luminance but very different reflected radiance. Diffuse filtering
 ignores this extra guide. Raw Ray Reconstruction skips its allocation.
 
+Glossy history also accounts for camera translation. The filter
+estimates how far the view direction at the receiver has moved relative
+to the GGX width (roughness squared, with a 0.006 floor). Between 0.35
+and 1.5 lobe widths it fades both history confidence and old variance.
+This keeps a moving reflection from inheriting a bright sample solely
+because its floor tile reprojected correctly. The angular estimate uses
+reverse depth without the far-plane term. Pure rotation about the eye
+and a straight approach along the viewing ray preserve the old weight.
+This is a receiver test and does not track moving reflected objects.
+
 With variance enabled, `LARECOMP_WORLD_WIDE_FILTER=1` runs the adaptive
 filter at strides 1, 2, 4 and 8 in lighting-buffer pixels. Starting
 with adjacent samples reduces gaps around rare bright lamp paths.
