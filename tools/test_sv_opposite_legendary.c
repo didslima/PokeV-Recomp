@@ -28,6 +28,10 @@ void sv_opposite_reset(void);
 void sv_tower_call(u64 L, u64 f, u64 ci, u64 n) { (void)L, (void)f, (void)ci, (void)n; }
 void rt_log(const char *fmt, ...) { (void)fmt; }
 static const char *slot = "scarlet";
+static bool kept;    // sv_opposite_save.c's (test_sv_opposite_save.py): the save has the other one already
+static int noted;
+bool sv_opposite_save_has(void) { return kept; }
+void sv_opposite_save_caught(void) { noted++; }
 const char *fs_game_slot(void) { return slot; }
 
 static void w64(u64 a, u64 v) { memcpy(B(a), &v, 8); }
@@ -295,6 +299,24 @@ int main(void) {
         // back to the start screen: all forgotten
         sv_opposite_reset(), nothing_is_told(), assert(!start_over("sub_018", "End") && area(game) == OWN);
     }
+    // the save has the other one from an earlier session: nobody comes, however often it is loaded; and this game's own stays gone
+    for (int game = 0; game < 2; game++) {
+        const char *name = game ? "violet" : "scarlet";
+        kept = true, noted = 0, on(name, true), a_save(true, "End"), frames(16);
+        assert(area(game) == 0xe6 + game), frames(LONG), item(w.in_field, 2, 0, TRUE_), frames(LONG);
+        assert(!w.reopened && start_over("sub_018", "End")), nothing_is_told();
+        // written down in the session it was caught in: as before
+        kept = false, on(name, true), a_save(true, "End"), frames(16), area(game), frames(LONG);
+        assert(w.reopened == 1 && !noted && version(BATTLE, (u64)game) == !(u64)game);
+        caught_in(EVENT_), assert(noted == 1), kept = true, frames(LONG);
+        assert(version(WORDS, (u64)game) == !(u64)game && nobody_talks()), item(w.in_field, 2, 0, TRUE_), frames(LONG), assert(w.reopened == 1);
+        // this game's own, caught: not noted
+        kept = false, noted = 0, on(name, true), a_save(false, "InProgress"), frames(16), area(game), version(BATTLE, (u64)game), caught_in(EVENT_), assert(!noted);
+        // the option off: nothing, with or without it
+        unsetenv(FLAG), kept = game, on(name, true), a_save(true, "End"), frames(LONG);
+        assert(area(game) == 0xe6 + game && !w.reopened && !start_over("sub_018", "End")), caught_in(EVENT_), assert(!noted), setenv(FLAG, "1", 1);
+    }
+    kept = false;
     // the scripts aren't as expected: nothing missing here is taken for "caught"
     on("scarlet", true), a_save(true, "End"), set(w.g, "C10578806AC30DCA3", 0, 0), frames(LONG), assert(area(0) == 0xe6 && !w.reopened);
     on("scarlet", true), a_save(true, "End"), set(w.g, "C9AA363B3CCC264AA", 0, 0), frames(LONG), assert(area(0) == 0xe6 && !w.reopened);

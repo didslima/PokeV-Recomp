@@ -1135,7 +1135,7 @@ static void save_failed(HostFs *fs, const char *what, const char *path, int erro
     plat_notice(text);
 }
 
-static void sync_dir_of(const char *path) {
+void fs_sync_dir_of(const char *path) {
     char d[1100];
     snprintf(d, sizeof d, "%s", path);
     char *slash = strrchr(d, '/');
@@ -1149,7 +1149,7 @@ static void sync_dir_of(const char *path) {
 
 // the working copy over the file in one step (Windows' rename doesn't replace an existing file; with the UTF-8
 // code page the A function takes our paths as they are)
-static int replace_file(const char *from, const char *to) {
+int fs_replace_file(const char *from, const char *to) {
 #ifdef _WIN32
     if (MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return 0;
     LOG("[save] replace %s failed (Windows error %lu)\n", to, (unsigned long)GetLastError());
@@ -1243,14 +1243,14 @@ static bool commit_slot(const char *path) {
     if (!has_flags && errno != ENOENT) return false;
     if (has_flags && !sync_save_file(flags_pending)) return false;
     if (!stat(pending, &st)) {
-        if (!sync_save_file(pending) || replace_file(pending, path)) return false;
-        sync_dir_of(path);
+        if (!sync_save_file(pending) || fs_replace_file(pending, path)) return false;
+        fs_sync_dir_of(path);
     } else if (errno != ENOENT || !has_flags) return false;
     // A missing working copy with pending flags means the data rename already succeeded. Finish that pair
     // on retry; never discard its flags or let a fresh mount read the new data with the old flags.
     if (has_flags) {
-        if (replace_file(flags_pending, flags)) return false;
-        sync_dir_of(flags);
+        if (fs_replace_file(flags_pending, flags)) return false;
+        fs_sync_dir_of(flags);
     }
     return true;
 }
@@ -1435,6 +1435,9 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
         if (f->dropped && f->fd < 0) { OUT(int64_t, 0) = 0; resp_size(resp, 8); break; }  // (nothing open: empty)
         ssize_t n = pread(f->fd, (void *)(uintptr_t)b->addr, (size_t)size, off);
         if (n < 0) resp->result = errno_result();
+        struct stat sb;
+        extern void sv_opposite_save_read(const char *path, uint64_t addr, uint64_t size);  // runtime/hle/sv_opposite_save.c
+        if (n > 0 && !off && !g_game_is_la && !fstat(f->fd, &sb) && sb.st_size == n) sv_opposite_save_read(f->path, b->addr, (uint64_t)n);
         if (n > 0 && !f->scratch && strstr(f->path, "savedata")) {
             LOG("[save] read %s off %lld size %lld -> guest %llx\n", f->path, (long long)off, (long long)size, (unsigned long long)b->addr);
             extern void save_editor_file_read(const char *path, uint64_t addr, int64_t off, int64_t size);
@@ -1628,6 +1631,8 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         commit(fs);
         extern void rt_sv_prologue_saved(const char *root, const char *slot);  // runtime/hle/sv_prologue.c
         if (!fs->journaled) rt_sv_prologue_saved(fs->root, g_game_slot);  // (Scarlet / Violet write in place)
+        extern void sv_opposite_save_written(const char *dir);  // runtime/hle/sv_opposite_save.c
+        if (!g_game_is_la) sv_opposite_save_written(fs->root);
         break;
     }
     case 11: case 12: OUT(int64_t, 0) = 0x40000000; resp_size(resp, 8); break;

@@ -57,8 +57,14 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
   the next start of the game: the scene is read once). Its scene file is a layer (`cache/opposite_legendary/`, made by
   `tools/za/sv_opposite_legendary.py` from the player's files), its species changed as the game reads it; the version
   answers go through `sv_cross_version.c`. Never write the event's state (save data: InProgress would bring this game's
-  own back). That the other one was caught isn't remembered after a reload. `[opposite]` log lines.
+  own back). That the other one was caught: `sv_opposite_save.c`. `[opposite]` log lines.
   `tools/test_sv_opposite_legendary.py`.
+- `runtime/hle/sv_opposite_save.c`: `save_0/opposite_legendary.txt`, the saves that have the other game's legendary
+  already, each by the first half of the SHA-256 it ends in: never by folder or trainer, so a save swapped, restored or
+  older isn't taken for one that has it. Added to after a commit, once the save on the disk is whole and holds the
+  Pokémon, and with every later save (option off too). Any doubt (no file, damaged, a later version's): not caught,
+  never the other way round. Whoever changes a save in place carries its line over (`sv_opposite_edit_before` /
+  `_after`). The save's format: `sv_save_format.h`. `tools/test_sv_opposite_save.py`.
 - `runtime/nvn/vulkan/device.c`: present, `[mem]` and `[scale]` log lines, screenshots.
 - `runtime/nvn/maxwell/translate.c`: Maxwell shader -> GLSL/MSL.
 - `runtime/ui/launcher.mm`: the start screen (game-file setup, save import, update check).

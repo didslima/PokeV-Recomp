@@ -1123,6 +1123,9 @@ static void ensure_save_root(const std::string &root) {
 // Held while the start screen rewrites a save (import, restore, cheats): refused while a copy of the game runs on it
 // (save_lock.h; game_in_play() knows only Link's Awakening, and only this process). Without locks (NONE) it goes on as
 // it always did.
+// What is known of a save goes by its contents (runtime/hle/sv_opposite_save.c): carried over by whoever changes it here
+extern "C" unsigned sv_opposite_edit_before(const char *dir);
+extern "C" void sv_opposite_edit_after(const char *dir, unsigned games);
 struct SaveEditGuard {
     SaveLock l = {};
     SaveLockResult r;
@@ -1977,6 +1980,7 @@ static bool cheats_apply(const char *slot, const std::vector<int> &indices, cons
     for (auto &sp : specs) argv.push_back(remove_id ? "--remove" : "--apply"), argv.push_back(sp.c_str());
     argv.push_back(NULL);
 
+    unsigned opposite = sv_opposite_edit_before(s0.c_str());
     PlatProc p = plat_spawn(argv.data(), log.c_str(), false);
     if (!p) {
         g_cheat_msg = TR("Failed to start save editor helper.", "Falha ao iniciar o utilitário de edição de save.");
@@ -2001,6 +2005,7 @@ static bool cheats_apply(const char *slot, const std::vector<int> &indices, cons
                                      "Falha na validação/edição do save (save original intacto): ")) + reason;
         return false;
     }
+    sv_opposite_edit_after(s0.c_str(), opposite);
 
     for (int idx : indices) {
         if (idx >= 0 && idx < (int)(sizeof g_cheats / sizeof *g_cheats) && g_cheats[idx].supported)

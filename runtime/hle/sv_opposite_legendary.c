@@ -1,6 +1,6 @@
 // Pokémon Scarlet / Violet 4.0.0: Area Zero's second legendary Pokémon (the event sub_018: Koraidon in Scarlet, Miraidon in
 // Violet) once more as the other game's, after the player has caught this game's. A PROTOTYPE, off by default
-// (LARECOMP_SV_OPPOSITE_LEGENDARY=1): that the other one was caught is not remembered beyond this session (below).
+// (LARECOMP_SV_OPPOSITE_LEGENDARY=1). That the other one was caught: sv_opposite_save.c.
 //
 // The event is one for both games. Two things tell them apart, and both are changed for this event alone:
 //   its scripts ask "is this Scarlet?" twice (sv_cross_version.c ASKERS: the battle, camera, cry, texts)
@@ -24,8 +24,9 @@
 // other one stands there. With the option off, at any moment, a save has what the game made of it: End and caught, nobody
 // there.
 //
-// What is missing: a save has no place for "the other one was caught too". It is remembered until a save is loaded or the
-// game ends; the next start has it there again. Not solved here, on purpose: a new flag needs a decision about saves.
+// A save has no place for "the other one was caught too": a file next to it has (sv_opposite_save.c), written once the game
+// has saved the Pokémon. Until then it is remembered here: the game stopped without saving, the Pokémon is gone too, and
+// the next start has it there again.
 // Knocked out, or the battle lost, it is back when the player has been out of Area Zero (the game does this for its own by the
 // state and the flag, which are both past it here).
 #include "../hle.h"
@@ -68,12 +69,14 @@ const uint8_t *rt_lua_find(uint64_t t, const char *name);  // framepace.c
 bool rt_lua_ask(uint64_t L, const uint8_t *f, const LuaValue *args, int n, LuaValue *res, int nres);  // sv_event_wait.c
 
 enum { NO_MODEL, OWN, OTHER };
+void sv_opposite_save_caught(void);  // sv_opposite_save.c (its lock is taken under this one's, never the other way round)
+bool sv_opposite_save_has(void);
 // The file is read on the game's loader threads, the rest runs on the scripts' one.
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static struct {
     bool on;         // the option, and its file is there (settled when the RomFS is indexed: never changes while the game runs)
     bool caught;     // this game's own, in the save being played: its flag and its event's state both say so
-    bool done;       // the other one, since this save was loaded
+    bool done;       // the other one, since this save was loaded (before: sv_opposite_save_has)
     bool event;      // the event as it began last is the other one's: to its end, whatever is read meanwhile
     int model;       // who stands in the scene as it was read last
     uint32_t reads, opened;  // how often it was read; the read the scene was last opened for (0: never)
@@ -82,6 +85,7 @@ static struct {
 } s;
 static uint32_t g_look;
 RT_ON_RESET(sv_opposite_reset) { memset(&s, 0, sizeof s), g_look = 0; }
+static bool done(void) { return s.done || sv_opposite_save_has(); }  // (under the lock)
 
 static uint64_t rd64(uint64_t a) { return *(const uint64_t *)(uintptr_t)a; }
 static uint32_t rd32(uint64_t a) { return *(const uint32_t *)(uintptr_t)a; }
@@ -102,7 +106,7 @@ const char *sv_opposite_layer(void) {
     made = f;
     if (f) fclose(f);
     LOG("[opposite] the other game's legendary in Area Zero: %s\n",
-        made ? "on (a prototype: its capture isn't remembered)" : "off, its file isn't made yet");
+        made ? "on (a prototype)" : "off, its file isn't made yet");
     pthread_mutex_lock(&lock);
     s.on = made;
     pthread_mutex_unlock(&lock);
@@ -123,7 +127,7 @@ void sv_opposite_scene_read(uint64_t addr, const char *path, uint64_t off, uint6
         s.reads++, s.model = NO_MODEL;
         if (h != SCENE_FNV[own]) LOG("[opposite] not the scene this is made for (a mod's?): left as it is\n");
         else {
-            s.model = s.caught && !s.done ? OTHER : OWN;
+            s.model = s.caught && !done() ? OTHER : OWN;
             if (s.model == OTHER) for (int i = 0; i < 2; i++) d[SPECIES_AT[i]] = SPECIES_LOW[!own];
             LOG("[opposite] the area is loading: %s\n", s.model == OTHER ? "the other game's legendary" : "this game's own");
         }
@@ -210,7 +214,7 @@ void rt_sv_opposite_script(uint64_t L, uint64_t globals) {
     // once a read; and again when the event is over, this one not caught, and the player outside (isInField: not Area Zero
     // nor its stations, seen; another room only puts it off)
     const uint8_t *in = field(field(field(G, "C8F93126DACB9F8DD"), "S93A2C11A3020463D"), "isInField");
-    bool wanted = caught && !s.done && s.model == OTHER && (s.opened != s.reads || (s.event && is_true(at(in, 2))));
+    bool wanted = caught && !done() && s.model == OTHER && (s.opened != s.reads || (s.event && is_true(at(in, 2))));
     pthread_mutex_unlock(&lock);
     uint64_t name = wanted ? quiet(globals) : 0;
     if (!name) { s.steady = 0; return; }
@@ -235,7 +239,7 @@ static uint64_t caller(uint64_t ci, uint32_t line, uint32_t size) {
 static int pc_of(uint64_t ci) { return (int)((int64_t)(rd64(ci + 0x20) - rd64(rd64(rd64(rd64(ci)) + 0x18) + 0x40)) / 4 - 1); }
 
 // (under the lock) the other one stands there, not caught yet
-static bool there(void) { return s.caught && !s.done && s.model == OTHER && s.opened == s.reads; }
+static bool there(void) { return s.caught && !done() && s.model == OTHER && s.opened == s.reads; }
 
 // The state's name has just been answered: End becomes the event's own name, the string at hand (the asking function's first
 // register), which is none of the states they look for:
@@ -263,8 +267,8 @@ void sv_opposite_call(uint64_t L, uint64_t f, uint64_t ci, uint64_t n) {
     else if (s.event && f == SET_FLAG_FN) {
         uint64_t by = caller(ci, EVENT_LINE, EVENT_SIZE);
         if (by && pc_of(by) == EVENT_FLAG_PC) {
-            s.done = true;
-            LOG("[opposite] the other game's legendary is caught (remembered until a save is loaded or the game ends)\n");
+            s.done = true, sv_opposite_save_caught();
+            LOG("[opposite] the other game's legendary is caught (written down with the game's next save)\n");
         }
     }
     pthread_mutex_unlock(&lock);
