@@ -446,6 +446,15 @@ void main(){
     vec3 p=vec3(0),d=vec3(0,0,1);
     vec3 energy=reflectedSources(p,d,2.)*(pi*.25*.25);
     float residual=length(energy-vec3(.5,.25,.125));
+    // Integrate the compensation exactly over survival probabilities
+    // 0, 1/4, 1/2, 3/4 and 1, including a very faint path.
+    for(int j=0;j<=5;j++){
+        float peak=j==5?.00001:float(j)*.005;
+        float gain=0.;
+        for(int i=0;i<16;i++)
+            gain+=continuationWeight(peak,.02,(float(i)+.5)/16.)/16.;
+        residual+=abs(gain-(j==0?0.:1.));
+    }
     // With no scattering source, a view toward the sun must see the
     // shadow transmittance for the same ray and integration step count.
     vec3 up=vec3(0,1,0), at=vec3(float(k)*61.,100.,512.);

@@ -812,8 +812,14 @@ increase in preview brightness or `--terminal empty` to require identical
 results when there are no available sources. The previews are tone
 mapped and cannot measure linear energy.
 
-Triangles outside the
-proposal set are still reachable by ordinary paths. Coverage can
+For isolated transport a low-throughput diffuse continuation uses
+Russian roulette. Below 0.02 peak throughput (0.0001 for paths from
+the glossy pass), the survival probability scales with throughput and
+has a 25% floor. Zero throughput terminates immediately. A surviving
+path divides its throughput by that probability so even a dim surface
+can reflect a bright light without losing its BRDF contribution.
+
+Triangles outside the proposal set are still reachable by ordinary paths. Coverage can
 change as the cache is populated, including a one-frame delay for
 newly observed surfaces. Small or masked details can be missed.
 This requires history and emission. Disable direct sources separately
