@@ -120,6 +120,8 @@ with tempfile.TemporaryDirectory() as folder:
             glossy = shader[shader.index("vec3 fresnel("):shader.index("float random01(inout uint state);")]
             random = shader[shader.index("float random01(inout uint state){"):].split("}", 1)[0] + "}"
             sampled_entry = shader[shader.index("uvec4 sampledEntry("):shader.index("vec3 proposeEmitter(")]
+            portals = shader[shader.index("// Balance the diffuse"):shader.index("float glossPdf(")]
+            portals += shader[shader.index("vec3 incoming("):shader.index("void main(")]
             reservoir = shader[shader.index("vec3 sampleEmitter("):shader.index("vec3 incoming(")]
             glossy += shader[shader.index("int glossySamples("):shader.index("// Next-event estimation")]
         if name == "world":
@@ -420,6 +422,42 @@ void trace(vec3 p,vec3 d,float t,bool anyHit,out uint id,out float dist,out floa
     id=0;dist=t;visible=t<5.?1.:0.;
 }
 """ + reservoir + """
+#undef texelFetch
+#define texelFetch(binding,p,lod) opening(p)
+#define cloudSky(p,d,l,c,a,w,n) vec3(1.)
+#define sunlit(p,d) 1.
+int arrangement;
+vec4 opening(ivec2 p){
+    // Identical projections from a duplicate draw or a larger, farther pane.
+    float scale=p.y==1&&arrangement==1?2.:1.;
+    float offset=p.y==1&&arrangement==2?10.:0.;
+    return p.x==0?vec4(offset,.5*scale,2.*scale,2.):vec4(scale,scale,0.,4.*scale*scale);
+}
+""" + portals + """
+#undef sunlit
+#undef cloudSky
+#undef texelFetch
+#define texelFetch sampleLight
+float paneError(uint k){
+    vec3 n=vec3(0,0,1),p=vec3(0),uv=vec3((float(k)+.5)/128.,.65,.25);
+    vec3 d=normalize(vec3(2.*uv.x-1.,.8,2.));
+    float density=d.z/3.14159265;
+    float pdf=1./(d.z*d.z*d.z);
+    float error=0.;
+    for(int i=0;i<3;i++){
+        arrangement=i;
+        float proposal=i==2?pdf*.5:pdf;
+        float balance=portalMIS(p,d,density,2);
+        float diffuse=incoming(p,n,n,2,uv,n,vec3(.04),0.).x;
+        // The two power-heuristic weights must sum to one.
+        error=max(error,abs(diffuse*proposal/density+balance-1.));
+        if(i==2)continue;
+        float gloss=incoming(p,n,n,1,uv,n,vec3(.04),.5).x;
+        error=max(error,abs(incoming(p,n,n,2,uv,n,vec3(.04),.5).x-gloss));
+        error=max(error,abs(incoming(p,n,n,2,uv+vec3(0,0,.5),n,vec3(.04),.5).x-gloss));
+    }
+    return error;
+}
 void main(){
     uint k=gl_LocalInvocationID.x;
     vec3 sum=vec3(0);
@@ -458,7 +496,7 @@ void main(){
         splitError=max(splitError,abs(emitterPick(vec2(0,1),.375,8.)-3.));
         integral+=bins/float(bands);
     }
-    Results(pc.outAddr).sums[k+256u]=vec4(estimate/1024.,splitError,integral/16.,0.);
+    Results(pc.outAddr).sums[k+256u]=vec4(estimate/1024.,splitError,integral/16.,paneError(k));
     const float pi=3.14159265;
     uvec4 source=uvec4(0u,floatBitsToUint(pi),floatBitsToUint(1.),0u);
     for(int i=0;i<256;i++){

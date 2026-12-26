@@ -953,9 +953,14 @@ The room is a cutaway. Rays escaping through its absent camera wall
 would flood the house with sunlight. Bounds of the matched curtain
 meshes define up to 16 approximate axis-aligned openings. The renderer
 tests rays against the scene BVH and samples the sky through these openings
-using both cosine and area samples. A power heuristic combines the two.
-This assumes disjoint windows and does not model transmission through
-the cloth. The exterior backdrop itself remains a forward draw.
+using both BRDF and area samples. Both branches of the power heuristic
+use the combined solid-angle density of all openings along that ray.
+A second curtain draw or two windows that overlap in projection should
+not brighten the room twice. The sampled rectangle contributes directly
+to the density to avoid losing it at a rounded edge. Headless checks
+cover duplicate, aligned and disjoint projections for diffuse paths,
+and duplicate and aligned projections for glossy paths. Cloth transmission
+remains unmodeled. The exterior backdrop itself remains a forward draw.
 Unrecognized rooms or missing window submissions can still go dark.
 
 A 32 by 18 grid meters the geometric mean luminance of opaque surfaces

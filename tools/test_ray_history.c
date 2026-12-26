@@ -487,6 +487,7 @@ int main(int argc, char **argv) {
             double split=0.;
             for (int i=256;i<384;i++) {
                 assert(result[i][1]<1.e-5f);
+                assert(result[i][3]<1.e-5f); // window PDF and MIS partition
                 split+=result[i][2]/128.;
             }
             assert(split>.999 && split<1.001);
@@ -599,7 +600,7 @@ int main(int argc, char **argv) {
     else if (shadow)
         puts("GPU shadow reprojection, reset, disocclusion and clipping verified");
     else if (gloss)
-        puts("GPU GGX white furnace, sphere irradiance, water Fresnel, light occlusion and emitter MIS verified");
+        puts("GPU GGX white furnace, sphere irradiance, water Fresnel, light occlusion, overlapping windows and emitter MIS verified");
     else if (collision)
         puts("GPU displaced key, slot reuse and concurrent collisions verified");
     else
