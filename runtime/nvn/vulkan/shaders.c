@@ -670,7 +670,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "    int taps=clamp(int(abs(pc.opts.y)),1,32);\n"
             "    for(int i=0;i<taps;i++){\n"
             "        float theta=phase+float(i)*2.39996323;\n"
-            "        vec3 dir=L+pc.opts.x*sqrt((float(i)+.5)/float(taps))*(cos(theta)*T+sin(theta)*B);\n"
+            "        vec3 dir=L+abs(pc.opts.x)*sqrt((float(i)+.5)/float(taps))*(cos(theta)*T+sin(theta)*B);\n"
             "        hits+=outside(origin,dir,apertures())?1.-sunlit(origin,dir):1.;\n"
             "    }\n"
             "    float visibility=(1.-hits/float(taps))*transmittance(P);\n"

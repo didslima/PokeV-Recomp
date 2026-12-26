@@ -267,6 +267,18 @@ if args.log:
         assert rgb.getextrema() == ((0, 255),) * 3
         r, g, b = rgb.split()
         assert r.tobytes() == g.tobytes() == b.tobytes()
+    control = args.log.parent / "build" / "opaque_blades.png"
+    if control.exists() and "[world] blade normal transmittance" in log:
+        from PIL import ImageChops
+        with Image.open(control) as im:
+            opaque = im.convert("RGB").getchannel(0)
+        assert opaque.size == r.size
+        brighter = sum(ImageChops.subtract(r, opaque).histogram()[3:])
+        darker = sum(ImageChops.subtract(opaque, r).histogram()[3:])
+        print(f"Blade transmission increased visibility at {brighter} pixels and reduced it at {darker}")
+        assert darker == 0, "Blade transmission must not reduce direct visibility"
+        if not (args.room or args.plaza) and re.search(r'grass [1-9][0-9]* actors', log):
+            assert brighter > 0, "Expected visible blade shadows in the field control"
     if "[world] paired deferred lighting at " in log:
         from PIL import ImageChops
         folder = args.log.parent / "build"

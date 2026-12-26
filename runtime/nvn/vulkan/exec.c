@@ -8367,7 +8367,7 @@ static bool water_path_enabled(void) {
 }
 
 
-static TexBackend *sun_dump, *bounce_dump, *gloss_dump, *emission_dump, *fixture_dump[3], *live_dump, *balance_dump;
+static TexBackend *sun_dump, *bounce_dump, *gloss_dump, *emission_dump, *fixture_dump[3], *live_dump, *blade_dump, *balance_dump;
 static NvnTexEntry *gtao_tex_entry(ShaderInfo *si, int i);
 static struct {
     uint64_t frame;
@@ -9473,6 +9473,16 @@ static void draw_(CmdRec *r, bool indexed) {
         } else if (pr->capture_slots == 9) {
             unsigned tag = st.stencil_ref[0] & 255;
             capture_row[2] = tag==0x15 ? 4 : tag==0x16 ? 5 : 1;
+            if (pr->world_kind==5 && capture_row[2]==1) {
+                static int opacity=-1;
+                if (opacity<0) {
+                    const char *s=ENV("LARECOMP_WORLD_GRASS_TRANSMISSION");
+                    float t=s?strtof(s,NULL):0.f;
+                    opacity=t>=.02f && t<=.5f ? (int)lroundf((1.f-t)*255.f) : 0;
+                    if (opacity) LOG("[world] blade normal transmittance %.3f\n",1.f-opacity/255.f);
+                }
+                if (opacity) capture_row[2]=(float)(256+opacity);
+            }
             // Keep only landscape and static scenery. Neither guest buffer
             // pointers nor instance numbers alone identify a placed mesh.
             if (tag == 1 || pr->world_kind == 0) {
@@ -10817,7 +10827,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[53];  // 22-25: ping-pong diffuse and depth/normal history
+    static TexBackend img[54];  // 22-25: ping-pong diffuse and depth/normal history
      // 17: signed skin correction, 18/19: optional comparison, 20: sun visibility
     // (11 / 12: pvao_apply's raw and filtered AO, 13 / 14 its normals, 15 / 16 its closed depth, at the character image's size)
     TexBackend *d = &img[i];
@@ -11992,6 +12002,15 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
         post_pass(vk_cmd(),"world.frag",in,5,live_dump,NULL,false);
         pc[29]=-pc[29];
     }
+    if (vk_ray_world && frame==(uint64_t)gtao_env("LARECOMP_SUN_DUMP",0) &&
+        gtao_env("LARECOMP_WORLD_GRASS_COMPARE",0)) {
+        // Same frame, retained mesh, alpha masks and sun rays. Use the
+        // otherwise unused sign of the angular radius for the control.
+        blade_dump=post_image(53,mw,mh);
+        pc[28]=-pc[28];
+        post_pass(vk_cmd(),"world.frag",in,5,blade_dump,NULL,false);
+        pc[28]=-pc[28];
+    }
     post_pc_big=saved;
     post_nearest_count=nearest;
     sun_mask=post_view(dst);
@@ -12192,6 +12211,10 @@ void vk_save_skin_pair(uint64_t frame) {
         renderer_save_texture_tex(world_pair[1],"build/pair_traced.png");
         world_pair[0]=world_pair[1]=NULL;
         LOG("[world] paired deferred lighting at %llu\n",(unsigned long long)vk_world_pair);
+    }
+    if (blade_dump) {
+        renderer_save_texture_tex(blade_dump,"build/opaque_blades.png");
+        blade_dump=NULL;
     }
     if (live_dump) {
         renderer_save_texture_tex(live_dump, "build/current.png");

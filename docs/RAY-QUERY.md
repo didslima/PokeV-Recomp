@@ -655,7 +655,21 @@ programs and geometry with incompatible varyings remain limitations.
 Cutout visibility uses 64 samples per triangle. Solid variants without
 a discard read albedo once and preserve full coverage. Matched cutout
 variants use the material threshold from CB7 or the grass cutoff of
-0.5. Covered samples block a ray without another constant attenuation.
+0.5. Covered samples are opaque by default.
+
+For the identified grass blade pass only, LARECOMP_WORLD_GRASS_TRANSMISSION
+accepts a normal-incidence fraction between 0.02 and 0.50. Other values
+keep blades opaque. Oblique rays travel through more tissue and transmit
+less light. Overlapping blades multiply transmission on visibility rays.
+Bounce rays sample that same probability. The opacity byte is kept in
+the stored triangle, without changing its cutout bits. This is a scalar
+thin-sheet approximation and does not model spectral scattering.
+
+Set LARECOMP_WORLD_GRASS_COMPARE=1 alongside a sun dump to write
+opaque_blades.png for the same frame and rays as sun.png. The field
+log check verifies increased visibility and rejects darker control
+differences of three or more levels from the transmission pass.
+
 Coarse silhouettes,
 faceted shadow boundaries and camera-dependent color at disocclusions
 can still be visible.

@@ -83,6 +83,17 @@
     "            continue;\n"\
     "        }\n"\
     "        float opacity=(mesh.v[i].w>>24)>=251u?1.:unpackUnorm4x8(mesh.v[i].w).a;\n"\
+    "        // Alpha bytes 128..250 are thin blade optical coverage.\n"\
+    "        // Beer-Lambert through a sheet. Grazing paths see more tissue.\n"\
+    "        if((mesh.v[i].w>>24)>=128u&&(mesh.v[i].w>>24)<=250u){\n"\
+    "            vec3 a=uintBitsToFloat(mesh.v[i].xyz);\n"\
+    "            vec3 n=cross(uintBitsToFloat(mesh.v[i+1].xyz)-a,uintBitsToFloat(mesh.v[i+2].xyz)-a);\n"\
+    "            float cosine=abs(dot(n,dir))*inversesqrt(max(1e-20,dot(n,n)));\n"\
+    "            opacity=1.-pow(1.-opacity,1./clamp(cosine,.05,1.));\n"\
+    "        }\n"\
+    "#ifdef WORLD_LIVE_ONLY\n"\
+    "        if(pc.opts.x<0.&&(mesh.v[i].w>>24)>=128u)opacity=1.;\n"\
+    "#endif\n"\
     "        if(!shadow&&opacity<1.){\n"\
     "            float xi=fract(52.982*fract(dot(dir,vec3(19.231,7.17,42.59))+float(i%997u)*.173));\n"\
     "            if(xi>=opacity)continue;\n"\
