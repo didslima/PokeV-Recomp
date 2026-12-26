@@ -101,6 +101,7 @@ with tempfile.TemporaryDirectory() as folder:
         if name == "bounce":
             glossy = shader[shader.index("vec3 fresnel("):shader.index("float random01(inout uint state);")]
             random = shader[shader.index("float random01(inout uint state){"):].split("}", 1)[0] + "}"
+            sampled_entry = shader[shader.index("uvec4 sampledEntry("):shader.index("vec3 proposeEmitter(")]
             reservoir = shader[shader.index("vec3 sampleEmitter("):shader.index("vec3 incoming(")]
             glossy += shader[shader.index("int glossySamples("):shader.index("// Next-event estimation")]
         if name == "world":
@@ -165,7 +166,7 @@ with tempfile.TemporaryDirectory() as folder:
             path.write_text("".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M)), encoding="utf-8")
             subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
             subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
-            for count in (0, 1, 127, 129, 1237, 4096, 5000, 7168, 8000, "merge", "mergefull", "grid", "fine", "overflow"):
+            for count in (0, 1, 127, 129, 1237, 4096, 5000, 7168, 8000, "hdr", "merge", "mergefull", "grid", "fine", "overflow"):
                 subprocess.run([exe, spv, f"cdf{count}"], check=True)
             # Run the production reprojection function with deterministic
             # 4x4 receiver neighborhoods. Change one rejection cue per lane.
@@ -222,9 +223,12 @@ vec4 sampleLight(int bindingIndex,ivec2 p,int lod){
 #define texelFetch sampleLight
 """ + water + random + """
 layout(buffer_reference,std430) buffer Mesh {uvec4 v[];};
-""" + glow_hit + """
+""" + glow_hit + sampled_entry + """
 bool overflowMask(){
     Mesh m=Mesh(pc.outAddr);
+    if(uintBitsToFloat(sampledEntry(m,1032u,0u).z)!=1024. ||
+       sampledEntry(m,1032u,1u).z!=0u ||
+       uintBitsToFloat(sampledEntry(m,1032u,2u).z)!=1./8192.)return false;
     hitBary=vec2(.01);
     if(hitGlow(m,1024u,pc.outAddr)!=0x123456u || hitGlow(m,1027u,pc.outAddr)!=0u)return false;
     hitBary=vec2(.05); // folded cell 255

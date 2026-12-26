@@ -761,7 +761,13 @@ path. This tie break does not change shadow-ray visibility.
 
 With `LARECOMP_WORLD_MESH_LIGHTS=1`, a GPU scan builds a cumulative
 distribution over up to 7,168 cached emissive triangles. Weights are
-area times linear luminance. At each eligible path vertex, a sample
+area times linear luminance. The scan sums each lane locally before
+adding its offset, so a group of dim lights after a bright panel
+does not transfer its combined probability to a disabled face.
+Both sampling techniques use the difference between adjacent cumulative
+weights for the PDF. If that difference rounds to zero, the triangle
+can still be reached by a BRDF sample without a competing light sample.
+At each eligible path vertex, a sample
 on a triangle is tested against the BVH. Light and BRDF sampling
 use the power heuristic in solid angle. The terminal environment
 segment does not add another surface sample. Triangles outside the

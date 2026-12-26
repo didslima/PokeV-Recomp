@@ -41,7 +41,8 @@ int main(int argc, char **argv) {
     bool fine=cdf && !strcmp(argv[2],"cdffine");
     bool overflow=cdf && !strcmp(argv[2],"cdfoverflow");
     bool grid=fine || overflow || (cdf && !strcmp(argv[2],"cdfgrid"));
-    int entries = fine ? 1023 : overflow ? 1024 : (grid || full_merge) ? 7168 : merge ? 257 : cdf ? atoi(argv[2]+3) : 0;
+    bool hdr=cdf && !strcmp(argv[2],"cdfhdr");
+    int entries = hdr ? 7168 : fine ? 1023 : overflow ? 1024 : (grid || full_merge) ? 7168 : merge ? 257 : cdf ? atoi(argv[2]+3) : 0;
     bool collision = !shadow && !surface && argc == 3 && !gloss && !glow && !finish && !hidden && !cdf;
     bool history = !shadow && !surface && !collision && !gloss && !cdf;
     bool saturated = collision && !strcmp(argv[2], "saturated");
@@ -147,6 +148,13 @@ int main(int argc, char **argv) {
         if (finish) index[3] = 0x72778899;
     }
     if (gloss) {
+        // The middle interval vanished when the prefix was rounded.
+        float cumulative[3]={1024.f,1024.f,1024.f+0x1p-13f};
+        for (int j=0;j<3;j++) {
+            uint32_t *light=mesh+(1032+j)*4;
+            light[2]=0x38000000u;
+            memcpy(light+3,cumulative+j,4);
+        }
         // The last 22-bit history slot is also the last sparse bucket.
         // Another slot hashes to it but must not see the owner's mask.
         uint32_t *record=mesh+(35842+3*65535)*4;
@@ -193,7 +201,9 @@ int main(int argc, char **argv) {
             }
         }
         for (int i=0;i<7168;i++) {
-            float weight=i%23+1;
+            // The first lane contains a bright sign. Each lamp in the next
+            // lane is below half a ULP at the sign's cumulative weight.
+            float weight=hdr ? (i==0 ? 1024.f : i>=56 && i<112 ? 0x1p-15f : 0.f) : i%23+1;
             memcpy(index+4*(i+2)+2,&weight,sizeof weight);
         }
     }
@@ -380,6 +390,19 @@ int main(int argc, char **argv) {
                 }
                 assert(fabs(norm-sum)<sum*1e-5);
             }
+        } else if (hdr) {
+            float total,last=0;
+            memcpy(&total,index+6,4);
+            assert(total==1024.f+56*0x1p-15f);
+            for (int i=0;i<entries;i++) {
+                float prefix,weight;
+                memcpy(&prefix,index+4*(i+2)+3,4);
+                memcpy(&weight,index+4*(i+2)+2,4);
+                assert(prefix>=last && prefix<=total);
+                if (weight==0.f) assert(prefix==last);
+                last=prefix;
+            }
+            assert(last==total);
         } else if (cdf) {
             unsigned count=entries>7168 ? 7168 : (unsigned)entries;
             assert(index[5]==count);
