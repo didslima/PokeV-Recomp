@@ -10,6 +10,7 @@ import tempfile
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--dark", action="store_true", help="Verify an isolated light-off capture")
+parser.add_argument("--all-proposals", action="store_true", help="Require a nonempty mesh audit with no dropped proposals")
 parser.add_argument("--plaza", action="store_true", help="Check urban geometry and a material emission dump")
 parser.add_argument("--room", action="store_true", help="Check a house capture with traced window lighting")
 parser.add_argument("--gpu", action="store_true", help="Run headless Vulkan retention tests")
@@ -37,6 +38,8 @@ if args.unlit_fixtures and not args.plaza:
     parser.error("--unlit-fixtures requires --plaza")
 if (args.denoise or args.rr) and not args.log:
     parser.error("--denoise and --rr require --log")
+if args.all_proposals and not args.log:
+    parser.error("--all-proposals requires --log")
 if args.water and not args.log:
     parser.error("--water requires --log")
 if args.dark and not args.log:
@@ -156,7 +159,7 @@ with tempfile.TemporaryDirectory() as folder:
             path.write_text("".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M)), encoding="utf-8")
             subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
             subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
-            for count in (0, 1, 127, 129, 1237, 4096, 5000, "merge", "grid", "fine", "overflow"):
+            for count in (0, 1, 127, 129, 1237, 4096, 5000, 7168, 8000, "merge", "mergefull", "grid", "fine", "overflow"):
                 subprocess.run([exe, spv, f"cdf{count}"], check=True)
             # Run the production reprojection function with deterministic
             # 4x4 receiver neighborhoods. Change one rejection cue per lane.
@@ -311,7 +314,7 @@ void main(){
     for(uint h=0u;h<2u;h++){
         uint bits=airHalf(uvec4(vec4(65535.)),h);
         for(uint b=0u;b<32u;b++){
-            if(bits==0u || airTake(bits,k%64u,h)!=64u*(k%64u)+32u*h+b)residual+=1.;
+            if(bits==0u || airTake(bits,k%112u,h)!=64u*(k%112u)+32u*h+b)residual+=1.;
         }
         if(bits!=0u)residual+=1.;
     }
@@ -592,11 +595,17 @@ if args.log:
             else:
                 assert any(high > 0 for low, high in peaks), "No glossy transport"
             print("Glossy radiance range", peaks)
+    if args.all_proposals:
+        counts_at_dump = re.search(r"\[world\] saved build/mesh_sources.csv at \d+\s+"
+                                   r"\[world\] mesh lights (\d+)/(\d+) weight", log)
+        assert counts_at_dump, "Missing mesh proposal audit"
+        used, requested = map(int, counts_at_dump.groups())
+        assert 0 < used == requested, f"Mesh proposal coverage {used}/{requested}"
     if "[world] saved build/mesh_sources.csv" in log:
         import csv, math
         with (args.log.parent / "build" / "mesh_sources.csv").open(newline="") as stream:
             records = list(csv.DictReader(stream))
-        assert len(records) <= 4096
+        assert len(records) <= 7168
         for row in records:
             assert all(math.isfinite(float(row[k])) for k in ("x", "y", "z", "area", "u", "v", "power"))
             assert float(row["area"]) >= 0 and float(row["power"]) >= 0

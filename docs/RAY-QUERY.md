@@ -509,8 +509,8 @@ Geometry and cloud shadow boundaries still have sampling noise.
 The local approximation clips the view segment to a four-metre sphere
 around each bright triangle and checks visibility at two angular
 quadrature points. Sources fade between 56 and 64 metres. It skips
-screen-only sources. A 64-texel mask selects nearby bright triangles
-from all 4096 possible entries, independent of publication order. Upsampling uses a
+screen-only sources. A 112-texel mask selects nearby bright triangles
+from all 7168 possible entries, independent of publication order. Upsampling uses a
 quadratic B-spline with a compact depth gate. Distant background
 samples cannot contribute to an isolated foreground silhouette. It can still show
 noise or miss small lights. This is a camera effect and does not add
@@ -576,6 +576,10 @@ frame. It lists world centroid XYZ, area, projected UV (possibly
 offscreen), final sampling weight, cached RGB, packed finish, first vertex
 and original luminance times area before duplicate removal.
 Readback is asynchronous, so leave a few frames after the capture.
+Use `tools/test_ray_world.py --log game.log --plaza --all-proposals`
+to require a nonempty distribution with no capacity overflow at the
+dump frame. This tests proposal storage, not lamp visibility or the
+number of nonzero weights after duplicate removal.
 Use LARECOMP_WORLD_FIXTURES=RRGGBB:EV for an exact
 color match, for example AABBCC:1.0,112233:-0.5. For a known wet/dry
 transition, RRGGBB-RRGGBB:EV matches the segment between two measured
@@ -607,7 +611,7 @@ measured area and redirects the other triangles to its sampling density,
 emitting mask and radiance. A near match to a face that is itself
 being merged is left separate to avoid chains of uncertain matches.
 The geometry remains in the BVH. Adjacent bins, reordered faces and
-sources past the 4096 proposal limit are outside this check. It defaults
+sources past the 7168 proposal limit are outside this check. It defaults
 off. Compare the duplicate count and the two power columns in the audit.
 
 With LARECOMP_WORLD_LIGHT_GRID=1 and emission patches enabled, the
@@ -618,7 +622,7 @@ surface distance, cosine, visibility and radiance still determine light
 transport. Both explicit connections and BSDF hits use the distribution
 at the path vertex that spawned the ray. Outside the grid the ordinary
 power table remains active. This option is off by default. It requires
-about 4 MiB beyond the full patch-history layout and an extra compute
+about 7 MiB beyond the full patch-history layout and an extra compute
 dispatch. Sampling variance can change at cell boundaries.
 
 Geometry-backed indoor lamp shades switch this layout to 16×16 cells
@@ -697,7 +701,7 @@ A supplemental scan of live opaque geometry checks faces missing a
 cached sample. Near large surfaces use up to 4,096 depth checks, allowing
 a lit pane to be observed even if the triangle center is occluded.
 Faces up to 40 m from their center can use a finer 16 by 16 triangular
-proposal mask in a separate buffer (256 KiB including reserved audit space).
+proposal mask in a separate buffer (448 KiB including reserved audit space).
 Both light sampling and BRDF hits use this same mask and occupied area.
 These large or partially obscured sources require on-screen confirmation
 at the sampled point and contribute nothing to offscreen reflections.
@@ -708,7 +712,7 @@ retain the fine mask when it leaves the view. A 3 MiB sparse table
 stores ownership and two 128-bit masks per slot. Each frame the mask
 is copied into that frame's sampling distribution with a new proposal
 ID. Occupied area and shared-exponent radiance are retained, including
-for water reflection hits. If all 4,096 sampling slots are occupied,
+for water reflection hits. If all 7,168 sampling slots are occupied,
 a retained fine face instead carries its 22-bit history key. Ordinary
 path hits and water reflections consult the original 16×16 mask only
 while the sparse bucket still belongs to that face. This avoids
@@ -736,7 +740,7 @@ shadow caster takes precedence. An isolated proxy still occludes the
 path. This tie break does not change shadow-ray visibility.
 
 With `LARECOMP_WORLD_MESH_LIGHTS=1`, a GPU scan builds a cumulative
-distribution over up to 4,096 cached emissive triangles. Weights are
+distribution over up to 7,168 cached emissive triangles. Weights are
 area times linear luminance. At each eligible path vertex, a sample
 on a triangle is tested against the BVH. Light and BRDF sampling
 use the power heuristic in solid angle. The terminal environment

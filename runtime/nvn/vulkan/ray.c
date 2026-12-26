@@ -487,7 +487,11 @@ static void world_sync(VkCommandBuffer cmd) {
                          0, 1, &b, 0, NULL, 0, NULL);
 }
 
-enum { AUDIT_BYTES = 4096*32 };
+// Mesh light table offsets in uvec4 units. Two header rows, 7168
+// proposals, two audit and two fine-mask rows per proposal, then
+// 65536 three-row history buckets. The spatial grid follows at 232450.
+// 13-bit IDs 7169..7232 encode overflow mask owners, never proposals.
+enum { AUDIT_BYTES = 7168*32 };
 enum { HISTORY_SLOTS = 1u<<22, HISTORY_MAX = 3000000 };
 static const char history_source[] =
     "#version 460\n"
@@ -525,7 +529,7 @@ static const char history_source[] =
     "    vec3 anchor=uintBitsToFloat(fresh?mesh.v[from].xyz:cache.v[from].xyz);\n"
     "    // Retain offscreen scenery while the camera remains in the neighborhood.\n"
     "    // Each sparse slot stores its owner and two 128-bit masks.\n"
-    "    uint bucket=gl_NumWorkGroups.x*128u+20482u+3u*(slot&65535u);\n"
+    "    uint bucket=gl_NumWorkGroups.x*128u+35842u+3u*(slot&65535u);\n"
     "    vec3 delta=anchor-pc.eye.xyz;\n"
     "    float radius2=pc.radius*pc.radius;\n"
     "    if(dot(delta,delta)>radius2){\n"
@@ -607,14 +611,14 @@ static const char history_source[] =
     "        if(glow!=0u){\n"
     "            uint base=gl_NumWorkGroups.x*128u;\n"
     "            uint id=atomicAdd(table.v[base].w,1u);\n"
-    "            if(pc.eye.w>0.&&id<4096u){\n"
+    "            if(pc.eye.w>0.&&id<7168u){\n"
     "                vec3 a=uintBitsToFloat(mesh.v[target].xyz);\n"
     "                vec3 b=uintBitsToFloat(mesh.v[target+1].xyz)-a;\n"
     "                vec3 c=uintBitsToFloat(mesh.v[target+2].xyz)-a;\n"
     "                float area=.5*length(cross(b,c));\n"
     "                if(fine){\n"
     "                    uvec4 left=table.v[bucket+1u],right=table.v[bucket+2u];\n"
-    "                    uint offset=base+12290u+2u*id;\n"
+    "                    uint offset=base+21506u+2u*id;\n"
     "                    table.v[offset]=left;\n"
     "                    table.v[offset+1u]=right;\n"
     "                    mesh.v[target+2].w|=0x400000u;\n"
@@ -629,7 +633,7 @@ static const char history_source[] =
     "                    vec3 center=a+(b+c)/3.;\n"
     "                    vec4 h=pc.relativeVP*vec4(center-pc.eye.xyz,1.);\n"
     "                    vec2 st=h.w>0.?h.xy/h.w*vec2(.5,-.5)+.5:vec2(-1);\n"
-    "                    uint dst=base+4098u+2u*id;\n"
+    "                    uint dst=base+7170u+2u*id;\n"
     "                    table.v[dst]=floatBitsToUint(vec4(center,area));\n"
     "                    table.v[dst+1u]=uvec4(floatBitsToUint(st),floatBitsToUint(power),entry.w);\n"
     "                }\n"
@@ -637,9 +641,9 @@ static const char history_source[] =
     "            }else if(fine){\n"
     "                // No proposal remains. Carry the history owner instead of a\n"
     "                // coarse mask, otherwise a tiny pane can light a whole wall.\n"
-    "                // IDs above 4096 have no light-sampling PDF.\n"
+    "                // IDs above 7168 have no light-sampling PDF.\n"
     "                mesh.v[target+1].w=(glow>>8)|((slot&255u)<<24);\n"
-    "                mesh.v[target+2].w=finish|0x400000u|((4097u+(slot>>16))<<8)|((slot&65280u)<<16);\n"
+    "                mesh.v[target+2].w=finish|0x400000u|((7169u+(slot>>16))<<8)|((slot&65280u)<<16);\n"
     "            }\n"
     "        }\n"
     "    }\n"
@@ -672,14 +676,14 @@ static const char color_source[] =
     "    cache.v[index].w=(cache.v[index].w&0xffffffu)|0xfe000000u;\n"
     "    cache.v[index+1].w=g|((cells&255u)<<24);\n"
     "    cache.v[index+2].w=finish|((cells>>8)<<24)|(screenOnly?0x800000u:0u);\n"
-    "    if(id>=4096u)return;\n"
+    "    if(id>=7168u)return;\n"
     "    vec3 a=uintBitsToFloat(cache.v[index].xyz);\n"
     "    vec3 b=uintBitsToFloat(cache.v[index+1].xyz)-a;\n"
     "    vec3 c=uintBitsToFloat(cache.v[index+2].xyz)-a;\n"
     "    float area=.5*length(cross(b,c));\n"
     "    if(occupied!=0u){\n"
     "        // Fine masks follow the proposal table and optional audit records.\n"
-    "        uint base=offset+12290u+2u*id;\n"
+    "        uint base=offset+21506u+2u*id;\n"
     "        table.v[base]=fine0;\n"
     "        table.v[base+1]=fine1;\n"
     "        cache.v[index+2].w|=0x400000u;\n"
@@ -688,7 +692,7 @@ static const char color_source[] =
     "    vec3 rgb=vec3(g&63u,(g>>6)&63u,(g>>12)&63u)*(exp2(float(g>>18)-32.)/63.);\n"
     "    float power=area*dot(rgb,vec3(.2126,.7152,.0722));\n"
     "    if(pc.audit!=0u){\n"
-    "        uint dst=offset+4098u+2u*id;\n"
+    "        uint dst=offset+7170u+2u*id;\n"
     "        table.v[dst]=floatBitsToUint(vec4(center,area));\n"
     "        table.v[dst+1u]=uvec4(floatBitsToUint(uv),floatBitsToUint(power),material);\n"
     "    }\n"
@@ -807,7 +811,7 @@ static const char color_source[] =
     "                    // centroid even when every formerly lit cell is in view.\n"
     "                    // Distinguish a switched-off pane from an occluded pane.\n"
     "                    if(!detail||(table.v[slot].z>>8)==0u)return;\n"
-    "                    uint old=gl_NumWorkGroups.x*128u+20482u+3u*(slot&65535u);\n"
+    "                    uint old=gl_NumWorkGroups.x*128u+35842u+3u*(slot&65535u);\n"
     "                    if(atomicAdd(table.v[old].x,0u)!=slot+1u)return;\n"
     "                    for(uint j=0u;j<8u;j++){\n"
     "                        uint bits=table.v[old+1u+(j>>2)][j&3u];\n"
@@ -828,7 +832,7 @@ static const char color_source[] =
     "                    material=table.v[slot].w;\n"
     "                }\n"
     "                if(detail){\n"
-    "                    uint bucket=gl_NumWorkGroups.x*128u+20482u+3u*(slot&65535u);\n"
+    "                    uint bucket=gl_NumWorkGroups.x*128u+35842u+3u*(slot&65535u);\n"
     "                    if(occupied!=0u&&glow!=0u){\n"
     "                        uint owner=atomicCompSwap(table.v[bucket].x,0u,slot+1u);\n"
     "                        if(owner==0u||owner==slot+1u){\n"
@@ -936,13 +940,13 @@ static const char distribution_source[] =
             "// A moving camera may submit the same static face under another draw\n"
             "// identity. Merge repeated light proposals, leaving the BVH intact.\n"
             "// Two 16-bit list links per word keep shared memory below 16 KiB.\n"
-            "shared uint heads[1024], links[2048];\n"
+            "shared uint heads[256], links[3584];\n"
             "uint bucket(Data mesh,uint v){\n"
             "    vec3 a=uintBitsToFloat(mesh.v[v].xyz);\n"
             "    vec3 b=uintBitsToFloat(mesh.v[v+1].xyz);\n"
             "    vec3 c=uintBitsToFloat(mesh.v[v+2].xyz);\n"
             "    uvec3 p=uvec3(ivec3(floor((a+b+c)*(4./3.)+.5)));\n"
-            "    return (p.x*73856093u ^ p.y*19349663u ^ p.z*83492791u)&1023u;\n"
+            "    return (p.x*73856093u ^ p.y*19349663u ^ p.z*83492791u)&255u;\n"
             "}\n"
             "bool sameFace(Data mesh,uint a,uint b){\n"
             "    // Identical vertex order also preserves the barycentric patch layout.\n"
@@ -954,7 +958,7 @@ static const char distribution_source[] =
             "}\n"
             "void mergeFaces(Data lights,uint count,uint lane){\n"
             "    Data mesh=Data(pc.mesh);\n"
-            "    for(uint k=lane;k<1024u;k+=128u)heads[k]=0u;\n"
+            "    for(uint k=lane;k<256u;k+=128u)heads[k]=0u;\n"
             "    if(lane==0u)lights.v[1].w=0u;\n"
             "    memoryBarrierBuffer();\n"
             "    barrier();\n"
@@ -1008,15 +1012,15 @@ static const char distribution_source[] =
             "void main(){\n"
             "    Data lights=Data(pc.indexTable);\n"
             "    uint lane=gl_LocalInvocationID.x;\n"
-            "    uint count=min(lights.v[0].w,4096u);\n"
+            "    uint count=min(lights.v[0].w,7168u);\n"
             "    bool grid=gl_NumWorkGroups.x>1u;\n"
             "    if(!grid&&any(notEqual(pc.mesh,uvec2(0))))mergeFaces(lights,count,lane);\n"
             "    uint cell=gl_WorkGroupID.x;\n"
-            "    // Fit 16x16 tables of at most 1023 faces into the 64x4097\n"
+            "    // Fit 16x16 tables of at most 1023 faces into the 64x7169\n"
             "    // existing entries. Fall back to the full-capacity grid on overflow.\n"
             "    bool fine=gl_NumWorkGroups.x==256u&&count<1024u;\n"
             "    if(!fine&&cell>=64u)return;\n"
-            "    uint base=grid?217090u+cell*(fine?1024u:4097u)+1u:2u;\n"
+            "    uint base=grid?232450u+cell*(fine?1024u:7169u)+1u:2u;\n"
             "    uint span=(count+127u)/128u;\n"
             "    uint first=lane*span,last=min(count,first+span);\n"
             "    float sum=0.;\n"
@@ -1097,8 +1101,8 @@ static bool history_init(VkDevice dev) {
         vkDestroyShaderModule(dev,ci.stage.module,NULL);
     }
     return r==VK_SUCCESS &&
-        ray_buffer(&live.index, HISTORY_SLOTS*16+(live.light_grid?(217090+64*4097)*16:
-            32+4096*16+(live.patches?2*AUDIT_BYTES:(live.audit?AUDIT_BYTES:0))+(live.patch_history?65536*48:0)), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false) &&
+        ray_buffer(&live.index, HISTORY_SLOTS*16+(live.light_grid?(232450+64*7169)*16:
+            32+7168*16+(live.patches?2*AUDIT_BYTES:(live.audit?AUDIT_BYTES:0))+(live.patch_history?65536*48:0)), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false) &&
         ray_buffer(&live.history, HISTORY_SLOTS*(TRI_BYTES+(live.patches?4:0)), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
 }
 
@@ -1163,7 +1167,7 @@ static bool world_init(void) {
     uint32_t slots = live.retain ? WORLD_MAX + WATER_MAX + HISTORY_MAX : WORLD_MAX;
     if (!ray_buffer(&capture, WORLD_HEADER + (slots + WATER_MAX) * TRI_BYTES, input | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                     VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false) ||
-        !ray_buffer(&live.stats, WORLD_HEADER+32+(live.audit?AUDIT_BYTES+4096*16:0), VK_BUFFER_USAGE_TRANSFER_DST_BIT, true) ||
+        !ray_buffer(&live.stats, WORLD_HEADER+32+(live.audit?AUDIT_BYTES+7168*16:0), VK_BUFFER_USAGE_TRANSFER_DST_BIT, true) ||
         !ray_buffer(&live.instance, sizeof(VkAccelerationStructureInstanceKHR), input, true)) goto fail;
     // A water surface is submitted after lighting. Keep its vertices for the
     // next build only. A map/reset starts with an inactive tail, and fewer
@@ -1247,7 +1251,7 @@ static void save_mesh_sources(const uint32_t *p) {
     FILE *f=fopen("build/mesh_sources.csv","w");
     if (!f) return;
     fputs("x,y,z,area,u,v,power,rgb,finish,vertex,original_power\n",f);
-    for (unsigned i=0;i<p[21] && i<4096;i++) {
+    for (unsigned i=0;i<p[21] && i<7168;i++) {
         const uint32_t *src=p+24+i*8;
         float a[7];
         memcpy(a,src,sizeof a);
@@ -1293,9 +1297,9 @@ static void world_present(uint64_t frame) {
             VkBufferCopy counters={HISTORY_SLOTS*16,WORLD_HEADER,32};
             rec_CmdCopyBuffer(vk_cmd(), live.index.buffer, live.stats.buffer, 1, &counters);
             if (audit) {
-                VkBufferCopy records={HISTORY_SLOTS*16+32+4096*16,WORLD_HEADER+32,AUDIT_BYTES};
+                VkBufferCopy records={HISTORY_SLOTS*16+32+7168*16,WORLD_HEADER+32,AUDIT_BYTES};
                 rec_CmdCopyBuffer(vk_cmd(),live.index.buffer,live.stats.buffer,1,&records);
-                VkBufferCopy final={HISTORY_SLOTS*16+32,WORLD_HEADER+32+AUDIT_BYTES,4096*16};
+                VkBufferCopy final={HISTORY_SLOTS*16+32,WORLD_HEADER+32+AUDIT_BYTES,7168*16};
                 rec_CmdCopyBuffer(vk_cmd(),live.index.buffer,live.stats.buffer,1,&final);
             }
         }

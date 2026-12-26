@@ -13550,7 +13550,7 @@ static void water_apply_pending(void) {
             dome[29]=fminf(4.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_BEAMS",0)));
             if (dome[29]>0 && ((unsigned)dome[27]&1u)) {
                 TexBackend *beams=post_image_f(66,(tb->width+3)/4,(tb->height+3)/4,VK_FORMAT_R16G16B16A16_SFLOAT);
-                TexBackend *mask=post_image_f(68,64,1,VK_FORMAT_R32G32B32A32_SFLOAT);
+                TexBackend *mask=post_image_f(68,112,1,VK_FORMAT_R32G32B32A32_SFLOAT);
                 post_pass(vk_cmd(),"world_air_sources.frag",&atmosphere.params,1,mask,NULL,false);
                 VkImageView volume[]={dnow,dpre,world_air,atmosphere.params,post_view(mask)};
                 post_pass(vk_cmd(),"world_beams.frag",volume,5,beams,NULL,false);

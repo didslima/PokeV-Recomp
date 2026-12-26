@@ -17,7 +17,7 @@
         }                                                                                                              \
     } while (0)
 
-enum { FRAMES = 2048, TABLE = 128, BYTES = 9 * 1024 * 1024 };
+enum { FRAMES = 2048, TABLE = 128, BYTES = 13 * 1024 * 1024 };
 typedef struct {
     VkDeviceAddress mesh, index, history;
     uint32_t first, capacity;
@@ -35,11 +35,13 @@ int main(int argc, char **argv) {
     bool finish = argc == 3 && !strcmp(argv[2], "finish");
     bool hidden = argc == 3 && !strcmp(argv[2], "hidden");
     bool cdf = argc == 3 && !strncmp(argv[2], "cdf", 3);
-    bool merge=cdf && !strcmp(argv[2],"cdfmerge");
+    bool full_merge=cdf && !strcmp(argv[2],"cdfmergefull");
+    bool merge=full_merge || (cdf && !strcmp(argv[2],"cdfmerge"));
+    unsigned pairs=full_merge ? 3584u : 128u;
     bool fine=cdf && !strcmp(argv[2],"cdffine");
     bool overflow=cdf && !strcmp(argv[2],"cdfoverflow");
     bool grid=fine || overflow || (cdf && !strcmp(argv[2],"cdfgrid"));
-    int entries = fine ? 1023 : overflow ? 1024 : grid ? 4096 : merge ? 257 : cdf ? atoi(argv[2]+3) : 0;
+    int entries = fine ? 1023 : overflow ? 1024 : (grid || full_merge) ? 7168 : merge ? 257 : cdf ? atoi(argv[2]+3) : 0;
     bool collision = !shadow && !surface && argc == 3 && !gloss && !glow && !finish && !hidden && !cdf;
     bool history = !shadow && !surface && !collision && !gloss && !cdf;
     bool saturated = collision && !strcmp(argv[2], "saturated");
@@ -112,10 +114,10 @@ int main(int argc, char **argv) {
     VkBufferDeviceAddressInfo info = {.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = buffer};
     VkDeviceAddress start = vkGetBufferDeviceAddress(dev, &info);
     Params pc = {
-        .mesh = start, .index = start + 128 * 1024, .history = start + 4 * 1024 * 1024, .first = 1, .capacity = FRAMES, .radius = 72.f};
+        .mesh = start, .index = start + 512 * 1024, .history = start + 4 * 1024 * 1024, .first = 1, .capacity = FRAMES, .radius = 72.f};
     for (int i = 0; i < 4; i++)
         pc.relativeVP[i * 5] = 1;
-    uint32_t *mesh = base, *index = mesh + 128 * 1024 / 4;
+    uint32_t *mesh = base, *index = mesh + 512 * 1024 / 4;
     // No cascade submissions, even the shadow camera culled this caster.
     float pos[12] = {2, 0, 0, 0, 3, 0, 0, 0, 2, .5f, 0, 0};
     memcpy(mesh + 16, pos, sizeof pos);
@@ -136,7 +138,7 @@ int main(int argc, char **argv) {
             if (persistent) {
                 pc.eye[3]=14.f;
                 cache[TABLE*12]|=65536;
-                uint32_t *record=index+(TABLE+20482)*4;
+                uint32_t *record=index+(TABLE+35842)*4;
                 record[0]=1;
                 record[4]=3;
                 record[11]=0xc0000000u;
@@ -147,14 +149,14 @@ int main(int argc, char **argv) {
     if (gloss) {
         // The last 22-bit history slot is also the last sparse bucket.
         // Another slot hashes to it but must not see the owner's mask.
-        uint32_t *record=mesh+(20482+3*65535)*4;
+        uint32_t *record=mesh+(35842+3*65535)*4;
         record[0]=1u<<22;
         record[4]=1;
         record[11]=0x80000000u;
         for (int j=0;j<2;j++) {
             uint32_t *face=mesh+(1024+3*j)*4;
             face[7]=0xff123456u;
-            face[11]=0xff400000u|((4160u-j)<<8);
+            face[11]=0xff400000u|((7232u-j)<<8);
         }
     }
     if (cdf) {
@@ -163,7 +165,7 @@ int main(int argc, char **argv) {
             // Exercise the first and last vertex, table and cell. Eye at zero.
             pc.history=0;
             pc.first=pc.capacity=0;
-            for (int i=0;i<4096;i++) {
+            for (int i=0;i<7168;i++) {
                 index[4*(i+2)]=3*(i&1);
                 index[4*(i+2)+1]=1;
             }
@@ -175,22 +177,22 @@ int main(int argc, char **argv) {
             }
         } else if (!merge) pc.mesh=0;
         else {
-            // 128 distinct faces followed by their retained copies,
-            // then one face sharing an anchor but with a different edge.
-            for (int i=0;i<entries;i++) {
+            // Distinct faces followed by their retained copies. The odd-sized
+            // case ends with one matching anchor but a different edge.
+            for (unsigned i=0;i<(unsigned)entries;i++) {
                 float tri[12];
                 memcpy(tri,pos,sizeof tri);
                 for (int j=0;j<3;j++)
-                    tri[j*4+2]=(float)(i%128)*.125f+(i>=128?.001f:0.f);
-                if (i==256) tri[4]+=.015f;
+                    tri[j*4+2]=(float)(i%pairs)*.125f+(i>=pairs?.001f:0.f);
+                if (i==2*pairs) tri[4]+=.015f;
                 memcpy(mesh+12*i,tri,sizeof tri);
                 index[4*(i+2)]=3*i;
-                index[4*(i+2)+1]=(i==128?2:1);
+                index[4*(i+2)+1]=(i==pairs?2:1);
                 mesh[12*i+7]=0x12340000u+i;
-                mesh[12*i+11]=(i<128?0x400000u:0xa0800000u)|((unsigned)(i+1)<<8)|(i&255);
+                mesh[12*i+11]=(i<pairs?0x400000u:0xa0800000u)|((unsigned)(i+1)<<8)|(i&255);
             }
         }
-        for (int i=0;i<4096;i++) {
+        for (int i=0;i<7168;i++) {
             float weight=i%23+1;
             memcpy(index+4*(i+2)+2,&weight,sizeof weight);
         }
@@ -296,7 +298,7 @@ int main(int argc, char **argv) {
             pc.relativeVP[14] = 2;
         }
         if (test == 5) pc.eye[0] = 200; // leave even the wider region
-        if (persistent && test == 1) index[TABLE*4+3]=4096; // no remaining proposals
+        if (persistent && test == 1) index[TABLE*4+3]=7168; // no remaining proposals
         if (!grid) mesh[13] = 0;
         CHECK(vkBeginCommandBuffer(cmd, &begin));
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
@@ -316,7 +318,7 @@ int main(int argc, char **argv) {
         CHECK(vkQueueWaitIdle(q));
         if (surface) {
             assert((index[2]!=0)==(test!=2));
-            assert(index[(TABLE+20482)*4]==(test==2 ? 0u : 1u));
+            assert(index[(TABLE+35842)*4]==(test==2 ? 0u : 1u));
             assert(index[4*TABLE+3]==1);
             assert(mesh[19]>>24==254 && (mesh[23]&0xffffffu)!=0 && (mesh[23]>>24)==1);
             assert(mesh[27]>>24==0 && ((mesh[27]>>8)&8191u)==1 && (mesh[27]&0x800000u));
@@ -325,14 +327,14 @@ int main(int argc, char **argv) {
             memcpy(&area,index+TABLE*4+9,sizeof area);
             assert(area==1.125f*8.f/256.f);
             assert(mesh[27]&0x400000u);
-            const uint32_t *mask=index+(TABLE+12290)*4;
+            const uint32_t *mask=index+(TABLE+21506)*4;
             assert(mask[0]==0x00030003 && mask[7]==0xc000c000);
             for (int j=1;j<7;j++) assert(mask[j]==0);
         } else if (grid) {
             assert(index[7]==(fine?0xc0000000u:0x80000000u));
             int side=fine?16:8;
             for (int tile=0;tile<side*side;tile++) {
-                unsigned row=217090+tile*(fine?1024:4097);
+                unsigned row=232450+tile*(fine?1024:7169);
                 float norm;
                 memcpy(&norm,index+4*row+2,4);
                 double sum=0;
@@ -354,25 +356,25 @@ int main(int argc, char **argv) {
                 assert(fabs(norm-sum)<sum*1e-5);
             }
         } else if (cdf) {
-            unsigned count=entries>4096 ? 4096 : (unsigned)entries;
+            unsigned count=entries>7168 ? 7168 : (unsigned)entries;
             assert(index[5]==count);
             float sum=0.f,total;
             memcpy(&total,index+6,sizeof total);
             for (unsigned i=0;i<count;i++) {
                 float actual;
-                if (!merge || (i>0 && i<=128) || i>=256) sum+=i%23+1;
-                if (merge && (i==0 || (i>128 && i<256))) {
+                if (!merge || (i>0 && i<=pairs) || i>=2*pairs) sum+=i%23+1;
+                if (merge && (i==0 || (i>pairs && i<2*pairs))) {
                     assert(index[4*(i+2)+2]==0);
-                    unsigned winner=i^128;
+                    unsigned winner=i ? i-pairs : pairs;
                     assert(mesh[12*i+7]==0x12340000u+winner);
-                    unsigned mask=winner<128?0x400000u:0xa0800000u;
+                    unsigned mask=winner<pairs?0x400000u:0xa0800000u;
                     assert(mesh[12*i+11]==(mask|((winner+1)<<8)|(i&255)));
                 }
                 memcpy(&actual,index+4*(i+2)+3,sizeof actual);
                 assert(actual==sum);
             }
             assert(total==sum);
-            if (merge) assert(index[7]==128);
+            if (merge) assert(index[7]==pairs);
         } else if (shadow) {
             float result[8][4];
             memcpy(result,base,sizeof result);
@@ -439,7 +441,7 @@ int main(int argc, char **argv) {
                 memcpy(&area,index+TABLE*4+9,sizeof area);
                 memcpy(&power,index+TABLE*4+10,sizeof power);
                 assert(index[TABLE*4+8]==0 && area==(persistent ? .25f/64.f : patches ? .0625f : .25f) && power>0.f);
-                const uint32_t *record=index+(TABLE+4098)*4;
+                const uint32_t *record=index+(TABLE+7170)*4;
                 float sample[7];
                 memcpy(sample,record,sizeof sample);
                 assert(sample[0]>2.333f && sample[0]<2.334f && sample[1]>.166f && sample[1]<.167f);
@@ -447,7 +449,7 @@ int main(int argc, char **argv) {
                 assert(sample[4]>1.666f && sample[4]<1.667f && sample[5]>.416f && sample[5]<.417f);
                 assert(record[7]==0xff778899u);
                 if (persistent) {
-                    const uint32_t *mask=index+(TABLE+12290+FRAMES*2)*4;
+                    const uint32_t *mask=index+(TABLE+21506+FRAMES*2)*4;
                     assert(mask[0]==3 && mask[7]==0xc0000000u);
                 }
                 assert(index[2] == 0x80abc0ff);
@@ -465,21 +467,21 @@ int main(int argc, char **argv) {
         } else if (test == 2 && !hidden && pass != 5) {
             assert(mesh[13] == 0 && index[0] == 42 && (index[2] & 255) == 1);
             if (glow) assert(index[2] == 0x80abc001);
-            if (persistent) assert(index[(TABLE+20482)*4] == 1);
+            if (persistent) assert(index[(TABLE+35842)*4] == 1);
         } else if (test == 3) {
             assert(mesh[13] == 0 && index[0] == 42 && index[1] == 0);
         } else if (test == 1 || test == 4 || (test == 2 && hidden)) {
             assert(mesh[13] == 1 && index[0] == 42);
             if (test == 2) assert(index[TABLE * 4 + 4] == 1);
             if (persistent && test == 1) {
-                assert(index[TABLE*4+3]==4097);
+                assert(index[TABLE*4+3]==7169);
                 assert(mesh[31]==0xfe778899u && mesh[35]==0x80abc0u);
-                assert(mesh[39]==(0x400000u|(4097u<<8)|255u));
+                assert(mesh[39]==(0x400000u|(7169u<<8)|255u));
             }
         } else
             assert(mesh[13] == 0 && index[0] == UINT32_MAX);
     }
-    if (persistent) assert(index[(TABLE+20482)*4]==0);
+    if (persistent) assert(index[(TABLE+35842)*4]==0);
     vkDestroyCommandPool(dev, pool, NULL);
     vkDestroyPipeline(dev, pipe, NULL);
     vkDestroyPipelineLayout(dev, layout, NULL);
