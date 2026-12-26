@@ -441,6 +441,47 @@ warm emitting surfaces with metallic above 0.67 and roughness below
 clamped individually to +/-8 and default to zero. Both selectors are
 material heuristics. Other objects sharing the material can match too.
 
+LARECOMP_WORLD_LANTERN_PROXY=1 is a narrow diagnostic for the
+academy lantern. On connections to bright sources it skips only a
+shadow-only face matching the measured shell slope and area within
+40 cm of the sampled point. Real surfaces and the post remain active.
+It defaults off. The remaining real housing can still obstruct that ray.
+
+LARECOMP_WORLD_LIGHT_RAYS defaults to 1 and accepts up to 16 direct
+mesh connections per primary path. Each samples a disjoint interval of
+the cumulative emitted power and can still use a separate candidate
+reservoir. Their average uses the existing full-distribution PDF so
+BRDF hits retain their original MIS weights. This increases the work
+per illuminated pixel. Secondary paths still use one connection.
+
+With the ray scene enabled, LARECOMP_WORLD_WIDE_GLOW controls the
+second glow chain separately after the switch. It takes a percentage
+from 0 to 100. Unset, it follows LARECOMP_BLOOM as usual. For example,
+use primary bloom 0 with wide glow 28 to keep some halo while suppressing
+the hexagonal lens ghosts seen near the porch. These are native lens
+effects after tracing and have no influence on surface illumination.
+
+LARECOMP_WORLD_CONNECTION_DUMP writes connections.png at the sun
+dump frame in isolated mode with material emission enabled. It estimates
+direct diffuse connections at transport resolution, with 16 samples
+per pixel, before filtering and exposure. The diagnostic separates
+bright material samples (peak linear RGB above 10) from other emitters.
+This threshold is for inspection only. It does not identify a fixture.
+
+* 1 shows blocked bright energy in red, visible bright energy in green,
+  and other visible emission in blue.
+* 2 groups blocked bright energy by the distance from the blocker
+  to the sampled light. Red is under 2 cm, green is 2 to 25 cm,
+  blue is beyond that.
+* 3 groups blocked bright energy by the type of blocker. Red marks
+  a shadow proxy, green a triangle carrying a nonzero emission payload,
+  blue another surface. This labels a triangle, not a particular texel.
+
+The shadow query can terminate on any accepted opaque hit. It does
+not report the nearest one. For linear comparisons undo the diagnostic
+curve by raising the normalized channel to 2.2, then dividing by one
+minus that result. Saturated samples cannot be recovered exactly.
+
 LARECOMP_WORLD_EMISSION_KNEE (default 0, disabled) sets a luminance
 threshold for directly viewed material emission before lens effects.
 Above a positive threshold k the display luminance follows k*(2-k/Y).

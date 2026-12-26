@@ -4940,7 +4940,12 @@ static VkSpan far_blur_copy(ShaderInfo *si, Range r, uint64_t *sizep) {
     }
     if (bloom) {
         float b = bloom_strength();
-        tmp[BLOOM_SLOT] = b, tmp[GLOW_W] *= b;
+        // Strong hexagonal lens ghosts ride on the primary bloom chain.
+        // Control the wider glow independently to retain softer halos.
+        const char *wide=vk_ray_world && vk_frame_counter()>=vk_world_from ?
+                         ENV("LARECOMP_WORLD_WIDE_GLOW") : NULL;
+        tmp[BLOOM_SLOT]=b;
+        tmp[GLOW_W]*=wide ? fminf(1.f,fmaxf(0.f,strtof(wide,NULL)*.01f)) : b;
     }
     *sizep = size;
     return vk_transient_copy(tmp, size, 256);
@@ -8367,7 +8372,7 @@ static bool water_path_enabled(void) {
 }
 
 
-static TexBackend *sun_dump, *bounce_dump, *gloss_dump, *emission_dump, *fixture_dump[3], *live_dump, *blade_dump, *balance_dump;
+static TexBackend *sun_dump, *bounce_dump, *gloss_dump, *emission_dump, *fixture_dump[3], *live_dump, *blade_dump, *connection_dump, *balance_dump;
 static NvnTexEntry *gtao_tex_entry(ShaderInfo *si, int i);
 static struct {
     uint64_t frame;
@@ -10827,7 +10832,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[54];  // 22-25: ping-pong diffuse and depth/normal history
+    static TexBackend img[55];  // 22-25: ping-pong diffuse and depth/normal history
      // 17: signed skin correction, 18/19: optional comparison, 20: sun visibility
     // (11 / 12: pvao_apply's raw and filtered AO, 13 / 14 its normals, 15 / 16 its closed depth, at the character image's size)
     TexBackend *d = &img[i];
@@ -11911,7 +11916,12 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
         if (world_relight) {
             uint64_t address=gtao_env("LARECOMP_WORLD_COLOR_CACHE",1) &&
                              gtao_env("LARECOMP_WORLD_EMISSION_CACHE",1) ? vk_ray_mesh_lights() : 0;
-            params_pc[9]=fminf(8.f,fmaxf(1.f,gtao_env("LARECOMP_WORLD_LIGHT_CANDIDATES",1)));
+            // Independent shadow connections use disjoint power intervals.
+            // Keep the existing reservoir count in the low four bits.
+            unsigned rays=(unsigned)fminf(16.f,fmaxf(1.f,gtao_env("LARECOMP_WORLD_LIGHT_RAYS",1)));
+            unsigned proposals=(unsigned)fminf(8.f,fmaxf(1.f,gtao_env("LARECOMP_WORLD_LIGHT_CANDIDATES",1)));
+            params_pc[9]=(float)(16u*(rays-1u)+proposals);
+            if (gtao_env("LARECOMP_WORLD_LANTERN_PROXY",0)) params_pc[9]+=256.f;
             params_pc[10]=fminf(2.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_LOCAL_RADIUS",0)));
             // The first weather vector remains zero to disable the native mask.
             for (int i=0;i<4;i++) params_pc[4+i]=(float)((address>>(16*i))&65535u);
@@ -12211,6 +12221,10 @@ void vk_save_skin_pair(uint64_t frame) {
         renderer_save_texture_tex(world_pair[1],"build/pair_traced.png");
         world_pair[0]=world_pair[1]=NULL;
         LOG("[world] paired deferred lighting at %llu\n",(unsigned long long)vk_world_pair);
+    }
+    if (connection_dump) {
+        renderer_save_texture_tex(connection_dump,"build/connections.png");
+        connection_dump=NULL;
     }
     if (blade_dump) {
         renderer_save_texture_tex(blade_dump,"build/opaque_blades.png");
@@ -12593,6 +12607,15 @@ static void ssgi_apply(TexBackend *tb) {
             VkImageView views[]={gtao.depth,src[7],atmosphere.params};
             fixture_dump[2]=post_image(52,w,h);
             post_pass(cb,"world_source_hits.frag",views,3,fixture_dump[2],NULL,false);
+        }
+        if (emission && sun_dump && gtao_env("LARECOMP_WORLD_CONNECTION_DUMP",0)) {
+            connection_dump=post_image(54,hw,hh);
+            float audit=world_pc[29],bounces=world_pc[28];
+            world_pc[29]+=4194304.f;
+            world_pc[28]=gtao_env("LARECOMP_WORLD_CONNECTION_DUMP",1);
+            post_pass(cb,"bounce.frag",src,8,connection_dump,NULL,false);
+            world_pc[29]=audit;
+            world_pc[28]=bounces;
         }
         post_pass(cb, "bounce.frag", src, 8, raw, NULL, false);
         TexBackend *reflection=NULL;

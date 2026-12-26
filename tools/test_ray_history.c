@@ -287,6 +287,12 @@ int main(int argc, char **argv) {
             double estimate=0;
             for (int i=256;i<384;i++) estimate+=result[i][0]/128.;
             assert(estimate>.74 && estimate<.76);
+            double split=0.;
+            for (int i=256;i<384;i++) {
+                assert(result[i][1]<1.e-5f);
+                split+=result[i][2]/128.;
+            }
+            assert(split>.999 && split<1.001);
             double irradiance=0;
             for (int i=128;i<256;i++) {
                 irradiance+=result[i][0]/128.;

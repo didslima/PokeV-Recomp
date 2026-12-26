@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory() as folder:
             glossy = shader[shader.index("vec3 fresnel("):shader.index("float random01(inout uint state);")]
             random = shader[shader.index("float random01(inout uint state){"):].split("}", 1)[0] + "}"
             reservoir = shader[shader.index("vec3 sampleEmitter("):shader.index("vec3 incoming(")]
-            glossy += shader[shader.index("float lightPdf("):shader.index("// Next-event estimation")]
+            glossy += shader[shader.index("float emitterPick("):shader.index("// Next-event estimation")]
         if name == "world":
             assert "original" not in shader and "binding=2" not in shader
 
@@ -160,7 +160,23 @@ void main(){
         candidate=0;
         estimate+=sampleEmitter(0,0,4u,1.,vec3(0),vec3(0),vec3(0),vec3(0),0.,seed,4).x;
     }
-    Results(pc.outAddr).sums[k+256u]=vec4(estimate/1024.);
+    // Each stratum spans an equal probability interval. A small
+    // high-radiance triangle owns just 1/8 of the total power.
+    float splitError=0.;
+    float integral=0.;
+    for(int bands=1;bands<=16;bands++){
+        float bins=0.;
+        for(int j=0;j<bands;j++){
+            vec2 band=vec2(float(j),1./float(bands));
+            float x=emitterPick(band,(float(k)+.5)/128.,8.);
+            float u=x*float(bands)/8.;
+            splitError=max(splitError,max(0.,max(float(j)-u,u-float(j+1))));
+            bins+=x<1.?8.:0.;
+        }
+        splitError=max(splitError,abs(emitterPick(vec2(0,1),.375,8.)-3.));
+        integral+=bins/float(bands);
+    }
+    Results(pc.outAddr).sums[k+256u]=vec4(estimate/1024.,splitError,integral/16.,0.);
     const float pi=3.14159265;
     uvec4 source=uvec4(0u,floatBitsToUint(pi),floatBitsToUint(1.),0u);
     for(int i=0;i<256;i++){

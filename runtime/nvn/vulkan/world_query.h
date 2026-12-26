@@ -19,6 +19,17 @@
     "    return closest>0.&&clip.z>closest*(clip.w*1.0003+.008);\n"\
     "}\n"\
     "#endif\n"\
+    "#ifdef WORLD_LANTERN\n"\
+    "bool lampConnection=false;\n"\
+    "// Two triangles in the shadow-only lantern LOD cover the lamp body.\n"\
+    "// Require both area and slope, plus a connection to a nearby emitter.\n"\
+    "bool lampShell(vec3 normal,float remaining){\n"\
+    "    float twiceArea=length(normal);\n"\
+    "    float rise=abs(normal.y);\n"\
+    "    return remaining<.4&&((abs(twiceArea-.21462)<.0015&&abs(rise-.0425)<.0015)||\n"\
+    "        (abs(twiceArea-.10659)<.0015&&abs(rise-.0425)<.0015));\n"\
+    "}\n"\
+    "#endif\n"\
     "vec2 hitBary;\n"\
     "uint glowCells(Mesh mesh,uint i){\n"\
     "    return (mesh.v[i+1].w>>24)|((mesh.v[i+2].w>>24)<<8);\n"\
@@ -73,6 +84,13 @@
     "        bool proxy=(mesh.v[i].w>>24)==253u;\n"\
     "#ifdef WORLD_PROXY_DEPTH\n"\
     "        if(proxy&&falseProxy(origin+dir*rayQueryGetIntersectionTEXT(q,false)))continue;\n"\
+    "#endif\n"\
+    "#ifdef WORLD_LANTERN\n"\
+    "        if(proxy&&shadow&&lampConnection){\n"\
+    "            vec3 a=uintBitsToFloat(mesh.v[i].xyz);\n"\
+    "            vec3 n=cross(uintBitsToFloat(mesh.v[i+1].xyz)-a,uintBitsToFloat(mesh.v[i+2].xyz)-a);\n"\
+    "            if(lampShell(n,limit-rayQueryGetIntersectionTEXT(q,false)))continue;\n"\
+    "        }\n"\
     "#endif\n"\
     "        // Depth-only casters can be coplanar with the actual facade.\n"\
     "        // For radiance, keep the proxy as a fallback without pruning\n"\
