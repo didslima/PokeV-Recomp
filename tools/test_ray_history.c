@@ -468,8 +468,16 @@ int main(int argc, char **argv) {
         } else if (gloss) {
             // White furnace at alpha=1, F0=1 and N.V = 1 or 1/4.
             // Integral from 0 to 1 of x/(x + N.V). Last channel is a mirror.
-            float result[384][4];
+            float result[512][4];
             memcpy(result, base, sizeof result);
+            double moments[4]={0};
+            for (int i=384;i<512;i++)
+                for (int j=0;j<4;j++) moments[j]+=result[i][j]/128.;
+            assert(hypot(moments[0],moments[1])<.02);
+            assert(fabs(moments[2]-.5)<.005);
+            assert(fabs(moments[3]-.25)<.005);
+            printf("Diffuse phase coherence %.5f, radial mean %.5f, joint mean %.5f\n",
+                   hypot(moments[0],moments[1]),moments[2],moments[3]);
             // A zero estimate and an occluded value of five leave
             // (0 + 1 + 2 + 0)/4 after the single visibility test.
             double estimate=0;

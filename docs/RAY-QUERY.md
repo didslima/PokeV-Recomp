@@ -812,6 +812,12 @@ increase in preview brightness or `--terminal empty` to require identical
 results when there are no available sources. The previews are tone
 mapped and cannot measure linear energy.
 
+Isolated diffuse paths use a stratified spiral for the first ray.
+A separate random radial shift keeps the distance within each stratum
+independent of the spiral rotation. Each path advances its own direction
+stream on subsequent bounces. This avoids repeating a fixed turn between
+bounces and keeps light sampling on one path from shifting another path.
+
 For isolated transport a low-throughput diffuse continuation uses
 Russian roulette. Below 0.02 peak throughput (0.0001 for paths from
 the glossy pass), the survival probability scales with throughput and

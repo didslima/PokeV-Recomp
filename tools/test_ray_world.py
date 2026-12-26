@@ -345,6 +345,7 @@ void main(){
             subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
             subprocess.run([exe, spv, "gather"], check=True)
             path = Path(folder) / "gloss.comp"
+            spv = path.with_suffix(".spv")
             path.write_text("""#version 460
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_buffer_reference_uvec2 : require
@@ -352,6 +353,7 @@ layout(local_size_x=128) in;
 layout(buffer_reference,std430) buffer Results {vec4 sums[];};
 layout(push_constant) uniform Test {uvec2 outAddr;} pc;
 vec3 airLight(vec3 d,vec3 l){return vec3(0);}
+float random01(inout uint state);
 """ + glossy + decode + downlight + volume + air_bits + curve + """
 // Exercise the live mirror code with one unit source, no falloff
 // clamp, range 2, radius 0.25, behind a tree node containing the eye.
@@ -394,6 +396,18 @@ void main(){
     float disk=0.,lambert=0.,error=0.;
     float estimate=0.;
     uint seed=k;
+    // At a fixed primary sample the old continuation rotated by the
+    // same 0.43 turns on every bounce. Its phase coherence was one.
+    vec4 moments=vec4(0);
+    for(uint i=0u;i<512u;i++){
+        uint key=(i*128u+k)*65537u;
+        uint state=key^0x64fc29e1u;
+        vec2 a=diffuseStep(state);
+        vec2 b=diffuseStep(state);
+        float delta=6.283185*(a.x-b.x);
+        moments+=vec4(cos(delta),sin(delta),radialShift(key),a.y*b.y);
+    }
+    Results(pc.outAddr).sums[k+384u]=moments/512.;
     for(int trial=0;trial<1024;trial++){
         candidate=0;
         estimate+=sampleEmitter(0,0,4u,1.,vec3(0),vec3(0),vec3(0),vec3(0),0.,seed,4).x;
