@@ -33,7 +33,8 @@ int main(int argc, char **argv) {
     bool finish = argc == 3 && !strcmp(argv[2], "finish");
     bool hidden = argc == 3 && !strcmp(argv[2], "hidden");
     bool cdf = argc == 3 && !strncmp(argv[2], "cdf", 3);
-    int entries = cdf ? atoi(argv[2]+3) : 0;
+    bool merge=cdf && !strcmp(argv[2],"cdfmerge");
+    int entries = merge ? 257 : cdf ? atoi(argv[2]+3) : 0;
     bool collision = !surface && argc == 3 && !gloss && !glow && !finish && !hidden && !cdf;
     bool history = !surface && !collision && !gloss && !cdf;
     bool saturated = collision && !strcmp(argv[2], "saturated");
@@ -140,6 +141,22 @@ int main(int argc, char **argv) {
     }
     if (cdf) {
         index[3]=entries;
+        if (!merge) pc.mesh=0;
+        else {
+            // 128 distinct faces followed by their retained copies,
+            // then one face sharing an anchor but with a different edge.
+            for (int i=0;i<entries;i++) {
+                float tri[12];
+                memcpy(tri,pos,sizeof tri);
+                for (int j=0;j<3;j++)
+                    tri[j*4+2]=(float)(i%128)*.125f+(i>=128?.001f:0.f);
+                if (i==256) tri[4]+=.015f;
+                memcpy(mesh+12*i,tri,sizeof tri);
+                index[4*(i+2)]=3*i;
+                index[4*(i+2)+1]=(i==128?2:1);
+                mesh[12*i+11]=0x400000u|((unsigned)(i+1)<<8)|7u;
+            }
+        }
         for (int i=0;i<4096;i++) {
             float weight=i%23+1;
             memcpy(index+4*(i+2)+2,&weight,sizeof weight);
@@ -272,11 +289,16 @@ int main(int argc, char **argv) {
             memcpy(&total,index+6,sizeof total);
             for (unsigned i=0;i<count;i++) {
                 float actual;
-                sum+=i%23+1;
+                if (!merge || (i>0 && i<=128) || i>=256) sum+=i%23+1;
+                if (merge && (i==0 || (i>128 && i<256))) {
+                    assert(index[4*(i+2)+2]==0);
+                    assert(mesh[12*i+11]==(0x400000u|(((i^128)+1)<<8)|7u));
+                }
                 memcpy(&actual,index+4*(i+2)+3,sizeof actual);
                 assert(actual==sum);
             }
             assert(total==sum);
+            if (merge) assert(index[7]==128);
         } else if (gloss) {
             // White furnace at alpha=1, F0=1 and N.V = 1 or 1/4.
             // Integral from 0 to 1 of x/(x + N.V). Last channel is a mirror.

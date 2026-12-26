@@ -429,7 +429,8 @@ and fixture_material.png (roughness, metallic, specular) inside
 the emitting mask. With mesh lights and LARECOMP_WORLD_PAIR set,
 build/mesh_sources.csv records each sampled proposal at the requested
 frame. It lists world centroid XYZ, area, projected UV (possibly
-offscreen), linear luminance times area, cached RGB and packed finish.
+offscreen), final sampling weight, cached RGB, packed finish, first vertex
+and original luminance times area before duplicate removal.
 Readback is asynchronous, so leave a few frames after the capture.
 Use LARECOMP_WORLD_FIXTURES=RRGGBB:EV for an exact
 color match, for example AABBCC:1.0,112233:-0.5. For a known wet/dry
@@ -438,8 +439,18 @@ colors to within one 8-bit step per channel. Up to seven rules
 are accepted. The first match wins. LARECOMP_WORLD_LAMP_EV targets
 warm emitting surfaces with metallic above 0.67 and roughness below
 0.4. Adjustments are additive in stops with the global emission EV,
-clamped individually to +/-8 and default to zero. Both selectors are
+clamped to -8 through +12 for the selectors and +/-8 for global
+emission. They default to zero. Both selectors are
 material heuristics. Other objects sharing the material can match too.
+
+LARECOMP_WORLD_UNIQUE_LIGHTS=1 merges repeated proposals from the same
+emitting face before drawing samples. Draw IDs can change as the camera
+moves. This compares the three ordered positions within 2.5 mm in a
+shared 25 cm centroid bin. It keeps the observation with the largest
+measured area and redirects the other triangles to its sampling density.
+The geometry remains in the BVH. Adjacent bins, reordered faces and
+sources past the 4096 proposal limit are outside this check. It defaults
+off. Compare the duplicate count and the two power columns in the audit.
 
 LARECOMP_WORLD_LANTERN_PROXY=1 is a narrow diagnostic for the
 academy lantern. On connections to bright sources it skips only a

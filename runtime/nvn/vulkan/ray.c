@@ -464,6 +464,7 @@ static struct {
     RayBuffer instance, stats, index, history;
     VkPipelineLayout layout;
     VkPipeline resolve,hidden,color,distribution;
+    bool unique;
     VkPipelineLayout color_layout;
     VkDescriptorSetLayout colors;
     bool retain, audit, patches, patch_history;
@@ -869,7 +870,7 @@ void vk_ray_remember_color(VkImageView dep,VkImageView albedo,VkImageView surfac
     rec_CmdDispatch(cmd,HISTORY_SLOTS/128,1,1);
     if (pc.flags&16u) {
         vk_full_barrier(cmd);
-        VkDeviceAddress addresses[]={capture.addr,vk_ray_mesh_lights()};
+        VkDeviceAddress addresses[]={live.unique?vk_ray_vertices():0,vk_ray_mesh_lights()};
         rec_CmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,live.distribution);
         rec_CmdPushConstants(cmd,live.layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof addresses,addresses);
         rec_CmdDispatch(cmd,1,1,1);
@@ -887,10 +888,79 @@ static const char distribution_source[] =
             "layout(buffer_reference,std430,buffer_reference_align=16) buffer Data {uvec4 v[];};\n"
             "layout(push_constant) uniform Params {uvec2 mesh,indexTable;} pc;\n"
             "shared float laneSum[128];\n"
+            "// A moving camera may submit the same static face under another draw\n"
+            "// identity. Merge repeated light proposals, leaving the BVH intact.\n"
+            "// Two 16-bit list links per word keep shared memory below 16 KiB.\n"
+            "shared uint heads[1024], links[2048];\n"
+            "uint bucket(Data mesh,uint v){\n"
+            "    vec3 a=uintBitsToFloat(mesh.v[v].xyz);\n"
+            "    vec3 b=uintBitsToFloat(mesh.v[v+1].xyz);\n"
+            "    vec3 c=uintBitsToFloat(mesh.v[v+2].xyz);\n"
+            "    uvec3 p=uvec3(ivec3(floor((a+b+c)*(4./3.)+.5)));\n"
+            "    return (p.x*73856093u ^ p.y*19349663u ^ p.z*83492791u)&1023u;\n"
+            "}\n"
+            "bool sameFace(Data mesh,uint a,uint b){\n"
+            "    // Identical vertex order also preserves the barycentric patch layout.\n"
+            "    for(uint k=0u;k<3u;k++){\n"
+            "        vec3 delta=uintBitsToFloat(mesh.v[a+k].xyz)-uintBitsToFloat(mesh.v[b+k].xyz);\n"
+            "        if(!(dot(delta,delta)<.00000625))return false;\n"
+            "    }\n"
+            "    return true;\n"
+            "}\n"
+            "void mergeFaces(Data lights,uint count,uint lane){\n"
+            "    Data mesh=Data(pc.mesh);\n"
+            "    for(uint k=lane;k<1024u;k+=128u)heads[k]=0u;\n"
+            "    if(lane==0u)lights.v[1].w=0u;\n"
+            "    barrier();\n"
+            "    for(uint k=lane*2u;k<count;k+=256u){\n"
+            "        uint packed=0u;\n"
+            "        for(uint j=k;j<min(count,k+2u);j++){\n"
+            "            uint h=bucket(mesh,lights.v[j+2u].x);\n"
+            "            packed|=atomicExchange(heads[h],j+1u)<<((j&1u)*16u);\n"
+            "        }\n"
+            "        links[k>>1]=packed;\n"
+            "    }\n"
+            "    barrier();\n"
+            "    for(uint k=lane;k<count;k+=128u){\n"
+            "        uint v=lights.v[k+2u].x;\n"
+            "        uint best=k,lowest=v;\n"
+            "        uint cursor=heads[bucket(mesh,v)];\n"
+            "        for(uint step=0u;cursor!=0u&&step<count;step++){\n"
+            "            uint j=cursor-1u,other=lights.v[j+2u].x;\n"
+            "            // Prefer a complete observation to a sliver near the screen edge.\n"
+            "            uint area=lights.v[j+2u].y,prior=lights.v[best+2u].y;\n"
+            "            bool first=other<lowest||(other==lowest&&j<best);\n"
+            "            if((area>prior||(area==prior&&first))&&sameFace(mesh,v,other)){\n"
+            "                best=j;lowest=other;\n"
+            "            }\n"
+            "            cursor=(links[j>>1]>>((j&1u)*16u))&65535u;\n"
+            "        }\n"
+            "        lights.v[k+2u].w=best;\n"
+            "    }\n"
+            "    memoryBarrierBuffer();\n"
+            "    barrier();\n"
+            "    for(uint k=lane;k<count;k+=128u){\n"
+            "        uint v=lights.v[k+2u].x,best=lights.v[k+2u].w;\n"
+            "        uint lowest=lights.v[best+2u].x;\n"
+            "        if(best!=k){\n"
+            "            lights.v[k+2u].z=0u;\n"
+            "            // Redirect the BSDF's PDF lookup to the surviving proposal.\n"
+            "            // Each triangle has one publishing invocation.\n"
+            "            if(v!=lowest){\n"
+            "                uint code=mesh.v[v+2u].w;\n"
+            "                mesh.v[v+2u].w=(code&~0x1fff00u)|((best+1u)<<8);\n"
+            "            }\n"
+            "            atomicAdd(lights.v[1].w,1u);\n"
+            "        }\n"
+            "    }\n"
+            "    memoryBarrierBuffer();\n"
+            "    barrier();\n"
+            "}\n"
             "void main(){\n"
             "    Data lights=Data(pc.indexTable);\n"
             "    uint lane=gl_LocalInvocationID.x;\n"
             "    uint count=min(lights.v[0].w,4096u);\n"
+            "    if(any(notEqual(pc.mesh,uvec2(0))))mergeFaces(lights,count,lane);\n"
             "    uint span=(count+127u)/128u;\n"
             "    uint first=lane*span,last=min(count,first+span);\n"
             "    float sum=0.;\n"
@@ -979,6 +1049,7 @@ static void history_resolve(VkCommandBuffer cmd,VkImageView depth) {
     if (live.distribution) {
         vk_full_barrier(cmd);
         pc.index=vk_ray_mesh_lights();
+        pc.mesh=live.unique?vk_ray_vertices():0;
         rec_CmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,live.distribution);
         rec_CmdPushConstants(cmd,live.layout,VK_SHADER_STAGE_COMPUTE_BIT,0,16,&pc);
         rec_CmdDispatch(cmd,1,1,1);
@@ -996,6 +1067,7 @@ static bool world_init(void) {
         .flags = VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT, .pInheritanceInfo = &inherit};
     VkBufferUsageFlags input = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
     live.retain = !ENV("LARECOMP_WORLD_HISTORY") || atoi(ENV("LARECOMP_WORLD_HISTORY"));
+    live.unique = ENV("LARECOMP_WORLD_UNIQUE_LIGHTS") && atoi(ENV("LARECOMP_WORLD_UNIQUE_LIGHTS"));
     live.audit = live.retain && ENV("LARECOMP_WORLD_PAIR") && ENV("LARECOMP_WORLD_FIXTURE_DUMP") && atoi(ENV("LARECOMP_WORLD_FIXTURE_DUMP"));
     live.patches = ENV("LARECOMP_WORLD_EMISSION_PATCHES") && atoi(ENV("LARECOMP_WORLD_EMISSION_PATCHES"));
     live.patch_history = live.patches && ENV("LARECOMP_WORLD_PATCH_HISTORY") && atoi(ENV("LARECOMP_WORLD_PATCH_HISTORY"));
@@ -1003,7 +1075,7 @@ static bool world_init(void) {
     uint32_t slots = live.retain ? WORLD_MAX + WATER_MAX + HISTORY_MAX : WORLD_MAX;
     if (!ray_buffer(&capture, WORLD_HEADER + (slots + WATER_MAX) * TRI_BYTES, input | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                     VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false) ||
-        !ray_buffer(&live.stats, WORLD_HEADER+32+(live.audit?AUDIT_BYTES:0), VK_BUFFER_USAGE_TRANSFER_DST_BIT, true) ||
+        !ray_buffer(&live.stats, WORLD_HEADER+32+(live.audit?AUDIT_BYTES+4096*16:0), VK_BUFFER_USAGE_TRANSFER_DST_BIT, true) ||
         !ray_buffer(&live.instance, sizeof(VkAccelerationStructureInstanceKHR), input, true)) goto fail;
     // A water surface is submitted after lighting. Keep its vertices for the
     // next build only. A map/reset starts with an inactive tail, and fewer
@@ -1086,13 +1158,16 @@ static uint64_t world_build(const float *camera,VkImageView depth) {
 static void save_mesh_sources(const uint32_t *p) {
     FILE *f=fopen("build/mesh_sources.csv","w");
     if (!f) return;
-    fputs("x,y,z,area,u,v,power,rgb,finish\n",f);
+    fputs("x,y,z,area,u,v,power,rgb,finish,vertex,original_power\n",f);
     for (unsigned i=0;i<p[21] && i<4096;i++) {
         const uint32_t *src=p+24+i*8;
         float a[7];
         memcpy(a,src,sizeof a);
-        fprintf(f,"%.7f,%.7f,%.7f,%.8g,%.7g,%.7g,%.8g,%02X%02X%02X,%u\n",
-                a[0],a[1],a[2],a[3],a[4],a[5],a[6],src[7]&255,(src[7]>>8)&255,(src[7]>>16)&255,src[7]>>24);
+        const uint32_t *target=p+(WORLD_HEADER+32+AUDIT_BYTES)/4+4*i;
+        float power;
+        memcpy(&power,target+2,sizeof power);
+        fprintf(f,"%.7f,%.7f,%.7f,%.8g,%.7g,%.7g,%.8g,%02X%02X%02X,%u,%u,%.8g\n",
+                a[0],a[1],a[2],a[3],a[4],a[5],power,src[7]&255,(src[7]>>8)&255,(src[7]>>16)&255,src[7]>>24,target[0],a[6]);
     }
     fclose(f);
     LOG("[world] saved build/mesh_sources.csv at %llu\n",(unsigned long long)live.sampled);
@@ -1103,6 +1178,7 @@ static void world_present(uint64_t frame) {
         if (vmaInvalidateAllocation(g_vk.vma, live.stats.allocation, 0, VK_WHOLE_SIZE) == VK_SUCCESS) {
             uint32_t *p = live.stats.mapped;
             if (live.distribution) {
+                if (live.unique) LOG("[world] duplicate emitter proposals %u/%u\n",p[23],p[21]);
                 if (live.audit && live.sampled==vk_world_pair) save_mesh_sources(p);
                 float power;
                 memcpy(&power,p+22,sizeof power);
@@ -1131,6 +1207,8 @@ static void world_present(uint64_t frame) {
             if (audit) {
                 VkBufferCopy records={HISTORY_SLOTS*16+32+4096*16,WORLD_HEADER+32,AUDIT_BYTES};
                 rec_CmdCopyBuffer(vk_cmd(),live.index.buffer,live.stats.buffer,1,&records);
+                VkBufferCopy final={HISTORY_SLOTS*16+32,WORLD_HEADER+32+AUDIT_BYTES,4096*16};
+                rec_CmdCopyBuffer(vk_cmd(),live.index.buffer,live.stats.buffer,1,&final);
             }
         }
         live.seq = vk_pending_seq();

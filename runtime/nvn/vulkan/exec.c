@@ -12472,7 +12472,7 @@ static void ssgi_apply(TexBackend *tb) {
             // Scale only measured surface radiance, once, before both
             // direct display and all subsequent mesh/BSDF path sampling.
             float stops=fminf(8.f,fmaxf(-8.f,gtao_env("LARECOMP_WORLD_EMISSION_EV",0)));
-            float lamp=fminf(8.f,fmaxf(-8.f,gtao_env("LARECOMP_WORLD_LAMP_EV",0)));
+            float lamp=fminf(12.f,fmaxf(-8.f,gtao_env("LARECOMP_WORLD_LAMP_EV",0)));
             float source_pc[32]={exp2f(stops),0,ssgi.material?exp2f(lamp):1.f};
             // Calibrate specific constant-colour emitting materials. A match
             // can only scale existing light. It cannot turn an object on.
@@ -12491,7 +12491,7 @@ static void ssgi_apply(TexBackend *tb) {
                     int shift=16-8*j;
                     rule[j]=(float)(256*((rgb>>shift)&255)+((end>>shift)&255));
                 }
-                rule[3]=exp2f(fminf(8.f,fmaxf(-8.f,ev)));
+                rule[3]=exp2f(fminf(12.f,fmaxf(-8.f,ev)));
                 source_pc[1]=(float)(i+1);
                 entry+=n;
                 if (*entry) entry++;
