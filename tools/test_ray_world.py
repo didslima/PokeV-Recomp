@@ -66,6 +66,8 @@ density, view = cloud.split("#define WORLD_CLOUD_VIEW")
 src = src.replace("            WORLD_CLOUD_DENSITY", density).replace("            WORLD_CLOUD_VIEW", view)
 brdf = (root / "runtime/nvn/vulkan/world_brdf_glsl.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_BRDF_GLSL", brdf)
+normal_source = (root / "runtime/nvn/vulkan/world_normal_glsl.h").read_text(encoding="utf-8")
+src = src.replace("            WORLD_NORMAL_GLSL", normal_source)
 display = (root / "runtime/nvn/vulkan/world_display_glsl.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_DISPLAY_GLSL", display)
 with tempfile.TemporaryDirectory() as folder:
@@ -93,10 +95,12 @@ with tempfile.TemporaryDirectory() as folder:
             downlight = shader[shader.index("bool recessedLight("):shader.index("void main(")]
         if name == "world_material":
             decode = shader[shader.index("vec4 decodeSurface("):shader.index("void main(")]
+        if name == "world_rr_hit":
+            guide = shader[shader.index("layout(location=0) out float hit;"):]
         if name == "world_temporal":
             temporal = shader[shader.index("vec3 normalOf("):]
         if name == "world_sun_history":
-            shadow = shader[shader.index("vec2 octAt("):]
+            shadow = shader[shader.index("vec3 normalOf("):]
         if name == "world_water":
             glow_hit = shader[shader.index("vec2 hitBary;"):shader.index("bool trace(")]
             water = shader[shader.index("const float eta="):shader.index("vec3 positionAt(")]
@@ -177,16 +181,16 @@ with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "shadow.comp"
             shadow = shadow.replace("void main()", "void resolve()")
             shadow = shadow.replace("gl_FragCoord.xy", "vec2(1.5)")
-            shadow = shadow.replace("texelFetch(normals,p,0).rgb", "vec3(128,8,0)/255.")
+            shadow = shadow.replace("texelFetch(normals,p,0).rgb", "(lane>=8?(lane==9&&p.x!=1?vec3(0,15,255)/255.:vec3(1)):vec3(128,8,0)/255.)")
             shadow = shadow.replace("texelFetch(visibility,p,0).r", ".25")
-            shadow = shadow.replace("texelFetch(visibility,q,0).r", "(lane==4?.25:.5)")
+            shadow = shadow.replace("texelFetch(visibility,q,0).r", "(lane==4||(lane==9&&q.x==1)?.25:.5)")
             shadow = shadow.replace("texelFetch(dep,p,0).r", "(lane==7?0.:.5)")
             shadow = shadow.replace("texelFetch(dep,q,0).r", ".5")
-            shadow = shadow.replace("texelFetch(history,q,0)", "vec4(.5,lane==3?vec2(1.):n,lane==2||(lane==6&&q.x>1)?.1:.5)")
+            shadow = shadow.replace("texelFetch(history,q,0)", "vec4(.5,lane==3?vec2(1.):lane==8?vec2(-1,1):n,lane==2||(lane==6&&q.x>1)?.1:.5)")
             path.write_text("""#version 460
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_buffer_reference_uvec2 : require
-layout(local_size_x=8) in;
+layout(local_size_x=10) in;
 layout(buffer_reference,std430) buffer Results {vec4 sums[];};
 layout(push_constant) uniform Test {uvec2 outAddr;} outputData;
 struct Params {mat4 prev; vec4 dims;};
@@ -248,6 +252,49 @@ void main(){
             subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
             subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
             subprocess.run([exe, spv, "temporal"], check=True)
+            path = Path(folder) / "guide.comp"
+            guide = guide.replace("layout(location=0) out float hit;", "float hit;")
+            guide = guide.replace("void main()", "void resolve()").replace("gl_FragCoord.xy", "point")
+            path.write_text("""#version 460
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+layout(local_size_x=8) in;
+layout(buffer_reference,std430) buffer Results {vec4 sums[];};
+layout(push_constant) uniform Test {uvec2 outAddr;} outputData;
+int lane;
+vec2 point;
+#define textureSize(a,b) size_ ## a()
+#define texelFetch(a,b,c) read_ ## a(b)
+ivec2 size_dep(){return ivec2(lane==6?3:lane==7?5:6);}
+ivec2 size_guide(){return ivec2(3);}
+vec4 read_dep(ivec2 p){return vec4(lane==5?0.:.5);}
+vec4 read_normals(ivec2 p){return vec4(1.);}
+vec4 read_albedo(ivec2 p){
+    if(all(equal(p,ivec2(1)))){
+        if(lane==2)return vec4(.2,.3,.4,.9);
+        if(lane==3)return vec4(.98,.02,.02,.12);
+    }
+    return vec4(.2,.3,.4,.12);
+}
+vec4 read_guide(ivec2 q){
+    if(lane==4)return vec4(0.,0.,.5,.5);
+    if(lane==0)return vec4(-1.,1.,.5,.5);
+    if(lane==1&&all(equal(q,ivec2(0))))return vec4(1.,1.,.5,.2);
+    return vec4(1.,1.,.5,.5);
+}
+vec4 read_glossy(ivec2 q){return vec4(float(1+q.x+3*q.y));}
+""" + guide + """
+void main(){
+    lane=int(gl_LocalInvocationID.x);
+    point=vec2(lane==7?4.5:2.5);
+    resolve();
+    Results(outputData.outAddr).sums[lane]=vec4(hit);
+}
+""", encoding="utf-8")
+            spv = path.with_suffix(".spv")
+            subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
+            subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
+            subprocess.run([exe, spv, "guide"], check=True)
             path = Path(folder) / "gloss.comp"
             path.write_text("""#version 460
 #extension GL_EXT_buffer_reference2 : require

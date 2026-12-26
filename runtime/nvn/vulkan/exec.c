@@ -13003,8 +13003,8 @@ static void ssgi_apply(TexBackend *tb) {
         TexBackend *rr_hit=NULL;
         if (reflection && vk_rr_available() && world_relight && gtao_env("LARECOMP_WORLD_RR_HIT",1)) {
             rr_hit=post_image_f(64,w,h,VK_FORMAT_R16_SFLOAT);
-            VkImageView guides[]={gtao.depth,sss_normals,post_view(meta),post_view(reflection)};
-            post_pass(cb,"world_rr_hit.frag",guides,4,rr_hit,NULL,false);
+            VkImageView guides[]={gtao.depth,sss_normals,post_view(meta),post_view(reflection),ssgi.albedo};
+            post_pass(cb,"world_rr_hit.frag",guides,5,rr_hit,NULL,false);
         }
         VkImageView f[2] = {post_view(raw),post_view(meta)};
         // A separate experiment lets RR see stochastic radiance before

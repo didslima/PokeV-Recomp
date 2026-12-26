@@ -1014,7 +1014,9 @@ stochastic diffuse and glossy buffers.
 
 * `LARECOMP_WORLD_DENOISE=1` rotates the sun sample pattern across frames
   and reprojects visibility. Four previous pixels are evaluated separately
-  against reversed depth and octahedral normals. Valid history is clipped
+  against reversed depth and decoded 3D normals. Comparing the decoded
+  directions avoids rejecting matching surfaces across the fold of the
+  octahedral encoding. Valid history is clipped
   to the current receiver's visibility range. A large change in solar
   direction, a frame gap or a resize discards history. The pass uses two
   RGBA16F targets, about 127 MiB combined at 3840 × 2160.
@@ -1064,7 +1066,10 @@ Transparent objects and later effects have no motion guide here.
   remains independent. Leave this off to compare with prefiltered input.
 * With glossy transport enabled, the first valid specular hit distance
   is taken from the path before filtering. The guide selects a compatible
-  receiver at edges when transport runs at a lower resolution.
+  receiver at edges when transport runs at a lower resolution. Depth,
+  decoded normal, albedo, roughness and distance to the true sample
+  position determine the match. The last sample is clamped at odd image
+  dimensions. A missing match gives zero distance.
   `LARECOMP_WORLD_RR_HIT=0` disables the guide for diagnostics.
 * A capability failure leaves Vulkan filters active. A failed evaluation
   keeps the current HDR input and disables RR for the rest of the run.

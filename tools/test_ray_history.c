@@ -27,7 +27,8 @@ typedef struct {
 int main(int argc, char **argv) {
     assert(argc == 2 || argc == 3);
     bool temporal = argc == 3 && !strcmp(argv[2], "temporal");
-    bool shadow = temporal || (argc == 3 && !strcmp(argv[2], "shadow"));
+    bool guide = argc == 3 && !strcmp(argv[2], "guide");
+    bool shadow = guide || temporal || (argc == 3 && !strcmp(argv[2], "shadow"));
     bool gloss = argc == 3 && !strcmp(argv[2], "gloss");
     bool surface = argc == 3 && !strcmp(argv[2], "surface");
     bool persistent = argc == 3 && !strcmp(argv[2], "persistent");
@@ -424,6 +425,13 @@ int main(int argc, char **argv) {
             }
             assert(total==sum);
             if (merge) assert(index[7]==pairs);
+        } else if (guide) {
+            // Octahedral seam, wrong depth, roughness, albedo, no match,
+            // sky, full-resolution lookup, odd-sized final pixel.
+            float result[8][4];
+            memcpy(result,base,sizeof result);
+            float expected[8]={1,2,2,2,0,0,9,9};
+            for (int i=0;i<8;i++) assert(result[i][0]==expected[i]);
         } else if (temporal) {
             float result[8][4];
             memcpy(result,base,sizeof result);
@@ -438,12 +446,13 @@ int main(int argc, char **argv) {
                 if (i==5) assert(result[i][3]<.001f);
             }
         } else if (shadow) {
-            float result[8][4];
+            float result[10][4];
             memcpy(result,base,sizeof result);
             // Reprojection with full or half valid coverage. Reject reset,
             // depth mismatch, normal mismatch, no local range, or offscreen.
-            for (int i=0;i<8;i++) {
-                float expected=.25f+(i==0?.86f:i==6?.43f:0.f)*.25f;
+            // Lanes 8 and 9 cross the fold in the history and in the clip box.
+            for (int i=0;i<10;i++) {
+                float expected=.25f+(i==0||i>=8?.86f:i==6?.43f:0.f)*.25f;
                 assert(fabsf(result[i][0]-expected)<1e-5f);
                 assert(result[i][3]==(i==7?0.f:.5f));
             }
@@ -563,6 +572,8 @@ int main(int argc, char **argv) {
         puts("GPU non-emissive material kept opaque through offscreen retention");
     else if (cdf)
         printf("GPU emitter distribution verified for %d sources\n", entries);
+    else if (guide)
+        puts("GPU reflection hit guides verified across seams, material edges and odd extents");
     else if (temporal)
         puts("GPU indirect history bounded across depth, normal and albedo edges");
     else if (shadow)
