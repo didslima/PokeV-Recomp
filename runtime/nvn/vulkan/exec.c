@@ -8507,7 +8507,7 @@ static void prep_check(const PipeKey *k, uint64_t vh, uint64_t fh, const ShaderR
 
 static void draw_(CmdRec *r, bool indexed);
 static uint64_t water_path_frame;
-static TexBackend *water_pair[4];
+static TexBackend *water_pair[4], *gather_pair[2];
 static bool water_path_enabled(void) {
     return vk_ray_world && ENV("LARECOMP_WORLD_WATER") && atoi(ENV("LARECOMP_WORLD_WATER")) &&
            ENV("LARECOMP_WORLD_RELIGHT") && atoi(ENV("LARECOMP_WORLD_RELIGHT"));
@@ -10985,7 +10985,8 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[71]; // 68: compact bright-source mask. 69-70: rejected auxiliary samples.
+    static TexBackend img[73]; // 71-72: diffuse gather controls.
+     // 68: compact bright-source mask. 69-70: rejected auxiliary samples.
      // 66: quarter-resolution air scattering, 67: control capture.
      // 65: decoded material. 58-62: RR guides, motion, output. 63: control.  // 22-25: ping-pong diffuse and depth/normal history
      // 17: signed skin correction, 18/19: optional comparison, 20: sun visibility
@@ -12426,6 +12427,11 @@ void vk_save_skin_pair(uint64_t frame) {
         renderer_save_texture_tex(transmission_dump,"build/transmission.png");
         transmission_dump=NULL;
     }
+    if (gather_pair[0] && gather_pair[1]) {
+        renderer_save_texture_tex(gather_pair[0],"build/gather_before.png");
+        renderer_save_texture_tex(gather_pair[1],"build/gather_after.png");
+        gather_pair[0]=gather_pair[1]=NULL;
+    }
     if (water_pair[0] && water_pair[1]) {
         renderer_save_texture_tex(water_pair[0],"build/water_before.png");
         renderer_save_texture_tex(water_pair[1],"build/water_after.png");
@@ -13170,7 +13176,19 @@ static void ssgi_apply(TexBackend *tb) {
             world_pair[0]=post_image(40,tb->width,tb->height);
             post_pass(cb,"bounce_view.frag",&lit,1,world_pair[0],NULL,false);
         }
+        bool gather=pair && gtao_env("LARECOMP_WORLD_GATHER_PAIR",0);
+        if (gather) {
+            pc[30]=3.f;
+            post_pass_ex(cb,"world_apply.frag",a,8,tb,NULL,false,NULL,7);
+            pc[30]=0.f;
+            gather_pair[0]=post_image(71,tb->width,tb->height);
+            post_pass(cb,"bounce_view.frag",&lit,1,gather_pair[0],NULL,false);
+        }
         post_pass_ex(cb, "world_apply.frag", a, 8, tb, NULL, false, NULL, pc[30] ? 0 : 7);
+        if (gather) {
+            gather_pair[1]=post_image(72,tb->width,tb->height);
+            post_pass(cb,"bounce_view.frag",&lit,1,gather_pair[1],NULL,false);
+        }
         float transmission=gtao_env("LARECOMP_WORLD_TRANSMISSION",0);
         if (world_relight && !room_active && world_stencil && !pc[30] && transmission>0 &&
             w==tb->width && h==tb->height) {

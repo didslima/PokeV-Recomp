@@ -459,6 +459,22 @@ if args.log:
             if args.dark:
                 assert not traced.convert("RGB").getbbox(), "Residual light after replacing native RGB"
             print("Paired lighting views", traced.size)
+    if "[vk] saved build/gather_before.png" in log:
+        from PIL import ImageChops
+        folder = args.log.parent / "build"
+        assert "[vk] saved build/gather_after.png" in log
+        with Image.open(folder / "gather_before.png") as control, Image.open(folder / "gather_after.png") as fixed:
+            assert control.size == fixed.size
+            old, new = control.convert("RGB"), fixed.convert("RGB")
+            channels = ImageChops.difference(old, new).split()
+            changed = ImageChops.lighter(channels[0], ImageChops.lighter(*channels[1:]))
+            print("Diffuse gather changed", control.width * control.height - changed.histogram()[0], "pixels")
+            if args.dark:
+                assert not new.getbbox(), "Residual gather lighting"
+            if not args.room:
+                # The exterior pass adds missing diffuse energy. The indoor
+                # exposure shoulder can redistribute individual channels.
+                assert not ImageChops.subtract(old, new, offset=-1).getbbox(), "Gather darkened an exterior"
     if args.water:
         from PIL import ImageChops
         folder = args.log.parent / "build"

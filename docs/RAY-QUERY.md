@@ -281,8 +281,22 @@ The spatial filter and full-resolution reconstruction share the temporal
 pass's surface metadata, including octahedral normals, depth and diffuse
 brightness. Reconstruction uses the actual sample position (full-size
 texel 2q + 1) and attenuates mismatches at geometry and material edges.
-Samples without a matching neighbor fade to neutral occlusion and zero
-extra light. A two-scale spatial filter precedes temporal reprojection.
+In isolated mode a half-resolution diffuse gather with less than 0.035
+total weight looks for nearby compatible rays in a 4×4 neighborhood.
+It fills only the missing fraction. Samples at a relative depth gap of
+2.4% or more, normal agreement at or below 0.68, or a difference of
+0.18 or more in square-root luminance contribute nothing. Specular
+reflections never use this wider gather. Unsupported samples still
+fade to zero. This does not address broad shadows on backlit actors.
+
+With `LARECOMP_WORLD_GATHER_PAIR=1` and an isolated world pair,
+`build/gather_before.png` and `build/gather_after.png` show the same
+sample set without and with this fallback, before transmission and
+Ray Reconstruction. The log test counts changed pixels and checks
+for loss of exterior light. Expect sparse differences along silhouettes
+and noise when viewing raw samples.
+
+A two-scale spatial filter precedes temporal reprojection.
 Each frame rotates the path sequence. A double-precision solve maps this
 frame's clip coordinates directly into the previous clip space, avoiding
 a per-pixel matrix inverse and a round trip through large world coordinates.
