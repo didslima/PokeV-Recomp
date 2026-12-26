@@ -12,6 +12,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--dark", action="store_true", help="Verify an isolated light-off capture")
 parser.add_argument("--terminal", choices=("lit", "empty"), help="Check the last-segment lighting pair")
 parser.add_argument("--all-proposals", action="store_true", help="Require a nonempty mesh audit with no dropped proposals")
+parser.add_argument("--glass", type=float, help="Require a traced forward glass pass with the specified transmission")
 parser.add_argument("--plaza", action="store_true", help="Check urban geometry and a material emission dump")
 parser.add_argument("--room", action="store_true", help="Check a house capture with traced window lighting")
 parser.add_argument("--gpu", action="store_true", help="Run headless Vulkan retention tests")
@@ -33,6 +34,8 @@ for state in ("lit", "unlit"):
 args = parser.parse_args()
 if (args.lit_pane or args.unlit_pane) and not (args.log and args.plaza):
     parser.error("window checks require --log and --plaza")
+if args.glass is not None and (not args.log or not 0 <= args.glass <= 1):
+    parser.error("--glass requires --log and a transmission between 0 and 1")
 if args.shades and not args.room:
     parser.error("--shades requires --room")
 if args.wind and not args.rr:
@@ -389,6 +392,9 @@ void main(){
             subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
             subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
             subprocess.run([exe, spv, "gather"], check=True)
+            capture = (root / "runtime/nvn/vulkan/ray_capture.c").read_text(encoding="utf-8")
+            layer = capture[capture.index('"vec4 glassLayer('):capture.index('"vec4 glassMirror(')]
+            glass_layer = "".join(ast.literal_eval(line.strip()) for line in layer.splitlines() if line.strip())
             path = Path(folder) / "gloss.comp"
             spv = path.with_suffix(".spv")
             path.write_text("""#version 460
@@ -399,7 +405,7 @@ layout(buffer_reference,std430) buffer Results {vec4 sums[];};
 layout(push_constant) uniform Test {uvec2 outAddr;} pc;
 vec3 airLight(vec3 d,vec3 l){return vec3(0);}
 float random01(inout uint state);
-""" + glossy + decode + downlight + volume + air_bits + curve + """
+""" + glossy + decode + downlight + volume + air_bits + curve + glass_layer + """
 // Exercise the live mirror code with one unit source, no falloff
 // clamp, range 2, radius 0.25, behind a tree node containing the eye.
 const int weather=0,emitters=1,WORLD_LIGHT_COUNT=2;
@@ -630,6 +636,18 @@ void main(){
     residual+=abs(fixtureGain(key,panel,.2,vec3(1.))-1.);
     residual+=abs(fixtureGain(key,vec4(.1),0.,warm)-1.);
     residual+=abs(fixtureGain(0.,panel,.2,warm)-1.);
+    // Apply the actual source-over factors. No extra light from the
+    // transmission control and no second attenuation of reflected light.
+    float coatF=mix(.04,1.,float(k%8u)/7.);
+    float coverage=float(k/8u)/15.;
+    for(int t=0;t<=4;t++){
+        float passThrough=float(t)*.25;
+        vec4 layer=glassLayer(vec3(2.,0.,1.),coatF,coverage,passThrough);
+        vec3 finalRGB=layer.rgb*layer.a+vec3(0.,1.,1.)*(1.-layer.a);
+        residual+=abs(finalRGB.r-2.*coverage*coatF);
+        residual+=abs(finalRGB.g-(1.-coverage+coverage*(1.-coatF)*passThrough));
+        if(finalRGB.b>1.00001||layer.a>coverage||layer.a<0.)residual+=1.;
+    }
     vec4 frosted=vec4(.2,.3,.6,1.);
     residual+=abs(paneMask(frosted,0.,1.,warm)-1.);
     residual+=abs(paneMask(frosted,.5,1.,warm)-1.);
@@ -714,6 +732,11 @@ if args.log:
             raise SystemExit("Missing " + marker)
     if re.search(r"VUID-|validation error|device lost|scene build failed|shader compilation failed|\[world\].* OVERFLOW", log, re.I):
         raise SystemExit("Validation failure or scene overflow")
+    if args.glass is not None:
+        assert "[world] glass rays enabled" in log
+        passes = re.findall(r"\[world\] traced forward glass (\d+)x(\d+) transmission ([\d.]+)", log)
+        assert passes and any(abs(float(t) - args.glass) <= .00051 for w, h, t in passes), passes
+        print("Forward glass transmission", args.glass)
     counts = re.findall(r"\[world\] frame \d+ triangles (\d+)/(\d+) terrain (\d+) foliage (\d+) other (\d+) cascade (\d+)", log)
     outdoor = 0
     for row in counts:

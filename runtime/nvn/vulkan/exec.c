@@ -7533,6 +7533,7 @@ static struct {
     uint64_t frame;
     TexBackend *target;
     VkImageView meter;
+    float transmission;
 } window_scene;
 // The exterior backdrop is a forward draw after deferred lighting. Its material
 // chooses a directional source with CB7[33].y, just as opaque geometry selects
@@ -7697,9 +7698,10 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
             }
             int nt = si->ntex < 64 ? si->ntex : 64;
             if (stage==1 && p->world_window) {
-                memset(rs+12,0,10*sizeof rs[0]);
+                memset(rs+12,0,11*sizeof rs[0]);
                 if (window) {
                     memcpy(rs+12,water_path_pc,sizeof water_path_pc);
+                    ray_relative_inverse(&rs[12][0],water_path_pc);
                     rs[20][0]=window_scene.target->width;
                     rs[20][1]=window_scene.target->height;
                     rs[20][2]=window_scene.meter!=VK_NULL_HANDLE;
@@ -7708,10 +7710,16 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
                     memcpy(rs[21],&lights,sizeof lights);
                     memcpy(&rs[21][2],world_cloud,sizeof world_cloud);
                     static bool logged;
-                    if (!logged) LOG("[world] traced forward glass %ux%u\n",window_scene.target->width,window_scene.target->height);
+                    // Only adjust opacity for straight source-over blending.
+                    const uint8_t *blend=st.blend[0];
+                    if ((st.color_state[0]&1) && blend_factor(blend[1])==VK_BLEND_FACTOR_SRC_ALPHA &&
+                        blend_factor(blend[2])==VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA &&
+                        blend_op(blend[5])==VK_BLEND_OP_ADD)
+                        rs[22][0]=window_scene.transmission;
+                    if (!logged) LOG("[world] traced forward glass %ux%u transmission %.3f\n",window_scene.target->width,window_scene.target->height,rs[22][0]);
                     logged=true;
                 }
-                nt=21;
+                nt=22;
             }
             if (stage == 1 && (p->world_inline || p->world_probe)) {
                 memset(rs+nt+1,0,(17-nt)*sizeof rs[0]);
@@ -13639,6 +13647,7 @@ static void water_apply_pending(void) {
             window_scene.frame=vk_frame_counter()+1;
             window_scene.target=tb;
             window_scene.meter=VK_NULL_HANDLE;
+            window_scene.transmission=fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_GLASS_TRANSMISSION",0)));
         }
         // Camera adaptation after the complete HDR scene. Exclude sky
         // samples from the meter and leave black exactly black.

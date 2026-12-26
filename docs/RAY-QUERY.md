@@ -447,12 +447,25 @@ Optional forward window reflections
 Enable LARECOMP_WORLD_GLASS=1 with isolated lighting, traced water and
 atmospheric scattering. This selects the verified eleven-texture glass
 pass after exposure on the same scene target and frame. The original
-shader still computes opacity. A ray from the pane follows the geometric
-reflection direction and uses dielectric Fresnel for the reflected RGB.
+shader still computes layer coverage. Glass normals use camera-relative
+position derivatives so nearby window reflections remain stable far from
+the world origin. A ray from the pane follows the geometric reflection
+direction and uses dielectric Fresnel for the reflected RGB.
 It sees the shared atmosphere, visible emitter patches, and direct sun
 visibility on the first surface hit. This pass has no indirect bounce,
 normal-map perturbation or refraction. Its RGB bypass removes a blue
 window contribution that survived even with both native cubes disabled.
+
+The traced launcher sets `LARECOMP_WORLD_GLASS_TRANSMISSION=0.36`
+for straight source-over blending. The default without the launcher is
+zero. An opaque curtain-shaped layer once blocked the entire lit pane
+behind it even where the reflected ray returned black. With coverage A,
+Fresnel F and transmission T, reflection receives A F and the underlying
+surface receives 1 − A + A (1 − F) T. The remaining energy is absorbed.
+Only the underlying traced image supplies transmitted light. This
+approximation does not simulate scattering inside the curtain. Other
+blend modes keep the original coverage. Run the world test with
+`--glass 0.36` and a log to require the enabled pass and matching setting.
 
 Check the log for both "glass rays enabled" and "traced forward glass".
 A missing variant, inactive frame, different target or untranslated shader

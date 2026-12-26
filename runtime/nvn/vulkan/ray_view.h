@@ -81,6 +81,18 @@ static inline bool ray_clip_transform(float *out, const float *prev, const float
     return true;
 }
 
+// Remove the world translation before taking fragment derivatives. The
+// third inverse VP column is the homogeneous camera position. Its XYZ
+// components cancel exactly even when the eye is rounded to a float.
+static inline void ray_relative_inverse(float *out, const float *pc) {
+    for (int c=0;c<4;c++) {
+        float w=pc[4*c+3];
+        for (int r=0;r<3;r++)
+            out[4*c+r]=c==2 ? 0.f : (float)((double)pc[4*c+r]-(double)pc[16+r]*w);
+        out[4*c+3]=w;
+    }
+}
+
 // Decompose an inverse VP into an orthonormal camera and a projection.
 // Columns in the renderer correspond to rows in NGX's row-vector convention.
 static inline bool ray_camera_matrices(float *view, float *projection, const float *pc) {

@@ -531,7 +531,7 @@ char *world_rain(const char *source) {
 // with a read from t8 and take its normal no-cascade continuation. The
 // extra scale row is zero unless the draw actually bound a new mask.
 // The forward window shader runs after opaque lighting and exposure.
-// Retain the game's glass cutouts and alpha, replacing only incident RGB.
+// Keep the original coverage. A coated pane can pass underlying light.
 // The two scalar shading inputs in slots 5/6 are rebound to the meter and
 // sky on matching draws. Neither contributes to the material alpha.
 char *world_glass(const char *source) {
@@ -556,21 +556,28 @@ char *world_glass(const char *source) {
         WORLD_CLOUD_DENSITY
         WORLD_CLOUD_VIEW
         "#undef scattered\n"
-            "vec3 glassMirror(){\n"
+            "// Straight-alpha output. With layer coverage A and transmittance T,\n"
+            "// reflect A*F and pass 1-A+A*(1-F)*T of the color behind the pane.\n"
+            "vec4 glassLayer(vec3 incident,float F,float coverage,float transmission){\n"
+            "    float opacity=1.-(1.-F)*transmission;\n"
+            "    return vec4(incident*(F/max(opacity,1e-6)),coverage*opacity);\n"
+            "}\n"
+            "vec4 glassMirror(float coverage){\n"
             "    vec2 uv=gl_FragCoord.xy/rscale[20].xy;\n"
-            "    mat4 invVP=mat4(rscale[12],rscale[13],rscale[14],rscale[15]);\n"
-            "    vec4 h=invVP*vec4((uv*2.-1.)*vec2(1.,-1.),gl_FragCoord.z,1.);\n"
-            "    vec3 P=h.xyz/h.w;\n"
-            "    vec3 n=cross(dFdx(P),dFdy(P));\n"
-            "    if(!(dot(n,n)>1e-20))return vec3(0);\n"
+            "    mat4 relativeVP=mat4(rscale[12],rscale[13],rscale[14],rscale[15]);\n"
+            "    vec4 h=relativeVP*vec4((uv*2.-1.)*vec2(1.,-1.),gl_FragCoord.z,1.);\n"
+            "    vec3 localPos=h.xyz/h.w;\n"
+            "    vec3 n=cross(dFdx(localPos),dFdy(localPos));\n"
+            "    if(!(dot(n,n)>1e-20))return vec4(0);\n"
             "    n=normalize(n);\n"
-            "    vec3 V=normalize(rscale[16].xyz-P);\n"
+            "    vec3 V=normalize(-localPos);\n"
+            "    vec3 P=localPos+rscale[16].xyz;\n"
             "    if(dot(V,n)<0.)n=-n;\n"
             "    vec3 L=normalize(rscale[17].xyz),D=reflect(-V,n);\n"
             "    float F=.04+.96*pow(1.-clamp(dot(V,n),0.,1.),5.);\n"
             "    float gain=rscale[20].z>0.?exp2(texelFetch(t5,ivec2(0),0).r):1.;\n"
             "    uint i;float dist,vis;\n"
-            "    vec3 origin=P+.008*n;\n"
+            "    vec3 origin=(localPos+.008*n)+rscale[16].xyz;\n"
             "    vec3 radiance=vec3(0);\n"
             "    if(!trace(origin,D,3000.,false,i,dist,vis)){\n"
             "        if(D.y>=0.)radiance=airLight(D,L);\n"
@@ -590,10 +597,10 @@ char *world_glass(const char *source) {
             "        if(nl>0.)radiance+=unpackUnorm4x8(mesh.v[i].w).rgb*rscale[18].rgb*\n"
             "            (nl*sunlit(origin+D*dist+.008*N,L)*cloudShadow(origin+D*dist,L,rscale[21].zw)/3.14159265);\n"
             "    }\n"
-            "    return radiance*(F*gain);\n"
+            "    return glassLayer(radiance*gain,F,coverage,rscale[22].x);\n"
             "}\n";
     static const char finish[] =
-        "\n  if(rscale[20].x>0.) c0.rgb=glassMirror();\n";
+        "\n  if(rscale[20].x>0.) c0=glassMirror(c0.a);\n";
     size_t len=strlen(source)+sizeof ext+sizeof helper+sizeof finish;
     char *result=malloc(len);
     if (!result) return NULL;

@@ -35,6 +35,17 @@ static void test_reprojection(void) {
             product+=(double)projection[4*k+r]*view[4*j+k]*camera[4*c+j];
         assert(fabs(product-(r==c))<1e-5);
     }
+    // A finite far plane shifts the last column along with the eye.
+    camera[15]=1.f/1024.f;
+    for (int r=0;r<3;r++) camera[12+r]+=camera[16+r]*camera[15];
+    ray_relative_inverse(out,camera);
+    for (int i=0;i<16;i++)
+        assert(out[i]==(i==15 ? camera[15] : i>=8 && i<=10 ? 0.f : p[i]));
+    // At 2 m, an absolute-world difference loses submillimetre detail.
+    float spacing=2.f/1920.f;
+    float x0=out[12],x1=x0+spacing*out[0];
+    assert(fabsf((x1-x0)-spacing)<1e-8f);
+    assert(fabsf(((camera[16]+x1)-(camera[16]+x0))-spacing)>1e-5f);
     camera[0]=0;
     assert(!ray_camera_matrices(view,projection,camera));
     curr[9]=NAN;
@@ -182,7 +193,7 @@ int main(void) {
         "void main() { uint r3=0u; c0=vec4(.5); c0[3] = as_f(r3); }\n";
     assert(!world_glass(NULL) && !world_glass(diffuse));
     char *glass=world_glass(window);
-    assert(glass && strstr(glass,"c0[3] = as_f(r3);") && strstr(glass,"c0.rgb=glassMirror()"));
+    assert(glass && strstr(glass,"c0[3] = as_f(r3);") && strstr(glass,"c0=glassMirror(c0.a)"));
     assert(!world_glass(glass));
     const char *rain =
         "#version 460\nlayout(set=1,binding=35) uniform sampler2D t3;\n"
