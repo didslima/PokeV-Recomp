@@ -236,7 +236,7 @@ int main(void) {
             f = BATTLE, f.size--, assert(version(f, own) == own), f = WORDS, f.line--, assert(version(f, own) == own);
             assert(version((Fn){140876, 176, 17}, own) == own && version((Fn){1000, 20, 5}, own) == own);
         }
-        // not caught (fled, lost): there again with the next load, and in between not
+        // the file read again: there again once opened, and in between not
         assert(area(game) == OTHER && nobody_talks()), frames(LONG), assert(w.reopened == 2 && talk(ACTIVE, TALK, "sub_018", "End"));
         // the event has begun: the file read once more, by whatever, changes nothing for it; for those who ask the state it does
         assert(version(BATTLE, (u64)game) == !(u64)game);
@@ -264,8 +264,8 @@ int main(void) {
         // its words alone begin nothing; then the event as it is played, caught, with nothing read in between
         assert(version(WORDS, (u64)game) == (u64)game && version(BATTLE, (u64)game) == !(u64)game && version(WORDS, (u64)game) == !(u64)game);
         assert(talk(ACTIVE, TALK, "sub_018", "End")), caught_in(EVENT_), assert(nobody_talks());
-        // the flag gone, by whatever: the event is this game's own
-        set(w.flags, "FEVT_SUB_018_CAPTURED", 0, 1), frames(16), assert(version(BATTLE, (u64)game) == (u64)game);
+        // looks that can't tell (the flag, the state not to be had): this game's own stays caught, its event isn't to come back
+        set(w.flags, "FEVT_SUB_018_CAPTURED", 0, 1), frames(16), assert(version(BATTLE, (u64)game) == !(u64)game && start_over("sub_018", "End"));
         set(w.flags, "FEVT_SUB_018_CAPTURED", 0, TRUE_), frames(16), assert(version(BATTLE, (u64)game) == !(u64)game);
         // another save: that event isn't its
         a_save(false, "InProgress"), frames(16), assert(version(WORDS, (u64)game) == (u64)game), a_save(true, "End"), frames(16);
@@ -301,5 +301,9 @@ int main(void) {
     on("scarlet", true), a_save(true, "End"), w64(w.progress + 0x18, 0), frames(LONG), assert(area(0) == 0xe6 && !w.reopened);
     on("scarlet", true), a_save(true, "End"), frames(16), area(0), set(w.g, "C8568A4DA5C1FB1A5", 0, 0), frames(LONG), assert(!w.reopened);
     on("scarlet", true), a_save(true, "End"), frames(16), area(0), set(w.g, "C4B092ECAC3E586CC", 0, 0), frames(LONG), assert(!w.reopened);
+    // where the player is can't be told, or not for long enough: the other one isn't brought back
+    on("scarlet", true), a_save(true, "End"), frames(16), area(0), frames(LONG), assert(w.reopened == 1 && version(BATTLE, 0) == 1);
+    item(w.in_field, 2, 0, TRUE_), frames(8 * 5), item(w.in_field, 2, 0, 1), frames(LONG), assert(w.reopened == 1);
+    set(w.g, "C8F93126DACB9F8DD", 0, 0), frames(LONG), assert(w.reopened == 1);
     puts("test_sv_opposite_legendary: ok");
 }

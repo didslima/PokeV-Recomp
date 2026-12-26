@@ -25,7 +25,7 @@
 // there.
 //
 // What is missing: a save has no place for "the other one was caught too". It is remembered until a save is loaded or the
-// game ends; then the other one stands there again. Not solved here, on purpose: a new flag needs a decision about saves.
+// game ends; the next start has it there again. Not solved here, on purpose: a new flag needs a decision about saves.
 // Knocked out, or the battle lost, it is back when the player has been out of Area Zero (the game does this for its own by the
 // state and the flag, which are both past it here).
 #include "../hle.h"
@@ -204,10 +204,11 @@ void rt_sv_opposite_script(uint64_t L, uint64_t globals) {
         LOG("[opposite] a save is loaded: this game's own legendary is %scaught\n", caught ? "" : "not ");
         s.save = save, s.done = s.event = false;
         s.model = NO_MODEL, s.opened = 0, s.steady = 0;  // (its area is still to be read)
-    } else if (caught != s.caught) LOG("[opposite] this game's own legendary is %scaught\n", caught ? "" : "not ");
+    } else if (caught && !s.caught) LOG("[opposite] this game's own legendary is caught\n");
+    else caught = s.caught;  // (nobody un-catches it: a look that couldn't ask must not bring this game's own back)
     s.caught = caught;
-    // once a read; and again when the event is over, this one not caught, and the player outside (isInField: Paldea, not
-    // Area Zero nor its stations)
+    // once a read; and again when the event is over, this one not caught, and the player outside (isInField: not Area Zero
+    // nor its stations, seen; another room only puts it off)
     const uint8_t *in = field(field(field(G, "C8F93126DACB9F8DD"), "S93A2C11A3020463D"), "isInField");
     bool wanted = caught && !s.done && s.model == OTHER && (s.opened != s.reads || (s.event && is_true(at(in, 2))));
     pthread_mutex_unlock(&lock);
