@@ -808,7 +808,15 @@ bool gamebuild_plugin(const char *nso, const char *lib, const char *id, const Ga
     PlatProc p = spawn(a.v, log);
     args_free(&a);
     int r = p ? -1 : 255;
-    while (p && (r = finished(p)) < 0) sleep_ms(30);
+    while (p && (r = finished(p)) < 0) {
+        if (o->cancelled && o->cancelled()) {  // (the window was closed: the player isn't kept waiting for a mod)
+            stop(p);
+            snprintf(why, why_size, "cancelled");
+            LOG("[gamebuild] plugin %s: cancelled\n", id);
+            return false;
+        }
+        sleep_ms(30);
+    }
     if (r) {
         snprintf(why, why_size, "the mod's code couldn't be prepared");
         helper_failed("generator (plugin)", r, log, why, why_size);
@@ -828,6 +836,7 @@ bool gamebuild_plugin(const char *nso, const char *lib, const char *id, const Ga
     struct { PlatProc p; int unit; } run[64];
     int nrun = 0, next = 0, jobs = o->jobs < 1 ? 1 : o->jobs > 64 ? 64 : o->jobs;
     while (ok && (next < units.n || nrun)) {
+        if (o->cancelled && o->cancelled()) { snprintf(why, why_size, "cancelled"); ok = false; break; }
         while (nrun < jobs && next < units.n) {
             Unit *u = &units.u[next];
             snprintf(u->tmp, sizeof u->tmp, "%s", u->obj);

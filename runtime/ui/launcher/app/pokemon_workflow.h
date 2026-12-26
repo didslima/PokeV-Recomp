@@ -1,0 +1,146 @@
+// Asynchronous Pokémon Save Editor workflow over JobRunner + IZaImportClient (PKHeX.Core).
+// Preserves full Scarlet/Violet isolation, SaveEditGuard locking, save-fingerprint race checks,
+// automatic pre-write backup, 350ms debounced legality checks, and zero UI-thread blocking.
+#pragma once
+
+#include "notifications.h"
+#include "../domain/game_slot.h"
+#include "../infra/job_runner.h"
+#include "../infra/zaimport_client.h"
+#include "../../pokemon_data.h"
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace launcher {
+
+using PkSlot = std::pair<int, int>;  // (box: -1 = party, slot: 0..29)
+
+enum class PokemonJobKind {
+    None = 0,
+    List,
+    Check,
+    Apply,
+};
+
+enum class PokemonLoadErrorKind {
+    None = 0,
+    NoSave,
+    HelperMissing,
+    HelperLaunchFailed,
+    HelperFailed,
+    InvalidResponse,
+};
+
+struct PokemonWorkflowDeps {
+    std::function<std::string(GameSlot)> resolve_save_root;
+    std::function<std::string(GameSlot)> save_key;  // path|size|mtime or "" if missing
+    std::function<std::string()> ui_lang_code;      // "en", "es", "zh-Hans"
+    std::function<uint64_t()> now_ms;
+    std::function<std::string(int stat_idx)> localized_stat_name;
+
+    std::function<bool(const std::string &save_root, bool &out_busy, const std::function<void()> &body)>
+        with_save_edit_lock;
+    std::function<bool(GameSlot slot, std::string &out_backup_dir)> create_backup;
+    std::function<void(const pk::Catalog &cat)> on_catalog_loaded;
+    std::function<void(GameSlot slot)> on_save_mutated;
+};
+
+struct PokemonEditorState {
+    GameSlot slot = GameSlot::Violet;
+    std::string key;
+    std::string tried_key;
+    bool loaded = false;
+    bool busy = false;
+    PokemonJobKind active_job = PokemonJobKind::None;
+    pk::Save save;
+    pk::Catalog cat;
+    std::string lang;
+    PokemonLoadErrorKind error_kind = PokemonLoadErrorKind::None;
+    std::string error;
+    std::string status_msg;
+    bool status_error = false;
+
+    int box = 0;
+    bool show_illegal_moves = false;
+    PkSlot sel{-1, 0};
+    bool has_sel = false;
+
+    std::map<PkSlot, pk::Values> edits;
+    std::map<PkSlot, pk::Mon> preview;
+    std::string refused;
+    unsigned rev = 0;
+    unsigned checked_rev = 0;
+    uint64_t check_due_ms = 0;
+};
+
+class PokemonWorkflow {
+public:
+    static constexpr const char *kJobKey = "pokemon_op";
+
+    PokemonWorkflow(JobRunner &jobs, IZaImportClient &client, NotificationCenter &toasts,
+                    PokemonWorkflowDeps deps);
+
+    // Switches active Violet/Scarlet target save cleanly (blocked while Apply is running).
+    bool select_slot(GameSlot slot);
+
+    // Call once per frame while Pokémon view is active: ingests completed job results and triggers
+    // initial/changed save list or debounced legality check.
+    void poll();
+
+    // Clears a failed load attempt for the current save so the next poll() retries immediately.
+    void retry_load();
+
+    // Mutates staged edits for `slot_pos` (removes entry if equal to base save values).
+    void set_edit(PkSlot slot_pos, const pk::Values &val);
+    void undo_slot(PkSlot slot_pos);
+    void undo_all();
+
+    // Triggers async SaveEditGuard -> save-key verify -> backup -> zaimport --pokemon --apply.
+    bool apply_edits();
+
+    void select_mon(PkSlot slot_pos);
+    void set_box(int box);
+    void set_show_illegal_moves(bool show);
+
+    const PokemonEditorState &state() const { return st_; }
+
+private:
+    struct PendingResult {
+        bool ready = false;
+        PokemonJobKind kind = PokemonJobKind::None;
+        GameSlot slot = GameSlot::Violet;
+        std::string key;
+        std::string lang;
+        bool want_catalog = false;
+        unsigned rev = 0;
+        bool ok = false;
+        PokemonLoadErrorKind error_kind = PokemonLoadErrorKind::None;
+        std::string error;
+        std::string backup;
+        pk::Save save;
+        pk::Catalog cat;
+        std::vector<pk::Mon> mons;
+    };
+
+    bool start_job(PokemonJobKind kind);
+    void drop_edits_internal();
+    void mark_edited_internal();
+    uint64_t current_ms() const;
+
+    JobRunner &jobs_;
+    IZaImportClient &client_;
+    NotificationCenter &toasts_;
+    PokemonWorkflowDeps deps_;
+    PokemonEditorState st_;
+
+    mutable std::mutex mu_;
+    PendingResult pending_;
+};
+
+}  // namespace launcher

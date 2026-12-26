@@ -68,7 +68,8 @@ public static class PokemonEditEngine
         AbilityOption[] Abilities, int[] Ivs, int[] Evs, int[] Stats, int[] Moves, int HeldItem, int TeraType, int TeraOriginal,
         bool TeraEditable, int Ball, string Trainer, uint TrainerId, int MaxNickname, bool Locked, bool Legal, string[] Issues,
         int[] Types,  // (one or two, of its form)
-        int[] LegalMoves);  // (what it can have learnt, as it is: species, level, origin)
+        int[] LegalMoves,  // (what it can have learnt, as it is: species, level, origin)
+        int[] BaseStats);  // (species+form base stats: HP, Atk, Def, SpA, SpD, Spe)
 
     public sealed record ListResult(bool Ok, string Game, int Boxes, int SlotsPerBox, string[] BoxNames, List<Mon> Pokemon);
     public sealed record EditResult(bool Ok, bool Written, int Changed, List<Mon> Pokemon);
@@ -224,7 +225,8 @@ public static class PokemonEditEngine
             Legal.GetMaxLengthNickname(9, (LanguageID)pk.Language),
             box != PartyBox && sav.IsBoxSlotLocked(box, slot), la.Valid, issues,
             pi.Type1 == pi.Type2 ? [pi.Type1] : [pi.Type1, pi.Type2],
-            Enumerable.Range(1, sav.MaxMoveID).Where(m => learn.CanLearn((ushort)m) && !MoveInfo.IsDummiedMove(pk, (ushort)m)).ToArray());
+            Enumerable.Range(1, sav.MaxMoveID).Where(m => learn.CanLearn((ushort)m) && !MoveInfo.IsDummiedMove(pk, (ushort)m)).ToArray(),
+            [pi.HP, pi.ATK, pi.DEF, pi.SPA, pi.SPD, pi.SPE]);
     }
 
     // ---- editing

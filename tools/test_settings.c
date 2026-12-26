@@ -89,6 +89,45 @@ int main(int argc, char **argv) {
         settings_save();
         return 0;
     }
+    if (argc == 4 && !strcmp(argv[1], "shiny-slots")) {  // Per-game Higher Shiny Rate isolation (bit 0 Violet, bit 1 Scarlet)
+        settings_load();
+        int want = atoi(argv[2]), set = atoi(argv[3]);
+        assert(settings_sv_higher_shiny_rate_for(&g_settings, "violet") == ((want & 1) != 0));
+        assert(settings_sv_higher_shiny_rate_for(&g_settings, "scarlet") == ((want & 2) != 0));
+        assert(!settings_sv_higher_shiny_rate_for(NULL, "violet"));
+        settings_set_sv_higher_shiny_rate_for(&g_settings, "violet", (set & 1) != 0);
+        settings_set_sv_higher_shiny_rate_for(&g_settings, "scarlet", (set & 2) != 0);
+        // Legacy global key stays deterministically synced as (violet || scarlet)
+        assert(g_settings.sv_higher_shiny_rate == (((set & 1) != 0) || ((set & 2) != 0)));
+        settings_save();
+        return 0;
+    }
+    if (argc == 6 && !strcmp(argv[1], "shiny-rates")) {  // Per-game Higher Shiny Rate tiers (Violet & Scarlet)
+        settings_load();
+        int want_v = atoi(argv[2]), want_s = atoi(argv[3]);
+        int set_v = atoi(argv[4]), set_s = atoi(argv[5]);
+        int got_v = settings_sv_higher_shiny_rate_for(&g_settings, "violet")
+                        ? settings_sv_shiny_rate_for(&g_settings, "violet") : 1;
+        int got_s = settings_sv_higher_shiny_rate_for(&g_settings, "scarlet")
+                        ? settings_sv_shiny_rate_for(&g_settings, "scarlet") : 1;
+        assert(got_v == want_v);
+        assert(got_s == want_s);
+        // Re-enabling a slot via bool toggle after rate was set to 1 must restore default 64x without affecting the other slot.
+        {
+            Settings tmp = g_settings;
+            settings_set_sv_shiny_rate_for(&tmp, "violet", 8);
+            settings_set_sv_shiny_rate_for(&tmp, "scarlet", 1);
+            assert(settings_sv_shiny_rate_for(&tmp, "scarlet") == 1 && !settings_sv_higher_shiny_rate_for(&tmp, "scarlet"));
+            settings_set_sv_higher_shiny_rate_for(&tmp, "scarlet", true);
+            assert(settings_sv_higher_shiny_rate_for(&tmp, "scarlet"));
+            assert(settings_sv_shiny_rate_for(&tmp, "scarlet") == 64);
+            assert(settings_sv_shiny_rate_for(&tmp, "violet") == 8);
+        }
+        settings_set_sv_shiny_rate_for(&g_settings, "violet", set_v);
+        settings_set_sv_shiny_rate_for(&g_settings, "scarlet", set_s);
+        settings_save();
+        return 0;
+    }
     if (argc == 6 && !strcmp(argv[1], "tower")) {  // Battle Tower: off by default; a mode out of range is the climb
         settings_load();
         assert(g_settings.battle_tower == (atoi(argv[2]) != 0) && g_settings.battle_tower_mode == atoi(argv[3]));

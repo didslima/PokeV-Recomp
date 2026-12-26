@@ -580,7 +580,7 @@ static void tab_display(bool in_game) {
 #endif
     {   // The game's dynamic resolution (runtime/nvn/vulkan/exec.c vk_counter_mode)
         extern bool g_za_frame_hook;
-        if (g_za_frame_hook) {
+        if (!in_game || g_za_frame_hook) {
             int dr = g_settings.game_drs ? 1 : 0;
             const char *drs[] = {TR("Off (full)", "Desligada (cheia)"), TR("Game's", "Do jogo")};
             if (opt_choice(TR("Dynamic resolution", "Resolução dinâmica"), &dr, drs, 2, 0,
@@ -593,7 +593,7 @@ static void tab_display(bool in_game) {
     }
     {   // the mode the game is told it runs in (runtime/services/am.c): read when the game starts
         extern bool g_za_frame_hook;
-        if (g_za_frame_hook) {
+        if (!in_game || g_za_frame_hook) {
             int hh = g_settings.opmode;
             const char *modes[] = {TR("Auto (handheld on a Steam Deck)", "Auto (portátil no Steam Deck)"),
                                    TR("Docked (1080p)", "Na base (1080p)"), TR("Handheld (720p)", "Portátil (720p)")};
@@ -2134,6 +2134,41 @@ void menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, v
     ImGui::GetStyle().ScaleAllSizes(scale);
     tabs_body(scale, in_game, prelaunch);
     ImGui::GetStyle() = saved;
+    g_font = f0, g_font_big = f1;
+}
+
+// Draws a single pre-launch settings category (Controls=8, Video=0, Audio=1, Game=10, Link Play=12,
+// Battle Tower=13) natively inside the redesigned launcher's SettingsView / ToolsView while sharing
+// 100% single-source-of-truth state and behavior with the F1 in-game menu.
+void menu_draw_category_content(int tab_id, float scale, ImFont *font, ImFont *font_big) {
+    ImFont *f0 = g_font, *f1 = g_font_big;
+    g_font = font, g_font_big = font_big;
+    menu_la_tabs = false;
+
+    const bool any_popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+    const bool typing = ui_text_busy();
+    const bool down = !any_popup && !typing && (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown) ||
+                                                ImGui::IsKeyPressed(ImGuiKey_GamepadLStickDown) ||
+                                                ImGui::IsKeyPressed(ImGuiKey_DownArrow));
+    const bool up = !any_popup && !typing && (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp) ||
+                                              ImGui::IsKeyPressed(ImGuiKey_GamepadLStickUp) ||
+                                              ImGui::IsKeyPressed(ImGuiKey_UpArrow));
+    if ((down || up) && opt_nav_step(down ? 1 : -1)) ImGui::NavMoveRequestCancel();
+    opt_frame_reset();
+
+    if (font) ImGui::PushFont(font);
+    switch (tab_id) {
+        case 0:  tab_display(false); break;
+        case 1:  tab_audio(); break;
+        case 8:  controls_tab_draw(scale); break;
+        case 10: tab_game(false); break;
+        case 12: tab_link_play(false); break;
+        case 13: tab_tower(false); break;
+        default: tab_display(false); break;
+    }
+    if (font) ImGui::PopFont();
+    opt_focus_first_left();
+
     g_font = f0, g_font_big = f1;
 }
 

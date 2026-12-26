@@ -230,6 +230,7 @@ static int ov_file_fd(int i) {
 
 // Reboot: the next seed builds its own index / overlay when the game opens the RomFS again.
 static void mounts_reset(void);
+static void host_handles_reset(void);
 RT_ON_RESET(fs_reset) {
     pthread_mutex_lock(&g_ov_lock);
     ov_fds_close();
@@ -243,6 +244,7 @@ RT_ON_RESET(fs_reset) {
     npatches = 0;
     rom_files = NULL, rom_nfiles = 0, rom_data_off = 0;
     base_close();
+    host_handles_reset();  // (close any IFile/IDirectory host handles leaked when guest threads unwound)
     mounts_reset();  // (the old boot's mounts are gone with it)
     g_save_dir = g_default_save_dir;
 }
@@ -897,7 +899,13 @@ const char *romfs_file_at(uint64_t off) { return romfs_file_base(off, NULL); }
 void romfs_file_read_hook(const char *path);
 
 // ------------------------------------------------------------------ IStorage (raw RomFS image)
-typedef struct { uint64_t size; int fd; } Storage;  // (fd: add-on content, plain_storage - the RomFS image reads through base_pread)
+typedef struct Storage {
+    uint64_t size;
+    int fd;
+    struct Storage *prev, *next;
+    Service *svc;
+    bool tracked;
+} Storage;  // (fd: add-on content, plain_storage - the RomFS image reads through base_pread)
 
 static void storage(Service *s, IpcReq *req, IpcResp *resp) {
     Storage *st = s->state;
@@ -960,6 +968,7 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
 // a plain storage: a host file's bytes (add-on content)
 static void plain_storage(Service *s, IpcReq *req, IpcResp *resp) {
     Storage *st = s->state;
+    if (!st || st->fd < 0) { resp->result = MAKE_RESULT(2, 6001); return; }
     switch (req->cmd) {
     case 0: {  // Read(offset, size) -> B buffer
         uint64_t off, size;
@@ -1105,13 +1114,16 @@ static void mounts_reset(void) {
     memset(g_live_mounts, 0, sizeof g_live_mounts);
     pthread_mutex_unlock(&g_mount_lock);
 }
-typedef struct {
+typedef struct HostFile {
     int fd;
     char path[1100];
     HostFs *fs;    // a save file opened for writing (journaled mount), else NULL
     int slot;      // its working copy in fs->pending (-1: a scratch copy)
     bool scratch;  // staging failed: the writes go to a temporary file outside the save folder, never committed
     bool dropped;  // no scratch copy either: the writes are dropped (fd: the committed file read-only, or -1)
+    Service *svc;  // owning IFile service (cleared on teardown so stale on_close cannot double-close/UAF)
+    struct HostFile *prev, *next;
+    bool tracked;
 } HostFile;
 
 // Saving failed: say so loudly in the log, and once per run in a dialog (the game itself still says "Game saved").
@@ -1369,7 +1381,134 @@ static bool recover_save_flags(const char *root) {
     if (error) errno = error;
     return !error;
 }
-typedef struct { DIR *d; char path[1024]; int mode; } HostDir;
+typedef struct HostDir {
+    DIR *d;
+    char path[1024];
+    int mode;
+    Service *svc;  // owning IDirectory service (cleared on teardown so stale on_close cannot double-close/UAF)
+    struct HostDir *prev, *next;
+    bool tracked;
+} HostDir;
+
+// Live IFile / IDirectory host handles opened by guest code. Closed normally in file_close() / dir_close(),
+// and drained on RT_ON_RESET(fs_reset) after kernel_stop_threads() so leaked handles never outlive teardown
+// (on Windows an open child handle inside save_0 blocks save restore/import even after save_lock_game_release()).
+static pthread_mutex_t g_host_handles_lock = PTHREAD_MUTEX_INITIALIZER;
+static HostFile *g_live_files;
+static HostDir *g_live_dirs;
+static Storage *g_live_storages;
+
+static void host_file_track(HostFile *f, Service *svc) {
+    if (!f) return;
+    pthread_mutex_lock(&g_host_handles_lock);
+    f->svc = svc;
+    f->prev = NULL;
+    f->next = g_live_files;
+    if (g_live_files) g_live_files->prev = f;
+    g_live_files = f;
+    f->tracked = true;
+    pthread_mutex_unlock(&g_host_handles_lock);
+}
+
+static void host_dir_track(HostDir *d, Service *svc) {
+    if (!d) return;
+    pthread_mutex_lock(&g_host_handles_lock);
+    d->svc = svc;
+    d->prev = NULL;
+    d->next = g_live_dirs;
+    if (g_live_dirs) g_live_dirs->prev = d;
+    g_live_dirs = d;
+    d->tracked = true;
+    pthread_mutex_unlock(&g_host_handles_lock);
+}
+
+static void plain_storage_track(Storage *st, Service *svc) {
+    if (!st) return;
+    pthread_mutex_lock(&g_host_handles_lock);
+    st->svc = svc;
+    st->prev = NULL;
+    st->next = g_live_storages;
+    if (g_live_storages) g_live_storages->prev = st;
+    g_live_storages = st;
+    st->tracked = true;
+    pthread_mutex_unlock(&g_host_handles_lock);
+}
+
+static void plain_storage_close(Service *s) {
+    if (!s) return;
+    pthread_mutex_lock(&g_host_handles_lock);
+    Storage *st = s->state;
+    s->state = NULL;
+    int fd = -1;
+    if (st) {
+        if (st->tracked) {
+            if (st->prev) st->prev->next = st->next;
+            else g_live_storages = st->next;
+            if (st->next) st->next->prev = st->prev;
+            st->prev = st->next = NULL;
+            st->tracked = false;
+        }
+        st->svc = NULL;
+        fd = st->fd;
+        st->fd = -1;
+    }
+    pthread_mutex_unlock(&g_host_handles_lock);
+    if (fd >= 0) close(fd);
+    free(st);
+}
+
+// The service of an open file: its fd ends with the session, or with fs_reset
+static Service *plain_storage_service(Storage *st) {
+    Service *svc = service_new("IStorage(aoc)", plain_storage, st);
+    svc->on_close = plain_storage_close;
+    plain_storage_track(st, svc);
+    return svc;
+}
+
+static void host_handles_reset(void) {
+    pthread_mutex_lock(&g_host_handles_lock);
+    HostFile *fl = g_live_files;
+    HostDir *dl = g_live_dirs;
+    Storage *sl = g_live_storages;
+    g_live_files = NULL;
+    g_live_dirs = NULL;
+    g_live_storages = NULL;
+    for (HostFile *f = fl; f; f = f->next) {
+        f->tracked = false;
+        f->prev = NULL;
+        if (f->svc) { f->svc->state = NULL; f->svc = NULL; }
+    }
+    for (HostDir *d = dl; d; d = d->next) {
+        d->tracked = false;
+        d->prev = NULL;
+        if (d->svc) { d->svc->state = NULL; d->svc = NULL; }
+    }
+    for (Storage *st = sl; st; st = st->next) {
+        st->tracked = false;
+        st->prev = NULL;
+        if (st->svc) { st->svc->state = NULL; st->svc = NULL; }
+    }
+    pthread_mutex_unlock(&g_host_handles_lock);
+
+    while (fl) {
+        HostFile *next = fl->next;
+        if (fl->fd >= 0) { close(fl->fd); fl->fd = -1; }
+        free(fl);
+        fl = next;
+    }
+    while (dl) {
+        HostDir *next = dl->next;
+        if (dl->d) { closedir(dl->d); dl->d = NULL; }
+        free(dl);
+        dl = next;
+    }
+    while (sl) {
+        Storage *next = sl->next;
+        if (sl->fd >= 0) { close(sl->fd); sl->fd = -1; }
+        free(sl);
+        sl = next;
+    }
+}
 
 // The game closed the mount. (Its HostFs stays allocated: a file opened on it may still point at it.)
 static void fs_unmount(Service *s) {
@@ -1384,12 +1523,48 @@ static void fs_unmount(Service *s) {
 // everywhere, and on Windows the open working copy blocked the Commit's replace, so saves never landed (a file can't
 // be replaced while it's open there; the game closes its files before it commits, as nn::fs requires).
 static void file_close(Service *s) {
+    if (!s) return;
+    pthread_mutex_lock(&g_host_handles_lock);
     HostFile *f = s->state;
-    if (f) { if (f->fd >= 0) close(f->fd); free(f); s->state = NULL; }
+    s->state = NULL;
+    int fd = -1;
+    if (f) {
+        if (f->tracked) {
+            if (f->prev) f->prev->next = f->next;
+            else g_live_files = f->next;
+            if (f->next) f->next->prev = f->prev;
+            f->prev = f->next = NULL;
+            f->tracked = false;
+        }
+        f->svc = NULL;
+        fd = f->fd;
+        f->fd = -1;
+    }
+    pthread_mutex_unlock(&g_host_handles_lock);
+    if (fd >= 0) close(fd);
+    free(f);
 }
 static void dir_close(Service *s) {
+    if (!s) return;
+    pthread_mutex_lock(&g_host_handles_lock);
     HostDir *d = s->state;
-    if (d) { if (d->d) closedir(d->d); free(d); s->state = NULL; }
+    s->state = NULL;
+    DIR *dir = NULL;
+    if (d) {
+        if (d->tracked) {
+            if (d->prev) d->prev->next = d->next;
+            else g_live_dirs = d->next;
+            if (d->next) d->next->prev = d->prev;
+            d->prev = d->next = NULL;
+            d->tracked = false;
+        }
+        d->svc = NULL;
+        dir = d->d;
+        d->d = NULL;
+    }
+    pthread_mutex_unlock(&g_host_handles_lock);
+    if (dir) closedir(dir);
+    free(d);
 }
 
 static const char *in_path(IpcReq *req, int i) {
@@ -1601,6 +1776,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         if (save) { f->fs = fs; f->slot = scratch ? -1 : slot; f->scratch = scratch; f->dropped = dropped; }
         Service *fsvc = service_new("IFile", file, f);
         fsvc->on_close = file_close;
+        host_file_track(f, fsvc);
         ipc_return_object(resp, fsvc);
         break;
     }
@@ -1613,6 +1789,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         snprintf(hd->path, sizeof hd->path, "%s", p);
         Service *dsvc = service_new("IDirectory", directory, hd);
         dsvc->on_close = dir_close;
+        host_dir_track(hd, dsvc);
         ipc_return_object(resp, dsvc);
         break;
     }
@@ -1728,7 +1905,7 @@ SERVICE("fsp-srv", fsp_srv) {
             LOG("[fs] %s %016llx (storage_id=%u): %s\n",
                 storage_id == NCM_STORAGE_BUILTIN_SYSTEM ? "system data" : "add-on content",
                 (unsigned long long)id, storage_id, path);
-            ipc_return_object(resp, service_new("IStorage(aoc)", plain_storage, st));
+            ipc_return_object(resp, plain_storage_service(st));
             break;
         }
         if (storage_id == NCM_STORAGE_BUILTIN_SYSTEM && id == NGWORD2_DATA_ID) {

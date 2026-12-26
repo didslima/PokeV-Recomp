@@ -19,12 +19,16 @@
 // rate 1 (the option off, the default) leaves every value as the game computed it.
 #include "../rt.h"
 #include "../settings.h"
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define SV_SHINY_RATE_MAX 4096u
 #define SV_SHINY_ROLLS_MAX 65535u
+
+static int g_sv_shiny_slot = -1;  // -1 = unset (standalone tests use legacy global), 0 = violet, 1 = scarlet
 
 static _Thread_local uint64_t t_tag_block;  // the block the setter last wrote RollCount into on this thread, 0 = none
 static _Thread_local uint8_t t_tag_value;
@@ -121,6 +125,20 @@ int rt_sv_shiny_tier_label(char *out, size_t n, uint32_t rate) {
     return snprintf(out, n, "%ux", rate);
 }
 
+static bool sv_shiny_rate_enabled_for_active_slot(void) {
+    int slot = __atomic_load_n(&g_sv_shiny_slot, __ATOMIC_RELAXED);
+    if (slot == 0) return g_settings.sv_higher_shiny_rate_violet;
+    if (slot == 1) return g_settings.sv_higher_shiny_rate_scarlet;
+    return g_settings.sv_higher_shiny_rate;
+}
+
+static int sv_shiny_rate_multiplier_for_active_slot(void) {
+    int slot = __atomic_load_n(&g_sv_shiny_slot, __ATOMIC_RELAXED);
+    if (slot == 0) return g_settings.sv_shiny_rate_violet > 0 ? g_settings.sv_shiny_rate_violet : g_settings.sv_shiny_rate;
+    if (slot == 1) return g_settings.sv_shiny_rate_scarlet > 0 ? g_settings.sv_shiny_rate_scarlet : g_settings.sv_shiny_rate;
+    return g_settings.sv_shiny_rate;
+}
+
 uint32_t rt_sv_shiny_rate_setting(void) {
     static int env_state;  // 0 not read yet, 1 set, 2 not set (read once: the environment doesn't change in a session)
     static long env_val;
@@ -131,7 +149,21 @@ uint32_t rt_sv_shiny_rate_setting(void) {
         env_state = ok ? 1 : 2;
     }
     if (env_state == 1) return clamp_rate(env_val);  // (diagnostic override, as before)
-    return rt_sv_shiny_rate_effective(g_settings.sv_higher_shiny_rate, g_settings.sv_shiny_rate);
+    return rt_sv_shiny_rate_effective(sv_shiny_rate_enabled_for_active_slot(), sv_shiny_rate_multiplier_for_active_slot());
+}
+
+// Called at game boot (runtime/main.c) once the active slot ("violet" / "scarlet") and settings are loaded.
+void rt_sv_shiny_rate_set_slot(const char *slot) {
+    if (!slot || !*slot) {
+        __atomic_store_n(&g_sv_shiny_slot, -1, __ATOMIC_RELAXED);
+        return;
+    }
+    int idx = !strcmp(slot, "scarlet") ? 1 : 0;
+    __atomic_store_n(&g_sv_shiny_slot, idx, __ATOMIC_RELAXED);
+    bool enabled = sv_shiny_rate_enabled_for_active_slot();
+    uint32_t eff = rt_sv_shiny_rate_setting();
+    LOG("[sv-shiny-rate] slot=%s enabled=%d multiplier=%d effective=%ux\n",
+        idx == 1 ? "scarlet" : "violet", enabled ? 1 : 0, sv_shiny_rate_multiplier_for_active_slot(), eff);
 }
 
 void rt_sv_shiny_rolls_tag(uint64_t block, uint64_t offset, uint32_t value) {

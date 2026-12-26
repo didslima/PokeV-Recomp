@@ -136,6 +136,10 @@ def check_game(t, src, game):
     # types, in the catalog's numbers: Pikachu Electric, Sprigatito Grass, Ogerpon Grass and, with a mask, the mask's too
     names = {t['id']: t['name'] for t in t.run('--catalog')['types']}
     assert [[names[k] for k in mons[at]['types']] for at in ((0, 7), (-1, 0), (3, 29))] == [['Electric'], ['Grass'], ['Grass']]
+    # authoritative species+form baseStats in [HP, Atk, Def, SpA, SpD, Spe] order
+    assert mons[(0, 7)]['baseStats'] == [35, 55, 40, 50, 50, 90], mons[(0, 7)]['baseStats']
+    assert mons[(-1, 0)]['baseStats'] == [40, 61, 54, 45, 45, 65], mons[(-1, 0)]['baseStats']
+    assert mons[(3, 29)]['baseStats'] == [80, 120, 84, 60, 96, 110], mons[(3, 29)]['baseStats']
 
     # what it can learn: moves on the list leave it legal, others don't, and a higher level only adds to it
     pika = mons[(0, 7)]

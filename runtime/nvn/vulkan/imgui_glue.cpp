@@ -3,13 +3,61 @@
 #include "imgui.h"
 #include "imgui_impl_vulkan.h"
 
+#include <mutex>
+#include <unordered_map>
+#include <vector>
+
 extern "C" {
 #include "vk.h"
 #include "record.h"
 }
 
+namespace {
+
+struct VkImGuiTexRecord {
+    VkImage image = VK_NULL_HANDLE;
+    VmaAllocation alloc = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+    VkDescriptorSet desc = VK_NULL_HANDLE;
+    ImGuiContext *owner = nullptr;  // ImGui context whose Vulkan descriptor pool owns `desc`
+};
+
+std::mutex g_vk_imgui_tex_mu;
+std::unordered_map<uint64_t, VkImGuiTexRecord> g_vk_imgui_tex_map;
+// Deferred retire list: textures destroyed mid-frame wait until after vk_frame_end() so neither the
+// unsubmitted vk_upload_cmd() nor the current frame's ImGui draw list references freed GPU resources.
+std::vector<VkImGuiTexRecord> g_vk_imgui_retire;
+
+void destroy_tex_record_idle(const VkImGuiTexRecord &rec) {
+    if (rec.desc != VK_NULL_HANDLE && ImGui::GetCurrentContext() &&
+        ImGui::GetCurrentContext() == rec.owner && ImGui::GetIO().BackendRendererUserData) {
+        ImGui_ImplVulkan_RemoveTexture(rec.desc);
+    }
+    if (rec.view != VK_NULL_HANDLE) vkDestroyImageView(g_vk.dev, rec.view, NULL);
+    if (rec.image != VK_NULL_HANDLE) vmaDestroyImage(g_vk.vma, rec.image, rec.alloc);
+}
+
+// Extracts all retired records belonging to `ctx` (or with no owner) into `out`.
+void take_retired_for_context(ImGuiContext *ctx, std::vector<VkImGuiTexRecord> &out) {
+    std::lock_guard<std::mutex> lk(g_vk_imgui_tex_mu);
+    if (g_vk_imgui_retire.empty()) return;
+    auto it = g_vk_imgui_retire.begin();
+    while (it != g_vk_imgui_retire.end()) {
+        if (it->owner == ctx || it->owner == nullptr) {
+            out.push_back(*it);
+            it = g_vk_imgui_retire.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+}  // namespace
+
 // imgui_impl_vulkan.cpp: fixed vertex input draws nothing on this driver while dynamic vertex input is enabled.
-extern "C" int las_imgui_dyn_vertex = 0;
+extern "C" {
+int las_imgui_dyn_vertex = 0;
+}
 
 // Per ImGui context (the start screen and the in-game menu each have one, and the start screen comes back after an
 // in-place reboot while the menu's context lives on): the backend keeps its data in the current context.
@@ -54,16 +102,81 @@ extern "C" void vk_imgui_fonts_refresh(void) {
     ImGui_ImplVulkan_CreateFontsTexture();  // (waits for the queue, then drops the old one)
 }
 
+// Flushes deferred UI texture destructions owned by the current ImGui context. Must be called BETWEEN frames
+// (after vk_frame_end() has submitted vk_upload_cmd() and the ImGui draw command buffer).
+extern "C" void vk_imgui_textures_flush_retired(void) {
+    ImGuiContext *ctx = ImGui::GetCurrentContext();
+    std::vector<VkImGuiTexRecord> doomed;
+    take_retired_for_context(ctx, doomed);
+    if (doomed.empty()) return;
+    rec_drain();
+    vkDeviceWaitIdle(g_vk.dev);
+    for (const auto &rec : doomed) destroy_tex_record_idle(rec);
+}
+
+// Retires all UI textures owned by the current ImGui context (never touches textures owned by other contexts,
+// such as menu.mm's persistent F1 context during an in-place Title Screen reboot).
+extern "C" void vk_imgui_textures_destroy_all(void) {
+    ImGuiContext *ctx = ImGui::GetCurrentContext();
+    std::lock_guard<std::mutex> lk(g_vk_imgui_tex_mu);
+    for (auto it = g_vk_imgui_tex_map.begin(); it != g_vk_imgui_tex_map.end();) {
+        if (it->second.owner == ctx) {
+            g_vk_imgui_retire.push_back(it->second);
+            it = g_vk_imgui_tex_map.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+// Retires a single UI texture safely for between-frame destruction (avoids mid-frame GPU UAF and N*vkDeviceWaitIdle).
+extern "C" void vk_imgui_texture_destroy(uint64_t tex_id) {
+    if (tex_id == 0) return;
+    std::lock_guard<std::mutex> lk(g_vk_imgui_tex_mu);
+    auto it = g_vk_imgui_tex_map.find(tex_id);
+    if (it == g_vk_imgui_tex_map.end()) return;
+    g_vk_imgui_retire.push_back(it->second);
+    g_vk_imgui_tex_map.erase(it);
+}
+
 extern "C" void vk_imgui_backend_shutdown(void) {
     if (!ImGui::GetIO().BackendRendererUserData) return;
+    ImGuiContext *ctx = ImGui::GetCurrentContext();
     rec_drain();  // (the queue is the recorder's: idle for the wait below)
     vkDeviceWaitIdle(g_vk.dev);
+    {
+        std::vector<VkImGuiTexRecord> doomed;
+        {
+            std::lock_guard<std::mutex> lk(g_vk_imgui_tex_mu);
+            for (auto it = g_vk_imgui_tex_map.begin(); it != g_vk_imgui_tex_map.end();) {
+                if (it->second.owner == ctx) {
+                    doomed.push_back(it->second);
+                    it = g_vk_imgui_tex_map.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            for (auto it = g_vk_imgui_retire.begin(); it != g_vk_imgui_retire.end();) {
+                if (it->owner == ctx || it->owner == nullptr) {
+                    doomed.push_back(*it);
+                    it = g_vk_imgui_retire.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        for (const auto &rec : doomed) destroy_tex_record_idle(rec);
+    }
     ImGui_ImplVulkan_Shutdown();
 }
 
-// A static RGBA8 image for ImGui (start screen background). Returns the ImTextureID.
+// A static RGBA8 image for ImGui (start screen sprites/background). Returns the ImTextureID.
+// Tracked in g_vk_imgui_tex_map with owning ImGuiContext so shutdown and deferred retirement never cross contexts.
 extern "C" uint64_t vk_imgui_texture_rgba(const void *rgba, int w, int h) {
-    VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    if (!rgba || w <= 0 || h <= 0) return 0;
+    ImGuiContext *owner = ImGui::GetCurrentContext();
+    VkImageCreateInfo ci = {};
+    ci.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     ci.imageType = VK_IMAGE_TYPE_2D;
     ci.format = VK_FORMAT_R8G8B8A8_UNORM;
     ci.extent = {(uint32_t)w, (uint32_t)h, 1};
@@ -85,12 +198,29 @@ extern "C" uint64_t vk_imgui_texture_rgba(const void *rgba, int w, int h) {
     rg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     rg.imageExtent = {(uint32_t)w, (uint32_t)h, 1};
     rec_CmdCopyBufferToImage(cb, s.buf, img, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
-    VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    VkImageViewCreateInfo vi = {};
+    vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     vi.image = img;
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
     vi.format = VK_FORMAT_R8G8B8A8_UNORM;
     vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     VkImageView view;
-    if (vkCreateImageView(g_vk.dev, &vi, NULL, &view) != VK_SUCCESS) return 0;
-    return (uint64_t)ImGui_ImplVulkan_AddTexture(vk_default_sampler(true), view, VK_IMAGE_LAYOUT_GENERAL);
+    if (vkCreateImageView(g_vk.dev, &vi, NULL, &view) != VK_SUCCESS) {
+        // Defer image destruction until after vk_frame_end() submits vk_upload_cmd().
+        std::lock_guard<std::mutex> lk(g_vk_imgui_tex_mu);
+        g_vk_imgui_retire.push_back({img, mem, VK_NULL_HANDLE, VK_NULL_HANDLE, owner});
+        return 0;
+    }
+    VkDescriptorSet desc = ImGui_ImplVulkan_AddTexture(vk_default_sampler(true), view, VK_IMAGE_LAYOUT_GENERAL);
+    if (desc == VK_NULL_HANDLE) {
+        std::lock_guard<std::mutex> lk(g_vk_imgui_tex_mu);
+        g_vk_imgui_retire.push_back({img, mem, view, VK_NULL_HANDLE, owner});
+        return 0;
+    }
+    uint64_t id = (uint64_t)desc;
+    {
+        std::lock_guard<std::mutex> lk(g_vk_imgui_tex_mu);
+        g_vk_imgui_tex_map[id] = {img, mem, view, desc, owner};
+    }
+    return id;
 }

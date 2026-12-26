@@ -52,7 +52,9 @@ Settings g_settings = {
     .fps60_lock = true,  // ("Drop to 30 fps when needed" off unless the player turns it on)
     .ff_speed = 2,
     .ff_toggle = {true, false},  // (a controller switches it, the keyboard holds it)
-    .sv_shiny_rate = 64,  // Higher Shiny Rate's multiplier (the option itself is off by default: sv_higher_shiny_rate)
+    .sv_shiny_rate = 64,          // Higher Shiny Rate's legacy multiplier (off by default: sv_higher_shiny_rate)
+    .sv_shiny_rate_violet = 64,   // Per-game multiplier for Pokémon Violet
+    .sv_shiny_rate_scarlet = 64,  // Per-game multiplier for Pokémon Scarlet
     .tex_hd = true,
     .shadow_res = 1,
     .shadow_sharp = 1,
@@ -282,6 +284,8 @@ void settings_load(void) {
     if (!f) { settings_world_sync(); return; }
     char line[1200];
     bool tip_key = false, aspect_key = false, video_key = false;
+    bool saw_sv_higher_violet = false, saw_sv_higher_scarlet = false;
+    bool saw_sv_rate_violet = false, saw_sv_rate_scarlet = false;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
         char key[64];
@@ -323,12 +327,16 @@ void settings_load(void) {
         else if (!strcmp(key, "ff_pad_toggle")) g_settings.ff_toggle[0] = atoi(val) != 0;
         else if (!strcmp(key, "ff_key_toggle")) g_settings.ff_toggle[1] = atoi(val) != 0;
         else if (!strcmp(key, "sv_higher_shiny_rate")) g_settings.sv_higher_shiny_rate = atoi(val) != 0;
+        else if (!strcmp(key, "sv_higher_shiny_rate_violet")) { g_settings.sv_higher_shiny_rate_violet = atoi(val) != 0; saw_sv_higher_violet = true; }
+        else if (!strcmp(key, "sv_higher_shiny_rate_scarlet")) { g_settings.sv_higher_shiny_rate_scarlet = atoi(val) != 0; saw_sv_higher_scarlet = true; }
         else if (!strcmp(key, "sv_tera_raid_shiny")) g_settings.sv_tera_raid_shiny = atoi(val) != 0;
         else if (!strcmp(key, "battle_tower")) g_settings.battle_tower = atoi(val) != 0;
         else if (!strcmp(key, "nuzlocke_watermark")) g_settings.nuzlocke_watermark = atoi(val) != 0;
         else if (!strcmp(key, "sv_iv_judge")) g_settings.sv_iv_judge = atoi(val) != 0;
         else if (!strcmp(key, "battle_tower_mode")) { int n = atoi(val); g_settings.battle_tower_mode = n < 0 || n > 4 ? 0 : n; }
         else if (!strcmp(key, "sv_shiny_rate")) { int n = atoi(val); g_settings.sv_shiny_rate = n < 1 ? 1 : n > 4096 ? 4096 : n; }
+        else if (!strcmp(key, "sv_shiny_rate_violet")) { int n = atoi(val); g_settings.sv_shiny_rate_violet = n < 1 ? 1 : n > 4096 ? 4096 : n; saw_sv_rate_violet = true; }
+        else if (!strcmp(key, "sv_shiny_rate_scarlet")) { int n = atoi(val); g_settings.sv_shiny_rate_scarlet = n < 1 ? 1 : n > 4096 ? 4096 : n; saw_sv_rate_scarlet = true; }
         else if (!strcmp(key, "hdr")) g_settings.hdr = atoi(val) != 0;
         else if (!strcmp(key, "hdr_peak_nits")) { int n = atoi(val); g_settings.hdr_peak = n < 200 ? 200 : n > 10000 ? 10000 : n; }
         else if (!strcmp(key, "hdr_paper_white_nits")) { int n = atoi(val); g_settings.hdr_paper = n < 80 ? 80 : n > 500 ? 500 : n; }
@@ -460,6 +468,11 @@ void settings_load(void) {
         else bind_settings_load(key, val);  // bind_pad_* / bind_key_*: runtime/hle/bindings.c
     }
     fclose(f);
+    // Migrate older larecomp.ini files that only stored the global sv_higher_shiny_rate / sv_shiny_rate keys.
+    if (!saw_sv_higher_violet) g_settings.sv_higher_shiny_rate_violet = g_settings.sv_higher_shiny_rate;
+    if (!saw_sv_higher_scarlet) g_settings.sv_higher_shiny_rate_scarlet = g_settings.sv_higher_shiny_rate;
+    if (!saw_sv_rate_violet) g_settings.sv_shiny_rate_violet = g_settings.sv_shiny_rate;
+    if (!saw_sv_rate_scarlet) g_settings.sv_shiny_rate_scarlet = g_settings.sv_shiny_rate;
     settings_world_sync();  // (a file from before the parts: world_detail is every part's level)
     if (!tip_key) g_settings.menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
     if (!aspect_key) g_settings.aspect_asked = true;  // (likewise: the aspect ratio was chosen already)
@@ -488,7 +501,11 @@ void settings_save(void) {
     fprintf(f, "ff_pad_toggle = %d\n", g_settings.ff_toggle[0]);
     fprintf(f, "ff_key_toggle = %d\n", g_settings.ff_toggle[1]);
     fprintf(f, "sv_higher_shiny_rate = %d\n", g_settings.sv_higher_shiny_rate);
+    fprintf(f, "sv_higher_shiny_rate_violet = %d\n", g_settings.sv_higher_shiny_rate_violet);
+    fprintf(f, "sv_higher_shiny_rate_scarlet = %d\n", g_settings.sv_higher_shiny_rate_scarlet);
     fprintf(f, "sv_shiny_rate = %d\n", g_settings.sv_shiny_rate);
+    fprintf(f, "sv_shiny_rate_violet = %d\n", g_settings.sv_shiny_rate_violet);
+    fprintf(f, "sv_shiny_rate_scarlet = %d\n", g_settings.sv_shiny_rate_scarlet);
     fprintf(f, "battle_tower = %d\n", g_settings.battle_tower);
     fprintf(f, "nuzlocke_watermark = %d\n", g_settings.nuzlocke_watermark);
     fprintf(f, "sv_iv_judge = %d\n", g_settings.sv_iv_judge);
@@ -655,6 +672,57 @@ static int system_ui_language(void) {
 
 int settings_ui_language(void) {
     return g_settings.ui_lang == UI_LANG_AUTO ? system_ui_language() : g_settings.ui_lang;
+}
+
+bool settings_sv_higher_shiny_rate_for(const Settings *s, const char *slot) {
+    if (!s) return false;
+    return (slot && !strcmp(slot, "scarlet")) ? s->sv_higher_shiny_rate_scarlet : s->sv_higher_shiny_rate_violet;
+}
+
+void settings_set_sv_higher_shiny_rate_for(Settings *s, const char *slot, bool on) {
+    if (!s) return;
+    if (slot && !strcmp(slot, "scarlet")) {
+        s->sv_higher_shiny_rate_scarlet = on;
+        if (on && s->sv_shiny_rate_scarlet <= 1) s->sv_shiny_rate_scarlet = 64;
+    } else {
+        s->sv_higher_shiny_rate_violet = on;
+        if (on && s->sv_shiny_rate_violet <= 1) s->sv_shiny_rate_violet = 64;
+    }
+    // Keep legacy global key deterministically synchronized for backward compatibility
+    // (authoritative runtime per-slot state stays in sv_higher_shiny_rate_violet / _scarlet).
+    s->sv_higher_shiny_rate = s->sv_higher_shiny_rate_violet || s->sv_higher_shiny_rate_scarlet;
+}
+
+int settings_sv_shiny_rate_for(const Settings *s, const char *slot) {
+    if (!s) return 64;
+    int r = (slot && !strcmp(slot, "scarlet")) ? s->sv_shiny_rate_scarlet : s->sv_shiny_rate_violet;
+    if (r < 1) r = s->sv_shiny_rate >= 1 ? s->sv_shiny_rate : 64;
+    return r > 4096 ? 4096 : r;
+}
+
+void settings_set_sv_shiny_rate_for(Settings *s, const char *slot, int rate) {
+    if (!s) return;
+    int clamped = rate < 1 ? 1 : rate > 4096 ? 4096 : rate;
+    bool on = clamped > 1;
+    if (slot && !strcmp(slot, "scarlet")) {
+        s->sv_shiny_rate_scarlet = clamped;
+        s->sv_higher_shiny_rate_scarlet = on;
+    } else {
+        s->sv_shiny_rate_violet = clamped;
+        s->sv_higher_shiny_rate_violet = on;
+    }
+    s->sv_higher_shiny_rate = s->sv_higher_shiny_rate_violet || s->sv_higher_shiny_rate_scarlet;
+    // Keep legacy global sv_shiny_rate coherent if downgraded: active rate of this slot when enabled,
+    // else the other slot's active rate if still enabled, else the clamped value (1).
+    if (on) {
+        s->sv_shiny_rate = clamped;
+    } else if (s->sv_higher_shiny_rate_violet) {
+        s->sv_shiny_rate = s->sv_shiny_rate_violet >= 1 ? s->sv_shiny_rate_violet : 64;
+    } else if (s->sv_higher_shiny_rate_scarlet) {
+        s->sv_shiny_rate = s->sv_shiny_rate_scarlet >= 1 ? s->sv_shiny_rate_scarlet : 64;
+    } else {
+        s->sv_shiny_rate = clamped;
+    }
 }
 
 bool settings_list_has(const char *list, const char *name) {

@@ -178,7 +178,8 @@ struct Mon {
     int box = 0, slot = 0, species = 0, form = 0, gender = 0, max_nickname = 12;
     std::string fingerprint, name, trainer;
     bool egg = false, locked = false, legal = false, tera_editable = false;
-    int abilities[3] = {}, stats[6] = {};
+    bool has_base_stats = false;
+    int abilities[3] = {}, stats[6] = {}, base_stats[6] = {};
     std::vector<std::string> issues;
     std::vector<int> legal_moves, types;
     Values v;
@@ -237,6 +238,7 @@ static inline bool read_mon(const Json &j, Mon &m) {
     v.nickname = j["nickname"].str, v.level = j["level"].i(), v.nature = j["nature"].i(), v.stat_nature = j["statNature"].i();
     v.ability_slot = j["abilitySlot"].i(), v.item = j["heldItem"].i(), v.tera = j["teraType"].i(), v.ball = j["ball"].i();
     v.shiny = j["shiny"].b();
+    m.has_base_stats = read_ints(j["baseStats"], m.base_stats, 6);
     return m.box >= -1 && m.slot >= 0 && m.species > 0 && !m.fingerprint.empty() && read_ints(j["ivs"], v.ivs, 6) &&
            read_ints(j["evs"], v.evs, 6) && read_ints(j["moves"], v.moves, 4) && read_ints(j["stats"], m.stats, 6);
 }
@@ -337,6 +339,60 @@ static inline int ev_cap(const int *evs, int k) {
     for (int i = 0; i < 6; i++)
         if (i != k) left -= evs[i];
     return left < 0 ? 0 : left > 252 ? 252 : left;
+}
+// Smogon-style EV slider helpers: 0..63 units (each unit = 4 EVs, max 127 effective units = 508 EVs).
+// Never silently round or discard existing non-multiple-of-4 EVs until the user moves that stat's slider.
+static constexpr int EV_SLIDER_MAX = 63;        // 63 * 4 = 252 EVs per stat
+static constexpr int EV_SLIDER_BUDGET = 127;    // 127 * 4 = 508 effective distributable EVs
+static constexpr int EV_LEGAL_MAX_TOTAL = 510;  // Pokémon SV hard total cap
+
+static inline int ev_to_slider(int ev) {
+    if (ev <= 0) return 0;
+    if (ev >= 252) return EV_SLIDER_MAX;
+    return ev / 4;
+}
+static inline int slider_to_ev(int step) {
+    if (step <= 0) return 0;
+    if (step >= EV_SLIDER_MAX) return 252;
+    return step * 4;
+}
+static inline int ev_total(const int *evs) {
+    int sum = 0;
+    for (int i = 0; i < 6; i++) sum += evs[i];
+    return sum;
+}
+static inline bool ev_is_valid(const int *evs) {
+    int sum = 0;
+    for (int i = 0; i < 6; i++) {
+        if (evs[i] < 0 || evs[i] > 252) return false;
+        sum += evs[i];
+    }
+    return sum <= EV_LEGAL_MAX_TOTAL;
+}
+static inline bool ev_has_non_multiple_of_4(const int *evs) {
+    for (int i = 0; i < 6; i++)
+        if ((evs[i] % 4) != 0) return true;
+    return false;
+}
+// Highest slider unit (0..63) stat k can move to without exceeding the legal 510 EV total.
+// For pure multiple-of-4 distributions this naturally caps total slider allocation at 127 units (508 EVs).
+static inline int ev_slider_max_step(const int *evs, int k) {
+    return ev_to_slider(ev_cap(evs, k));
+}
+// Applies a user-requested slider step for stat k. Returns true only when evs[k] actually changes;
+// if the clamped step matches ev_to_slider(evs[k]), an existing non-multiple-of-4 EV is preserved untouched.
+static inline bool ev_apply_slider_step(int *evs, int k, int desired_step) {
+    if (k < 0 || k >= 6) return false;
+    const int max_step = ev_slider_max_step(evs, k);
+    const int clamped = desired_step < 0 ? 0 : desired_step > max_step ? max_step : desired_step;
+    if (clamped == ev_to_slider(evs[k])) return false;
+    evs[k] = slider_to_ev(clamped);
+    return true;
+}
+// Remaining effective EV budget available in 4-EV increments (0..508).
+static inline int ev_remaining_effective(const int *evs) {
+    const int left = EV_LEGAL_MAX_TOTAL - ev_total(evs);
+    return left < 4 ? 0 : (left / 4) * 4;
 }
 
 }  // namespace pk

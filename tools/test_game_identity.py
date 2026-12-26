@@ -41,6 +41,6 @@ for src, name in ((launcher, 'launcher.mm'), (main, 'main.c')):
         assert other not in src, f'{name} still lists another game\'s build id ({other})'
 # every compile goes through build_game_code, which checks the identity before gamebuild_run
 assert launcher.count('gamebuild_run(') == 1
-body = launcher[launcher.index('static bool build_game_code(void)'):]
-assert body.index('build_id_ok(g_root + "/exefs/main")') < body.index('gamebuild_run(')
+body = launcher[launcher.index('static bool build_game_code('):]
+assert body.index('build_id_ok(target_root + "/exefs/main")') < body.index('gamebuild_run(')
 print('Pokémon Violet 4.0.0 and Pokémon Scarlet 4.0.0 are set up and compiled; Arceus / Z-A / Link\'s Awakening files are refused by name')

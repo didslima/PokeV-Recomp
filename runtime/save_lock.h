@@ -18,9 +18,10 @@ typedef struct { long long h; } SaveLock;  // (a file descriptor / HANDLE)
 
 SaveLockResult save_lock_edit(const char *save_root, SaveLock *out);  // exclusive; never waits
 void save_lock_release(SaveLock *l);
-// The game's own, from boot to the end of the process. Waits up to wait_ms for an edit in progress to finish.
-// Called again (another save root, an in-place restart), it moves to that root.
+// The game's own, from boot until teardown (in-place return to the start screen) or process exit. Waits up to wait_ms
+// for an edit in progress to finish. Called again (another save root, an in-place restart), it moves to that root.
 SaveLockResult save_lock_game(const char *save_root, int wait_ms);
+void save_lock_game_release(void);
 
 #ifdef __cplusplus
 }

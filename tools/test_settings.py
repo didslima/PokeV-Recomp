@@ -170,6 +170,66 @@ with tempfile.TemporaryDirectory() as directory:
         saved = ini.read_text()
         assert f'sv_higher_shiny_rate = {new & 1}\n' in saved and f'sv_tera_raid_shiny = {(new >> 1) & 1}\n' in saved, saved
         count += 1
+    # Per-game Higher Shiny Rate isolation (Violet vs Scarlet), deterministic legacy sync, and migration cases
+    ini_slots = directory / 'shiny_slots.ini'
+    if ini_slots.exists():
+        ini_slots.unlink()
+    env_slots = dict(os.environ, LARECOMP_SETTINGS=str(ini_slots))
+    for want, new in ((0, 0), (0, 1), (1, 1), (1, 2), (2, 3), (3, 0), (0, 0)):
+        subprocess.run([str(exe), 'shiny-slots', str(want), str(new)], env=env_slots, check=True, capture_output=True)
+        saved = ini_slots.read_text()
+        exp_v = new & 1
+        exp_s = (new >> 1) & 1
+        exp_legacy = 1 if (exp_v or exp_s) else 0
+        assert f'sv_higher_shiny_rate = {exp_legacy}\n' in saved, saved
+        assert f'sv_higher_shiny_rate_violet = {exp_v}\n' in saved, saved
+        assert f'sv_higher_shiny_rate_scarlet = {exp_s}\n' in saved, saved
+        count += 1
+    # Legacy-only migration: sv_higher_shiny_rate = 1 seeds both slots; turning both off clears legacy key too
+    ini_slots.write_text('sv_higher_shiny_rate = 1\n')
+    subprocess.run([str(exe), 'shiny-slots', '3', '1'], env=env_slots, check=True, capture_output=True)
+    assert 'sv_higher_shiny_rate = 1\n' in ini_slots.read_text()
+    subprocess.run([str(exe), 'shiny-slots', '1', '0'], env=env_slots, check=True, capture_output=True)
+    saved = ini_slots.read_text()
+    assert 'sv_higher_shiny_rate = 0\n' in saved and 'sv_higher_shiny_rate_violet = 0\n' in saved and 'sv_higher_shiny_rate_scarlet = 0\n' in saved
+    subprocess.run([str(exe), 'shiny-slots', '0', '0'], env=env_slots, check=True, capture_output=True)
+    # Partial migration: legacy=1 + violet explicitly 0 (scarlet absent) -> violet=0, scarlet=1
+    ini_slots.write_text('sv_higher_shiny_rate = 1\nsv_higher_shiny_rate_violet = 0\n')
+    subprocess.run([str(exe), 'shiny-slots', '2', '2'], env=env_slots, check=True, capture_output=True)
+    # Partial migration: legacy=1 + scarlet explicitly 0 (violet absent) -> violet=1, scarlet=0
+    ini_slots.write_text('sv_higher_shiny_rate = 1\nsv_higher_shiny_rate_scarlet = 0\n')
+    subprocess.run([str(exe), 'shiny-slots', '1', '1'], env=env_slots, check=True, capture_output=True)
+    # Legacy global=1 while BOTH slots explicitly 0 -> never accidentally enables either slot
+    ini_slots.write_text('sv_higher_shiny_rate = 1\nsv_higher_shiny_rate_violet = 0\nsv_higher_shiny_rate_scarlet = 0\n')
+    subprocess.run([str(exe), 'shiny-slots', '0', '0'], env=env_slots, check=True, capture_output=True)
+    assert 'sv_higher_shiny_rate = 0\n' in ini_slots.read_text()
+    count += 6
+    # Per-game 5-tier Higher Shiny Rate isolation + v0.26.0 global sv_shiny_rate migration
+    ini_rates = directory / 'shiny_rates.ini'
+    if ini_rates.exists():
+        ini_rates.unlink()
+    env_rates = dict(os.environ, LARECOMP_SETTINGS=str(ini_rates))
+    # Fresh install: both 1 (1/4096); set Violet=8 (1/512), Scarlet=64 (1/64)
+    subprocess.run([str(exe), 'shiny-rates', '1', '1', '8', '64'], env=env_rates, check=True, capture_output=True)
+    saved = ini_rates.read_text()
+    assert 'sv_shiny_rate_violet = 8\n' in saved and 'sv_shiny_rate_scarlet = 64\n' in saved, saved
+    # Reload confirms independent tiers; turn Violet off (1), set Scarlet to 2 (1/2048)
+    subprocess.run([str(exe), 'shiny-rates', '8', '64', '1', '2'], env=env_rates, check=True, capture_output=True)
+    saved = ini_rates.read_text()
+    assert 'sv_higher_shiny_rate_violet = 0\n' in saved and 'sv_higher_shiny_rate_scarlet = 1\n' in saved, saved
+    assert 'sv_shiny_rate_violet = 1\n' in saved and 'sv_shiny_rate_scarlet = 2\n' in saved, saved
+    # Reload confirms Violet=1, Scarlet=2
+    subprocess.run([str(exe), 'shiny-rates', '1', '2', '4', '1'], env=env_rates, check=True, capture_output=True)
+    # Legacy v0.26.0 migration: global sv_higher_shiny_rate = 1 & sv_shiny_rate = 8 seeds both slots to 8
+    ini_rates.write_text('sv_higher_shiny_rate = 1\nsv_shiny_rate = 8\n')
+    subprocess.run([str(exe), 'shiny-rates', '8', '8', '8', '4'], env=env_rates, check=True, capture_output=True)
+    # Partial migration: legacy global sv_shiny_rate = 4, violet explicitly 64 -> violet=64, scarlet=4
+    ini_rates.write_text('sv_higher_shiny_rate = 1\nsv_shiny_rate = 4\nsv_shiny_rate_violet = 64\n')
+    subprocess.run([str(exe), 'shiny-rates', '64', '4', '64', '4'], env=env_rates, check=True, capture_output=True)
+    # Clamping out-of-range persisted rates (1..4096)
+    ini_rates.write_text('sv_higher_shiny_rate = 1\nsv_shiny_rate_violet = 99999\nsv_shiny_rate_scarlet = 2\n')
+    subprocess.run([str(exe), 'shiny-rates', '4096', '2', '1', '1'], env=env_rates, check=True, capture_output=True)
+    count += 6
     ini.write_text('units = furlongs\n')  # Pokédex units: unknown -> auto, then each value written and read back
     for want, new in ((0, 1), (1, 2), (2, 0), (0, 0)):
         subprocess.run([str(exe), 'units', str(want), str(new)], env=env, check=True, capture_output=True)
