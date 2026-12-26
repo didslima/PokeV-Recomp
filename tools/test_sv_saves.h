@@ -23,6 +23,7 @@ static void block(uint32_t key, const uint8_t *d, uint32_t n) {
 static bool spoil, no_trainer;
 static uint32_t trainer = 0xabcd1234, other_trainer;  // (other_trainer: the Pokémon's, not the save's)
 static uint8_t origin;                                // (0: of the game that hasn't it)
+static uint32_t form_arg;                             // of the next one made: 0 for a caught one
 static bool ride;                                     // the next one made has the mark of the one the player rides
 // A stored Pokémon, as PKHeX describes the format: written from the other side than the code under test reads it
 static const char ORDER[24][5] = {"ABCD", "ABDC", "ACBD", "ACDB", "ADBC", "ADCB", "BACD", "BADC", "BCAD", "BCDA", "BDAC", "BDCA",
@@ -32,7 +33,8 @@ static void mon(uint8_t *m, uint32_t ec, unsigned species, int met) {
     part[0][0] = (uint8_t)species, part[0][1] = (uint8_t)(species >> 8), part[1][7] = 9, part[2][11] = 7;
     uint32_t by = other_trainer ? other_trainer : trainer;
     memcpy(part[0] + 0xc - 8, &by, 4), part[2][0xce - 168] = origin ? origin : species == 999 ? 50 : 51;
-    part[2][0xd0 - 168] = ride;
+    uint32_t arg = ride ? 1 : form_arg;
+    memcpy(part[2] + 0xd0 - 168, &arg, 4);
     part[3][0x125 - 248] = (uint8_t)(met | 0x80);  // (the top bit: the trainer's gender)
     memset(m, 0, 344), memcpy(m, &ec, 4);
     for (int i = 0; i < 4; i++) memcpy(m + 8 + 80 * i, part[ORDER[(ec >> 13 & 31) % 24][i] - 'A'], 80);

@@ -18,6 +18,7 @@ using namespace launcher;
 
 extern "C" {
 void t_slot(const char *s);
+void t_edited(const char *root);
 void t_trainer(uint32_t id);
 void t_write(const char *path, int number, bool caught);
 void t_capture(const char *dir, int number);
@@ -115,6 +116,11 @@ struct StartScreen {  // as launcher.mm sets the two up (tools/test_sv_save_edit
     }
     void turn() { clock += 10000, pokemon->poll(), jobs.wait(PokemonWorkflow::kJobKey), pokemon->poll(), jobs.wait(PokemonWorkflow::kJobKey), pokemon->poll(); }
     bool edit(bool with_pokemon) {  // from the click to the file
+        t_edited(root.c_str());
+        bool ok = edit_(with_pokemon);
+        return t_edited(nullptr), ok;
+    }
+    bool edit_(bool with_pokemon) {
         if (!with_pokemon) {
             if (!cheats->apply_cheats(GameSlot::Violet, {{"rare_candy", 10}})) return false;
             jobs.wait(CheatWorkflow::kApplyJobKey);

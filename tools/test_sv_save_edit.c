@@ -1,5 +1,6 @@
 // tools/test_sv_save_edit.py: the saves and the "game" of test_sv_save_edit.cpp (C: sv_save_format.h isn't C++)
 #include "test_sv_saves.h"
+#include "save_lock.h"
 #include <errno.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -13,7 +14,13 @@ bool sv_opposite_save_has(void);
 static const char *slot = "scarlet";
 const char *fs_game_slot(void) { return slot; }
 bool sv_opposite_on(void) { return true; }
-int fs_replace_file(const char *from, const char *to) { return rename(from, to); }
+static const char *locked;  // the save folder that is being edited: nobody else gets its lock while the list is written
+void t_edited(const char *root) { locked = root; }
+int fs_replace_file(const char *from, const char *to) {
+    SaveLock l;
+    if (locked) assert(save_lock_edit(locked, &l) == SAVE_LOCK_BUSY);
+    return rename(from, to);
+}
 void fs_sync_dir_of(const char *path) { (void)path; }
 void rt_log(const char *fmt, ...) { (void)fmt; }
 

@@ -17,6 +17,7 @@ def test_editors():
         (td / 'hle').mkdir()
         for f in ('sv_opposite_save.c', 'sv_opposite_save.h', 'sv_save_format.h'): shutil.copy(RT / 'hle' / f, td / 'hle')
         (td / 'rt.h').write_text('#pragma once\n#include <stdint.h>\nvoid rt_log(const char *fmt, ...);\n#define LOG(...) rt_log(__VA_ARGS__)\n')
+        shutil.copy(RT / 'save_lock.h', td)
         (td / 'hle.h').write_text('#pragma once\n#define RT_ON_RESET(fn) void fn(void); void fn(void)\n')
         objs = []
         for src, inc in ((ROOT / 'tools/test_sv_save_edit.c', td), (td / 'hle/sv_opposite_save.c', td), (RT / 'save_lock.c', RT)):
@@ -42,7 +43,10 @@ def test_wiring():
     i = ui.index('static bool cheats_apply(')
     fn = ui[i:ui.index('\n}\n', i)]
     assert fn.index('SaveEditGuard guard(') < fn.index('SaveRecordCarry carry(') < fn.index('plat_spawn(')
-    assert tab.index('save_lock_edit(') < tab.index('launcher::SaveRecordCarry(') < tab.index('j.ok = pk_run(sr, {"--save", main_path, "--game", j.slot, "--lang", j.lang, j.kind')
+    carry = 'std::unique_ptr<launcher::SaveRecordCarry> carry(j.kind == PKJ_APPLY ? new launcher::SaveRecordCarry(sr + "/save_0") : nullptr);'
+    end = tab.index('        } else if (go) j.error', tab.index(carry))  # (the block it lives in)
+    assert end < tab.index('save_lock_release(&l);')
+    assert tab.index('save_lock_edit(') < tab.index(carry) < tab.index('j.ok = pk_run(sr, {"--save", main_path, "--game", j.slot, "--lang", j.lang, j.kind')
     # nobody else: a new one belongs in the list above
     writers = {f.relative_to(UI).as_posix() for f in UI.rglob('*') if f.suffix in ('.mm', '.cpp', '.h')
                and re.search(r'"--(apply|remove)"', f.read_text(encoding='utf-8'))}

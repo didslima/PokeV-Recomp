@@ -369,6 +369,9 @@ static void owned(void) {
         has_one(A, 13, (Has){its + 256, 72, 3}, false), spoil = true, has_one(A, 14, (Has){its, 72, 3}, false), spoil = false;
         // the one the player rides, wherever it is
         ride = true, has_one(A, 15, (Has){its, 68, 0}, false), has_one(A, 16, (Has){its, 68, 5}, false), has_one(A, 17, (Has){its, 68, 400}, false), ride = false;
+        // ... by that very mark: another number there isn't it
+        for (int i = 0; i < 4; i++) form_arg = (uint32_t[]){2, 0x101, 0x10001, 0x1000000}[i], has_one(A, 18, (Has){its, 72, 3}, true);
+        form_arg = 0;
         // got and let go, without a restart: as the save says. With the option off it is as it was loaded
         writes(A, 20, NOBODY), starts(), loads(A), saves(A, 21, (Has){its, 72, 3}), assert(sv_opposite_save_owned()), saves(A, 22, NOBODY), assert(!sv_opposite_save_owned());
         option = false, saves(A, 23, (Has){its, 72, 3}), assert(!sv_opposite_save_owned()), starts(), loads(A), option = true, assert(sv_opposite_save_owned() && !there(LIST));
