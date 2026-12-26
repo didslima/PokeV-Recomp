@@ -49,6 +49,7 @@ PRESET = {
     "LARECOMP_BLOOM": "0",
     # Sampling and reconstruction
     "LARECOMP_WORLD_FULL_SUN": "1",
+    "LARECOMP_WORLD_DEPTH_BIAS": "1",
     "LARECOMP_WORLD_FULL": "0",
     "LARECOMP_SUN_RADIUS": "0.005",
     "LARECOMP_WORLD_RAYS": "6",

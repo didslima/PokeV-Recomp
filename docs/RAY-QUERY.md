@@ -25,6 +25,11 @@ recover scenery never submitted by the game. Lamp material settings
 were calibrated in the Academy plaza and the starting house. Check
 other locations for false emitters.
 
+When updating, rebuild the local game library with the matching runtime
+if the loader reports a version mismatch. On Windows see the
+[build instructions](BUILD-windows.md). Keep the previous runtime and
+library together until the new pair has been tested.
+
 ## Vulkan ray query diagnostic
 
 Set `LARECOMP_RAY_QUERY=1` before launch to run a small compute test on
@@ -849,6 +854,16 @@ stochastic diffuse and glossy buffers.
   `LARECOMP_WORLD_VARIANCE=1` and `LARECOMP_WORLD_WIDE_FILTER=1`.
   Diffuse and glossy histories remain separate. The spatial wavelet
   passes filter the displayed radiance without accumulating blur.
+* The preset sets `LARECOMP_WORLD_DEPTH_BIAS=1`. Reversed 24-bit
+  normalized depth can place the reconstructed receiver behind its own
+  triangle, leaving striped sun shadows on distant cliffs. Move the
+  shadow ray origin toward the near end of the quantization interval by
+  up to half a depth step, capped at 0.3% of view distance. This fades
+  in over 70 to 130 world units and leaves floating-point depth alone.
+  To compare the same rays, enable `LARECOMP_WORLD_DEPTH_COMPARE=1`
+  with a sun dump. Compare `original_bias.png` against `sun.png` before
+  filtering. Disable grass and contact comparisons for this test since
+  all three controls share one dump target.
 * `LARECOMP_WORLD_CONTACT=1` tests a smaller ray origin offset on
   continuous geometric planes. It can expose self-intersections on
   foliage. With `LARECOMP_WORLD_CONTACT_COMPARE=1`, the sun dump also

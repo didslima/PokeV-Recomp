@@ -11956,7 +11956,7 @@ static bool gtao_is_lighting_(Prog *pr) {
 // Before the frame's first lighting draw (outside any pass): GTAO and its filter into post images 6 / 7.
 // Scarlet outdoor deferred light: t7 holds half-resolution sun visibility.
 // Preserve the game's own depth-aware upsampling, BRDF and ambient light.
-static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint64_t scene, uint64_t frame) {
+static void sun_visibility(Prog *pr, VkFormat depth_format, VkImageView depth, VkImageView normal, uint64_t scene, uint64_t frame) {
     if (!scene || !normal || pr->fi->ntex < 8) return;
     if (vk_ray_world) {
         if (frame < vk_world_from || gtao_depth_i != 2 || !strstr(pr->fi->msl, "textureGather(t7,")) return;
@@ -12144,6 +12144,9 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
     bool contact=vk_ray_world && gtao_env("LARECOMP_WORLD_CONTACT",0);
     bool denoise=world_relight && world_full_sun && gtao_env("LARECOMP_WORLD_DENOISE",0);
     if (denoise) pc[29]=floorf(fminf(32,fmaxf(1,pc[29])))+((frame*2531u)&4095u)/4096.f;
+    bool depth24=vk_ray_world && world_relight && depth_format==VK_FORMAT_D24_UNORM_S8_UINT &&
+                 gtao_env("LARECOMP_WORLD_DEPTH_BIAS",0);
+    if (depth24) pc[29]+=128.f;
     if (contact) pc[29]+=64.f;
     post_pass(vk_cmd(),vk_ray_world ? "world.frag" : "sun.frag",in,vk_ray_world ? 5 : 3,dst,NULL,false);
     if (vk_ray_world && frame == (uint64_t)gtao_env("LARECOMP_SUN_DUMP",0) &&
@@ -12162,6 +12165,12 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
         pc[28]=-pc[28];
         post_pass(vk_cmd(),"world.frag",in,5,blade_dump,NULL,false);
         pc[28]=-pc[28];
+    } else if (depth24 && frame==(uint64_t)gtao_env("LARECOMP_SUN_DUMP",0) &&
+               gtao_env("LARECOMP_WORLD_DEPTH_COMPARE",0)) {
+        bias_dump=post_image(53,mw,mh);
+        pc[29]-=128.f;
+        post_pass(vk_cmd(),"world.frag",in,5,bias_dump,NULL,false);
+        pc[29]+=128.f;
     } else if (contact && frame==(uint64_t)gtao_env("LARECOMP_SUN_DUMP",0) &&
                gtao_env("LARECOMP_WORLD_CONTACT_COMPARE",0)) {
         // Reuse the optional grass control target. Only change the origin.
@@ -12171,6 +12180,7 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
         pc[29]+=64.f;
     }
     if (contact) pc[29]-=64.f;
+    if (depth24) pc[29]-=128.f;
     post_pc_big=saved;
     post_nearest_count=nearest;
     sun_mask=post_view(dst);
@@ -12323,7 +12333,7 @@ static void gtao_before_lighting(Prog *pr) {
     uint64_t scene = build_scene ? vk_ray_scene_address(pc,dv) : 0;
     if (vk_ray_sun && scene) {
         vk_end_pass();
-        sun_visibility(pr,dv,nv,scene,frame);
+        sun_visibility(pr,db->format,dv,nv,scene,frame);
         skip_native_light=world_relight && sun_mask && pr->world_probe && ssgi.albedo && nv &&
                           gtao_env("LARECOMP_WORLD_SKIP_NATIVE",1);
         static bool logged_skip;
