@@ -144,6 +144,19 @@ int main(int argc, char **argv) {
         }
         if (finish) index[3] = 0x72778899;
     }
+    if (gloss) {
+        // The last 22-bit history slot is also the last sparse bucket.
+        // Another slot hashes to it but must not see the owner's mask.
+        uint32_t *record=mesh+(20482+3*65535)*4;
+        record[0]=1u<<22;
+        record[4]=1;
+        record[11]=0x80000000u;
+        for (int j=0;j<2;j++) {
+            uint32_t *face=mesh+(1024+3*j)*4;
+            face[7]=0xff123456u;
+            face[11]=0xff400000u|((4160u-j)<<8);
+        }
+    }
     if (cdf) {
         index[3]=entries;
         if (grid) {
@@ -283,6 +296,7 @@ int main(int argc, char **argv) {
             pc.relativeVP[14] = 2;
         }
         if (test == 5) pc.eye[0] = 200; // leave even the wider region
+        if (persistent && test == 1) index[TABLE*4+3]=4096; // no remaining proposals
         if (!grid) mesh[13] = 0;
         CHECK(vkBeginCommandBuffer(cmd, &begin));
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
@@ -457,6 +471,11 @@ int main(int argc, char **argv) {
         } else if (test == 1 || test == 4 || (test == 2 && hidden)) {
             assert(mesh[13] == 1 && index[0] == 42);
             if (test == 2) assert(index[TABLE * 4 + 4] == 1);
+            if (persistent && test == 1) {
+                assert(index[TABLE*4+3]==4097);
+                assert(mesh[31]==0xfe778899u && mesh[35]==0x80abc0u);
+                assert(mesh[39]==(0x400000u|(4097u<<8)|255u));
+            }
         } else
             assert(mesh[13] == 0 && index[0] == UINT32_MAX);
     }

@@ -85,6 +85,7 @@ with tempfile.TemporaryDirectory() as folder:
         if name == "world_sun_history":
             shadow = shader[shader.index("vec2 octAt("):]
         if name == "world_water":
+            glow_hit = shader[shader.index("vec2 hitBary;"):shader.index("bool trace(")]
             water = shader[shader.index("const float eta="):shader.index("vec3 positionAt(")]
             water += shader[shader.index("float dielectric("):shader.index("vec3 sky(")]
             water += shader[shader.index("vec3 reflectedSources("):shader.index("vec3 mirror(")]
@@ -211,6 +212,17 @@ vec4 sampleLight(int bindingIndex,ivec2 p,int lod){
 }
 #define texelFetch sampleLight
 """ + water + random + """
+layout(buffer_reference,std430) buffer Mesh {uvec4 v[];};
+""" + glow_hit + """
+bool overflowMask(){
+    Mesh m=Mesh(pc.outAddr);
+    hitBary=vec2(.01);
+    if(hitGlow(m,1024u,pc.outAddr)!=0x123456u || hitGlow(m,1027u,pc.outAddr)!=0u)return false;
+    hitBary=vec2(.05); // folded cell 255
+    if(hitGlow(m,1024u,pc.outAddr)!=0x123456u)return false;
+    hitBary=vec2(.1,.01); // cell 1 is dark
+    return hitGlow(m,1024u,pc.outAddr)==0u;
+}
 #define Mesh int
 int candidate;
 vec3 proposeEmitter(int m,int l,uint c,float s,vec3 p,vec3 n,vec3 v,vec3 f,float w,inout uint rng,out vec4 ray){
@@ -294,6 +306,7 @@ void main(){
        glossySamples(1,512,.4,0.)!=1 || glossySamples(1,512,.8,1.)!=1 ||
        glossySamples(1,256,.1,1.)!=1 || glossySamples(0,512,.1,1.)!=0 ||
        glossySamples(4,512,.1,1.)!=4) residual+=1.;
+    if(!overflowMask())residual+=1.;
     // Exercise every bit after the mask attachment's float round trip.
     for(uint h=0u;h<2u;h++){
         uint bits=airHalf(uvec4(vec4(65535.)),h);

@@ -708,7 +708,12 @@ retain the fine mask when it leaves the view. A 3 MiB sparse table
 stores ownership and two 128-bit masks per slot. Each frame the mask
 is copied into that frame's sampling distribution with a new proposal
 ID. Occupied area and shared-exponent radiance are retained, including
-for water reflection hits. Collisions use live sampling without taking
+for water reflection hits. If all 4,096 sampling slots are occupied,
+a retained fine face instead carries its 22-bit history key. Ordinary
+path hits and water reflections consult the original 16×16 mask only
+while the sparse bucket still belongs to that face. This avoids
+spreading a small window over a coarse region at full brightness.
+These overflow faces have no direct sampling PDF and can remain noisy. Collisions use live sampling without taking
 over another surface's slot. Eviction releases ownership. A hidden
 source may remain stale until observed again. Unkeyed live surfaces
 still require a visible match. The audit area
