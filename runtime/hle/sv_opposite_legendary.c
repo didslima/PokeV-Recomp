@@ -187,12 +187,16 @@ static uint64_t quiet(uint64_t globals) {
     return 0;
 }
 
-// From rt_sv_lua_call (framepace.c), on the scripts' thread, once a game frame
-bool rt_sv_opposite_wants_scripts(void) {
+bool sv_opposite_on(void) {
     pthread_mutex_lock(&lock);
     bool on = s.on;
     pthread_mutex_unlock(&lock);
-    return on && ++g_look % LOOK_EVERY == 0;
+    return on;
+}
+
+// From rt_sv_lua_call (framepace.c), on the scripts' thread, once a game frame
+bool rt_sv_opposite_wants_scripts(void) {
+    return sv_opposite_on() && ++g_look % LOOK_EVERY == 0;
 }
 void rt_sv_opposite_script(uint64_t L, uint64_t globals) {
     LuaValue all = {globals, LUA_TABLE};

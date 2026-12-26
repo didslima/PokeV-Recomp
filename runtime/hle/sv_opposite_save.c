@@ -15,8 +15,8 @@
 //
 // WHEN it is written. The game reads its save whole as it is loaded: found in the list or not, that is what the save being
 // played is. A capture is only noted (in memory). When the game has committed a save (fs.c), the file is read back from the
-// disk: whole, its hash right, and in the party or a box a Pokémon of the event's that the save last looked at hadn't? Then the
-// save's line is added, and with every later save of the same adventure that one's, as each has another hash. The same
+// disk: whole, its hash right, and in the party or a box a Pokémon of the event's (event_mon) that the save hadn't
+// as it was loaded? Then the save's line is added, and with every later save of the same adventure that one's, as each has another hash. The same
 // adventure: the same trainer's ID (the player may delete the save in the game and start over, without closing it). All
 // this goes on with the option off too: a save must not lose what is known of it because it was played without.
 //
@@ -41,28 +41,29 @@
 #define BOXES_KEY 0x0d66012cu
 #define TRAINER_KEY 0xe3e89bd1u  // the player's: starts with the trainer's ID, 32 bits, for good from the adventure's start
 #define MON 344u        // a Pokémon in either
-enum { PARTY = 6, BOXES = 960, KORAIDON = 998, MIRAIDON = 999 };  // (the game's own numbers of the species)
+enum { PARTY = 6, BOXES = 960, KORAIDON = 998, MIRAIDON = 999, FROM_SCARLET = 50, FROM_VIOLET = 51 };  // (the game's own numbers)
 enum { SCARLET = 1, VIOLET = 2 };  // whose event it was caught in
 
 int fs_replace_file(const char *from, const char *to);  // runtime/services/fs.c
 void fs_sync_dir_of(const char *path);
 const char *fs_game_slot(void);
+bool sv_opposite_on(void);  // sv_opposite_legendary.c
 
 typedef struct { uint8_t id[16]; uint8_t games; } Known;
 typedef struct {
     uint8_t id[16];
     bool whose;        // `trainer` is known
     uint32_t trainer;
-    int n;             // the Pokémon in it that this event or the other game's could have given, by EC
-    struct { uint32_t ec, species; } mon[2 * (PARTY + BOXES)];  // (two saves': see both)
+    int n;             // the Pokémon in it, as it was read last, that are the event's, the other game's one, by EC
+    struct { uint32_t ec, species; } mon[PARTY + BOXES];
 } Seen;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;  // s: held for moments only (the scripts' thread asks)
 static pthread_mutex_t io = PTHREAD_MUTEX_INITIALIZER;    // one at a time with the files; taken before `lock`
 static struct {
-    bool loaded;       // the game has read a save (none yet in a new adventure)
-    char dir[1100];    // ... of this folder
-    Seen seen;         // the save on the disk that the one being played was read from, or was last saved as
-    bool backup;       // it was read from "backup"
+    char dir[1100];    // the save folder ("": nothing read or saved yet)
+    Seen seen;         // the save that the one being played was read from, or was last saved as
+    uint8_t disk[16];  // the id of the "main" on the disk since then: not `seen` when "backup" is played, not saved yet
+    bool disk_unread;  // it is there and couldn't be read: the next commit tells which it was
     uint8_t games;     // what it has
     uint8_t pending;   // caught since: in no save yet
     bool unwritten;    // that save has it but the list couldn't be written
@@ -200,8 +201,9 @@ static uint8_t *clear_block(const Save *save, uint32_t key, uint32_t *len) {
 
 // A Pokémon as it is stored: from +8 on, XORed with a sequence started from its first word (EC), and its four parts of 80
 // bytes in an order the EC tells. The species is in the first part (+8), the level it was met at in the last (+0x125).
-// Its species if it is one the event gives, or 0
-static uint32_t event_mon(const uint8_t *m) {
+// Its species if it is what this event gives as the other game's, or 0: met at that level, by the save's own trainer (+0xc),
+// in the game that hasn't it (+0xce). So one received in a trade is none, though it is the same Pokémon in all else.
+static uint32_t event_mon(const uint8_t *m, uint32_t trainer) {
     uint32_t ec = rd32(m), x = ec, order = (ec >> 13 & 31) % 24;
     uint8_t part[4] = {0, 1, 2, 3}, place[4] = {0}, d[MON];
     if (!ec) return 0;  // (an empty place)
@@ -219,9 +221,9 @@ static uint32_t event_mon(const uint8_t *m) {
         place[part[k]] = (uint8_t)i;
         memmove(part + k, part + k + 1, 3 - k);
     }
-    const uint8_t *a = d + 8 + 80 * place[0], *last = d + 8 + 80 * place[3];
-    uint32_t species = a[0] | (uint32_t)a[1] << 8;
-    return (species == MIRAIDON || species == KORAIDON) && (last[0x125 - 8 - 240] & 0x7f) == MET_LEVEL ? species : 0;
+    const uint8_t *a = d + 8 + 80 * place[0], *third = d + 8 + 80 * place[2], *last = d + 8 + 80 * place[3];
+    uint32_t species = a[0] | (uint32_t)a[1] << 8, from = third[0xce - 8 - 160];
+    return species == (from == FROM_SCARLET ? MIRAIDON : from == FROM_VIOLET ? KORAIDON : 0) && rd32(a + 4) == trainer && (last[0x125 - 8 - 240] & 0x7f) == MET_LEVEL ? species : 0;
 }
 
 // What a save tells of itself. save: as save_open left it; its blocks are changed
@@ -231,11 +233,11 @@ static void look(const Save *save, Seen *to) {
     const uint8_t *p = clear_block(save, TRAINER_KEY, &len);
     if (p && len >= 4) to->whose = true, to->trainer = rd32(p);
     static const uint32_t WHERE[] = {PARTY_KEY, BOXES_KEY};
-    for (int w = 0; w < 2; w++) {
+    for (int w = 0; w < 2 && to->whose; w++) {
         uint32_t max = w ? BOXES : PARTY;
         p = clear_block(save, WHERE[w], &len);
         for (uint32_t i = 0; p && i < max && (i + 1) * MON <= len; i++) {
-            uint32_t species = event_mon(p + i * MON);
+            uint32_t species = event_mon(p + i * MON, to->trainer);
             if (species) to->mon[to->n].species = species, to->mon[to->n++].ec = rd32(p + i * MON);
         }
     }
@@ -249,56 +251,38 @@ static bool has_new(const Seen *now, const Seen *before, uint32_t species) {
     return false;
 }
 
-static void see_both(Seen *now, const Seen *other) {
-    for (int i = 0, k; i < other->n && now->n < 2 * (PARTY + BOXES); i++) {
-        for (k = 0; k < now->n && now->mon[k].ec != other->mon[i].ec;) k++;
-        if (k == now->n) now->mon[now->n++] = other->mon[i];
-    }
-}
-
 // ---- from services/fs.c
-// The game has read all of a file of the save folder. "main": the save that is played from now on. Read again though it is
-// the one being played (to copy it, say): nothing changes. "backup" is the older one it offers when main is broken: then
-// that is the one. Both read and whole, in whatever order, it can't be told which of them is played: known is what both have,
-// and the Pokémon of either were there before.
+// The game has read a save, "main" or "backup": all of it, or size 0 (a part, or it failed). The one it read last is the one it
+// plays (seen, both games): main as it starts; backup when the player opens the title's backup screen (Up + B + X), and
+// nothing more if they start from it; main again if they go back. So each read starts anew, and leaves nothing of the one
+// before: not what it had, and not a capture that was never saved. One that can't be told what it is: nothing is known.
 void sv_opposite_save_read(const char *path, uint64_t addr, uint64_t size) {
     static Seen now;  // (under io)
     const char *base = strrchr(path, '/');
-    if (!base || size < 1024 || size > 64 << 20 || (strcmp(base, "/main") && strcmp(base, "/backup")) || (size_t)(base - path) >= sizeof s.dir) return;
-    char dir[1100];
+    if (!base || (strcmp(base, "/main") && strcmp(base, "/backup")) || (size_t)(base - path) >= sizeof s.dir) return;
+    char dir[1100], main_path[1200];
+    uint8_t games = 0, disk[16] = {0};
     snprintf(dir, sizeof dir, "%.*s", (int)(base - path), path);
     if (!save_dir(dir)) return;
-    bool backup = !strcmp(base, "/backup");
-    const uint8_t *hash = (const uint8_t *)(uintptr_t)addr + size - 32;
+    snprintf(main_path, sizeof main_path, "%s/main", dir);
     pthread_mutex_lock(&io);
+    Save save = {size >= 1024 && size <= 64 << 20 ? malloc(size) : NULL, 0};
+    if (save.p) memcpy(save.p, (const void *)(uintptr_t)addr, size);
+    bool whole = save.p && save_open(&save, size);
+    if (whole) look(&save, &now), games = list_find(dir, now.id);
+    free(save.p);
+    struct stat st;
+    bool disk_unread = !save_id(main_path, disk) && !stat(main_path, &st);
     pthread_mutex_lock(&lock);
-    bool here = s.loaded && !strcmp(s.dir, dir), same = here && !memcmp(s.seen.id, hash, 16);
+    if (s.pending) LOG("[opposite] a save is loaded: the capture that was never saved is forgotten\n");
+    bool unwritten = whole && s.unwritten && !strcmp(s.dir, dir) && !memcmp(s.seen.id, now.id, 16);  // (the same: known all the same)
+    if (unwritten) games |= s.games;
+    memset(&s, 0, sizeof s);
+    if (whole) s.games = games, s.unwritten = unwritten, s.seen = now;
+    s.disk_unread = disk_unread, memcpy(s.disk, disk, 16), snprintf(s.dir, sizeof s.dir, "%s", dir);
     pthread_mutex_unlock(&lock);
-    Save save = {same ? NULL : malloc(size), 0};
-    if (save.p) {
-        memcpy(save.p, (const void *)(uintptr_t)addr, size);
-        if (save_open(&save, size)) {
-            look(&save, &now);
-            uint8_t games = list_find(dir, now.id);
-            pthread_mutex_lock(&lock);
-            if (s.pending) LOG("[opposite] another save is loaded: the capture that was never saved is forgotten\n");
-            if (here && backup != s.backup) games &= s.games, see_both(&now, &s.seen);
-            s.loaded = true, s.games = games, s.pending = 0, s.unwritten = false, s.seen = now, s.backup = backup;
-            snprintf(s.dir, sizeof s.dir, "%s", dir);
-            pthread_mutex_unlock(&lock);
-            if (games) LOG("[opposite] this save has the other game's legendary (caught in%s%s)\n", games & SCARLET ? " Scarlet" : "", games & VIOLET ? " Violet" : "");
-        } else {  // (the game won't play it either. A main: nothing is known, of it or of the one before)
-            LOG("[opposite] %s isn't whole: not looked at\n", path);
-            pthread_mutex_lock(&lock);
-            if (!backup) memset(&s, 0, sizeof s);
-            pthread_mutex_unlock(&lock);
-        }
-        free(save.p);
-    } else if (!same) {  // (no memory for it)
-        pthread_mutex_lock(&lock);
-        memset(&s, 0, sizeof s);
-        pthread_mutex_unlock(&lock);
-    }
+    if (!whole) LOG("[opposite] %s wasn't read whole, or isn't: nothing is known of it\n", path);
+    if (games) LOG("[opposite] this save has the other game's legendary (caught in%s%s)\n", games & SCARLET ? " Scarlet" : "", games & VIOLET ? " Violet" : "");
     pthread_mutex_unlock(&io);
 }
 
@@ -306,20 +290,29 @@ void sv_opposite_save_read(const char *path, uint64_t addr, uint64_t size) {
 void sv_opposite_save_written(const char *dir) {
     static Seen now, before;  // (under io)
     char path[1200];
-    uint8_t id[16], got = 0;
+    uint8_t id[16], disk[16], got = 0;
     if (!save_dir(dir)) return;
+    bool on = sv_opposite_on();  // (before our locks: it takes its own)
     pthread_mutex_lock(&io);
     pthread_mutex_lock(&lock);
-    bool loaded = s.loaded, mine = !loaded || !strcmp(s.dir, dir), unwritten = s.unwritten;
+    bool mine = !*s.dir || !strcmp(s.dir, dir), unwritten = s.unwritten;
     uint8_t games = s.games, pending = s.pending, dropped = 0;
     before = s.seen;
+    memcpy(disk, s.disk, 16);
+    bool unread = s.disk_unread;
     pthread_mutex_unlock(&lock);
     snprintf(path, sizeof path, "%s/main", dir);
-    if (!mine || !save_id(path, id) || (loaded && !unwritten && !memcmp(id, before.id, 16))) {
-        pthread_mutex_unlock(&io);  // (another file's commit: this one is as it was)
+    bool there = mine && save_id(path, id);
+    if (there && unread) {  // (a new save, or the one that was there? As if the latter: with the save after it, then)
+        pthread_mutex_lock(&lock);
+        s.disk_unread = false, memcpy(s.disk, id, 16);
+        pthread_mutex_unlock(&lock);
+    }
+    if (!there || unread || (!memcmp(id, disk, 16) && !(unwritten && !memcmp(id, before.id, 16)))) {
+        pthread_mutex_unlock(&io);  // (another file's commit: this one is as it was. It may even be another save: "backup" is played)
         return;
     }
-    if (games || pending) {
+    if (games || pending || on) {
         Save save;
         if (!save_read(path, &save)) {
             LOG("[opposite] the save isn't whole: nothing is written down of it\n");
@@ -332,8 +325,10 @@ void sv_opposite_save_written(const char *dir) {
             games = 0, dropped = pending;
         } else if (pending && has_new(&now, &before, pending == SCARLET ? MIRAIDON : KORAIDON)) got = pending;
         else if (pending) LOG("[opposite] the save hasn't got the Pokémon: the capture isn't written down yet\n");
-    } else {  // (nothing to carry over: not worth the 40 ms. The trainer isn't known then, the Pokémon are the last seen)
-        now = before, now.whose = false;
+        // (compared with the save as it was loaded: one saved before the event has said "caught" may have the Pokémon already)
+        now.n = before.n, memcpy(now.mon, before.mon, sizeof now.mon);
+    } else {  // (nothing to carry over, and with the option off nothing can be caught before the game is started again: not worth 40 ms)
+        now = before;
         memcpy(now.id, id, 16);
     }
     games |= got;
@@ -341,7 +336,8 @@ void sv_opposite_save_written(const char *dir) {
     if (got && ok) LOG("[opposite] the other game's legendary is in the save: written down\n");
     if (!ok) LOG("[opposite] with the next save again; stopped before it, the legendary may be met once more\n");
     pthread_mutex_lock(&lock);
-    s.loaded = true, s.games = games, s.pending &= (uint8_t)~(got | dropped), s.unwritten = !ok, s.seen = now, s.backup = false;
+    s.games = games, s.pending &= (uint8_t)~(got | dropped), s.unwritten = !ok, s.seen = now;
+    memcpy(s.disk, now.id, 16);
     snprintf(s.dir, sizeof s.dir, "%s", dir);
     pthread_mutex_unlock(&lock);
     pthread_mutex_unlock(&io);

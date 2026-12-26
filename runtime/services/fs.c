@@ -1437,7 +1437,8 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
         if (n < 0) resp->result = errno_result();
         struct stat sb;
         extern void sv_opposite_save_read(const char *path, uint64_t addr, uint64_t size);  // runtime/hle/sv_opposite_save.c
-        if (n > 0 && !off && !g_game_is_la && !fstat(f->fd, &sb) && sb.st_size == n) sv_opposite_save_read(f->path, b->addr, (uint64_t)n);
+        if ((n || !off) && !g_game_is_la)  // (0 further on: past the end, nothing read)
+            sv_opposite_save_read(f->path, b->addr, n > 0 && !off && !fstat(f->fd, &sb) && sb.st_size == n ? (uint64_t)n : 0);
         if (n > 0 && !f->scratch && strstr(f->path, "savedata")) {
             LOG("[save] read %s off %lld size %lld -> guest %llx\n", f->path, (long long)off, (long long)size, (unsigned long long)b->addr);
             extern void save_editor_file_read(const char *path, uint64_t addr, int64_t off, int64_t size);
