@@ -256,7 +256,9 @@ void rt_sv_lua_call(uint64_t L) {
     bool crossver = rt_sv_cross_version_wants_scripts();
     extern bool rt_sv_opposite_wants_scripts(void);
     bool opposite = rt_sv_opposite_wants_scripts();
-    if (!prologue && !nuzlocke && !mark && !wait && !crossver && !opposite) return;
+    static int lab = -1;
+    if (lab < 0) { const char *mode = getenv("SCARLET_WALK"); lab = mode && !strcmp(mode, "2"); }
+    if (!prologue && !nuzlocke && !mark && !wait && !crossver && !opposite && !lab) return;
     const uint8_t *reg = (const uint8_t *)(uintptr_t)(*(const uint64_t *)(uintptr_t)(L + 0x18) + 0x40);  // (as below)
     if ((reg[8] & 0x0f) != 5) return;
     uint64_t r = *(const uint64_t *)reg;
@@ -265,6 +267,10 @@ void rt_sv_lua_call(uint64_t L) {
     if ((gl[8] & 0x0f) != 5) return;
     extern void rt_sv_prologue_script(uint64_t L, uint64_t globals), rt_sv_nuzlocke_script(uint64_t globals);
     if (prologue) rt_sv_prologue_script(L, *(const uint64_t *)gl);
+    if (lab) {
+        extern void lab_view(uint64_t);
+        lab_view(*(const uint64_t *)gl);
+    }
     if (nuzlocke) rt_sv_nuzlocke_script(*(const uint64_t *)gl);
     extern void rt_sv_nuzlocke_mark_script(uint64_t globals);
     if (mark) rt_sv_nuzlocke_mark_script(*(const uint64_t *)gl);
