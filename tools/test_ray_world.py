@@ -62,6 +62,8 @@ with tempfile.TemporaryDirectory() as folder:
         if name in ("world", "bounce", "world_water"):
             assert b"SPV_KHR_ray_query" in spv.read_bytes()
             assert "rayQueryConfirmIntersectionEXT" in shader
+        if name == "world_emission":
+            downlight = shader[shader.index("bool recessedLight("):shader.index("void main(")]
         if name == "world_material":
             decode = shader[shader.index("vec4 decodeSurface("):shader.index("void main(")]
         if name == "world_sun_history":
@@ -181,7 +183,7 @@ void main(){
 layout(local_size_x=128) in;
 layout(buffer_reference,std430) buffer Results {vec4 sums[];};
 layout(push_constant) uniform Test {uvec2 outAddr;} pc;
-""" + glossy + decode + """
+""" + glossy + decode + downlight + """
 // Exercise the live mirror code with one unit source, no falloff
 // clamp, range 2, radius 0.25, behind a tree node containing the eye.
 const int weather=0,emitters=1,WORLD_LIGHT_COUNT=2;
@@ -261,6 +263,21 @@ void main(){
     vec3 p=vec3(0),d=vec3(0,0,1);
     vec3 energy=reflectedSources(p,d,2.)*(pi*.25*.25);
     float residual=length(energy-vec3(.5,.25,.125));
+    vec4 reflector=vec4(.64,.56,.34,.58);
+    vec3 warm=vec3(6.,5.,3.);
+    if(!recessedLight(reflector,.72,warm) ||
+       recessedLight(reflector,.72,vec3(0)) ||
+       recessedLight(reflector,.72,warm.bgr) ||
+       recessedLight(vec4(.1,.2,.45,.125),.55,warm) ||
+       recessedLight(vec4(.8,.1,.2,.1),0.,warm)) residual+=1.;
+    float key=-(16.*64.+2048.*11.*64.+1.);
+    vec4 panel=vec4(.8,.1,.2,.314);
+    residual+=abs(fixtureGain(key,reflector,.72,warm)-256.)/256.;
+    residual+=abs(fixtureGain(key,panel,.2,vec3(1.,0.,0.))-8.)/8.;
+    residual+=abs(fixtureGain(key,panel,.2,vec3(0.,0.,1.))-8.)/8.;
+    residual+=abs(fixtureGain(key,panel,.2,vec3(1.))-1.);
+    residual+=abs(fixtureGain(key,vec4(.1),0.,warm)-1.);
+    residual+=abs(fixtureGain(0.,panel,.2,warm)-1.);
     // Two stencil values per lane cover all 256 tags, including flag bits.
     for(uint tag=uint(k);tag<256u;tag+=128u){
         vec4 packedValue=vec4(.7,.9,.3,.2);

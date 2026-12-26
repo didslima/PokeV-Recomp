@@ -483,9 +483,21 @@ transition, RRGGBB-RRGGBB:EV matches the segment between two measured
 colors to within one 8-bit step per channel. Up to seven rules
 are accepted. The first match wins. LARECOMP_WORLD_LAMP_EV targets
 warm emitting surfaces with metallic above 0.67 and roughness below
-0.4. Adjustments are additive in stops with the global emission EV,
+0.4.
+
+LARECOMP_WORLD_DOWNLIGHT_EV calibrates the rough gold reflectors above
+outdoor counters. It requires an already emitting warm surface and a
+matching finish. LARECOMP_WORLD_PANEL_EV scales the colored counter
+panels, fading out for white graphics and other finishes. Both settings
+scale the existing linear RGB before mesh sampling and reflection. They
+do not add point lights. Both default to zero in the renderer and use
+1/64 stop increments. Set both to zero to compare with unscaled panels
+and downlights. Inspect the emitter and fixture dumps for false matches
+when testing new areas or texture packs.
+
+Adjustments are additive in stops with the global emission EV,
 clamped to -8 through +12 for the selectors and +/-8 for global
-emission. They default to zero. Both selectors are
+emission. They default to zero. The selectors are
 material heuristics. Other objects sharing the material can match too.
 
 LARECOMP_WORLD_UNIQUE_LIGHTS=1 merges repeated proposals from the same

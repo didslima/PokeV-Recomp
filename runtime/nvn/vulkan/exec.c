@@ -12747,6 +12747,14 @@ static void ssgi_apply(TexBackend *tb) {
             float stops=fminf(8.f,fmaxf(-8.f,gtao_env("LARECOMP_WORLD_EMISSION_EV",0)));
             float lamp=fminf(12.f,fmaxf(-8.f,gtao_env("LARECOMP_WORLD_LAMP_EV",0)));
             float source_pc[32]={exp2f(stops),0,material?exp2f(lamp):1.f};
+            // Positive cfg.w selects indoor fabric. For exteriors, pack two
+            // signed exposure offsets at 1/64 stop into one exact float integer.
+            if (!shades && material) {
+                float down=fminf(12.f,fmaxf(-8.f,gtao_env("LARECOMP_WORLD_DOWNLIGHT_EV",0)));
+                float panel=fminf(12.f,fmaxf(-8.f,gtao_env("LARECOMP_WORLD_PANEL_EV",0)));
+                if (down!=0.f || panel!=0.f)
+                    source_pc[3]=-roundf((down+8.f)*64.f)-2048.f*roundf((panel+8.f)*64.f)-1.f;
+            }
             // Calibrate specific constant-colour emitting materials. A match
             // can only scale existing light. It cannot turn an object on.
             const char *entry=shades?NULL:ENV("LARECOMP_WORLD_FIXTURES");
