@@ -26,13 +26,15 @@ typedef struct {
 int main(int argc, char **argv) {
     assert(argc == 2 || argc == 3);
     bool gloss = argc == 3 && !strcmp(argv[2], "gloss");
-    bool glow = argc == 3 && !strcmp(argv[2], "emission");
+    bool surface = argc == 3 && !strcmp(argv[2], "surface");
+    bool patches = argc == 3 && !strcmp(argv[2], "patches");
+    bool glow = patches || (argc == 3 && !strcmp(argv[2], "emission"));
     bool finish = argc == 3 && !strcmp(argv[2], "finish");
     bool hidden = argc == 3 && !strcmp(argv[2], "hidden");
     bool cdf = argc == 3 && !strncmp(argv[2], "cdf", 3);
     int entries = cdf ? atoi(argv[2]+3) : 0;
-    bool collision = argc == 3 && !gloss && !glow && !finish && !hidden && !cdf;
-    bool history = !collision && !gloss && !cdf;
+    bool collision = !surface && argc == 3 && !gloss && !glow && !finish && !hidden && !cdf;
+    bool history = !surface && !collision && !gloss && !cdf;
     bool saturated = collision && !strcmp(argv[2], "saturated");
     VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_2};
     VkInstanceCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app};
@@ -120,6 +122,11 @@ int main(int argc, char **argv) {
         mesh[19] = 0xff102030;
         mesh[23] = mesh[27] = UINT32_MAX;
         if (glow) { index[2] = 0x80abc000; pc.eye[3]=2.f; }
+        if (patches) {
+            pc.eye[3]=6.f;
+            uint32_t *cache=mesh+(pc.history-start)/4;
+            cache[TABLE*12]=0x8103;
+        }
         if (finish) index[3] = 0x72778899;
     }
     if (cdf) {
@@ -127,6 +134,22 @@ int main(int argc, char **argv) {
         for (int i=0;i<4096;i++) {
             float weight=i%23+1;
             memcpy(index+4*(i+2)+2,&weight,sizeof weight);
+        }
+    }
+    if (surface) {
+        struct { VkDeviceAddress index,history; float inv[16]; uint32_t flags,audit; VkDeviceAddress current; }
+            cp = {pc.index,pc.history,{0},31,1,pc.mesh};
+        for (int j=0;j<4;j++) cp.inv[j*5]=1;
+        memcpy(&pc,&cp,sizeof cp);
+        index[0]=0;
+        mesh[0]=mesh[1]=3;
+        float face[]={-.75f,-.75f,.5f,0,.75f,-.75f,.5f,0,-.75f,.75f,.5f,0};
+        for (int i=0;i<3;i++) {
+            uint32_t *v=mesh+16+i*12;
+            memcpy(v,face,sizeof face);
+            v[3]=i==1 ? 0xfdffffffu : 0xffffffffu;
+            v[7]=i==2 ? 0xfffffff0u : 0xffffffffu;
+            v[11]=0xffffffffu;
         }
     }
     FILE *f = fopen(argv[1], "rb");
@@ -212,7 +235,15 @@ int main(int argc, char **argv) {
         CHECK(vkEndCommandBuffer(cmd));
         CHECK(vkQueueSubmit(q, 1, &submit, VK_NULL_HANDLE));
         CHECK(vkQueueWaitIdle(q));
-        if (cdf) {
+        if (surface) {
+            assert(index[4*TABLE+3]==1);
+            assert(mesh[19]>>24==254 && (mesh[23]&0xffffffu)!=0 && (mesh[23]>>24)==1);
+            assert(mesh[27]>>24==0 && ((mesh[27]>>8)&8191u)==1 && (mesh[27]&0x800000u));
+            assert(mesh[31]==0xfdffffffu && mesh[43]==0xffffffffu && mesh[47]==0xfffffff0u);
+            float area;
+            memcpy(&area,index+TABLE*4+9,sizeof area);
+            assert(area==1.125f/16.f);
+        } else if (cdf) {
             unsigned count=entries>4096 ? 4096 : (unsigned)entries;
             assert(index[5]==count);
             float sum=0.f,total;
@@ -263,11 +294,12 @@ int main(int argc, char **argv) {
             assert(mesh[13] == FRAMES && index[TABLE * 4 + 1] == FRAMES);
             if (glow) {
                 assert(index[TABLE * 4 + 3] == FRAMES + 1);
-                assert(mesh[19] == 0xfe102030 && mesh[23] == 0x80abc0 && mesh[27] == 511u);
+                assert(mesh[19]==0xfe102030 && mesh[23]==(patches ? 0x0380abc0u : 0x80abc0u));
+                assert(mesh[27]==(patches ? 0x810001ffu : 511u));
                 float area, power;
                 memcpy(&area,index+TABLE*4+9,sizeof area);
                 memcpy(&power,index+TABLE*4+10,sizeof power);
-                assert(index[TABLE*4+8]==0 && area==.25f && power>0.f);
+                assert(index[TABLE*4+8]==0 && area==(patches ? .0625f : .25f) && power>0.f);
                 const uint32_t *record=index+(TABLE+4098)*4;
                 float sample[7];
                 memcpy(sample,record,sizeof sample);
@@ -286,7 +318,7 @@ int main(int argc, char **argv) {
             for (int i = 1; i <= FRAMES; i++)
                 for (int j = 0; j < 12; j++)
                     assert(mesh[16 + i * 12 + j] == (j == 3 ? material :
-                        (glow && j == 11) ? (((i+1u)<<8)|255u) : mesh[16+j]));
+                        (glow && j == 11) ? (((i+1u)<<8)|255u|(patches ? 0x81000000u : 0u)) : mesh[16+j]));
         } else if (test == 1 || (test == 2 && hidden)) {
             assert(mesh[13] == 1 && index[0] == 42);
             if (test == 2) assert(index[TABLE * 4 + 4] == 1);
@@ -302,7 +334,9 @@ int main(int argc, char **argv) {
     vkFreeMemory(dev, memory, NULL);
     vkDestroyDevice(dev, NULL);
     vkDestroyInstance(instance, NULL);
-    if (glow)
+    if (surface)
+        puts("GPU partial pane verified with an occluded center, cutout and proxy");
+    else if (glow)
         puts("GPU emission, finish and albedo preserved through offscreen retention");
     else if (hidden)
         puts("GPU retained a previously visible triangle behind foreground depth");

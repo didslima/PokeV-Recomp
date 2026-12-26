@@ -37,7 +37,7 @@ src = src.replace("            WORLD_SKY_GLSL", sky)
 brdf = (root / "runtime/nvn/vulkan/world_brdf_glsl.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_BRDF_GLSL", brdf)
 with tempfile.TemporaryDirectory() as folder:
-    for name in ("world", "world_water", "world_dome", "world_adapt", "world_gain", "bounce", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_fixture", "world_emission"):
+    for name in ("world", "world_water", "world_dome", "world_adapt", "world_gain", "bounce", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_fixture", "world_source_hits", "world_emission"):
         path = Path(folder) / (name + ".frag")
         body = src.split('if (!strcmp(name, "' + path.name + '")) {', 1)[1].split("\n    }", 1)[0]
         shader = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
@@ -66,6 +66,20 @@ with tempfile.TemporaryDirectory() as folder:
         path.write_text("".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', compute, re.M)), encoding="utf-8")
         subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
         subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
+        if name == "color" and args.gpu:
+            # Exercise the production proposal builder with a tiny emitting
+            # patch in the lower-left and foreground over the face center.
+            fixture = re.sub(r"layout\(binding=[0-9]\) uniform sampler2D \w+;", "", path.read_text())
+            fixture = fixture.replace("textureSize(dep,0)", "ivec2(256)")
+            fixture = fixture.replace("texelFetch(dep,pixel,0).r", ".25").replace("texelFetch(dep,s,0).r", ".5")
+            for loc in ("pixel", "s"):
+                fixture = fixture.replace(f"texelFetch(albedo,{loc},0)", "vec4(.8)")
+                fixture = fixture.replace(f"texelFetch(normals,{loc},0)", "vec4(.5)")
+                fixture = fixture.replace(f"texelFetch(radiance,{loc},0)", f"vec4({loc}.x<60&&{loc}.y>196?1.:0.)")
+            path.write_text(fixture)
+            subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
+            subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
+            subprocess.run([exe, spv, "surface"], check=True)
         if name == "history" and args.gpu:
             exe = Path(folder) / ("history.exe" if os.name == "nt" else "history")
             cc = shlex.split(os.environ.get("CC", "clang"))
@@ -82,6 +96,7 @@ with tempfile.TemporaryDirectory() as folder:
                                  lib, "-o", str(exe)], check=True)
             subprocess.run([exe, spv], check=True)
             subprocess.run([exe, spv, "emission"], check=True)
+            subprocess.run([exe, spv, "patches"], check=True)
             subprocess.run([exe, spv, "finish"], check=True)
             # Validate the production depth sampler, then replace just its input
             # with deterministic 2x2 neighborhoods for the buffer-only harness.
@@ -345,6 +360,8 @@ if args.log:
                 r, g, b = im.convert("RGB").split()
                 return ImageChops.lighter(r, ImageChops.lighter(g, b)).point(lambda x: 255 if x else 0)
         source = mask("emitters.png")
+        if "[vk] saved build/fixture_hits.png" in log:
+            assert not ImageChops.difference(mask("fixture_hits.png"), source).getbbox()
         for filename in ("fixture_color.png", "fixture_material.png"):
             observed = mask(filename)
             assert observed.size == source.size

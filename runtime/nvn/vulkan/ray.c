@@ -466,7 +466,7 @@ static struct {
     VkPipeline resolve,hidden,color,distribution;
     VkPipelineLayout color_layout;
     VkDescriptorSetLayout colors;
-    bool retain, audit;
+    bool retain, audit, patches;
     float eye[4],inverse[16];
     uint64_t seq, sampled;
     bool built;
@@ -575,8 +575,13 @@ static const char history_source[] =
     "    if((glow!=0u || finish>1u) && (mesh.v[target].w>>24)==255u &&\n"
     "       mesh.v[target+1].w==~0u && mesh.v[target+2].w==~0u){\n"
     "        mesh.v[target].w=(mesh.v[target].w&0xffffffu)|0xfe000000u;\n"
-    "        mesh.v[target+1].w=glow>>8;\n"
-    "        mesh.v[target+2].w=finish;\n"
+    "        // A 4x4 triangular emission mask occupies the spare high bytes.\n"
+    "        // Zero retains the old full-face encoding.\n"
+    "        uint cells=0u;\n"
+    "        if(glow!=0u && pc.eye.w>=4.)\n"
+    "            cells=cache.v[3u*gl_NumWorkGroups.x*128u+slot/4u][slot&3u];\n"
+    "        mesh.v[target+1].w=(glow>>8)|((cells&255u)<<24);\n"
+    "        mesh.v[target+2].w=finish|((cells>>8)<<24);\n"
     "        if(glow!=0u){\n"
     "            uint base=gl_NumWorkGroups.x*128u;\n"
     "            uint id=atomicAdd(table.v[base].w,1u);\n"
@@ -585,11 +590,12 @@ static const char history_source[] =
     "                vec3 b=uintBitsToFloat(mesh.v[target+1].xyz)-a;\n"
     "                vec3 c=uintBitsToFloat(mesh.v[target+2].xyz)-a;\n"
     "                float area=.5*length(cross(b,c));\n"
+    "                if(cells!=0u)area*=float(bitCount(cells))/16.;\n"
     "                uint g=glow>>8;\n"
     "                vec3 rgb=vec3(g&63u,(g>>6)&63u,(g>>12)&63u)*(exp2(float(g>>18)-32.)/63.);\n"
     "                float power=area*dot(rgb,vec3(.2126,.7152,.0722));\n"
     "                table.v[base+2u+id]=uvec4(target,floatBitsToUint(area),floatBitsToUint(power),0u);\n"
-    "                if(pc.eye.w>1.){\n"
+    "                if((int(pc.eye.w)&2)!=0){\n"
     "                    vec3 center=a+(b+c)/3.;\n"
     "                    vec4 h=pc.relativeVP*vec4(center-pc.eye.xyz,1.);\n"
     "                    vec2 st=h.w>0.?h.xy/h.w*vec2(.5,-.5)+.5:vec2(-1);\n"
@@ -597,7 +603,7 @@ static const char history_source[] =
     "                    table.v[dst]=floatBitsToUint(vec4(center,area));\n"
     "                    table.v[dst+1u]=uvec4(floatBitsToUint(st),floatBitsToUint(power),entry.w);\n"
     "                }\n"
-    "                mesh.v[target+2].w=finish|((id+1u)<<8);\n"
+    "                mesh.v[target+2].w|=(id+1u)<<8;\n"
     "            }\n"
     "        }\n"
     "    }\n"
@@ -609,7 +615,7 @@ static const char color_source[] =
     "#extension GL_EXT_buffer_reference_uvec2 : require\n"
     "layout(local_size_x=128) in;\n"
     "layout(buffer_reference,std430,buffer_reference_align=16) buffer Data {uvec4 v[];};\n"
-    "layout(push_constant) uniform Params {uvec2 indexTable,history; mat4 invVP; uint flags;} pc;\n"
+    "layout(push_constant) uniform Params {uvec2 indexTable,history; mat4 invVP; uint flags,audit;uvec2 current;} pc;\n"
     "layout(binding=0) uniform sampler2D dep;\n"
     "layout(binding=1) uniform sampler2D albedo;\n"
     "layout(binding=2) uniform sampler2D radiance;\n"
@@ -621,21 +627,30 @@ static const char color_source[] =
     "    uvec3 rgb=uvec3(round(clamp(v*exp2(-e),0.,1.)*63.));\n"
     "    return (uint(e+32.)<<26)|(rgb.b<<20)|(rgb.g<<14)|(rgb.r<<8);\n"
     "}\n"
-    "void main(){\n"
-    "    uint slot=gl_GlobalInvocationID.x;\n"
+    "void observe(uint slot,bool current){\n"
     "    Data table=Data(pc.indexTable);\n"
-    "    uvec4 entry=table.v[slot];\n"
-    "    if(entry.x==0u||entry.x==0xffffffffu||(entry.z&255u)!=0u)return;\n"
-    "    Data cache=Data(pc.history);\n"
+    "    Data cache=Data(current?pc.current:pc.history);\n"
+    "    uint index=3u*slot+(current?4u:0u);\n"
+    "    if(current){\n"
+    "        // Some opaque surfaces lack a depth-validated static sample.\n"
+    "        // Never replace a cutout mask or an already published light.\n"
+    "        if(slot>=min(cache.v[0].x,cache.v[0].y)||\n"
+    "           (cache.v[index].w>>24)!=255u||cache.v[index+1].w!=~0u||cache.v[index+2].w!=~0u)return;\n"
+    "    }else{\n"
+    "        uvec4 entry=table.v[slot];\n"
+    "        if(entry.x==0u||entry.x==0xffffffffu||(entry.z&255u)!=0u)return;\n"
+    "    }\n"
     "    vec3 center=vec3(0);\n"
-    "    for(uint i=0;i<3;i++)center+=uintBitsToFloat(cache.v[3u*slot+i].xyz)/3.;\n"
-    "    vec4 clip=inverse(pc.invVP)*vec4(center,1.);\n"
-    "    if(clip.w<=0.||any(greaterThanEqual(abs(clip.xy),vec2(clip.w))))return;\n"
+    "    for(uint i=0;i<3;i++)center+=uintBitsToFloat(cache.v[index+i].xyz)/3.;\n"
+    "    mat4 vp=inverse(pc.invVP);\n"
+    "    vec4 clip=vp*vec4(center,1.);\n"
+    "    if(!(clip.w>0.)||any(greaterThanEqual(abs(clip.xy),vec2((current?1.3:1.)*clip.w))))return;\n"
     "    vec2 uv=clip.xy/clip.w*vec2(.5,-.5)+.5;\n"
     "    ivec2 pixel=clamp(ivec2(uv*vec2(textureSize(dep,0))),ivec2(0),textureSize(dep,0)-1);\n"
     "    float z=texelFetch(dep,pixel,0).r;\n"
     "    vec4 h=pc.invVP*vec4(clip.xy/clip.w,z,1.);\n"
-    "    if(z<=0.||abs(h.w)<1e-6||distance(h.xyz/h.w,center)>.012+.001*clip.w)return;\n"
+    "    bool valid=all(lessThan(abs(clip.xy),vec2(clip.w)))&&z>0.&&abs(h.w)>=1e-6&&distance(h.xyz/h.w,center)<=.012+.001*clip.w;\n"
+    "    if(!valid&&!current)return;\n"
     "    vec4 base=texelFetch(albedo,pixel,0);\n"
     "    uint finish=1u; // 0 empty, 1 color only. Roughness 2..15, metal and specular 0..3.\n"
     "    if((pc.flags&2u)!=0u){\n"
@@ -645,21 +660,85 @@ static const char color_source[] =
     "        uvec3 code=uvec3(round(clamp(vec3(base.a,metal,spec),0.,1.)*vec3(13.,3.,3.)));\n"
     "        finish=(2u+code.x)|(code.y<<4)|(code.z<<6);\n"
     "    }\n"
-    "    table.v[slot].w=packUnorm4x8(vec4(base.rgb,0.))|(finish<<24);\n"
-    "    uint glow=0u;\n"
+    "    uint material=packUnorm4x8(vec4(base.rgb,0.))|(finish<<24);\n"
+    "    uint glow=0u,cells=0u;bool screenOnly=false;\n"
     "    if((pc.flags&1u)!=0u){\n"
-    "        glow=packEmission(texelFetch(radiance,pixel,0).rgb);\n"
-    "        if(glow!=0u){\n"
-    "            // Do not turn an entire facade into a source from one bright pixel.\n"
-    "            for(uint j=0u;j<3u;j++){\n"
-    "                vec3 delta=uintBitsToFloat(cache.v[3u*slot+j].xyz)-center;\n"
-    "                if(dot(delta,delta)>4.)glow=0u;\n"
+    "        glow=valid?packEmission(texelFetch(radiance,pixel,0).rgb):0u;\n"
+    "        vec3 a=uintBitsToFloat(cache.v[index].xyz);\n"
+    "        vec3 b=uintBitsToFloat(cache.v[index+1].xyz);\n"
+    "        vec3 c=uintBitsToFloat(cache.v[index+2].xyz);\n"
+    "        float extent=max(dot(a-center,a-center),max(dot(b-center,b-center),dot(c-center,c-center)));\n"
+    "        if(extent>4.)glow=0u;\n"
+    "        if((pc.flags&8u)!=0u){\n"
+    "            // Keep compact bulbs intact. Probe larger faces that are visible\n"
+    "            // at useful resolution, including those with a dark center.\n"
+    "            screenOnly=current && (extent>.25||!valid);\n"
+    "            if(extent<=(current?16.:4.) && extent>.0064 && (glow!=0u || extent>.000049*clip.w*clip.w) &&\n"
+    "               (cache.v[index].w>>24)==255u){\n"
+    "                vec3 total=vec3(0);\n"
+    "                uint res=screenOnly && clip.w<35.?16u:4u;\n"
+    "                for(uint k=0u;k<res*res;k++){\n"
+    "                    vec2 cell=(vec2(k%res,k/res)+1./3.)/float(res);\n"
+    "                    if(cell.x+cell.y>1.)cell=1.-cell;\n"
+    "                    vec3 pt=a+cell.x*(b-a)+cell.y*(c-a);\n"
+    "                    vec4 q=vp*vec4(pt,1.);\n"
+    "                    if(!(q.w>0.)||any(greaterThanEqual(abs(q.xy),vec2(q.w))))continue;\n"
+    "                    ivec2 s=min(ivec2((q.xy/q.w*vec2(.5,-.5)+.5)*vec2(textureSize(dep,0))),textureSize(dep,0)-1);\n"
+    "                    vec3 e=texelFetch(radiance,s,0).rgb;\n"
+    "                    if(!any(greaterThan(e,vec3(1e-5))))continue;\n"
+    "                    float depth=texelFetch(dep,s,0).r;\n"
+    "                    vec4 world=pc.invVP*vec4(q.xy/q.w,depth,1.);\n"
+    "                    if(depth<=0.||abs(world.w)<1e-6||distance(world.xyz/world.w,pt)>.012+.001*q.w)continue;\n"
+    "                    if(!valid&&cells==0u){\n"
+    "                        material=packUnorm4x8(vec4(texelFetch(albedo,s,0).rgb,0.))|0x01000000u;\n"
+    "                        finish=1u;\n"
+    "                    }\n"
+    "                    total+=e;\n"
+    "                    vec2 uv4=cell*4.;\n"
+    "                    uvec2 sub=uvec2(uv4);\n"
+    "                    if(fract(uv4.x)+fract(uv4.y)>1.)sub=3u-sub;\n"
+    "                    cells|=1u<<(sub.x+4u*sub.y);\n"
+    "                }\n"
+    "                glow=cells==0u?0u:packEmission(total*(16./float(res*res*bitCount(cells))));\n"
+    "                if(cells==65535u)cells=0u;\n"
     "            }\n"
+    "            if(!current&&glow!=0u)cache.v[3u*gl_NumWorkGroups.x*128u+slot/4u][slot&3u]=cells;\n"
     "        }\n"
     "        if(glow!=0u)atomicAdd(table.v[gl_NumWorkGroups.x*128u].z,1u);\n"
     "    }\n"
+    "    if(current){\n"
+    "        if(glow==0u)return;\n"
+    "        uint offset=gl_NumWorkGroups.x*128u;\n"
+    "        uint id=atomicAdd(table.v[offset].w,1u);\n"
+    "        uint g=glow>>8;\n"
+    "        cache.v[index].w=(cache.v[index].w&0xffffffu)|0xfe000000u;\n"
+    "        cache.v[index+1].w=g|((cells&255u)<<24);\n"
+    "        cache.v[index+2].w=finish|((cells>>8)<<24)|(screenOnly?0x800000u:0u);\n"
+    "        if(id>=4096u)return;\n"
+    "        vec3 a=uintBitsToFloat(cache.v[index].xyz);\n"
+    "        vec3 b=uintBitsToFloat(cache.v[index+1].xyz)-a;\n"
+    "        vec3 c=uintBitsToFloat(cache.v[index+2].xyz)-a;\n"
+    "        float area=.5*length(cross(b,c));\n"
+    "        if(cells!=0u)area*=float(bitCount(cells))/16.;\n"
+    "        vec3 rgb=vec3(g&63u,(g>>6)&63u,(g>>12)&63u)*(exp2(float(g>>18)-32.)/63.);\n"
+    "        float power=area*dot(rgb,vec3(.2126,.7152,.0722));\n"
+    "        if(pc.audit!=0u){\n"
+    "            uint dst=offset+4098u+2u*id;\n"
+    "            table.v[dst]=floatBitsToUint(vec4(center,area));\n"
+    "            table.v[dst+1u]=uvec4(floatBitsToUint(uv),floatBitsToUint(power),material);\n"
+    "        }\n"
+    "        table.v[offset+2u+id]=uvec4(index-4u,floatBitsToUint(area),floatBitsToUint(power),0u);\n"
+    "        cache.v[index+2].w|=(id+1u)<<8;\n"
+    "        return;\n"
+    "    }\n"
+    "    table.v[slot].w=material;\n"
     "    table.v[slot].z=glow;\n"
     "    atomicAdd(table.v[gl_NumWorkGroups.x*128u].x,1u);\n"
+    "}\n"
+    "void main(){\n"
+    "    uint slot=gl_GlobalInvocationID.x;\n"
+    "    observe(slot,false);\n"
+    "    if((pc.flags&16u)!=0u)observe(slot,true);\n"
     "}\n";
 
 static bool color_init(VkDevice dev) {
@@ -669,7 +748,7 @@ static bool color_init(VkDevice dev) {
     VkDescriptorSetLayoutCreateInfo di={.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
         .bindingCount=4,.pBindings=bindings};
     if (vkCreateDescriptorSetLayout(dev,&di,NULL,&live.colors)!=VK_SUCCESS) return false;
-    VkPushConstantRange range={VK_SHADER_STAGE_COMPUTE_BIT,0,88};
+    VkPushConstantRange range={VK_SHADER_STAGE_COMPUTE_BIT,0,96};
     VkPipelineLayoutCreateInfo li={.sType=VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
         .setLayoutCount=1,.pSetLayouts=&live.colors,.pushConstantRangeCount=1,.pPushConstantRanges=&range};
     if (vkCreatePipelineLayout(dev,&li,NULL,&live.color_layout)!=VK_SUCCESS) return false;
@@ -699,13 +778,23 @@ void vk_ray_remember_color(VkImageView dep,VkImageView albedo,VkImageView surfac
             .descriptorCount=1,.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,.pImageInfo=&views[i]};
     }
     rec_UpdateDescriptorSets(4,writes);
-    struct { VkDeviceAddress index,history;float inv[16];uint32_t flags,pad; }
-        pc={live.index.addr,live.history.addr,{0},flags,0};
+    struct { VkDeviceAddress index,history;float inv[16];uint32_t flags,audit;VkDeviceAddress current; }
+        pc={live.index.addr,live.history.addr,{0},flags,live.audit,capture.addr};
+    if (live.patches) pc.flags|=8u;
+    if (live.patches && live.distribution && (flags&1u)) pc.flags|=16u;
     memcpy(pc.inv,inverse,sizeof pc.inv);
     rec_CmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,live.color);
     rec_CmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,live.color_layout,0,1,&ds,0,NULL);
     rec_CmdPushConstants(cmd,live.color_layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof pc,&pc);
     rec_CmdDispatch(cmd,HISTORY_SLOTS/128,1,1);
+    if (pc.flags&16u) {
+        vk_full_barrier(cmd);
+        VkDeviceAddress addresses[]={capture.addr,vk_ray_mesh_lights()};
+        rec_CmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,live.distribution);
+        rec_CmdPushConstants(cmd,live.layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof addresses,addresses);
+        rec_CmdDispatch(cmd,1,1,1);
+        vk_full_barrier(cmd);
+    }
 }
 
 // One workgroup constructs a discrete distribution over the active
@@ -778,7 +867,7 @@ static bool history_init(VkDevice dev) {
     }
     return r==VK_SUCCESS &&
         ray_buffer(&live.index, HISTORY_SLOTS*16+32+4096*16+(live.audit?AUDIT_BYTES:0), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false) &&
-        ray_buffer(&live.history, HISTORY_SLOTS*TRI_BYTES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
+        ray_buffer(&live.history, HISTORY_SLOTS*(TRI_BYTES+(live.patches?4:0)), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
 }
 
 static void history_resolve(VkCommandBuffer cmd,VkImageView depth) {
@@ -788,7 +877,7 @@ static void history_resolve(VkCommandBuffer cmd,VkImageView depth) {
         float eye[4],relativeVP[16];
     } pc = {capture.addr,live.index.addr,live.history.addr,WORLD_MAX+WATER_MAX,HISTORY_MAX,{0},{0}};
     memcpy(pc.eye, live.eye, sizeof pc.eye);
-    pc.eye[3]=live.distribution ? (live.audit ? 2.f : 1.f) : 0.f;
+    pc.eye[3]=live.distribution ? (live.audit ? 2.f : 1.f)+(live.patches ? 4.f : 0.f) : 0.f;
     // A single well-conditioned projection for all stale casters. On a
     // singular view, keep nearby geometry rather than evicting it.
     float to_world[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, pc.eye[0],pc.eye[1],pc.eye[2],1};
@@ -828,6 +917,7 @@ static bool world_init(void) {
     VkBufferUsageFlags input = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
     live.retain = !ENV("LARECOMP_WORLD_HISTORY") || atoi(ENV("LARECOMP_WORLD_HISTORY"));
     live.audit = live.retain && ENV("LARECOMP_WORLD_PAIR") && ENV("LARECOMP_WORLD_FIXTURE_DUMP") && atoi(ENV("LARECOMP_WORLD_FIXTURE_DUMP"));
+    live.patches = ENV("LARECOMP_WORLD_EMISSION_PATCHES") && atoi(ENV("LARECOMP_WORLD_EMISSION_PATCHES"));
     if (live.retain && !history_init(dev)) goto fail;
     uint32_t slots = live.retain ? WORLD_MAX + WATER_MAX + HISTORY_MAX : WORLD_MAX;
     if (!ray_buffer(&capture, WORLD_HEADER + (slots + WATER_MAX) * TRI_BYTES, input | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |

@@ -8329,7 +8329,7 @@ static bool water_path_enabled(void) {
 }
 
 
-static TexBackend *sun_dump, *bounce_dump, *gloss_dump, *emission_dump, *fixture_dump[2], *live_dump, *balance_dump;
+static TexBackend *sun_dump, *bounce_dump, *gloss_dump, *emission_dump, *fixture_dump[3], *live_dump, *balance_dump;
 static NvnTexEntry *gtao_tex_entry(ShaderInfo *si, int i);
 static struct {
     uint64_t frame;
@@ -10779,7 +10779,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[52];  // 22-25: ping-pong diffuse and depth/normal history
+    static TexBackend img[53];  // 22-25: ping-pong diffuse and depth/normal history
      // 17: signed skin correction, 18/19: optional comparison, 20: sun visibility
     // (11 / 12: pvao_apply's raw and filtered AO, 13 / 14 its normals, 15 / 16 its closed depth, at the character image's size)
     TexBackend *d = &img[i];
@@ -12168,7 +12168,8 @@ void vk_save_skin_pair(uint64_t frame) {
         if (fixture_dump[0] && fixture_dump[1]) {
             renderer_save_texture_tex(fixture_dump[0],"build/fixture_color.png");
             renderer_save_texture_tex(fixture_dump[1],"build/fixture_material.png");
-            fixture_dump[0]=fixture_dump[1]=NULL;
+            if (fixture_dump[2]) renderer_save_texture_tex(fixture_dump[2],"build/fixture_hits.png");
+            fixture_dump[0]=fixture_dump[1]=fixture_dump[2]=NULL;
         }
     }
     if (gloss_dump) {
@@ -12522,6 +12523,11 @@ static void ssgi_apply(TexBackend *tb) {
         if (emission) world_pc[29]+=65536.f;
         if (world_full) world_pc[29]+=1048576.f;
         if (secondary) world_pc[29]+=2097152.f;
+        if (emission && fixture_dump[0] && sun_dump) {
+            VkImageView views[]={gtao.depth,src[7]};
+            fixture_dump[2]=post_image(52,w,h);
+            post_pass(cb,"world_source_hits.frag",views,2,fixture_dump[2],NULL,false);
+        }
         post_pass(cb, "bounce.frag", src, 8, raw, NULL, false);
         TexBackend *reflection=NULL;
         if (glossy) {

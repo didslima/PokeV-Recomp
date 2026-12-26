@@ -19,6 +19,20 @@
     "    return closest>0.&&clip.z>closest*(clip.w*1.0003+.008);\n"\
     "}\n"\
     "#endif\n"\
+    "vec2 hitBary;\n"\
+    "uint glowCells(Mesh mesh,uint i){\n"\
+    "    return (mesh.v[i+1].w>>24)|((mesh.v[i+2].w>>24)<<8);\n"\
+    "}\n"\
+    "uint hitGlow(Mesh mesh,uint i){\n"\
+    "    uint cells=glowCells(mesh,i);\n"\
+    "    if(cells!=0u){\n"\
+    "        vec2 st=4.*hitBary;\n"\
+    "        ivec2 k=clamp(ivec2(st),ivec2(0),ivec2(3));\n"\
+    "        if(fract(st.x)+fract(st.y)>1.)k=3-k;\n"\
+    "        if((cells&(1u<<(k.x+4*k.y)))==0u)return 0u;\n"\
+    "    }\n"\
+    "    return mesh.v[i+1].w&0xffffffu;\n"\
+    "}\n"\
     "bool trace(vec3 origin,vec3 dir,float limit,bool shadow,out uint tri,out float t,out float visibility){\n"\
     "    visibility=1.;\n"\
     "    Mesh mesh=Mesh(WORLD_MESH);\n"\
@@ -58,6 +72,7 @@
     "    }\n"\
     "    if(rayQueryGetIntersectionTypeEXT(q,true)!=gl_RayQueryCommittedIntersectionTriangleEXT)return false;\n"\
     "    tri=3u*uint(rayQueryGetIntersectionPrimitiveIndexEXT(q,true));\n"\
+    "    if(!shadow)hitBary=rayQueryGetIntersectionBarycentricsEXT(q,true);\n"\
     "    t=rayQueryGetIntersectionTEXT(q,true);\n"\
     "    return true;\n"\
     "}\n"\

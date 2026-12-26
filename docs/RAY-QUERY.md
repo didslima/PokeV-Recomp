@@ -421,6 +421,27 @@ warm emitting surfaces with metallic above 0.67 and roughness below
 clamped individually to +/-8 and default to zero. Both selectors are
 material heuristics. Other objects sharing the material can match too.
 
+Optional LARECOMP_WORLD_EMISSION_PATCHES=1 subdivides the emission
+footprint into 16 equal-area cells per opaque triangle. It requires
+history, emission caching and mesh lighting. The same coverage mask
+controls source sampling, BRDF hits and cached water reflections. The
+sampler picks an occupied cell uniformly and uses its share of total
+area for the solid-angle PDF. The extra history storage is 16 MiB.
+
+A supplemental scan of live opaque geometry checks faces missing a
+cached sample. Near large surfaces use up to 256 depth checks, allowing
+a lit pane to be observed even if the triangle center is occluded.
+These large or partially obscured sources require on-screen confirmation
+at the sampled point and contribute nothing to offscreen reflections.
+Coverage below the sampling grid may still be missed. The audit area
+is the proposal area, which can include gaps within a cell.
+
+The fixture diagnostic also saves fixture_hits.png. On an emitting
+pixel, green marks a matching mesh proposal, yellow a cached non-emitting
+region, blue an unmarked opaque surface, magenta a shadow proxy, cyan
+other geometry and red no hit near camera depth. This measures geometric
+coverage, not whether a shadow ray to the proposal is unobstructed.
+
 With `LARECOMP_WORLD_MESH_LIGHTS=1`, a GPU scan builds a cumulative
 distribution over up to 4,096 cached emissive triangles. Weights are
 area times linear luminance. At each eligible path vertex, a sample
