@@ -66,6 +66,8 @@ density, view = cloud.split("#define WORLD_CLOUD_VIEW")
 src = src.replace("            WORLD_CLOUD_DENSITY", density).replace("            WORLD_CLOUD_VIEW", view)
 brdf = (root / "runtime/nvn/vulkan/world_brdf_glsl.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_BRDF_GLSL", brdf)
+display = (root / "runtime/nvn/vulkan/world_display_glsl.h").read_text(encoding="utf-8")
+src = src.replace("            WORLD_DISPLAY_GLSL", display)
 with tempfile.TemporaryDirectory() as folder:
     for name in ("world", "world_water", "world_dome", "world_air_sources", "world_beams", "world_beam_view", "world_adapt", "world_night_curve", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_fixture", "world_rejected", "world_source_hits", "world_material", "world_emission"):
         path = Path(folder) / (name + ".frag")
@@ -385,6 +387,18 @@ void main(){
     residual+=abs(fixtureGain(key,panel,.2,vec3(1.))-1.);
     residual+=abs(fixtureGain(key,vec4(.1),0.,warm)-1.);
     residual+=abs(fixtureGain(0.,panel,.2,warm)-1.);
+    // 7 RGB rules plus an independent +5 EV metallic display gain.
+    vec3 cfg=vec3(7.+(1.+13.*64.)/2048.,256.,key);
+    vec4 printInk=vec4(.17,.05,.03,.314);
+    residual+=abs(exteriorGain(cfg,printInk,1.,warm)-32.)/32.;
+    residual+=abs(exteriorGain(cfg,printInk,1.,warm.bgr)-32.)/32.;
+    residual+=abs(exteriorGain(cfg,vec4(.94,.88,.84,.35),.78,warm)-32.)/32.;
+    residual+=abs(exteriorGain(cfg,vec4(.26,.25,.22,.21),.94,warm)-256.)/256.;
+    residual+=abs(exteriorGain(cfg,panel,.2,vec3(1.,0.,0.))-8.)/8.;
+    residual+=abs(exteriorGain(cfg,reflector,.72,warm)-256.)/256.;
+    cfg.x=7.;
+    residual+=abs(exteriorGain(cfg,printInk,1.,warm)-256.)/256.;
+    residual+=abs(exteriorGain(cfg,printInk,1.,warm.bgr)-1.);
     // Two stencil values per lane cover all 256 tags, including flag bits.
     for(uint tag=uint(k);tag<256u;tag+=128u){
         vec4 packedValue=vec4(.7,.9,.3,.2);

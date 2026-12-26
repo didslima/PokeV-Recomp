@@ -12824,6 +12824,13 @@ static void ssgi_apply(TexBackend *tb) {
                 entry+=n;
                 if (*entry) entry++;
             }
+            // Integer part counts RGB rules. The fractional part stores
+            // an optional sign exposure in 1/64 stops, with zero unused.
+            if (!shades && material && ENV("LARECOMP_WORLD_SIGN_EV")) {
+                float sign_ev=fminf(12.f,fmaxf(-8.f,gtao_env("LARECOMP_WORLD_SIGN_EV",0)));
+                source_pc[1]+=(1.f+roundf((sign_ev+8.f)*64.f))/2048.f;
+                if (sun_dump) LOG("[world] metallic sign EV %.3f, lamp EV %.3f\n",sign_ev,lamp);
+            }
             post_pc_big=source_pc;
             if (shades) {
                 float ev=fminf(12.f,fmaxf(-8.f,gtao_env("LARECOMP_WORLD_SHADE_EV",1)));
@@ -13138,6 +13145,7 @@ static void ssgi_apply(TexBackend *tb) {
         } else if (emission) {
             pc[31]=.25f;
             pc[28]=fminf(1024.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_EMISSION_KNEE",0)));
+            if (material && ENV("LARECOMP_WORLD_SIGN_EV")) pc[28]=-pc[28];
         }
         if (room_active && world_relight && !ENV("LARECOMP_WORLD_ROOM_EV")) {
             static uint64_t meter_frame;

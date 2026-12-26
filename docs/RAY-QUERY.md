@@ -599,6 +599,22 @@ are accepted. The first match wins. LARECOMP_WORLD_LAMP_EV targets
 warm emitting surfaces with metallic above 0.67 and roughness below
 0.4.
 
+Set `LARECOMP_WORLD_SIGN_EV` to separate illuminated metal displays from
+street lamps. The traced launcher uses +7.25 stops for displays and
++8.55 for street lamps. Without the sign setting, the renderer uses the older lamp and panel
+rules. The display selector measures near-metallic backing at roughness
+0.314 and bright lettering in the surrounding finish range. It blends
+the exposure in stops and applies the same gain to warm and cool ink
+on a matching surface. No new emission is inferred from base color.
+This changes transported light, including shadows and reflections.
+The existing RGB rules still apply afterward.
+
+For these displays only, the camera uses a logarithmic shoulder above
+7.5% of the emission knee to keep product and lettering detail visible.
+This second operation leaves sampled energy unchanged. Set
+`LARECOMP_WORLD_EMISSION_KNEE=0` to bypass both camera shoulders.
+The classifier can still mistake other emissive metal finishes for signs.
+
 LARECOMP_WORLD_DOWNLIGHT_EV calibrates the rough gold reflectors above
 outdoor counters. It requires an already emitting warm surface and a
 matching finish. LARECOMP_WORLD_PANEL_EV scales the colored counter
