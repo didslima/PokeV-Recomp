@@ -80,7 +80,10 @@ static struct {
     // [1] / [2]: that feature couldn't be made - not tried again this run (the menu asked for it every frame: two
     // creation calls and a log line each time). The scene's own failure is N.failed (DLAA off).
     bool sfail[3];
-    bool nr_available;
+    bool rr_available, nr_available;
+    NgxParam *rr_params;
+    NgxHandle *rr;
+    uint32_t rw, rh;
     NgxHandle *nr;
     NgxParam *nr_params;
     uint32_t nr_w, nr_h;
@@ -110,6 +113,8 @@ bool vk_dlaa_wanted(void) {
     if (wanted < 0) {
         const char *e = getenv("LARECOMP_DLAA");
         wanted = e && *e ? atoi(e) != 0 : g_settings.taa == TAA_DLAA;
+        const char *rr=getenv("LARECOMP_WORLD_RR");
+        if (rr && atoi(rr)) wanted=1;
     }
     return wanted;
 }
@@ -218,6 +223,14 @@ void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) {
     int avail = 0, driver = 0;
     if (NGX_OK(N.caps(&caps)) && caps) {
         p_geti(caps, "SuperSampling.Available", &avail);
+        const char *rr=getenv("LARECOMP_WORLD_RR");
+        if (rr && atoi(rr)) {
+            int supported=0, init=0, update=0;
+            p_geti(caps,"SuperSamplingDenoising.FeatureInitResult",&init);
+            p_geti(caps,"SuperSamplingDenoising.NeedsUpdatedDriver",&update);
+            N.rr_available=p_geti(caps,"SuperSamplingDenoising.Available",&supported) && supported && !update;
+            LOG("[rr] feature 13 available=%d init=%08x update=%d\n",N.rr_available,(unsigned)init,update);
+        }
         const char *nr = getenv("LARECOMP_DLSSNR");
         if (nr && atoi(nr)) {
             int supported = 0, init = 0, update = 0;
@@ -431,7 +444,90 @@ bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) {
     return true;
 }
 
+bool vk_rr_available(void) { return N.rr_available; }
+
+static bool rr_fail(const char *where, NgxResult result) {
+    N.rr_available=false;
+    LOG("[rr] %s failed (%08x), preserving Vulkan result\n",where,(unsigned)result);
+    return false;
+}
+
+bool vk_rr_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f, VkRrGuides *g) {
+    if (!N.rr_available || !f->hdr || f->w!=f->ow || f->h!=f->oh) return false;
+    NgxResult r;
+    if (!N.rr_params) {
+        r=N.alloc_params(&N.rr_params);
+        if (!NGX_OK(r) || !N.rr_params) return rr_fail("parameter allocation",r);
+    }
+    NgxParam *p=N.rr_params;
+    if (N.rr && (f->w!=N.rw || f->h!=N.rh)) {
+        vkDeviceWaitIdle(dev);
+        N.release(N.rr);
+        N.rr=NULL;
+    }
+    bool fresh=!N.rr;
+    if (fresh) {
+        p_setu(p,"CreationNodeMask",1);
+        p_setu(p,"VisibilityNodeMask",1);
+        p_setu(p,"Width",f->w);
+        p_setu(p,"Height",f->h);
+        p_setu(p,"OutWidth",f->ow);
+        p_setu(p,"OutHeight",f->oh);
+        p_seti(p,"PerfQualityValue",NGX_PERFQ_DLAA);
+        p_seti(p,"DLSS.Feature.Create.Flags",NGX_FLAG_MV_LOWRES|NGX_FLAG_DEPTH_INVERTED|NGX_FLAG_IS_HDR|NGX_FLAG_AUTO_EXPOSURE);
+        p_seti(p,"DLSS.Enable.Output.Subrects",0);
+        p_seti(p,"DLSS.Denoise.Mode",1);
+        p_setu(p,"DLSS.Roughness.Mode",1);
+        p_setu(p,"DLSS.Use.HW.Depth",1);
+        r=N.create(cmd,13,p,&N.rr);
+        if (!NGX_OK(r) || !N.rr) return rr_fail("creation",r);
+        N.rw=f->w; N.rh=f->h;
+    }
+    NgxResourceVK in=res_image(f->color_view,f->color,f->color_format,f->w,f->h,VK_IMAGE_ASPECT_COLOR_BIT,false);
+    NgxResourceVK out=res_image(f->out_view,f->out,f->out_format,f->w,f->h,VK_IMAGE_ASPECT_COLOR_BIT,true);
+    NgxResourceVK depth=res_image(f->depth_view,f->depth,f->depth_format,f->w,f->h,VK_IMAGE_ASPECT_DEPTH_BIT,false);
+    NgxResourceVK mv=res_image(f->mv_view,f->mv,VK_FORMAT_R16G16_SFLOAT,f->w,f->h,VK_IMAGE_ASPECT_COLOR_BIT,false);
+    NgxResourceVK guide[3];
+    for (int i=0;i<3;i++)
+        guide[i]=res_image(g->view[i],g->image[i],VK_FORMAT_R16G16B16A16_SFLOAT,f->w,f->h,VK_IMAGE_ASPECT_COLOR_BIT,false);
+    p_setp(p,"Color",&in);
+    p_setp(p,"Output",&out);
+    p_setp(p,"Depth",&depth);
+    p_setp(p,"MotionVectors",&mv);
+    NgxResourceVK hit;
+    if (g->hit)
+        hit=res_image(g->hit_view,g->hit,VK_FORMAT_R16_SFLOAT,f->w,f->h,VK_IMAGE_ASPECT_COLOR_BIT,false);
+    p_setp(p,"DLSSD.SpecularHitDistance",g->hit?&hit:NULL);
+    p_setp(p,"GBuffer.Normals",guide);
+    p_setp(p,"DLSS.Input.DiffuseAlbedo",guide+1);
+    p_setp(p,"DLSS.Input.SpecularAlbedo",guide+2);
+    p_setp(p,"WorldToViewMatrix",g->world_to_view);
+    p_setp(p,"ViewToClipMatrix",g->view_to_clip);
+    p_setf(p,"Jitter.Offset.X",f->jx);
+    p_setf(p,"Jitter.Offset.Y",f->jy);
+    p_setf(p,"MV.Scale.X",1);
+    p_setf(p,"MV.Scale.Y",1);
+    p_seti(p,"Reset",fresh || f->reset);
+    p_setu(p,"DLSS.Render.Subrect.Dimensions.Width",f->w);
+    p_setu(p,"DLSS.Render.Subrect.Dimensions.Height",f->h);
+    p_setf(p,"DLSS.Pre.Exposure",1);
+    p_setf(p,"DLSS.Exposure.Scale",1);
+    p_setf(p,"FrameTimeDeltaInMsec",f->dt_ms);
+    r=N.evaluate(cmd,N.rr,p,NULL);
+    if (!NGX_OK(r)) return rr_fail("evaluation",r);
+    static unsigned count;
+    if (fresh || count==1 || (count%60)==0)
+        LOG("[rr] evaluated HDR %ux%u result=%08x count=%u reset=%d hit=%d\n",f->w,f->h,(unsigned)r,count+1,fresh||f->reset,g->hit!=VK_NULL_HANDLE);
+    ++count;
+    return true;
+}
+
 #else  // (NGX is Windows-only)
+bool vk_rr_available(void) { return false; }
+bool vk_rr_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f, VkRrGuides *g) {
+    (void)dev; (void)cmd; (void)f; (void)g;
+    return false;
+}
 bool vk_nr_available(void) { return false; }
 bool vk_nr_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) { (void)dev; (void)cmd; (void)f; return false; }
 bool vk_dlaa_wanted(void) { return false; }

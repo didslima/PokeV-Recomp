@@ -80,3 +80,29 @@ static inline bool ray_clip_transform(float *out, const float *prev, const float
         }
     return true;
 }
+
+// Decompose an inverse VP into an orthonormal camera and a projection.
+// Columns in the renderer correspond to rows in NGX's row-vector convention.
+static inline bool ray_camera_matrices(float *view, float *projection, const float *pc) {
+    for (int i=0;i<16;i++) view[i]=0;
+    float inv[16]={0};
+    view[15]=inv[15]=1;
+    for (int i=0;i<3;i++) {
+        float axis[3];
+        for (int j=0;j<3;j++)
+            axis[j]=i<2?pc[i*4+j]:pc[12+j]-pc[16+j]*pc[15];
+        for (int k=0;k<i;k++) {
+            float dot=0;
+            for (int j=0;j<3;j++) dot+=axis[j]*view[j*4+k];
+            for (int j=0;j<3;j++) axis[j]-=dot*view[j*4+k];
+        }
+        float length=sqrtf(axis[0]*axis[0]+axis[1]*axis[1]+axis[2]*axis[2]);
+        if (!(length>1e-8f)) return false;
+        for (int j=0;j<3;j++) {
+            inv[i*4+j]=view[j*4+i]=axis[j]/length;
+            view[12+i]-=view[j*4+i]*pc[16+j];
+        }
+        inv[12+i]=pc[16+i];
+    }
+    return ray_clip_transform(projection,pc,inv);
+}

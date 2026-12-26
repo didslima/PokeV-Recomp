@@ -8372,7 +8372,7 @@ static bool water_path_enabled(void) {
 }
 
 
-static TexBackend *sun_dump, *bounce_dump, *gloss_dump, *emission_dump, *fixture_dump[3], *live_dump, *blade_dump, *bias_dump, *connection_dump, *balance_dump;
+static TexBackend *rr_depth, *sun_dump, *bounce_dump, *gloss_dump, *emission_dump, *fixture_dump[3], *live_dump, *blade_dump, *bias_dump, *filtered_sun_dump, *connection_dump, *balance_dump;
 static NvnTexEntry *gtao_tex_entry(ShaderInfo *si, int i);
 static struct {
     uint64_t frame;
@@ -10751,8 +10751,8 @@ static VkDescriptorSetLayout post_set_layout;
 // stencil is 1 (g_vk.smaa_stencil; dsfmt: the stencil format); 3 multiplies the target's colour by the shader's output
 // (GTAO onto the game's lit image). cfmt: the colour target's format.
 static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, VkFormat cfmt) {
-    static struct { const char *fs; int kind; VkFormat f, cf; VkPipeline p; } cache[32];
-    for (int i = 0; i < 32; i++)
+    static struct { const char *fs; int kind; VkFormat f, cf; VkPipeline p; } cache[64];
+    for (int i = 0; i < 64; i++)
         if (cache[i].p && cache[i].fs == fs && cache[i].kind == kind && cache[i].f == dsfmt && cache[i].cf == cfmt) return cache[i].p;
     if (!post_layout) {
         VkDescriptorSetLayoutBinding b[8];  // world transport includes the camera meter
@@ -10823,7 +10823,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
                                        .pColorBlendState = &cb, .pDynamicState = &dy, .layout = post_layout};
     VkPipeline p;
     VK_CHECK(vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &p));
-    for (int i = 0; i < 32; i++)
+    for (int i = 0; i < 64; i++)
         if (!cache[i].p) { cache[i].fs = fs; cache[i].kind = kind; cache[i].f = dsfmt; cache[i].cf = cfmt; cache[i].p = p; break; }
     return p;
 }
@@ -10832,7 +10832,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[55];  // 22-25: ping-pong diffuse and depth/normal history
+    static TexBackend img[65]; // 58-62: RR guides, motion, output. 63: control.  // 22-25: ping-pong diffuse and depth/normal history
      // 17: signed skin correction, 18/19: optional comparison, 20: sun visibility
     // (11 / 12: pvao_apply's raw and filtered AO, 13 / 14 its normals, 15 / 16 its closed depth, at the character image's size)
     TexBackend *d = &img[i];
@@ -10847,6 +10847,7 @@ static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
                                 .format = f, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1,
                                 .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
                                 .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
+        if (i==62) ci.usage|=VK_IMAGE_USAGE_STORAGE_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         if (i==29 || i==30 || i==31) ci.usage|=VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
         VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &d->image, &d->mem, NULL));
@@ -12004,6 +12005,8 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
     }
     post_pc_big=pc;
     bool contact=vk_ray_world && gtao_env("LARECOMP_WORLD_CONTACT",0);
+    bool denoise=world_relight && world_full_sun && gtao_env("LARECOMP_WORLD_DENOISE",0);
+    if (denoise) pc[29]=floorf(fminf(32,fmaxf(1,pc[29])))+((frame*2531u)&4095u)/4096.f;
     if (contact) pc[29]+=64.f;
     post_pass(vk_cmd(),vk_ray_world ? "world.frag" : "sun.frag",in,vk_ray_world ? 5 : 3,dst,NULL,false);
     if (vk_ray_world && frame == (uint64_t)gtao_env("LARECOMP_SUN_DUMP",0) &&
@@ -12034,6 +12037,31 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
     post_pc_big=saved;
     post_nearest_count=nearest;
     sun_mask=post_view(dst);
+    if (denoise) {
+        static float prev[16],light[3];
+        static uint64_t next;
+        static uint32_t width,height;
+        float r[32]={0};
+        bool valid=next && frame==next && width==mw && height==mh &&
+                   fabsf(pc[20]-light[0])+fabsf(pc[21]-light[1])+fabsf(pc[22]-light[2])<.01f &&
+                   ray_clip_transform(r,prev,pc);
+        r[16]=mw;r[17]=mh;r[18]=valid;
+        int k=frame&1;
+        TexBackend *out=post_image_f(55+k,mw,mh,VK_FORMAT_R16G16B16A16_SFLOAT);
+        VkImageView views[]={sun_mask,depth,normal,valid?
+            post_view(post_image_f(56-k,mw,mh,VK_FORMAT_R16G16B16A16_SFLOAT)):sun_mask};
+        post_pc_big=r;
+        post_pass(vk_cmd(),"world_sun_history.frag",views,4,out,NULL,false);
+        sun_mask=post_view(out);
+        post_pc_big=saved;
+        memcpy(prev,pc,sizeof prev); memcpy(light,pc+20,sizeof light);
+        next=frame+1; width=mw; height=mh;
+        if (frame==(uint64_t)gtao_env("LARECOMP_SUN_DUMP",0)) {
+            LOG("[world] shadow denoiser history=%d at %ux%u\n",valid,mw,mh);
+            filtered_sun_dump=post_image(57,mw,mh);
+            post_pass(vk_cmd(),"world_sun_view.frag",&sun_mask,1,filtered_sun_dump,r,false);
+        }
+    }
     static bool inline_log;
     if (pr->world_inline && !inline_log) {
         LOG("[world] inline cascade block replaced\n");
@@ -12091,6 +12119,7 @@ static void gtao_before_lighting(Prog *pr) {
     pc[31] = (float)(gtao_level() + 1);  // (slices: 2 / 3 / 4, twice as many steps each)  // (1: the lit image replaced by the AO alone, to check it)
     if (pc[28] <= 0 || pc[29] <= 0) return;
     gtao.depth = dv;
+    rr_depth=db;
     sss_stencil = VK_NULL_HANDLE;
     world_stencil=VK_NULL_HANDLE;
     if ((sss_strength() || (vk_ray_world && pr->world_probe)) && (db->aspect & VK_IMAGE_ASPECT_STENCIL_BIT)) {
@@ -12209,6 +12238,7 @@ static void gtao_mark(NvnTexture *target) {
 static void ssgi_apply(TexBackend *tb);
 // Two display-referred views of one immutable scene. Read them back only
 // at present, after the lighting command buffer has completed recording.
+static TexBackend *rr_control;
 static TexBackend *skin_pair[2], *world_pair[2], *transmission_dump, *transmission_off;
 static uint64_t skin_pair_frame;
 void vk_save_skin_pair(uint64_t frame) {
@@ -12226,6 +12256,10 @@ void vk_save_skin_pair(uint64_t frame) {
         if (water_pair[2]) renderer_save_texture_tex(water_pair[2],"build/dome_after.png");
         water_pair[0]=water_pair[1]=water_pair[2]=NULL;
     }
+    if (rr_control) {
+        renderer_save_texture_tex(rr_control,"build/pair_pre_rr.png");
+        rr_control=NULL;
+    }
     if (world_pair[0] && world_pair[1]) {
         renderer_save_texture_tex(world_pair[0],"build/pair_native.png");
         renderer_save_texture_tex(world_pair[1],"build/pair_traced.png");
@@ -12235,6 +12269,10 @@ void vk_save_skin_pair(uint64_t frame) {
     if (connection_dump) {
         renderer_save_texture_tex(connection_dump,"build/connections.png");
         connection_dump=NULL;
+    }
+    if (filtered_sun_dump) {
+        renderer_save_texture_tex(filtered_sun_dump,"build/denoised_sun.png");
+        filtered_sun_dump=NULL;
     }
     if (bias_dump) {
         renderer_save_texture_tex(bias_dump,"build/original_bias.png");
@@ -12452,6 +12490,64 @@ static void pvao_apply(void) {
 
 // SSGI, when the lighting pass has ended (its image tb is the bounce light's source and its target): the bounce light
 // at half size from the depth and the lit image, a depth-aware filter, then x the albedo, added onto the lit image
+static void world_rr(VkCommandBuffer cb, TexBackend *tb, VkImageView lit, uint64_t frame, bool pair, bool room, TexBackend *hit) {
+    if (!vk_rr_available() || !rr_depth || !ssgi.material || !sss_normals) return;
+    uint32_t w=tb->width,h=tb->height;
+    if (rr_depth->width!=w || rr_depth->height!=h) return;
+    VkRrGuides g={0};
+    if (hit) { g.hit=hit->image; g.hit_view=post_view(hit); }
+    if (!ray_camera_matrices(g.world_to_view,g.view_to_clip,gtao.pc)) return;
+    static uint64_t next,stamp;
+    static float prev[19];
+    static uint32_t width,height;
+    static bool interior;
+    float pc[32]={0}, delta=0;
+    for (int i=16;i<19;i++) delta+=fabsf(prev[i]-gtao.pc[i]);
+    bool reuse=next && next==frame && width==w && height==h && room==interior &&
+               delta<8 && ray_clip_transform(pc,prev,gtao.pc);
+    pc[17]=reuse; pc[18]=fsr2_jx; pc[19]=fsr2_jy;
+    const float *saved=post_pc_big;
+    post_pc_big=pc;
+    VkImageView inputs[]={gtao.depth,sss_normals,ssgi.albedo,ssgi.material};
+    const VkFormat fmt=VK_FORMAT_R16G16B16A16_SFLOAT;
+    TexBackend *mv=post_image_f(61,w,h,VK_FORMAT_R16G16_SFLOAT);
+    for (int i=0;i<4;i++) {
+        TexBackend *d=i==3?mv:post_image_f(58+i,w,h,fmt);
+        pc[16]=i;
+        post_pass(cb,"world_rr.frag",inputs,4,d,NULL,false);
+        if (i<3) {g.image[i]=d->image; g.view[i]=post_view(d);}
+    }
+    post_pc_big=saved;
+    if (pair) {
+        rr_control=post_image(63,w,h);
+        post_pass(cb,"bounce_view.frag",&lit,1,rr_control,NULL,false);
+    }
+    // Replay the engine's deformed character and wind geometry over
+    // camera motion. Only matching visible surfaces can replace vectors.
+    if (g_settings.taa==TAA_DLAA && vk_dlaa_available()) objmv_replay(mv,gtao.depth,w,h);
+    TexBackend *out=post_image_f(62,w,h,fmt);
+    uint64_t now=plat_now_ns();
+    VkFsr2Frame f={.color=tb->image,.color_view=lit,.color_format=tb->format,
+        .depth=rr_depth->image,.depth_view=gtao.depth,.depth_format=rr_depth->format,
+        .mv=mv->image,.mv_view=post_view(mv),.out=out->image,.out_view=post_view(out),
+        .out_format=fmt,.hdr=true,.w=w,.h=h,.ow=w,.oh=h,.jx=fsr2_jx,.jy=fsr2_jy,
+        .dt_ms=reuse?fminf(100,fmaxf(1,(now-stamp)*1e-6f)):16.7f,.reset=!reuse};
+    vk_full_barrier(cb);
+    VkCommandBuffer sec=fsr2_cmd();
+    bool ok=vk_rr_record(g_vk.dev,sec,&f,&g);
+    VK_CHECK(vkEndCommandBuffer(sec));
+    rec_CmdExecuteCommands(cb,1,&sec);
+    vk_full_barrier(cb);
+    if (!ok) return;
+    VkImageView resolved[]={post_view(out),gtao.depth};
+    post_pass_ex(cb,"world_rr_copy.frag",resolved,2,tb,NULL,false,NULL,7);
+    // The full-size opaque image was already resolved by RR. Leave the
+    // ordinary DLAA/FSR path available on unsupported or failed frames.
+    fsr2_ok_frame=vk_frame_counter();
+    memcpy(prev,gtao.pc,sizeof prev);
+    width=w; height=h; next=frame+1; stamp=now; interior=room;
+}
+
 static void ssgi_apply(TexBackend *tb) {
     float pc[32];
     memcpy(pc, gtao.pc, sizeof pc);  // (the camera: gtao_before_lighting)
@@ -12651,36 +12747,51 @@ static void ssgi_apply(TexBackend *tb) {
         VkFormat fmt=VK_FORMAT_R16G16B16A16_SFLOAT;
         TexBackend *meta=post_image_f(22+k,hw,hh,fmt);
         post_pass(cb,"world_surface.frag",src,3,meta,NULL,false);
-        VkImageView f[2] = {post_view(raw),post_view(meta)};
-        pc[20]=1;
-        post_pass(cb, "world_filter.frag", f, 2, filt, NULL, false);
-        pc[20]=2;
-        f[0]=post_view(filt);
-        post_pass(cb, "world_filter.frag", f, 2, raw, NULL, false);
-        if (room_active) {
-            pc[20]=4;
-            f[0]=post_view(raw);
-            post_pass(cb,"world_filter.frag",f,2,filt,NULL,false);
-            pc[20]=8;
-            f[0]=post_view(filt);
-            post_pass(cb,"world_filter.frag",f,2,raw,NULL,false);
+        TexBackend *rr_hit=NULL;
+        if (reflection && vk_rr_available() && world_relight && gtao_env("LARECOMP_WORLD_RR_HIT",1)) {
+            rr_hit=post_image_f(64,w,h,VK_FORMAT_R16_SFLOAT);
+            VkImageView guides[]={gtao.depth,sss_normals,post_view(meta),post_view(reflection)};
+            post_pass(cb,"world_rr_hit.frag",guides,4,rr_hit,NULL,false);
         }
-        if (reflection) {
+        VkImageView f[2] = {post_view(raw),post_view(meta)};
+        // A separate experiment lets RR see stochastic radiance before
+        // spatial or temporal accumulation. Keep camera jitter and ray seeds.
+        bool rr_raw=world_relight && vk_rr_available() && rr_depth && ssgi.material && sss_normals &&
+                    rr_depth->width==tb->width && rr_depth->height==tb->height &&
+                    gtao_env("LARECOMP_WORLD_RR_RAW",0) && !gtao_env("LARECOMP_WORLD_DEBUG",0);
+        if (!rr_raw) {
             pc[20]=1;
-            f[0]=post_view(reflection);
-            post_pass(cb,"world_filter.frag",f,2,filt,NULL,false);
+            post_pass(cb, "world_filter.frag", f, 2, filt, NULL, false);
+            pc[20]=2;
+            f[0]=post_view(filt);
+            post_pass(cb, "world_filter.frag", f, 2, raw, NULL, false);
             if (room_active) {
-                f[0]=post_view(filt);
-                pc[20]=2;
-                post_pass(cb,"world_filter.frag",f,2,reflection,NULL,false);
-                f[0]=post_view(reflection);
                 pc[20]=4;
+                f[0]=post_view(raw);
                 post_pass(cb,"world_filter.frag",f,2,filt,NULL,false);
+                pc[20]=8;
+                f[0]=post_view(filt);
+                post_pass(cb,"world_filter.frag",f,2,raw,NULL,false);
             }
-            reflection=filt;
+            if (reflection) {
+                pc[20]=1;
+                f[0]=post_view(reflection);
+                post_pass(cb,"world_filter.frag",f,2,filt,NULL,false);
+                if (room_active) {
+                    f[0]=post_view(filt);
+                    pc[20]=2;
+                    post_pass(cb,"world_filter.frag",f,2,reflection,NULL,false);
+                    f[0]=post_view(reflection);
+                    pc[20]=4;
+                    post_pass(cb,"world_filter.frag",f,2,filt,NULL,false);
+                }
+                reflection=filt;
+            }
+        } else if (sun_dump) {
+            LOG("[rr] stochastic diffuse and glossy input %ux%u\n",hw,hh);
         }
         world_pc[27]=strength;
-        if (temporal) {
+        if (temporal && !rr_raw) {
             // Previous-frame samples are only trusted on matching surfaces.
             // A gap or resolution change seeds the new history from this frame.
             static uint64_t last;
@@ -12839,6 +12950,7 @@ static void ssgi_apply(TexBackend *tb) {
             }
             post_pc_big=pc;
         }
+        if (world_relight && !pc[30]) world_rr(cb,tb,lit,frame,pair,room_active,rr_hit);
         if (pair) {
             world_pair[1]=post_image(41,tb->width,tb->height);
             post_pass(cb,"bounce_view.frag",&lit,1,world_pair[1],NULL,false);
@@ -16092,6 +16204,12 @@ static void *mo_build_pipe(void *arg) {
     pthread_once(&mo_fs_once, mo_fs_init);
     PipeCI c;
     pipe_ci_fill(&c, &e->pp->k);
+    // The world capture geometry shader only records the original
+    // triangles for the BVH. Motion replay uses the original vertex
+    // program and must neither recapture them nor reject the draw.
+    if (c.pi.stageCount==3 && e->mp->pr->capture_slots==9 &&
+        e->mp->pr->world_kind!=3 && e->mp->pr->world_kind!=4)
+        c.pi.stageCount=2;
     if (!mo_fs || c.pi.stageCount != 2) { atomic_store(&e->state, 2); return NULL; }
     c.stages[0].module = e->mp->vs, c.stages[0].pName = "main", c.stages[0].pSpecializationInfo = NULL;
     c.stages[1].module = mo_fs, c.stages[1].pName = "main", c.stages[1].pSpecializationInfo = NULL;

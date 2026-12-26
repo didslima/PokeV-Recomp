@@ -26,6 +26,7 @@ typedef struct {
 
 int main(int argc, char **argv) {
     assert(argc == 2 || argc == 3);
+    bool shadow = argc == 3 && !strcmp(argv[2], "shadow");
     bool gloss = argc == 3 && !strcmp(argv[2], "gloss");
     bool surface = argc == 3 && !strcmp(argv[2], "surface");
     bool persistent = argc == 3 && !strcmp(argv[2], "persistent");
@@ -37,8 +38,8 @@ int main(int argc, char **argv) {
     bool merge=cdf && !strcmp(argv[2],"cdfmerge");
     bool grid=cdf && !strcmp(argv[2],"cdfgrid");
     int entries = grid ? 4096 : merge ? 257 : cdf ? atoi(argv[2]+3) : 0;
-    bool collision = !surface && argc == 3 && !gloss && !glow && !finish && !hidden && !cdf;
-    bool history = !surface && !collision && !gloss && !cdf;
+    bool collision = !shadow && !surface && argc == 3 && !gloss && !glow && !finish && !hidden && !cdf;
+    bool history = !shadow && !surface && !collision && !gloss && !cdf;
     bool saturated = collision && !strcmp(argv[2], "saturated");
     VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_2};
     VkInstanceCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app};
@@ -347,6 +348,16 @@ int main(int argc, char **argv) {
             }
             assert(total==sum);
             if (merge) assert(index[7]==128);
+        } else if (shadow) {
+            float result[8][4];
+            memcpy(result,base,sizeof result);
+            // Reprojection with full or half valid coverage. Reject reset,
+            // depth mismatch, normal mismatch, no local range, or offscreen.
+            for (int i=0;i<8;i++) {
+                float expected=.25f+(i==0?.86f:i==6?.43f:0.f)*.25f;
+                assert(fabsf(result[i][0]-expected)<1e-5f);
+                assert(result[i][3]==(i==7?0.f:.5f));
+            }
         } else if (gloss) {
             // White furnace at alpha=1, F0=1 and N.V = 1 or 1/4.
             // Integral from 0 to 1 of x/(x + N.V). Last channel is a mirror.
@@ -454,6 +465,8 @@ int main(int argc, char **argv) {
         puts("GPU non-emissive material kept opaque through offscreen retention");
     else if (cdf)
         printf("GPU emitter distribution verified for %d sources\n", entries);
+    else if (shadow)
+        puts("GPU shadow reprojection, reset, disocclusion and clipping verified");
     else if (gloss)
         puts("GPU GGX white furnace, sphere irradiance, water Fresnel, light occlusion and emitter MIS verified");
     else if (collision)

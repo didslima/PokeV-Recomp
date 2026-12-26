@@ -9,6 +9,17 @@
 // F1 > Video > Temporal anti-aliasing DLAA, as it was when the game started (NGX needs its extensions at device
 // creation, so a change applies after a restart); LARECOMP_DLAA=0 / 1 overrides it
 bool vk_dlaa_wanted(void);
+
+// Native-resolution HDR Ray Reconstruction. Keep DLAA history independent.
+typedef struct {
+    VkImage image[3]; // world normal + roughness, diffuse albedo, specular albedo
+    VkImageView view[3];
+    VkImage hit;
+    VkImageView hit_view;
+    float world_to_view[16], view_to_clip[16];
+} VkRrGuides;
+bool vk_rr_available(void);
+bool vk_rr_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f, VkRrGuides *guides);
 // The instance / device extensions NGX asks for, added to ext (n of them so far, room for max)
 void vk_dlaa_instance_exts(const char **ext, uint32_t *n, uint32_t max);
 void vk_dlaa_device_exts(const VkExtensionProperties *have, uint32_t nhave, const char **ext, uint32_t *n, uint32_t max);

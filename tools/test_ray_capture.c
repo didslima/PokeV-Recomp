@@ -22,6 +22,21 @@ static void test_reprojection(void) {
         for (int k=0;k<4;k++) reconstructed+=p[k*4+r]*out[c*4+k];
         assert(fabs(reconstructed-curr[c*4+r])<1e-5);
     }
+    float camera[19],view[16],projection[16];
+    memcpy(camera,p,sizeof p);
+    camera[16]=2400; camera[17]=52; camera[18]=-807;
+    assert(ray_camera_matrices(view,projection,camera));
+    assert(view[0]==1 && view[5]==1 && view[10]==-1);
+    assert(view[12]==-2400 && view[13]==-52 && view[14]==-807);
+    assert(fabsf(projection[14]-.1f)<1e-5f && projection[11]==1);
+    for (int r=0;r<4;r++) for (int c=0;c<4;c++) {
+        double product=0;
+        for (int k=0;k<4;k++) for (int j=0;j<4;j++)
+            product+=(double)projection[4*k+r]*view[4*j+k]*camera[4*c+j];
+        assert(fabs(product-(r==c))<1e-5);
+    }
+    camera[0]=0;
+    assert(!ray_camera_matrices(view,projection,camera));
     curr[9]=NAN;
     assert(!ray_clip_transform(out,p,curr));
     p[0]=0;

@@ -760,3 +760,79 @@ differences of three or more levels from the transmission pass.
 Coarse silhouettes,
 faceted shadow boundaries and camera-dependent color at disocclusions
 can still be visible.
+
+## Shadow filtering and Ray Reconstruction
+
+All switches in this section are opt-in. Use the isolated world lighting path
+(`LARECOMP_WORLD_RELIGHT=1`) with full-resolution sunlight
+(`LARECOMP_WORLD_FULL_SUN=1`). The color target can be larger than the
+stochastic diffuse and glossy buffers.
+
+### Portable Vulkan filters
+
+* `LARECOMP_WORLD_DENOISE=1` rotates the sun sample pattern across frames
+  and reprojects visibility. Four previous pixels are evaluated separately
+  against reversed depth and octahedral normals. Valid history is clipped
+  to the current receiver's visibility range. A large change in solar
+  direction, a frame gap or a resize discards history. The pass uses two
+  RGBA16F targets, about 127 MiB combined at 3840 × 2160.
+* For indirect lighting, enable `LARECOMP_WORLD_TEMPORAL=1`,
+  `LARECOMP_WORLD_VARIANCE=1` and `LARECOMP_WORLD_WIDE_FILTER=1`.
+  Diffuse and glossy histories remain separate. The spatial wavelet
+  passes filter the displayed radiance without accumulating blur.
+* `LARECOMP_WORLD_CONTACT=1` tests a smaller ray origin offset on
+  continuous geometric planes. It can expose self-intersections on
+  foliage. With `LARECOMP_WORLD_CONTACT_COMPARE=1`, the sun dump also
+  includes `original_bias.png`. Grass comparison takes priority when
+  both controls request the same image.
+
+### NVIDIA Vulkan path
+
+Use a supported NVIDIA GPU on Windows with the driver NGX runtime.
+Place NVIDIA's signed `nvngx_dlssd.dll` beside the executable and
+select DLAA for camera jitter and object motion support. Keep the
+DLAA library available for ordinary frames. No NVIDIA library is
+included here. The optional Neural Rendering component has a separate
+feature ID and library. See the [NGX Vulkan interface](https://github.com/NVIDIA/DLSS/blob/main/include/nvsdk_ngx_helpers_dlssd_vk.h)
+and [Ray Reconstruction input guide](https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideDLSS_RR.md).
+
+Set `LARECOMP_WORLD_RR=1` before launch. The renderer requests the
+driver extensions at startup, queries feature 13 and records an HDR
+evaluation at the opaque target's resolution. This does not upscale
+the frame. The inputs include reversed depth, jitter in pixels, motion
+in pixels from current to previous frame, world normals with packed
+roughness, diffuse albedo, specular F0 and camera matrices. The output
+replaces RGB on opaque receivers before forward effects and the HUD.
+Camera motion covers the frame. Per-object vectors are available only
+for compatible draws with a previous sample and a compiled variant.
+Transparent objects and later effects have no motion guide here.
+
+* `LARECOMP_WORLD_RR_RAW=1` bypasses prefiltering the stochastic
+  diffuse and glossy lobes before reconstruction. Direct sun filtering
+  remains independent. Leave this off to compare with prefiltered input.
+* With glossy transport enabled, the first valid specular hit distance
+  is taken from the path before filtering. The guide selects a compatible
+  receiver at edges when transport runs at a lower resolution.
+  `LARECOMP_WORLD_RR_HIT=0` disables the guide for diagnostics.
+* A capability failure leaves Vulkan filters active. A failed evaluation
+  keeps the current HDR input and disables RR for the rest of the run.
+  A raw input can therefore be noisy on the failure frame.
+* Look for `[rr] evaluated HDR` followed by a later `reset=0` event.
+  A capability message alone does not demonstrate reconstruction.
+  Motion and reconstruction quality need checking in motion, especially
+  at thin foliage, rapid turns and newly visible surfaces.
+
+### Paired diagnostics
+
+Set `LARECOMP_WORLD_PAIR` and `LARECOMP_SUN_DUMP` to the same steady
+frame after startup. Compare `pair_pre_rr.png` with `pair_traced.png`
+using the same display transform. The regular `pair_native.png` is the
+original deferred lighting comparison. Compare `sun.png` with
+`denoised_sun.png` for direct visibility alone. These are intermediate
+buffers. Capture the gameplay frame separately for final color and HUD.
+
+Run `python tools/test_ray_world.py --log PATH --rr` on a reconstruction
+capture. Add `--plaza` for a city or `--room` for a house. Add
+`--denoise` for a sunlit scene with distinct shadows and highlights.
+For a daytime city with all lamp surfaces off, use
+`--plaza --unlit-fixtures` to test the absence of residual emission.

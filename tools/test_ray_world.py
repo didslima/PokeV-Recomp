@@ -16,7 +16,14 @@ parser.add_argument("--gpu", action="store_true", help="Run headless Vulkan rete
 parser.add_argument("--log", type=Path)
 parser.add_argument("--water", choices=("visible", "absent"), help="Require a paired water capture")
 parser.add_argument("--history", action="store_true", help="Require a paired offscreen-caster test after a camera turn")
+parser.add_argument("--unlit-fixtures", action="store_true", help="Daytime plaza with all sampled lamps off")
+parser.add_argument("--denoise", action="store_true", help="Require a reprojected, nontrivial sun mask")
+parser.add_argument("--rr", action="store_true", help="Require repeated successful HDR Ray Reconstruction")
 args = parser.parse_args()
+if args.unlit_fixtures and not args.plaza:
+    parser.error("--unlit-fixtures requires --plaza")
+if (args.denoise or args.rr) and not args.log:
+    parser.error("--denoise and --rr require --log")
 if args.water and not args.log:
     parser.error("--water requires --log")
 if args.dark and not args.log:
@@ -37,7 +44,7 @@ src = src.replace("            WORLD_SKY_GLSL", sky)
 brdf = (root / "runtime/nvn/vulkan/world_brdf_glsl.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_BRDF_GLSL", brdf)
 with tempfile.TemporaryDirectory() as folder:
-    for name in ("world", "world_water", "world_dome", "world_adapt", "world_gain", "bounce", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_fixture", "world_source_hits", "world_emission"):
+    for name in ("world", "world_water", "world_dome", "world_adapt", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_fixture", "world_source_hits", "world_emission"):
         path = Path(folder) / (name + ".frag")
         body = src.split('if (!strcmp(name, "' + path.name + '")) {', 1)[1].split("\n    }", 1)[0]
         shader = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
@@ -48,6 +55,8 @@ with tempfile.TemporaryDirectory() as folder:
         if name in ("world", "bounce", "world_water"):
             assert b"SPV_KHR_ray_query" in spv.read_bytes()
             assert "rayQueryConfirmIntersectionEXT" in shader
+        if name == "world_sun_history":
+            shadow = shader[shader.index("vec2 octAt("):]
         if name == "world_water":
             water = shader[shader.index("const float eta="):shader.index("vec3 positionAt(")]
             water += shader[shader.index("float dielectric("):shader.index("vec3 sky(")]
@@ -121,6 +130,41 @@ with tempfile.TemporaryDirectory() as folder:
             subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
             for count in (0, 1, 127, 129, 1237, 4096, 5000, "merge", "grid"):
                 subprocess.run([exe, spv, f"cdf{count}"], check=True)
+            # Run the production reprojection function with deterministic
+            # 4x4 receiver neighborhoods. Change one rejection cue per lane.
+            path = Path(folder) / "shadow.comp"
+            shadow = shadow.replace("void main()", "void resolve()")
+            shadow = shadow.replace("gl_FragCoord.xy", "vec2(1.5)")
+            shadow = shadow.replace("texelFetch(normals,p,0).rgb", "vec3(128,8,0)/255.")
+            shadow = shadow.replace("texelFetch(visibility,p,0).r", ".25")
+            shadow = shadow.replace("texelFetch(visibility,q,0).r", "(lane==4?.25:.5)")
+            shadow = shadow.replace("texelFetch(dep,p,0).r", "(lane==7?0.:.5)")
+            shadow = shadow.replace("texelFetch(dep,q,0).r", ".5")
+            shadow = shadow.replace("texelFetch(history,q,0)", "vec4(.5,lane==3?vec2(1.):n,lane==2||(lane==6&&q.x>1)?.1:.5)")
+            path.write_text("""#version 460
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+layout(local_size_x=8) in;
+layout(buffer_reference,std430) buffer Results {vec4 sums[];};
+layout(push_constant) uniform Test {uvec2 outAddr;} outputData;
+struct Params {mat4 prev; vec4 dims;};
+Params pc;
+int lane;
+vec4 result;
+""" + shadow + """
+void main(){
+    lane=int(gl_LocalInvocationID.x);
+    pc.prev=mat4(1.);
+    pc.prev[3].x=lane==5?3.:lane==6?.25:0.;
+    pc.dims=vec4(4,4,lane==1?0:1,0);
+    resolve();
+    Results(outputData.outAddr).sums[lane]=result;
+}
+""", encoding="utf-8")
+            spv = path.with_suffix(".spv")
+            subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
+            subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
+            subprocess.run([exe, spv, "shadow"], check=True)
             path = Path(folder) / "gloss.comp"
             path.write_text("""#version 460
 #extension GL_EXT_buffer_reference2 : require
@@ -433,8 +477,27 @@ if args.log:
             observed = mask(filename)
             assert observed.size == source.size
             assert not ImageChops.subtract(observed, source).getbbox(), filename
-            if args.plaza:
+            if args.plaza and not args.unlit_fixtures:
                 assert observed.getbbox(), filename
+    if args.denoise:
+        from PIL import ImageChops, ImageStat
+        dims = re.search(r"shadow denoiser history=1 at (\d+)x(\d+)", log)
+        assert dims, "No valid shadow history"
+        def shadow(name):
+            with Image.open(args.log.parent / "build" / name) as im:
+                assert im.size == tuple(map(int, dims.groups()))
+                return im.convert("L")
+        noisy, clean = shadow("sun.png"), shadow("denoised_sun.png")
+        assert ImageChops.difference(noisy, clean).getbbox(), "Unchanged shadow mask"
+        assert abs(ImageStat.Stat(noisy).mean[0]-ImageStat.Stat(clean).mean[0]) < 2, "Visibility drift"
+        assert clean.getextrema()[0] < 32 and clean.getextrema()[1] > 220
+    if args.rr:
+        assert not re.search(r"\[rr\].*failed", log)
+        assert re.search(r"\[rr\] evaluated HDR \d+x\d+ result=[0-9a-f]+ count=\d+ reset=0", log)
+        with Image.open(args.log.parent / "build" / "pair_pre_rr.png") as a, Image.open(args.log.parent / "build" / "pair_traced.png") as b:
+            from PIL import ImageChops
+            assert a.size == b.size and b.convert("RGB").getbbox()
+            assert ImageChops.difference(a.convert("RGB"), b.convert("RGB")).getbbox()
     cascades = [line for line in log.splitlines() if line.startswith("[world-draw]") and "depth=1024x1024x2" in line]
     if cascades:
         assert all("cap=3" in line for line in cascades), "Native caster rasterized"
@@ -443,8 +506,12 @@ if args.log:
         print(len(apertures), "indoor samples with window geometry")
     elif args.plaza:
         with Image.open(args.log.parent / "build" / "emitters.png") as im:
-            assert im.convert("RGB").getbbox(), "No material sources"
-        print(len(counts), "plaza samples with emissive surfaces")
+            if args.unlit_fixtures:
+                assert not im.convert("RGB").getbbox(), "Unexpected lit fixture"
+                assert re.search(r"diffuse paths \d+x\d+, sun [1-9]", log), "No daylight"
+            else:
+                assert im.convert("RGB").getbbox(), "No material sources"
+        print(len(counts), "plaza samples with fixtures", "off" if args.unlit_fixtures else "on")
     else:
         print(outdoor, "outdoor samples with active geometry")
 print("World shaders validated")
