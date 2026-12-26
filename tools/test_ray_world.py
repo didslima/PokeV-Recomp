@@ -60,7 +60,7 @@ src = src.replace("            WORLD_CLOUD_DENSITY", density).replace("         
 brdf = (root / "runtime/nvn/vulkan/world_brdf_glsl.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_BRDF_GLSL", brdf)
 with tempfile.TemporaryDirectory() as folder:
-    for name in ("world", "world_water", "world_dome", "world_beams", "world_beam_view", "world_adapt", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_fixture", "world_source_hits", "world_material", "world_emission"):
+    for name in ("world", "world_water", "world_dome", "world_air_sources", "world_beams", "world_beam_view", "world_adapt", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_fixture", "world_source_hits", "world_material", "world_emission"):
         path = Path(folder) / (name + ".frag")
         body = src.split('if (!strcmp(name, "' + path.name + '")) {', 1)[1].split("\n    }", 1)[0]
         shader = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
@@ -71,6 +71,8 @@ with tempfile.TemporaryDirectory() as folder:
         if name in ("world", "bounce", "world_water", "world_beams"):
             assert b"SPV_KHR_ray_query" in spv.read_bytes()
             assert "rayQueryConfirmIntersectionEXT" in shader
+        if name == "world_beams":
+            air_bits = shader[shader.index("uint airHalf("):shader.index("// Integrate compact")]
         if name == "world_dome":
             volume = shader[shader.index("float cloudRand("):shader.index("layout(binding=0)")]
             volume += shader[shader.index("vec3 cloudSky("):shader.index("void main(")]
@@ -196,7 +198,7 @@ layout(local_size_x=128) in;
 layout(buffer_reference,std430) buffer Results {vec4 sums[];};
 layout(push_constant) uniform Test {uvec2 outAddr;} pc;
 vec3 airLight(vec3 d,vec3 l){return vec3(0);}
-""" + glossy + decode + downlight + volume + """
+""" + glossy + decode + downlight + volume + air_bits + """
 // Exercise the live mirror code with one unit source, no falloff
 // clamp, range 2, radius 0.25, behind a tree node containing the eye.
 const int weather=0,emitters=1,WORLD_LIGHT_COUNT=2;
@@ -290,6 +292,14 @@ void main(){
        glossySamples(1,512,.4,0.)!=1 || glossySamples(1,512,.8,1.)!=1 ||
        glossySamples(1,256,.1,1.)!=1 || glossySamples(0,512,.1,1.)!=0 ||
        glossySamples(4,512,.1,1.)!=4) residual+=1.;
+    // Exercise every bit after the mask attachment's float round trip.
+    for(uint h=0u;h<2u;h++){
+        uint bits=airHalf(uvec4(vec4(65535.)),h);
+        for(uint b=0u;b<32u;b++){
+            if(bits==0u || airTake(bits,k%64u,h)!=64u*(k%64u)+32u*h+b)residual+=1.;
+        }
+        if(bits!=0u)residual+=1.;
+    }
     vec4 pane=vec4(.15,.24,.68,25./255.);
     vec3 clearFinish=vec3(1.,0.,64./255.);
     if(!windowPane(0u,pane,clearFinish) || windowPane(21u,pane,clearFinish) ||

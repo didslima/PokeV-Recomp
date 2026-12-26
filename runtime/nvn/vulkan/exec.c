@@ -10985,7 +10985,8 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[68]; // 66: quarter-resolution air scattering, 67: control capture.
+    static TexBackend img[69]; // 68: compact bright-source mask.
+     // 66: quarter-resolution air scattering, 67: control capture.
      // 65: decoded material. 58-62: RR guides, motion, output. 63: control.  // 22-25: ping-pong diffuse and depth/normal history
      // 17: signed skin correction, 18/19: optional comparison, 20: sun visibility
     // (11 / 12: pvao_apply's raw and filtered AO, 13 / 14 its normals, 15 / 16 its closed depth, at the character image's size)
@@ -13503,7 +13504,10 @@ static void water_apply_pending(void) {
             dome[29]=fminf(4.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_BEAMS",0)));
             if (dome[29]>0 && ((unsigned)dome[27]&1u)) {
                 TexBackend *beams=post_image_f(66,(tb->width+3)/4,(tb->height+3)/4,VK_FORMAT_R16G16B16A16_SFLOAT);
-                post_pass(vk_cmd(),"world_beams.frag",layers,5,beams,NULL,false);
+                TexBackend *mask=post_image_f(68,64,1,VK_FORMAT_R32G32B32A32_SFLOAT);
+                post_pass(vk_cmd(),"world_air_sources.frag",&atmosphere.params,1,mask,NULL,false);
+                VkImageView volume[]={dnow,dpre,world_air,atmosphere.params,post_view(mask)};
+                post_pass(vk_cmd(),"world_beams.frag",volume,5,beams,NULL,false);
                 VkImageView air[]={dnow,post_view(beams)};
                 post_pass_ex(vk_cmd(),"world_beam_view.frag",air,2,tb,NULL,false,NULL,4);
             }

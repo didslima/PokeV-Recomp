@@ -464,7 +464,8 @@ base or 1.4 km test directional visibility through the triangle scene
 and cloud field.
 The local approximation integrates the angular extent of bright mesh
 sources and tests visibility at one point per candidate. It skips
-screen-only sources and subsamples tables above 512 entries. Depth-aware
+screen-only sources. A 64-texel mask selects nearby bright triangles
+from all 4096 possible entries, independent of publication order. Depth-aware
 upsampling limits light bleeding across silhouettes. It can still show
 noise or miss small lights. This is a camera effect and does not add
 volume scattering to secondary rays.
