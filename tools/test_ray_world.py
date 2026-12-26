@@ -95,6 +95,8 @@ with tempfile.TemporaryDirectory() as folder:
             downlight = shader[shader.index("bool recessedLight("):shader.index("void main(")]
         if name == "world_material":
             decode = shader[shader.index("vec4 decodeSurface("):shader.index("void main(")]
+        if name == "world_apply":
+            gather = shader[shader.index("vec2 f=fract(coord);"):shader.index("vec4 gi=sum/")]
         if name == "world_rr_hit":
             guide = shader[shader.index("layout(location=0) out float hit;"):]
         if name == "world_temporal":
@@ -295,6 +297,50 @@ void main(){
             subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
             subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
             subprocess.run([exe, spv, "guide"], check=True)
+            # Four coplanar samples. Only the first is bright. Change
+            # one material cue at its original full-resolution position.
+            path = Path(folder) / "gather.comp"
+            path.write_text("""#version 460
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+layout(local_size_x=8) in;
+layout(buffer_reference,std430) buffer Results {vec4 sums[];};
+layout(push_constant) uniform Test {uvec2 outAddr;} outputData;
+struct Params {vec4 opts; vec4 eye;};
+Params pc;
+int lane;
+#define texelFetch(a,b,c) read_ ## a(b)
+vec3 normalOf(vec2 e){return vec3(0,0,1);}
+vec4 read_surface(ivec2 q){return vec4(0.,0.,.5,.5);}
+vec4 read_light(ivec2 q){return vec4(1.);}
+vec4 read_visibility(ivec2 q){return vec4(all(equal(q,ivec2(0)))?5.:1.);}
+vec4 read_albedo(ivec2 p){
+    bool first=all(equal(p,ivec2(1)));
+    if(first&&lane==3)return vec4(.9,.1,.1,.5);
+    float r=first&&(lane==1||lane==4)?.9:.5;
+    return vec4(.25,.25,.25,r);
+}
+vec4 read_lightingOrMaterial(ivec2 p){
+    float m=lane==3||((lane==2||lane==5)&&all(equal(p,ivec2(1))))?1.:0.;
+    return vec4(0.,m,0.,lane==7&&all(equal(p,ivec2(1)))?1.:0.);
+}
+void main(){
+    lane=int(gl_LocalInvocationID.x);
+    pc.opts=vec4(0.,lane==5||lane==7?-1.:0.,lane==4?4.:0.,1.);
+    pc.eye=vec4(2.);
+    ivec2 full=ivec2(4),p=ivec2(2),hi=ivec2(1);
+    vec2 coord=lane==6?vec2(0.):vec2(.5);
+    bool nativeSize=lane==6;
+    vec3 N=vec3(0,0,1);
+    float z=.5,luma=.5;
+""" + gather + """
+    Results(outputData.outAddr).sums[lane]=vec4(reflected/max(.035,glossWeight),weight);
+}
+""", encoding="utf-8")
+            spv = path.with_suffix(".spv")
+            subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
+            subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
+            subprocess.run([exe, spv, "gather"], check=True)
             path = Path(folder) / "gloss.comp"
             path.write_text("""#version 460
 #extension GL_EXT_buffer_reference2 : require
@@ -618,10 +664,12 @@ if args.log:
             old, new = control.convert("RGB"), fixed.convert("RGB")
             channels = ImageChops.difference(old, new).split()
             changed = ImageChops.lighter(channels[0], ImageChops.lighter(*channels[1:]))
-            print("Diffuse gather changed", control.width * control.height - changed.histogram()[0], "pixels")
+            specular = "[world] glossy material gather comparison" in log
+            print("Glossy" if specular else "Diffuse", "gather changed",
+                  control.width * control.height - changed.histogram()[0], "pixels")
             if args.dark:
                 assert not new.getbbox(), "Residual gather lighting"
-            if not args.room:
+            if not args.room and not specular:
                 # The exterior pass adds missing diffuse energy. The indoor
                 # exposure shoulder can redistribute individual channels.
                 assert not ImageChops.subtract(old, new, offset=-1).getbbox(), "Gather darkened an exterior"

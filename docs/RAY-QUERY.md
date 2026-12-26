@@ -297,6 +297,15 @@ Ray Reconstruction. The log test counts changed pixels and checks
 for loss of exterior light. Expect sparse differences along silhouettes
 and noise when viewing raw samples.
 
+For half-resolution reflections, weight each glossy tap separately
+using the roughness, metallic and metal tint at its original ray
+position. Normalize only the accepted glossy weights. This avoids
+spreading a mirror-like highlight across a neighboring matte material.
+Diffuse weights and full-resolution transport are unchanged.
+`LARECOMP_WORLD_GATHER_PAIR=2` uses the same two image paths for
+a comparison with only this specular filter toggled. Reflected light
+can increase or decrease as incompatible samples are removed.
+
 A two-scale spatial filter precedes temporal reprojection.
 Each frame rotates the path sequence. A double-precision solve maps this
 frame's clip coordinates directly into the previous clip space, avoiding

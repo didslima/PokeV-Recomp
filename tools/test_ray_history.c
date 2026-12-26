@@ -28,7 +28,8 @@ int main(int argc, char **argv) {
     assert(argc == 2 || argc == 3);
     bool temporal = argc == 3 && !strcmp(argv[2], "temporal");
     bool guide = argc == 3 && !strcmp(argv[2], "guide");
-    bool shadow = guide || temporal || (argc == 3 && !strcmp(argv[2], "shadow"));
+    bool gather = argc == 3 && !strcmp(argv[2], "gather");
+    bool shadow = gather || guide || temporal || (argc == 3 && !strcmp(argv[2], "shadow"));
     bool gloss = argc == 3 && !strcmp(argv[2], "gloss");
     bool surface = argc == 3 && !strcmp(argv[2], "surface");
     bool persistent = argc == 3 && !strcmp(argv[2], "persistent");
@@ -425,6 +426,14 @@ int main(int argc, char **argv) {
             }
             assert(total==sum);
             if (merge) assert(index[7]==pairs);
+        } else if (gather) {
+            float result[8][4];
+            memcpy(result,base,sizeof result);
+            float expected[8]={2,1,1,1,2,2,5,1};
+            for (int i=0;i<8;i++) {
+                assert(fabsf(result[i][0]-expected[i])<1e-5f);
+                assert(fabsf(result[i][3]-1.f)<1e-5f);
+            }
         } else if (guide) {
             // Octahedral seam, wrong depth, roughness, albedo, no match,
             // sky, full-resolution lookup, odd-sized final pixel.
@@ -572,6 +581,8 @@ int main(int argc, char **argv) {
         puts("GPU non-emissive material kept opaque through offscreen retention");
     else if (cdf)
         printf("GPU emitter distribution verified for %d sources\n", entries);
+    else if (gather)
+        puts("GPU material-aware reflection weights and independent diffuse weights verified");
     else if (guide)
         puts("GPU reflection hit guides verified across seams, material edges and odd extents");
     else if (temporal)

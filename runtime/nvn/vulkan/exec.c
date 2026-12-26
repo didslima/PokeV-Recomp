@@ -13192,7 +13192,9 @@ static void ssgi_apply(TexBackend *tb) {
         }
         bool gather=pair && gtao_env("LARECOMP_WORLD_GATHER_PAIR",0);
         if (gather) {
-            pc[30]=3.f;
+            bool specular=gtao_env("LARECOMP_WORLD_GATHER_PAIR",0)==2;
+            if (specular) LOG("[world] glossy material gather comparison\n");
+            pc[30]=specular?4.f:3.f;
             post_pass_ex(cb,"world_apply.frag",a,8,tb,NULL,false,NULL,7);
             pc[30]=0.f;
             gather_pair[0]=post_image(71,tb->width,tb->height);
