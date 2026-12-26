@@ -2328,7 +2328,7 @@ typedef struct {
     VkShaderModule gs;       // layered drawing without shaderOutputLayer (layer_gs.h); or NULL
     bool capture_mixed;   // only allow known opaque materials on mixed passes
     int stone;             // albedo slot for optional stone displacement
-    bool world_point, world_inline, world_probe;
+    bool world_point, world_inline, world_probe, world_window;
     int world_kind, world_cutout;
     int capture_slots;    // diagnostic world triangle capture, zero on normal pipelines
     bool canopy;
@@ -2523,6 +2523,13 @@ static void compile_program(void *arg) {
         free(eye);
         p->starter_eyes = sf != NULL;
         if (p->starter_eyes) LOG("[fur] iris shader enabled\n");
+        if (sv && !sf && p->world_window) {
+            char *shader=world_glass(p->fi->msl);
+            if (shader) sf=vk_glsl_to_spirv(shader,STAGE_FRAGMENT,"world glass",&nf);
+            free(shader);
+            p->world_window=sf!=NULL;
+            LOG("[world] glass rays %s\n",sf?"enabled":"unavailable");
+        }
         if (sv && !sf && p->world_probe) {
             char *base = p->world_inline ? world_inline_sun(p->fi->msl) : NULL;
             char *shader = p->world_inline && !base ? NULL :
@@ -2736,6 +2743,11 @@ static bool translate_program_now(Prog *p) {
                                                "binding = 37) uniform sampler2D t5;"))
                 p->stone = slot;
         }
+    }
+    if (vk_ray_world && p->fi->ntex==11 && p->code[1] && p->cmax[1]>=0x230 &&
+        ENV("LARECOMP_WORLD_GLASS") && atoi(ENV("LARECOMP_WORLD_GLASS"))) {
+        uint64_t hash=hmix(1469598103934665603ull,(const void *)(uintptr_t)(p->code[1]+0x30),0x200);
+        p->world_window=hash==0x499578161c028157ull;
     }
     if (vk_ray_world && (p->fi->ntex==16 || p->fi->ntex==14) && p->code[1] && p->cmax[1]>=0x230) {
         uint64_t hash = hmix(1469598103934665603ull, (const void *)(uintptr_t)(p->code[1] + 0x30), 0x200);
@@ -7370,6 +7382,12 @@ static float world_night_grade, world_night_weight;
 static bool room_active;
 static float room_exposure;
 static VkImageView world_air, water_emitters;
+static float world_pc[32], water_path_pc[32];
+static struct {
+    uint64_t frame;
+    TexBackend *target;
+    VkImageView meter;
+} window_scene;
 // The exterior backdrop is a forward draw after deferred lighting. Its material
 // chooses a directional source with CB7[33].y, just as opaque geometry selects
 // a source by stencil. Carry the selector for one frame, never the lit color.
@@ -7458,6 +7476,8 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
     uint32_t dbind[MAX_BIND], doff[MAX_BIND];
     int n = 0, nd = 0;
     int sg = stage == 1 ? 1 : 0;
+    bool window=stage==1 && p->world_window && window_scene.frame==vk_frame_counter()+1 &&
+                st.rt.ncolor && st.rt.color[0] && st.rt.color[0]->backend==window_scene.target;
     bool lean = cbuf_lean();
     // ([65]: mirror mode, renderer.m; [66..69]: vertex transform feedback buffers) (lean: only rows 0, 1..ntex and 65
     // are set and read - not with transform feedback, whose rows the lean copy leaves out)
@@ -7495,6 +7515,9 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
                 tex_wh[sg][ti][0] = wh[0]; tex_wh[sg][ti][1] = wh[1];
                 tex_fr[sg][ti][0] = fr[0]; tex_fr[sg][ti][1] = fr[1];
             }
+            if (window && (ti==6 || (ti==5 && window_scene.meter)))
+                ii[n]=(VkDescriptorImageInfo){vk_default_sampler(true),ti==6?world_air:window_scene.meter,
+                                              VK_IMAGE_LAYOUT_GENERAL};
             w[n].pImageInfo = &ii[n];
         } else if (is_ubo(b->type) && b->binding < 17) {
             bi[n] = cbuf_info(stage, si, (int)b->binding, gx, gy, gz);
@@ -7527,6 +7550,22 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
                 rs[1 + t][0] = tex_sc[sg][t][0]; rs[1 + t][1] = tex_sc[sg][t][1]; rs[1 + t][2] = tex_fr[sg][t][0]; rs[1 + t][3] = tex_fr[sg][t][1];
             }
             int nt = si->ntex < 64 ? si->ntex : 64;
+            if (stage==1 && p->world_window) {
+                memset(rs+12,0,10*sizeof rs[0]);
+                if (window) {
+                    memcpy(rs+12,water_path_pc,sizeof water_path_pc);
+                    rs[20][0]=window_scene.target->width;
+                    rs[20][1]=window_scene.target->height;
+                    rs[20][2]=window_scene.meter!=VK_NULL_HANDLE;
+                    rs[20][3]=((unsigned)water_path_pc[27]&4u)!=0;
+                    uint64_t lights=vk_ray_mesh_lights();
+                    memcpy(rs[21],&lights,sizeof lights);
+                    static bool logged;
+                    if (!logged) LOG("[world] traced forward glass %ux%u\n",window_scene.target->width,window_scene.target->height);
+                    logged=true;
+                }
+                nt=21;
+            }
             if (stage == 1 && (p->world_inline || p->world_probe)) {
                 memset(rs+nt+1,0,(17-nt)*sizeof rs[0]);
                 rs[17][0] = pre_ii && sun_mask && pre_ii[p->world_inline ? 8 : 7].imageView == sun_mask;
@@ -8320,7 +8359,6 @@ static void prep_check(const PipeKey *k, uint64_t vh, uint64_t fh, const ShaderR
 }
 
 static void draw_(CmdRec *r, bool indexed);
-static float world_pc[32], water_path_pc[32];
 static uint64_t water_path_frame;
 static TexBackend *water_pair[3];
 static bool water_path_enabled(void) {
@@ -13050,6 +13088,12 @@ static void water_apply_pending(void) {
                 LOG("[world] traced background %ux%u\n",tb->width,tb->height);
             }
         }
+        window_scene.frame=0;
+        if (skip_native_light && ((unsigned)water_path_pc[27]&1u)) {
+            window_scene.frame=vk_frame_counter()+1;
+            window_scene.target=tb;
+            window_scene.meter=VK_NULL_HANDLE;
+        }
         // Camera adaptation after the complete HDR scene. Exclude sky
         // samples from the meter and leave black exactly black.
         float key=gtao_env("LARECOMP_WORLD_NIGHT_KEY",0);
@@ -13065,6 +13109,7 @@ static void water_apply_pending(void) {
             post_pc_big=controls;
             post_pass(vk_cmd(),"world_adapt.frag",samples,3,meter,NULL,false);
             VkImageView gain=post_view(meter);
+            window_scene.meter=gain;
             post_pass_ex(vk_cmd(),"world_gain.frag",&gain,1,tb,NULL,false,NULL,3);
             previous=f+1;
             if (pair) LOG("[world] night meter key %.4f\n",key);

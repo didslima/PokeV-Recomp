@@ -156,6 +156,19 @@ int main(void) {
     assert(probe && strstr(probe,"t.rgb *= 1.0-rscale[17].y;"));
     assert(strstr(probe,"rscale[17].z>0.") && strstr(probe,"texelFetch(t2,"));
     assert(strstr(probe,"c0=t+textureLod(t10, vec3(1,0,0), 1.0f);"));
+    const char *window=
+        "#version 460\n"
+        "layout(set=1,binding=18) uniform Glass {vec4 rscale[65];};\n"
+        "layout(set=1,binding=37) uniform sampler2D t5;\n"
+        "layout(set=1,binding=38) uniform sampler2D t6;\n"
+        "layout(set=1,binding=42) uniform samplerCube t10;\n"
+        "layout(location=0) out vec4 c0;\n"
+        "float as_f(uint x){return uintBitsToFloat(x);}\n"
+        "void main() { uint r3=0u; c0=vec4(.5); c0[3] = as_f(r3); }\n";
+    assert(!world_glass(NULL) && !world_glass(diffuse));
+    char *glass=world_glass(window);
+    assert(glass && strstr(glass,"c0[3] = as_f(r3);") && strstr(glass,"c0.rgb=glassMirror()"));
+    assert(!world_glass(glass));
     char *sources[] = {ray_capture_vertex(vert,4), ray_capture_geometry(4,0), ray_capture_geometry(6,0),
                        ray_capture_geometry(4,3), ray_capture_geometry(4,5),
                        ray_capture_vertex(ground,2), ray_capture_geometry(2,0), ray_capture_geometry(6,3),
@@ -163,11 +176,11 @@ int main(void) {
                        world_vertex(vert,false), world_vertex(ground,true),
                        world_geometry(0x3d,2,0), world_geometry(0xff,1,1),
                        world_geometry(3,3,1|WORLD_THRESHOLD), world_geometry(15,1,6|WORLD_THRESHOLD), world_geometry(15,1,5|WORLD_SOLID),
-                       world_geometry(0x3d,2,-3), world_geometry(63,4,0), world_geometry(15,5,1), world_point(light), world_inline_sun(variant),probe};
+                       world_geometry(0x3d,2,-3), world_geometry(63,4,0), world_geometry(15,5,1), world_point(light), world_inline_sun(variant),probe,glass};
     const char *paths[] = {"test.vert","four.geom","six.geom","paving.geom","wall.geom","ground.vert","ground.geom","path.geom","branch.geom","canopy.geom",
                           "world.vert","world_ground.vert","world_sparse.geom","world_grass.geom",
                           "world_cascade.geom","world_canopy.geom","world_solid.geom",
-                          "world_stone.geom","world_water.geom","world_blades.geom","world_local.frag","world_inline.frag","world_diffuse.frag"};
+                          "world_stone.geom","world_water.geom","world_blades.geom","world_local.frag","world_inline.frag","world_diffuse.frag","world_glass.frag"};
     for (size_t i=0;i<sizeof paths/sizeof paths[0];i++) {
         FILE *f=fopen(paths[i],"wb");
         assert(sources[i] && f && fputs(sources[i],f)>=0);

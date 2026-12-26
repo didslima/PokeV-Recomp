@@ -1,4 +1,5 @@
 #include "world_query.h"
+#include "world_sky_glsl.h"
 #include "ray_capture.h"
 #include "grass.h"
 #include <stdio.h>
@@ -499,6 +500,75 @@ char *world_point(const char *source) {
 // depth, not visibility. Only for the matched program, replace that block
 // with a read from t8 and take its normal no-cascade continuation. The
 // extra scale row is zero unless the draw actually bound a new mask.
+// The forward window shader runs after opaque lighting and exposure.
+// Retain the game's glass cutouts and alpha, replacing only incident RGB.
+// The two scalar shading inputs in slots 5/6 are rebound to the meter and
+// sky on matching draws. Neither contributes to the material alpha.
+char *world_glass(const char *source) {
+    if (!source || strncmp(source,"#version 460\n",13) ||
+        !strstr(source,"uniform sampler2D t5;") || !strstr(source,"uniform sampler2D t6;") ||
+        !strstr(source,"uniform samplerCube t10;") || !strstr(source,"vec4 rscale[65]") ||
+        strstr(source,"rscale[12]") || strstr(source,"discard")) return NULL;
+    const char *entry=strstr(source,"void main() {");
+    const char *alpha=strstr(source,"c0[3] = as_f(r3);");
+    if (!entry || !alpha || alpha<entry || strstr(alpha+1,"c0[3] =")) return NULL;
+    alpha+=strlen("c0[3] = as_f(r3);");
+    static const char ext[] =
+        "#extension GL_EXT_ray_query : require\n"
+        "#extension GL_EXT_buffer_reference2 : require\n"
+        "#extension GL_EXT_buffer_reference_uvec2 : require\n";
+    static const char helper[] =
+        "#define WORLD_MESH floatBitsToUint(rscale[19].zw)\n"
+        "#define WORLD_SCENE floatBitsToUint(vec2(rscale[16].w,rscale[17].w))\n"
+        WORLD_QUERY
+        "#define scattered t6\n"
+        WORLD_SKY_GLSL
+        "#undef scattered\n"
+            "vec3 glassMirror(){\n"
+            "    vec2 uv=gl_FragCoord.xy/rscale[20].xy;\n"
+            "    mat4 invVP=mat4(rscale[12],rscale[13],rscale[14],rscale[15]);\n"
+            "    vec4 h=invVP*vec4((uv*2.-1.)*vec2(1.,-1.),gl_FragCoord.z,1.);\n"
+            "    vec3 P=h.xyz/h.w;\n"
+            "    vec3 n=cross(dFdx(P),dFdy(P));\n"
+            "    if(!(dot(n,n)>1e-20))return vec3(0);\n"
+            "    n=normalize(n);\n"
+            "    vec3 V=normalize(rscale[16].xyz-P);\n"
+            "    if(dot(V,n)<0.)n=-n;\n"
+            "    vec3 L=normalize(rscale[17].xyz),D=reflect(-V,n);\n"
+            "    float F=.04+.96*pow(1.-clamp(dot(V,n),0.,1.),5.);\n"
+            "    float gain=rscale[20].z>0.?exp2(texelFetch(t5,ivec2(0),0).r):1.;\n"
+            "    uint i;float dist,vis;\n"
+            "    vec3 origin=P+.008*n;\n"
+            "    vec3 radiance=vec3(0);\n"
+            "    if(!trace(origin,D,3000.,false,i,dist,vis)){\n"
+            "        if(D.y>=0.)radiance=airLight(D,L);\n"
+            "        float radius=rscale[19].x;\n"
+            "        if(dot(D,L)>1.-.5*radius*radius)radiance+=rscale[18].rgb/(3.14159265*radius*radius);\n"
+            "    }else{\n"
+            "        Mesh mesh=Mesh(WORLD_MESH);\n"
+            "        vec3 a=uintBitsToFloat(mesh.v[i].xyz);\n"
+            "        vec3 N=normalize(cross(uintBitsToFloat(mesh.v[i+1].xyz)-a,uintBitsToFloat(mesh.v[i+2].xyz)-a));\n"
+            "        if(dot(N,D)>0.)N=-N;\n"
+            "        if(rscale[20].w>0.&&(mesh.v[i].w>>24)==254u&&(mesh.v[i+2].w&0x800000u)==0u){\n"
+            "            uint g=hitGlow(mesh,i,floatBitsToUint(rscale[21].xy));\n"
+            "            radiance=vec3(g&63u,(g>>6)&63u,(g>>12)&63u)*(exp2(float(g>>18)-32.)/63.);\n"
+            "        }\n"
+            "        float nl=dot(N,L);\n"
+            "        if(nl>0.)radiance+=unpackUnorm4x8(mesh.v[i].w).rgb*rscale[18].rgb*\n"
+            "            (nl*sunlit(origin+D*dist+.008*N,L)/3.14159265);\n"
+            "    }\n"
+            "    return radiance*(F*gain);\n"
+            "}\n";
+    static const char finish[] =
+        "\n  if(rscale[20].x>0.) c0.rgb=glassMirror();\n";
+    size_t len=strlen(source)+sizeof ext+sizeof helper+sizeof finish;
+    char *result=malloc(len);
+    if (!result) return NULL;
+    snprintf(result,len,"%.13s%s%.*s%s%.*s%s%s",source,ext,(int)(entry-source-13),source+13,
+             helper,(int)(alpha-entry),entry,finish,alpha);
+    return result;
+}
+
 // Only attenuate the normal-indexed diffuse cube. The adjacent roughness-
 // dependent reflection probe and all direct lighting remain untouched.
 char *world_diffuse_probe(const char *source, bool inline_sun) {

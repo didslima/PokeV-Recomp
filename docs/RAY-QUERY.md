@@ -352,6 +352,24 @@ It shares the water pass's coverage limits.
 
 ### Traced water
 
+Optional forward window reflections
+
+Enable LARECOMP_WORLD_GLASS=1 with isolated lighting, traced water and
+atmospheric scattering. This selects the verified eleven-texture glass
+pass after exposure on the same scene target and frame. The original
+shader still computes opacity. A ray from the pane follows the geometric
+reflection direction and uses dielectric Fresnel for the reflected RGB.
+It sees the shared atmosphere, visible emitter patches, and direct sun
+visibility on the first surface hit. This pass has no indirect bounce,
+normal-map perturbation or refraction. Its RGB bypass removes a blue
+window contribution that survived even with both native cubes disabled.
+
+Check the log for both "glass rays enabled" and "traced forward glass".
+A missing variant, inactive frame, different target or untranslated shader
+retains native rendering. For a leak test, compare the unlit window area
+with adjacent unlit wall pixels in the final gameplay capture as well as
+checking the intermediate buffers. The HUD and display grade still run.
+
 In isolated mode, `LARECOMP_WORLD_WATER=1` disables the screen and
 planar reflection paths. After the water draws it replaces newly written
 near-horizontal depth with dielectric reflection and refraction using
