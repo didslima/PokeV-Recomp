@@ -108,16 +108,23 @@ static bool find_block(const Save *s, uint32_t key, Block *b) {
 
 static void pad(uint8_t *p, size_t n) { for (size_t i = 0; i < n; i++) p[i] ^= PAD[i % sizeof PAD]; }
 
+// s->p: n bytes, a whole file's. False: they aren't (and are left as they were)
+static bool save_open(Save *s, size_t n) {
+    uint8_t h[32];
+    s->n = n - 32;
+    save_hash(s->p, s->n, h);
+    if (memcmp(h, s->p + s->n, 32)) return false;
+    pad(s->p, s->n);
+    return true;
+}
 static bool save_read(const char *path, Save *s) {
     FILE *f = fopen(path, "rb");
-    uint8_t h[32];
     long n = 0;
     s->p = NULL;
     if (f && !fseek(f, 0, SEEK_END) && (n = ftell(f)) > 1024 && n < 64 << 20 && !fseek(f, 0, SEEK_SET) && (s->p = malloc((size_t)n)) &&
-        fread(s->p, 1, (size_t)n, f) == (size_t)n) {
-        s->n = (size_t)n - 32;
-        save_hash(s->p, s->n, h);
-        if (!memcmp(h, s->p + s->n, 32)) { fclose(f); pad(s->p, s->n); return true; }
+        fread(s->p, 1, (size_t)n, f) == (size_t)n && save_open(s, (size_t)n)) {
+        fclose(f);
+        return true;
     }
     if (f) fclose(f);
     free(s->p), s->p = NULL;

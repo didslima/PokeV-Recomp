@@ -69,7 +69,8 @@ static void mon(uint8_t *m, uint32_t ec, unsigned species, int met) {
 typedef struct { unsigned species; int met, place; } Has;  // place: 0-5 the party, from 6 on the boxes; -1: none
 static const Has NOBODY = {0, 0, -1}, MIRAIDON = {999, 72, 3}, KORAIDON = {998, 72, 700};
 static uint32_t ec = 0x12345678;
-static bool spoil;
+static bool spoil, no_trainer;
+static uint32_t trainer = 0xabcd1234;
 static void put(const char *path, const void *d, size_t n) { FILE *f = fopen(path, "wb"); assert(f && fwrite(d, 1, n, f) == n && !fclose(f)); }
 static size_t get(const char *path, void *d, size_t n) { FILE *f = fopen(path, "rb"); if (!f) return 0; n = fread(d, 1, n, f), fclose(f); return n; }
 static void make(int number, Has h) {  // the number: the play time, all that differs between two saves of an adventure
@@ -78,6 +79,9 @@ static void make(int number, Has h) {  // the number: the play time, all that di
     mon(party, ec * 31, 382, 72), mon(boxes + 344 * 20, ec * 7, 999, 68);  // (another met at 72; the ride, met at 68)
     if (h.place >= 0) mon(h.place < 6 ? party + 344 * h.place : boxes + 344 * (h.place - 6), ec, h.species, h.met);
     if (spoil) party[344 * h.place + 200] ^= 1;
+    uint8_t me[104] = {0};
+    memcpy(me, &trainer, 4), me[4] = 50;
+    if (!no_trainer) block(0xe3e89bd1u, me, sizeof me);
     block(0x11111111, (const uint8_t *)&number, 4), block(PARTY, party, sizeof party), block(BOXES, boxes, sizeof boxes);
     pad(file, len), save_hash(file, len, file + len);
 }
@@ -119,7 +123,7 @@ static void the_capture(void) {
     sv_opposite_save_caught(), sv_opposite_save_written(A), assert(!there(LIST));
     // saved without the Pokémon (begun before the capture; let go; someone else's): not yet
     saves(A, 4, NOBODY), assert(!there(LIST) && !sv_opposite_save_has() && says("hasn't got the Pok"));
-    saves(A, 5, KORAIDON), saves(A, 6, (Has){999, 71, 3}), saves(A, 7, (Has){999, 68, 30}), saves(A, 8, (Has){997, 72, 3}), assert(!there(LIST));
+    saves(A, 5, KORAIDON), ec++, saves(A, 6, (Has){999, 71, 3}), ec++, saves(A, 7, (Has){999, 68, 30}), ec++, saves(A, 8, (Has){997, 72, 3}), assert(!there(LIST)), ec++;
     // a save that isn't whole
     writes(A, 9, MIRAIDON), file[500] ^= 1, put(A "/main", file, len + 32), sv_opposite_save_written(A), assert(!there(LIST) && says("isn't whole"));
     put(A "/main", file, 1000), sv_opposite_save_written(A), put(A "/main", file, 3), sv_opposite_save_written(A), assert(!there(LIST));
@@ -159,7 +163,14 @@ static void the_saves_after(void) {
     // caught, then the save it was read from read again, then saved: the capture isn't forgotten
     folder(A), writes(A, 1, NOBODY), starts(), loads(A), sv_opposite_save_caught(), loads(A), saves(A, 2, MIRAIDON), assert(after_start(A));
     // the list keeps the newest
-    for (int i = 3; i < 1200; i++) make(3, NOBODY), memcpy(file + len, &i, 4), put(A "/main", file, len + 32), sv_opposite_save_written(A);
+    static char full[1 << 17];
+    size_t n = (size_t)sprintf(full, "opposite_legendary 1\n");
+    for (int i = 0; i < 1022; i++) n += (size_t)sprintf(full + n, "%032x scarlet\n", i);
+    n += (size_t)sprintf(full + n, "check %08x\n", check_of(full, n)), put(LIST, full, n);
+    writes(A, 1, NOBODY), starts(), loads(A), sv_opposite_save_caught(), saves(A, 2, MIRAIDON);
+    for (int i = 3; i < 8; i++) assert(lines() == (i < 5 ? 1022 + i : 1026)), saves(A, i, MIRAIDON), assert(after_start(A));
+    assert(lines() == 1026 && !strstr(list(), "00000003 scarlet") && strstr(text, "00000004 scarlet"));
+    folder("b/save_0");
     assert(lines() == 1026 && after_start(A));
     // other files of the game's, or another folder's: not looked at
     int was = lines();
@@ -194,7 +205,7 @@ static void whose_save(void) {
     // the same save, copied: with the list it is known, without it isn't, and the game goes on
     copy(A, "c/save_0"), make(2, MIRAIDON), put("c/save_0/main", file, len + 32), assert(after_start("c/save_0"));
     unlink("c/save_0/opposite_legendary.txt"), assert(!after_start("c/save_0")), saves("c/save_0", 3, MIRAIDON), assert(!after_start("c/save_0"));
-    sv_opposite_save_caught(), saves("c/save_0", 4, MIRAIDON), assert(after_start("c/save_0"));
+    sv_opposite_save_caught(), ec += 77, saves("c/save_0", 4, MIRAIDON), assert(after_start("c/save_0")), ec -= 77;
     // the folder restored from a backup, both files
     copy("keep/save_0", A), assert(after_start(A));
     // played elsewhere meanwhile, or by a version without this: unknown, so not caught
@@ -206,6 +217,53 @@ static void whose_save(void) {
     writes(A, 601, MIRAIDON), g = sv_opposite_edit_before(A), writes(A, 602, MIRAIDON), sv_opposite_edit_after(A, g), assert(!g && !after_start(A));
     writes(A, 600, MIRAIDON), assert(after_start(A)), sv_opposite_edit_after(A, 3), slot = "violet", assert(after_start(A)), slot = "scarlet";
     assert(!sv_opposite_edit_before("nowhere/save_0"));
+}
+
+static void another_adventure(void) {
+    // the save is deleted in the game and another adventure started, the game not closed: it has nothing of the first's
+    caught_and_saved(A), loads(A), unlink(A "/main"), trainer++;
+    saves(A, 1, NOBODY), assert(says("another adventure") && !sv_opposite_save_has() && lines() == 3);
+    saves(A, 2, NOBODY), assert(!after_start(A));
+    // ... and its own capture counts
+    sv_opposite_save_caught(), saves(A, 3, MIRAIDON), assert(after_start(A));
+    // a capture never saved, of the adventure before: not the new one's, though that has such a Pokémon
+    folder(A), writes(A, 1, NOBODY), starts(), loads(A), sv_opposite_save_caught(), trainer++;
+    saves(A, 2, MIRAIDON), saves(A, 3, MIRAIDON), ec++, saves(A, 4, MIRAIDON), assert(!there(LIST));
+    // a save whose trainer can't be told: nothing carried over
+    caught_and_saved(A), no_trainer = true, saves(A, 3, MIRAIDON), no_trainer = false, assert(!after_start(A));
+    // main damaged, the hash at its end one of the list's: not believed, and a new adventure over it has nothing
+    caught_and_saved(A), file[700] ^= 1, put(A "/main", file, len + 32);
+    assert(!after_start(A) && says("isn't whole")), trainer++, saves(A, 1, NOBODY), assert(!after_start(A) && lines() == 3);
+    // ... read after a whole one: that one isn't being played any more
+    caught_and_saved(A), copy(A, "keep/save_0"), file[700] ^= 1, put(A "/main", file, len + 32), loads("keep/save_0"), assert(sv_opposite_save_has());
+    loads(A), assert(!sv_opposite_save_has());
+    // ... with a whole backup, with it: the backup is played. A backup that isn't whole changes nothing
+    caught_and_saved(A), copy(A, "keep/save_0"), put(A "/backup", file, len + 32), file[700] ^= 1, put(A "/main", file, len + 32);
+    starts(), loads(A), loads_as(A, "backup"), assert(sv_opposite_save_has());
+    copy("keep/save_0", A), put(A "/backup", file, len + 32), starts(), loads(A), loads_as(A, "backup"), assert(sv_opposite_save_has());
+    // main without, backup with (main alone was put back): which is played isn't known, so not caught
+    caught_and_saved(A), put(A "/backup", file, len + 32), writes(A, 1, NOBODY), starts(), loads(A), loads_as(A, "backup"), assert(!sv_opposite_save_has());
+    saves(A, 3, NOBODY), assert(!after_start(A));
+    make(5, NOBODY), file[700] ^= 1, put(A "/backup", file, len + 32), make(2, MIRAIDON), put(A "/main", file, len + 32);
+    starts(), loads(A), loads_as(A, "backup"), assert(sv_opposite_save_has());
+    // another main put in the folder, and loaded: that one's record alone counts
+    writes(A, 1, NOBODY), loads(A), assert(!sv_opposite_save_has()), make(2, MIRAIDON), put(A "/main", file, len + 32), loads(A), assert(sv_opposite_save_has());
+    // a listed save whose trainer can't be told, then one that can or not: nothing carried over
+    for (int i = 0; i < 2; i++) {
+        caught_and_saved(A), no_trainer = true, writes(A, 3, MIRAIDON), sv_opposite_edit_after(A, 1), assert(after_start(A));
+        no_trainer = i, saves(A, 4, MIRAIDON), no_trainer = false, assert(!after_start(A));
+    }
+    // another adventure with nothing known of the first: its capture isn't taken for the first's
+    folder(A), writes(A, 1, NOBODY), starts(), loads(A), trainer++, saves(A, 2, NOBODY), sv_opposite_save_caught(), saves(A, 3, MIRAIDON), assert(after_start(A));
+    // a later save that isn't whole isn't listed
+    caught_and_saved(A), writes(A, 3, MIRAIDON), file[700] ^= 1, put(A "/main", file, len + 32), sv_opposite_save_written(A), assert(lines() == 3);
+    // one like it was there before the capture (traded; the list lost): only a new one counts
+    folder(A), writes(A, 1, MIRAIDON), starts(), loads(A), sv_opposite_save_caught(), saves(A, 2, MIRAIDON), assert(!there(LIST) && says("hasn't got the Pok"));
+    saves(A, 3, (Has){999, 72, 800}), assert(!there(LIST));
+    ec += 0x55555, saves(A, 4, MIRAIDON), assert(after_start(A));
+    folder(A), writes(A, 1, MIRAIDON), starts(), loads(A), saves(A, 2, MIRAIDON), sv_opposite_save_caught(), saves(A, 3, MIRAIDON), assert(!there(LIST));
+    // nothing known, saves in between, then the capture
+    folder(A), writes(A, 1, NOBODY), starts(), loads(A), saves(A, 2, NOBODY), sv_opposite_save_caught(), saves(A, 3, MIRAIDON), assert(after_start(A));
 }
 
 static void both_games(void) {
@@ -242,12 +300,15 @@ static void damaged(void) {
     for (size_t i = 0; i < sizeof NOT / sizeof *NOT; i++) relist(NOT[i]), assert(!after_start(A) && says("damaged"));
     relist("opposite_legendary 1\n"), logged[0] = 0, assert(!after_start(A) && !logged[0]);
     // damaged, and caught again: it is kept aside, and a new one made
-    put(LIST, good, n / 2), starts(), loads(A), sv_opposite_save_caught(), saves(A, 3, MIRAIDON), assert(after_start(A) && lines() == 3);
+    put(LIST, good, n / 2), starts(), loads(A), sv_opposite_save_caught(), ec++, saves(A, 3, MIRAIDON), assert(after_start(A) && lines() == 3);
     assert(get(LIST ".damaged", bad, sizeof bad) == n / 2);
+    // ... it can't be kept aside: left alone
+    put(LIST, good, n / 2), starts(), loads(A), sv_opposite_save_caught(), unlink(LIST ".damaged"), mkdir(LIST ".damaged", 0755), ec++, saves(A, 13, MIRAIDON);
+    assert(get(LIST, bad, sizeof bad) == n / 2 && !there(LIST ".new")), rmdir(LIST ".damaged");
     // a later version's: not used, never written over, and nothing is lost for this session
     const char *later = "opposite_legendary 2\nwhatever\n";
     put(LIST, later, strlen(later)), assert(!after_start(A) && says("later version"));
-    sv_opposite_save_caught(), saves(A, 4, MIRAIDON), assert(sv_opposite_save_has() && !strcmp(list(), later) && !after_start(A));
+    sv_opposite_save_caught(), ec++, saves(A, 4, MIRAIDON), assert(sv_opposite_save_has() && !strcmp(list(), later) && !after_start(A));
 }
 
 static void not_written(void) {
@@ -264,8 +325,8 @@ static void not_written(void) {
     if (geteuid()) {  // (root reads anything)
         caught_and_saved(A);
         size_t n = get(LIST, good, sizeof good);
-        chmod(LIST, 0), assert(!after_start(A) && says("can't be read")), sv_opposite_save_caught(), saves(A, 3, MIRAIDON);
-        chmod(LIST, 0644), assert(get(LIST, now, sizeof now) == n && !memcmp(good, now, n) && !after_start(A));
+        chmod(LIST, 0), assert(!after_start(A) && says("can't be read")), sv_opposite_save_caught(), ec++, saves(A, 3, MIRAIDON), ec--;
+        assert(says("with the next save again")), chmod(LIST, 0644), assert(get(LIST, now, sizeof now) == n && !memcmp(good, now, n) && !after_start(A));
         make(2, MIRAIDON), put(A "/main", file, len + 32), assert(after_start(A));
     }
     // the disk is full half-way, or the replacing fails: the old list is whole, no half of a new one stays
@@ -298,7 +359,7 @@ static void stopped(void) {
         assert(waitpid(p, &st, 0) == p && WIFEXITED(st) && WEXITSTATUS(st) == 7);
         assert(after_start(A) == (at == 3));
         // met again where it wasn't written down: caught and saved, all is well; the half-way file is no trouble
-        if (at < 3) sv_opposite_save_caught(), saves(A, 5, MIRAIDON), assert(after_start(A) && !there(LIST ".new"));
+        if (at < 3) sv_opposite_save_caught(), ec++, saves(A, 5, MIRAIDON), assert(after_start(A) && !there(LIST ".new"));
     }
     // a later save, stopped while the list is replaced: the list is the old one, whole
     caught_and_saved(A);
@@ -312,6 +373,6 @@ static void stopped(void) {
 
 int main(void) {
     (void)save_read, (void)find_block;
-    the_capture(), the_saves_after(), whose_save(), both_games(), damaged(), not_written(), stopped();
+    the_capture(), the_saves_after(), whose_save(), another_adventure(), both_games(), damaged(), not_written(), stopped();
     puts("sv_opposite_save: ok");
 }
