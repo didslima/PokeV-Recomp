@@ -24,6 +24,7 @@ void render_saves_view(LauncherController &ctrl, const ui_design::FontSet &fonts
     const GameSlot slot = st.saves_slot;
     const int idx = slot_index(slot);
     const bool is_scarlet = (slot == GameSlot::Scarlet);
+    const ui::GameCta cta(is_scarlet);
     const ImVec4 gacc = ui_design::game_accent(is_scarlet);
     const auto &save = st.saves[idx];
     const bool busy = st.build.busy || st.maintenance_busy || st.save_op_busy;

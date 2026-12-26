@@ -89,6 +89,9 @@ struct UiTokens {
     ImVec4 cta_primary_hover;
     ImVec4 cta_primary_active;
     ImVec4 cta_primary_ink;
+    ImVec4 cta_scarlet;  // the same button where it plays or prepares Scarlet
+    ImVec4 cta_scarlet_hover;
+    ImVec4 cta_scarlet_active;
     ImVec4 focus_ring;
 
     // Semantic status
@@ -136,6 +139,9 @@ inline constexpr UiTokens kDarkTokens = {
     rgba(0x7F, 0x63, 0xFF, 255),   // cta_primary_hover  #7F63FF
     rgba(0x5A, 0x3C, 0xE0, 255),   // cta_primary_active #5A3CE0
     rgba(0xF8, 0xF9, 0xFF, 255),   // cta_primary_ink    #F8F9FF
+    rgba(0xC9, 0x2F, 0x3B, 255),   // cta_scarlet        #C92F3B (5.1:1 with the ink above)
+    rgba(0xD6, 0x3D, 0x48, 255),   // cta_scarlet_hover  #D63D48
+    rgba(0xA9, 0x24, 0x30, 255),   // cta_scarlet_active #A92430
     rgba(0xA7, 0x8B, 0xFA, 255),   // focus_ring         #A78BFA
 
     // Semantic status (restrained, crisp)

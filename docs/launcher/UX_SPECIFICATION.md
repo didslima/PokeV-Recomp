@@ -169,7 +169,7 @@ Sub-tabs inside **Tools**: `Mods` | `Cheats` | `Battle Tower` | `HD Textures` | 
    - Explicit **Game Target Switcher** + Save Status Banner (`"Target save: Pokémon Violet · save/save_0"` or warning if no save exists).
    - **Clearly separated into two visual sections:**
      - **Offline Save Cheats (`PKHeX.Core`, automatic backup before write):** Category filter pills (`All`, `Items`, `Training`, `TMs`, `Key Items`), search bar (`ui_input_text`), `"Apply all in category"` button, 11 quantity rows (`-10` / clickable inline `ui_input_text` `1–999` / `+10` / `Apply`), and **Shiny Charm** toggle row with live async query state & Paldea Pokédex-complete lock explanation.
-     - **Runtime Gameplay Cheats (`larecomp.ini`, never modifies save):** `Higher Shiny Rate` toggle (`sv_higher_shiny_rate`), `Tera Raid Shiny Cheat` toggle (`sv_tera_raid_shiny`, triggers `raid_tables_kick()`), plus subtle info note: *"Trade Evolution → Level Evolution is session-only and available in-game via F1 → Cheats."*
+     - **Runtime Gameplay Cheats (`larecomp.ini`, never modifies save):** `Higher Shiny Rate` toggle (`sv_higher_shiny_rate`), `Tera Raid Shiny Cheat` toggle (`sv_tera_raid_shiny`, triggers `raid_tables_kick()`), `Trade evolutions by level` toggle (`sv_trade_evo_level`, also in-game via F1 → Cheats).
 3. **Battle Tower:**
    - Enable toggle (`battle_tower`, applies next launch), Difficulty selector (`Climb`, `UU`, `OU`, `Ubers`, `Anything Goes`), Trainer Pack status (`Ready` / `Building...` / `Custom sets loaded`), `"Open custom sets folder"` (`battle_tower_teams.txt`), Win Streak & Tier W/L Record table, Last Loss summary, and `"Reset statistics"` (confirmation modal).
 4. **HD Textures:**

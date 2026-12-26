@@ -44,7 +44,7 @@ struct CheatToggleState {
     std::string err;
 };
 
-// Returns a fresh initialized vector of all 14 PokeV-Recomp launcher cheats.
+// Returns a fresh initialized vector of all 15 PokeV-Recomp launcher cheats.
 std::vector<CheatEntry> default_cheat_catalog();
 
 // The game's item whose bag icon stands for a cheat (icons: cache/item_icons, made from the player's own game files by

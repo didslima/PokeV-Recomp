@@ -252,6 +252,7 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
     const GameSlot slot = st.active_game;
     const int idx = slot_index(slot);
     const bool is_scarlet = (slot == GameSlot::Scarlet);
+    const ui::GameCta cta(is_scarlet);
     const auto &game = st.games[idx];
     const auto &save = st.saves[idx];
     const auto &party = st.party[idx];

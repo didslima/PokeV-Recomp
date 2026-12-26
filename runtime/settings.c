@@ -330,6 +330,7 @@ void settings_load(void) {
         else if (!strcmp(key, "sv_higher_shiny_rate_violet")) { g_settings.sv_higher_shiny_rate_violet = atoi(val) != 0; saw_sv_higher_violet = true; }
         else if (!strcmp(key, "sv_higher_shiny_rate_scarlet")) { g_settings.sv_higher_shiny_rate_scarlet = atoi(val) != 0; saw_sv_higher_scarlet = true; }
         else if (!strcmp(key, "sv_tera_raid_shiny")) g_settings.sv_tera_raid_shiny = atoi(val) != 0;
+        else if (!strcmp(key, "sv_trade_evo_level")) g_settings.sv_trade_evo_level = atoi(val) != 0;
         else if (!strcmp(key, "battle_tower")) g_settings.battle_tower = atoi(val) != 0;
         else if (!strcmp(key, "nuzlocke_watermark")) g_settings.nuzlocke_watermark = atoi(val) != 0;
         else if (!strcmp(key, "sv_iv_judge")) g_settings.sv_iv_judge = atoi(val) != 0;
@@ -511,6 +512,7 @@ void settings_save(void) {
     fprintf(f, "sv_iv_judge = %d\n", g_settings.sv_iv_judge);
     fprintf(f, "battle_tower_mode = %d\n", g_settings.battle_tower_mode);
     fprintf(f, "sv_tera_raid_shiny = %d\n", g_settings.sv_tera_raid_shiny);
+    fprintf(f, "sv_trade_evo_level = %d\n", g_settings.sv_trade_evo_level);
     fprintf(f, "aniso16 = %d\n", g_settings.aniso16);
     fprintf(f, "hdr = %d\n", g_settings.hdr);
     fprintf(f, "hdr_peak_nits = %d\n", g_settings.hdr_peak);

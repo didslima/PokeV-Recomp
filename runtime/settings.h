@@ -158,6 +158,8 @@ typedef struct {
     bool sv_higher_shiny_rate_scarlet;  // Per-game Higher Shiny Rate for Pokémon Scarlet (off by default)
     bool sv_tera_raid_shiny;  // Scarlet/Violet Tera Raid Shiny Cheat (launcher: Cheats > Shiny): normal offline Paldea raids,
                               // a legal shiny seed in place of the den's at generation (runtime/hle/sv_tera_raid_shiny.c); off
+    bool sv_trade_evo_level;  // Scarlet/Violet: trade evolutions by level (launcher: Cheats > Training, F1 > Cheats;
+                              // runtime/hle/sv_cheats.c); off
     bool battle_tower;      // Scarlet/Violet Battle Tower (runtime/hle/sv_battle_tower.c): the academy's tournament, from the next start
     bool nuzlocke_watermark;  // Scarlet/Violet Nuzlocke mode: its mark in the corner while playing (runtime/hle/sv_nuzlocke_mark.c); on
     bool sv_iv_judge;       // Scarlet/Violet: the Boxes' Judge from the start, IVs as numbers (runtime/hle/sv_iv_judge.c); off

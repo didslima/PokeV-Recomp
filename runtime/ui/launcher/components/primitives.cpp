@@ -56,6 +56,11 @@ void draw_subtle_glow(ImDrawList *dl, ImVec2 a, ImVec2 b, ImVec4 color, float ra
                 ui_design::to_u32(ui_design::with_alpha(color, inner_a)), radius + o2, 0, ui_design::scf(1.5f));
 }
 
+static bool s_cta_scarlet = false;  // (UI thread only)
+
+GameCta::GameCta(bool is_scarlet) : prev_(s_cta_scarlet) { s_cta_scarlet = is_scarlet; }
+GameCta::~GameCta() { s_cta_scarlet = prev_; }
+
 bool button(const char *id, const char *label, ButtonVariant variant, bool enabled,
             std::optional<ui_design::Icon> icon, float width, float height) {
     const auto &t = ui_design::tokens();
@@ -91,19 +96,23 @@ bool button(const char *id, const char *label, ButtonVariant variant, bool enabl
     bool has_border = true;
     bool top_sheen = false;
     float glow_strength = 0.0f;
+    const ImVec4 cta = s_cta_scarlet ? t.cta_scarlet : t.cta_primary;
+    const ImVec4 cta_hover = s_cta_scarlet ? t.cta_scarlet_hover : t.cta_primary_hover;
+    const ImVec4 cta_active = s_cta_scarlet ? t.cta_scarlet_active : t.cta_primary_active;
+    const ImVec4 cta_edge = s_cta_scarlet ? t.scarlet_accent : t.focus_ring;
 
     switch (variant) {
         case ButtonVariant::HeroPlay:
-            fill = active ? t.cta_primary_active : (hovered ? t.cta_primary_hover : t.cta_primary);
-            border = ui_design::with_alpha(t.focus_ring, hovered ? 0.65f : 0.40f);
+            fill = active ? cta_active : (hovered ? cta_hover : cta);
+            border = ui_design::with_alpha(cta_edge, hovered ? 0.65f : 0.40f);
             ink = t.cta_primary_ink;
             has_border = true;
             top_sheen = true;
             glow_strength = active ? 0.55f : (hovered ? 1.15f : 0.70f);
             break;
         case ButtonVariant::Primary:
-            fill = active ? t.cta_primary_active : (hovered ? t.cta_primary_hover : t.cta_primary);
-            border = ui_design::with_alpha(t.focus_ring, hovered ? 0.55f : 0.30f);
+            fill = active ? cta_active : (hovered ? cta_hover : cta);
+            border = ui_design::with_alpha(cta_edge, hovered ? 0.55f : 0.30f);
             ink = t.cta_primary_ink;
             has_border = true;
             top_sheen = true;
@@ -147,7 +156,7 @@ bool button(const char *id, const char *label, ButtonVariant variant, bool enabl
     }
 
     if (glow_strength > 0.0f) {
-        draw_subtle_glow(dl, pos, b, t.cta_primary, rad, glow_strength);
+        draw_subtle_glow(dl, pos, b, cta, rad, glow_strength);
     }
     if (fill.w > 0.0f) dl->AddRectFilled(pos, b, ui_design::to_u32(fill), rad);
     if (top_sheen && w > rad * 2.0f) {

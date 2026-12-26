@@ -150,6 +150,13 @@ int main(int argc, char **argv) {
         settings_save();
         return 0;
     }
+    if (argc == 4 && !strcmp(argv[1], "trade-evo")) {  // trade evolutions by level: off unless turned on
+        settings_load();
+        assert(g_settings.sv_trade_evo_level == (atoi(argv[2]) != 0));
+        g_settings.sv_trade_evo_level = atoi(argv[3]) != 0;
+        settings_save();
+        return 0;
+    }
     if (argc == 4 && !strcmp(argv[1], "units")) {  // Pokédex units: auto / imperial / metric, anything else auto
         settings_load();
         assert(g_settings.units == atoi(argv[2]) && g_settings.units_asked == (atoi(argv[2]) != 0));

@@ -42,6 +42,18 @@ bool button(const char *id, const char *label, ButtonVariant variant = ButtonVar
             bool enabled = true, std::optional<ui_design::Icon> icon = std::nullopt,
             float width = 0.0f, float height = 0.0f);
 
+// While one is alive, HeroPlay and Primary buttons take the colour of the game they act on: red for Scarlet, the usual
+// violet otherwise (Play, Compile, Set up).
+struct GameCta {
+    explicit GameCta(bool is_scarlet);
+    ~GameCta();
+    GameCta(const GameCta &) = delete;
+    GameCta &operator=(const GameCta &) = delete;
+
+private:
+    bool prev_;
+};
+
 // Compact semantic status badge/chip (non-interactive).
 // Width button() gives itself with this label (a row can be laid out before it is drawn).
 float button_width(const char *label, bool has_icon, ButtonVariant variant = ButtonVariant::Secondary);

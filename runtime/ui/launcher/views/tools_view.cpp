@@ -468,6 +468,7 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
                           UI_TR("Apply all in category (%zu)", "Aplicar todos da categoria (%zu)"),
                           batch_idx.size());
             ui::same_row(ui::button_width(batch_lbl, false), ui_design::sc(ui_design::SP_3));
+            const ui::GameCta cta(cheat_slot == GameSlot::Scarlet);
             if (ui::button("##cheat_apply_all", batch_lbl, ui::ButtonVariant::Primary,
                            has_save && !busy && cb.cheat_workflow != nullptr)) {
                 std::vector<std::pair<std::string, int>> items;

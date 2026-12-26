@@ -88,6 +88,19 @@ foreach (var (name, ver) in new[] { ("violet", GameVersion.VL), ("scarlet", Game
     egg.RefreshChecksum();
     Set(egg, 1, 0);
     File.WriteAllBytes(Path.Combine(args[0], name), sav.Write().ToArray());
+    // <name>_new: a game just started, before the academy: no enrollment date (a block PKHeX's own reader asks for)
+    var full = SwishCrypto.Decrypt(sav.Write().ToArray());
+    File.WriteAllBytes(Path.Combine(args[0], name + "_new"), SwishCrypto.Encrypt(full.Where(b => b.Key != 0xC7409C89u).ToList()).ToArray());
+    // <name>_mod: a wild Pawmi of a level no place of the game has, as a mod of the wild Pokémon leaves it
+    var wild = EncounterMovesetGenerator.GenerateEncounters(new PK9 { Species = 921, CurrentLevel = 20 }, sav, ReadOnlyMemory<ushort>.Empty, ver)
+        .OfType<EncounterSlot9>().First();
+    var odd = (PK9)wild.ConvertToPKM(sav);
+    odd.MetLevel = odd.ObedienceLevel = 77;
+    odd.CurrentLevel = 77;
+    odd.ResetPartyStats();
+    odd.RefreshChecksum();
+    Set(odd, 0, 0);
+    File.WriteAllBytes(Path.Combine(args[0], name + "_mod"), sav.Write().ToArray());
 }
 '''
 
@@ -250,6 +263,7 @@ def main():
         cat = t.run('--catalog')
         names = {k: {e['id']: e['name'] for e in cat[k]} for k in ('species', 'moves', 'items', 'abilities', 'natures', 'types', 'balls')}
         assert names['species'][25] == 'Pikachu' and names['moves'][85] == 'Thunderbolt' and names['items'][236] == 'Light Ball'
+        assert names['items'][328] == 'TM001 Take Down' and names['items'][2160].startswith('TM100 '), 'a TM says its move'
         assert names['natures'][3] == 'Adamant' and names['types'][99] == 'Stellar' and names['balls'][11] == 'Luxury Ball'
         assert len(names['types']) == 19 and len(names['natures']) == 25
         category = {m['name']: m['category'] for m in cat['moves']}  # 0 status, 1 physical, 2 special
@@ -261,6 +275,22 @@ def main():
         print('ok   catalog')
 
         for game in ('violet', 'scarlet'): check_game(t, tmp / 'saves' / game, game)
+        for game in ('violet', 'scarlet'):  # not in the original game: told apart from a value made illegal
+            mons = t.list(tmp / 'saves' / f'{game}_mod', game)
+            odd = mons.pop((0, 0))
+            assert not odd['legal'] and odd['unknownOrigin'] and odd['metLevel'] == 77 and odd['metPlace'], odd
+            assert not any(m['unknownOrigin'] for m in mons.values())
+            m = t.edit(tmp / 'saves' / f'{game}_mod', game, [edit_of(mons[0, 7], moves=[295])], '--check')['pokemon'][0]
+            assert not m['legal'] and not m['unknownOrigin'], m
+        print('ok   unknown origin')
+        for game in ('violet', 'scarlet'):  # a new game's save: read, and written back with nothing added to it
+            save, whole = tmp / 'saves' / f'{game}_new', tmp / 'saves' / game
+            size = save.stat().st_size
+            mons = t.list(save, game)
+            assert size < whole.stat().st_size and len(mons) == 7
+            done = t.edit(save, game, [edit_of(mons[0, 7], level=42)])
+            assert done['written'] and save.stat().st_size == size and t.list(save, game)[0, 7]['level'] == 42
+        print('ok   new game')
 
         junk = tmp / 'junk'
         junk.write_bytes(os.urandom(4096))

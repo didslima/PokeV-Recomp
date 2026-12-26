@@ -2106,10 +2106,16 @@ static CheatEntry g_cheats[] = {
      "Tera Raids normais de Paldea, offline: o Pokémon da raid é shiny. Mesma espécie, estrelas e Tera Type; IVs, "
      "natureza, habilidade e tamanho são os da versão shiny. Não vale para raids de evento ou pretas.",
      false, 0, 0, true, 0, false, false, true},
+    // Trade evolutions by level: g_settings.sv_trade_evo_level (runtime/hle/sv_cheats.c), also in F1 > Cheats.
+    {"trade_evolution", CHEAT_CAT_TRAINING, "Trade evolutions by level", "Evoluções por troca por nível",
+     "Pokémon that evolve by trade evolve on level up instead; those that need an item must still be holding it.",
+     "Pokémon que evoluem por troca passam a evoluir ao subir de nível; os que precisam de um item ainda têm que segurá-lo.",
+     false, 0, 0, true, 0, false, false, true},
 };
 // a runtime entry's setting (larecomp.ini)
 static bool *cheat_runtime_flag(const CheatEntry &c) {
     if (!strcmp(c.id, "tera_raid_shiny")) return &g_settings.sv_tera_raid_shiny;
+    if (!strcmp(c.id, "trade_evolution")) return &g_settings.sv_trade_evo_level;
     return &g_settings.sv_higher_shiny_rate;
 }
 extern "C" uint32_t rt_sv_shiny_rate_effective(int enabled, long multiplier);  // (runtime/hle/sv_shiny_rate.c)
@@ -4606,6 +4612,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     if (id == "higher_shiny_rate")
                         return settings_sv_higher_shiny_rate_for(&g_settings, launcher::slot_key(slot));
                     if (id == "tera_raid_shiny") return g_settings.sv_tera_raid_shiny;
+                    if (id == "trade_evolution") return g_settings.sv_trade_evo_level;
                     return false;
                 };
                 shell_cb.tools.set_runtime_cheat = [](launcher::GameSlot slot, const std::string &id, bool on) {
@@ -4618,6 +4625,9 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                         g_settings.sv_tera_raid_shiny = on;
                         settings_save();
                         if (!prev && on) raid_tables_kick();
+                    } else if (id == "trade_evolution") {
+                        g_settings.sv_trade_evo_level = on;
+                        settings_save();
                     }
                 };
                 shell_cb.tools.get_shiny_rate = [](launcher::GameSlot slot) -> uint32_t {

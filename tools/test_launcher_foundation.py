@@ -140,9 +140,9 @@ static void test_domain_game_slot() {
 
 static void test_domain_cheats() {
     auto cat = default_cheat_catalog();
-    assert(cat.size() == 14);
+    assert(cat.size() == 15);
     auto batch_all = cheat_batch_indices(cat, CHEAT_CAT_ALL, "");
-    // 14 total - 1 shiny_charm toggle - 2 runtime shiny cheats = 11 quantity cheats
+    // 15 total - 1 shiny_charm toggle - 3 runtime cheats = 11 quantity cheats
     assert(batch_all.size() == 11);
     for (int idx : batch_all) {
         assert(!cat[(size_t)idx].toggle && !cat[(size_t)idx].runtime);
@@ -764,7 +764,7 @@ static void test_app_cheat_workflow() {
     assert(mock.last_slot == "scarlet" && mock.last_main == "save/scarlet/save_0/main");
 
     // 3. Runtime-only cheats must NEVER reach zaimport
-    assert(!wf.apply_cheats(GameSlot::Scarlet, {{"higher_shiny_rate", 1}, {"tera_raid_shiny", 1}}));
+    assert(!wf.apply_cheats(GameSlot::Scarlet, {{"higher_shiny_rate", 1}, {"tera_raid_shiny", 1}, {"trade_evolution", 1}}));
     assert(mock.mutate_calls == 0);
 
     // 4. Backup failure blocks mutation (zaimport never invoked)

@@ -15,12 +15,13 @@ MON = dict(box=0, slot=3, fingerprint='ab12', species=25, form=0, name='Pikachu'
            abilities=[dict(slot=0, id=9), dict(slot=1, id=9), dict(slot=2, id=31)], ivs=[1, 2, 3, 4, 5, 6], evs=[0] * 6,
            stats=[50, 40, 30, 20, 10, 60], moves=[84, 98, 0, 0], heldItem=0, teraType=12, teraOriginal=12, teraEditable=True,
            ball=4, trainer='レッド', trainerId=1, maxNickname=12, locked=False, legal=False, issues=['a', 'b'],
-           types=[12], legalMoves=[33, 84, 98])
+           types=[12], legalMoves=[33, 84, 98], unknownOrigin=True, metLevel=54, metPlace='Área Zero')
 
 CPP = r'''
 #include "ui/pokemon_data.h"
 #undef NDEBUG
 #include <assert.h>
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 #include <iostream>
@@ -34,6 +35,7 @@ int main(int, char **a) {
     const pk::Mon *m = s.at(0, 3);
     assert(m && !s.at(0, 4) && !s.at(-1, 3) && m->species == 25 && m->v.nickname == "Z\xC3\xA9 \"P\"\\" && !m->legal);
     assert(m->issues.size() == 2 && m->abilities[2] == 31 && m->v.ivs[5] == 6 && m->stats[0] == 50 && m->tera_editable);
+    assert(m->unknown_origin && m->met_level == 54 && m->met_place == "\xC3\x81rea Zero");
     assert(m->types.size() == 1 && m->types[0] == 12 && !m->has_base_stats);
     assert(m->can_learn(98) && !m->can_learn(99));
     // optional baseStats parsing (when emitted by current zaimport)
@@ -80,6 +82,18 @@ int main(int, char **a) {
     // natures: Modest 15 (+SpA -Atk), Adamant 3 (+Atk -SpA), Jolly 13 (+Spe -SpA), Bold 5 (+Def -Atk), Serious 12
     assert(pk::nature_label({15, "Modest"}) == "Modest (+SpA/-Atk)" && pk::nature_label({13, "Jolly"}) == "Jolly (+Spe/-SpA)");
     assert(pk::nature_label({12, "Serious"}) == "Serious" && pk::nature_up(12) == 0 && pk::nature_up(-1) == 0);
+    {   // the list: by what goes up, then by what goes down, each in the game's order; the neutral ones last, one of them enough
+        std::vector<int> ids;
+        for (const auto &n : pk::nature_choices(c.natures, 0)) ids.push_back(n.id);
+        for (size_t i = 1; i < ids.size(); i++) {
+            const int a = pk::nature_up(ids[i - 1]), b = pk::nature_up(ids[i]);
+            assert(!b || (a && (a < b || (a == b && pk::nature_down(ids[i - 1]) < pk::nature_down(ids[i])))));
+        }
+        assert(ids.size() == 22 && pk::nature_up(ids[0]) == 1 && pk::nature_down(ids[0]) == 2);
+        assert(std::count(ids.begin(), ids.end(), 12) == 1 && std::count(ids.begin(), ids.end(), 0) == 1);
+        const auto az = pk::by_name({{1, "Water"}, {2, "Bug"}, {3, "Fire"}});
+        assert(az[0].id == 2 && az[1].id == 3 && az[2].id == 1);
+    }
     assert(pk::nature_click(15, 3, true) == 12 && pk::nature_click(15, 1, false) == 12);  // (its own halves: neutral)
     assert(pk::nature_click(15, 1, true) == 3 && pk::nature_click(3, 3, true) == 15);     // (the other half: swapped)
     assert(pk::nature_click(15, 2, true) == 5 && pk::nature_click(12, 3, true) == 15 && pk::nature_click(12, 1, true) == 3);

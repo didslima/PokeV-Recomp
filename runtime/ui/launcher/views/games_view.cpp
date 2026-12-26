@@ -61,6 +61,7 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
     const auto &t = ui_design::tokens();
     const int idx = slot_index(slot);
     const bool is_scarlet = (slot == GameSlot::Scarlet);
+    const ui::GameCta cta(is_scarlet);
     const auto &game = st.games[idx];
     const auto &sz = st.game_sizes[idx];
     const bool is_active = (st.active_game == slot);
