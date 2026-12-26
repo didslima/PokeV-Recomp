@@ -20,7 +20,11 @@ parser.add_argument("--unlit-fixtures", action="store_true", help="Daytime plaza
 parser.add_argument("--denoise", action="store_true", help="Require a reprojected, nontrivial sun mask")
 parser.add_argument("--wind", action="store_true", help="Require repeated wind motion replay with active RR")
 parser.add_argument("--rr", action="store_true", help="Require repeated successful HDR Ray Reconstruction")
+parser.add_argument("--shades", choices=("entry", "stairs", "off"),
+                    help="Check night lamp coverage or an unlit control in the starting house")
 args = parser.parse_args()
+if args.shades and not args.room:
+    parser.error("--shades requires --room")
 if args.wind and not args.rr:
     parser.error("--wind requires --rr")
 if args.unlit_fixtures and not args.plaza:
@@ -514,6 +518,27 @@ if args.log:
         print(len(cascades), "capture-only cascade draws")
     if args.room:
         print(len(apertures), "indoor samples with window geometry")
+        if args.shades:
+            samples = re.findall(r"\[world\] mesh lights (\d+)/(\d+) weight (\S+)", log)
+            assert len(samples) >= 2
+            if args.shades == "off":
+                assert "indoor fabric emission" not in log
+                assert all(int(n) == int(total) == 0 and float(w) == 0 for n, total, w in samples)
+            else:
+                assert "indoor fabric emission" in log and "saved build/mesh_sources.csv" in log
+                # Four fixtures with 16 segments, two triangles per segment.
+                assert all(int(n) == int(total) == 128 for n, total, w in samples)
+                weights = [float(w) for n, total, w in samples]
+                assert min(weights) > 0 and max(weights) < 1.001 * min(weights)
+                # The entrance sees both lamps. Moving to the stairs puts
+                # the standing lamp outside the frame, still in the PDF.
+                visible = sum(all(0 <= float(row[k]) <= 1 for k in ("u", "v")) for row in records)
+                assert visible == (64 if args.shades == "entry" else 32), visible
+                with Image.open(args.log.parent / "build" / "emitters.png") as im:
+                    mask = im.convert("RGB")
+                    coverage = 1 - mask.getchannel(0).histogram()[0] / (mask.width * mask.height)
+                    assert .0005 < coverage < .02, coverage
+                print(f"{visible} visible and {128-visible} offscreen fabric triangles")
     elif args.plaza:
         with Image.open(args.log.parent / "build" / "emitters.png") as im:
             if args.unlit_fixtures:

@@ -282,6 +282,9 @@ frames. Other rendering paths may still use the base renderer.
 | `LARECOMP_WORLD_MESH_LIGHTS` | 1 in isolated mode | Direct sampling of observed emissive surfaces |
 | `LARECOMP_WORLD_EXTERIOR` | 1 | Recognize the tested house backdrop and sample its windows in isolated mode |
 | `LARECOMP_WORLD_ROOM_EV` | automatic | Override indoor metering with a fixed exposure gain in stops, 0–14 |
+| `LARECOMP_WORLD_ROOM_BOUNCES` | inherited | Override the diffuse and glossy path limit only in recognized rooms, 1–6 |
+| `LARECOMP_WORLD_ROOM_EMISSION` | 0 | Enable geometry-based night emission from the starting house fabric shades |
+| `LARECOMP_WORLD_SHADE_EV` | 1 | Scale emitted radiance from those shades in stops, −8 to +12 |
 | `LARECOMP_WORLD_TRANSMISSION` | 0 | Strength of the outdoor backlighting approximation for skin and red creature body material, 0 to 1 |
 | `LARECOMP_WORLD_VARIANCE` | 0 | Adapt isolated temporal history and spatial filtering to luminance variance, requires temporal accumulation |
 | `LARECOMP_WORLD_WIDE_FILTER` | 0 | Use four display passes for each variance-filtered lighting buffer |
@@ -695,8 +698,38 @@ Unrecognized rooms or missing window submissions can still go dark.
 A 32 by 18 grid meters the geometric mean luminance of opaque surfaces
 from the path buffer, albedo and direct visibility. The meter targets
 18% gray, smooths changes and compresses highlights in the opaque pass.
-No energy is added to the transport. HUD and translucent effects are
-drawn later. For a fixed exposure comparison, set the room override.
+With the night fabric setting, the target moves toward 6.5% gray and
+the meter floors the input to the logarithm at 0.001. This limits the
+effect of missing a small source on a noisy path. The floor only affects
+the exposure calculation. HUD and translucent effects are drawn later.
+For a fixed exposure comparison, set the room override.
+
+For the starting house, enable `LARECOMP_WORLD_ROOM_EMISSION=1` with
+isolated lighting, history, mesh lighting, emission and both color and
+emission caches. Test with late-game progress. Story sequences can lock
+the lighting. The four fixtures share two draw layouts. A shader,
+material hash, stride and index-count match selects each layout. The
+height span of the triangles separates the outer cloth from the inner
+lining, post and trim. This is specific to the tested assets. Different
+meshes and material hashes need their own verification.
+
+The visible fabric pass traces an 8 mm segment around the primary
+surface and accepts only flagged triangles. The path sampler publishes
+the same surfaces directly from submitted geometry, including the back
+of the lampshade and fixtures outside the viewport. The emitted power
+and warm color are calibrated estimates. The game supplies the night
+weight via the incoming directional spectrum. Room lightmaps and
+authored fill volumes do not supply radiance. A missing draw cannot
+supply lamp triangles. This does not discover fixtures in arbitrary
+interiors or model individual switches.
+
+For a regression test enable the pair, emitter and mesh audit dumps.
+Run `tools/test_ray_world.py --log LOG --room --shades entry` at the
+front door looking toward the stairs. Walk right and up to the stairs,
+then repeat with `--shades stairs`. The two views should contain 64 and
+32 projected shade triangles respectively, with 128 contributing to
+the distribution in both views. Use `--shades off` in daylight, or add
+`--dark` when testing with every source disabled.
 
 For a 4K check use 6 paths, 5 bounces, a fixed camera and at least 100
 frames after switching lighting. Check `tools/test_ray_world.py --room --log LOG`

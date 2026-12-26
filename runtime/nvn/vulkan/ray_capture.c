@@ -429,6 +429,15 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
         " if((enabled[0]==4u||enabled[0]==5u)&&(rgb>>24)==255u)rgb=(rgb&0xffffffu)|((256u-enabled[0])<<24);\n"
         " if(category==5&&enabled[0]>=384u&&enabled[0]<=506u)rgb=(rgb&0xffffffu)|(enabled[0]<<24);\n"
         " if(category==3)rgb=(rgb&0xffffffu)|0xfd000000u;\n"
+        // A draw includes the stand, the bulb, two shells and trim.
+        // Match only the outer fabric by its edge height. A zero-emission
+        // opaque payload stays non-luminous until the night resolve.
+        " if(enabled[0]==6u||enabled[0]==7u){\n"
+        "  float dy=max(p[0].y,max(p[1].y,p[2].y))-min(p[0].y,min(p[1].y,p[2].y));\n"
+        "  if(abs(dy-(enabled[0]==6u?.24855:.4194))<.001){\n"
+        "   rgb=(rgb&0xffffffu)|0xfe000000u;opacity=uvec2(0,enabled[0]);\n"
+        "  }\n"
+        " }\n"
         " mesh.v[3*idx]=uvec4(floatBitsToUint(p[0]),rgb);\n"
         " mesh.v[3*idx+1]=uvec4(floatBitsToUint(p[1]),opacity.x);\n"
         " mesh.v[3*idx+2]=uvec4(floatBitsToUint(p[2]),opacity.y);\n"

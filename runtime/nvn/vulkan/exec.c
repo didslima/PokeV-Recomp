@@ -9478,6 +9478,17 @@ static void draw_(CmdRec *r, bool indexed) {
         } else if (pr->capture_slots == 9) {
             unsigned tag = st.stencil_ref[0] & 255;
             capture_row[2] = tag==0x15 ? 4 : tag==0x16 ? 5 : 1;
+            // The same G-buffer shader shades most of the house. Identify
+            // the two fabric draws by their immutable material and layout.
+            uint32_t draw_count=(uint32_t)r->x[2];
+            if (indexed && tag==32 && g_cur_fs_hash==0x527f87231068134aull && st.attrib[0]==0x22 &&
+                st.stream[0][0]==56 && pr->fi->ntex>0 && (draw_count==4752 || draw_count==1560) &&
+                ENV("LARECOMP_WORLD_ROOM_EMISSION") && atoi(ENV("LARECOMP_WORLD_ROOM_EMISSION"))) {
+                NvnTexture *tex=shader_texture_object(1,&pr->fi->tex[0]);
+                const TexBackend *b=tex?tex->backend:NULL;
+                if (b && draw_count==4752 && b->data_hash==0x81c8bd97cbc6f241ull) capture_row[2]=6;
+                if (b && draw_count==1560 && b->data_hash==0xa6d5b8843dbfd7afull) capture_row[2]=7;
+            }
             if (pr->world_kind==5 && capture_row[2]==1) {
                 static int opacity=-1;
                 if (opacity<0) {
@@ -11955,6 +11966,8 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
         if (valid) in[3]=atmosphere.map;
         else atmosphere.map=normal;
         room_active=portals>0;
+        if (room_active && world_relight)
+            world_pc[28]=fminf(6.f,fmaxf(1.f,gtao_env("LARECOMP_WORLD_ROOM_BOUNCES",world_pc[28])));
         room_exposure=portals ? exp2f(fminf(14.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_ROOM_EV",0)))) : 1.f;
         if (portals) {
             TexBackend *areas=post_image_f(31,2,16,VK_FORMAT_R32G32B32A32_SFLOAT);
@@ -11965,7 +11978,7 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
             rec_CmdCopyBufferToImage(vk_cmd(),data.buf,areas->image,VK_IMAGE_LAYOUT_GENERAL,1,&copy);
             atmosphere.map=in[3]=post_view(areas);
             params_pc[11]=(float)portals;
-            if (frame%120==0) LOG("[world] sampling %u apertures\n",portals);
+            if (frame%120==0 || frame==(uint64_t)gtao_env("LARECOMP_SUN_DUMP",0)) LOG("[world] sampling %u apertures\n",portals);
         }
         world_air=normal;
         if (tau>0.f) {
@@ -12569,7 +12582,11 @@ static void ssgi_apply(TexBackend *tb) {
     if (vk_ray_world && sun_mask && sss_normals) {
 
         VkImageView src[8] = {gtao.depth,sss_normals,ssgi.albedo,atmosphere.map,atmosphere.params,world_air,atmosphere.params,ssgi.albedo};
-        bool emission=world_relight && !room_active && world_aux && world_stencil &&
+        float shade_gain=0.f;
+        bool shades=world_relight && room_active && ssgi.material && world_night_weight>0.f &&
+                    gtao_env("LARECOMP_WORLD_ROOM_EMISSION",0) && vk_ray_mesh_lights() &&
+                    gtao_env("LARECOMP_WORLD_COLOR_CACHE",1) && gtao_env("LARECOMP_WORLD_EMISSION_CACHE",1);
+        bool emission=world_relight && (!room_active || shades) && (shades || world_aux) && world_stencil &&
                       gtao_env("LARECOMP_WORLD_EMISSION",1) && !gtao_env("LARECOMP_WORLD_DARK_TEST",0);
         bool ggx=world_relight && ssgi.material && gtao_env("LARECOMP_WORLD_GGX",1)>0;
         int glossy=ggx ? (int)fminf(4.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_GLOSSY",1))) : 0;
@@ -12586,7 +12603,7 @@ static void ssgi_apply(TexBackend *tb) {
             float source_pc[32]={exp2f(stops),0,ssgi.material?exp2f(lamp):1.f};
             // Calibrate specific constant-colour emitting materials. A match
             // can only scale existing light. It cannot turn an object on.
-            const char *entry=ENV("LARECOMP_WORLD_FIXTURES");
+            const char *entry=shades?NULL:ENV("LARECOMP_WORLD_FIXTURES");
             for (int i=0;entry && *entry && i<7;i++) {
                 unsigned rgb,end;
                 float ev;
@@ -12607,6 +12624,19 @@ static void ssgi_apply(TexBackend *tb) {
                 if (*entry) entry++;
             }
             post_pc_big=source_pc;
+            if (shades) {
+                float ev=fminf(12.f,fmaxf(-8.f,gtao_env("LARECOMP_WORLD_SHADE_EV",1)));
+                // Overload the exterior rule block with inverse VP, eye
+                // and device addresses. Never bind baked room irradiance.
+                inputs[0]=gtao.depth;
+                // rule[0..3] is inverse VP. rule[4].xyz is the eye.
+                // The TLAS address straddles eye.w and sun.w in world_pc.
+                memcpy(source_pc+4,world_pc,20*sizeof(float));
+                memcpy(source_pc+24,world_pc+23,sizeof(float));
+                memcpy(source_pc+25,world_pc+30,2*sizeof(float));
+                source_pc[3]=shade_gain=world_night_weight*exp2f(ev);
+                if (sun_dump) LOG("[world] indoor fabric emission %.4f at night %.4f\n",source_pc[3],world_night_weight);
+            }
             post_pass(cb,"world_emission.frag",inputs,4,radiance,NULL,false);
             post_pc_big=pc;
             post_nearest_count=saved_count;
@@ -12700,6 +12730,9 @@ static void ssgi_apply(TexBackend *tb) {
         if (gtao_env("LARECOMP_WORLD_COLOR_CACHE",1)) {
             unsigned flags=(emission && gtao_env("LARECOMP_WORLD_EMISSION_CACHE",1) ? 1u : 0u) |
                            (secondary ? 2u : 0u) | (emission ? 4u : 0u);
+            // Upper 24 bits carry linear shade gain (12 fractional bits).
+            if ((flags&1u) && shade_gain>0.f)
+                flags|=(uint32_t)fminf(16777215.f,fmaxf(1.f,roundf(shade_gain*4096.f)))<<8;
             vk_ray_remember_color(gtao.depth,ssgi.albedo,src[7],sss_normals,flags,pc);
         }
         bool temporal = gtao_env("LARECOMP_WORLD_TEMPORAL",1) != 0;
@@ -12882,7 +12915,14 @@ static void ssgi_apply(TexBackend *tb) {
         a[7]=emission ? src[7] : a[0];
         // Binding 7 carries either masked emission (.25) or metered stops (.5).
         // Fixed exposure uses gains >= 1. Zero is reserved for hybrid lighting.
-        if (emission) {
+        if (world_relight) pc[29]=0.f;
+        if (emission && shades) {
+            // Keep the exposure meter at binding 7. The source buffer also
+            // carries metallic in alpha, so it can replace binding 5.
+            a[5]=src[7];
+            a[7]=a[0];
+            pc[29]=-1.f;
+        } else if (emission) {
             pc[31]=.25f;
             pc[28]=fminf(1024.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_EMISSION_KNEE",0)));
         }
@@ -12895,6 +12935,7 @@ static void ssgi_apply(TexBackend *tb) {
             memcpy(constants,world_pc+24,3*sizeof(float));
             constants[3]=reuse;
             constants[7]=glossy;
+            if (shades && emission) constants[8]=world_night_weight;
             memcpy(constants+4,world_pc+20,3*sizeof(float));
             post_pc_big=constants;
             post_pass(cb,"world_meter.frag",sample,5,meter,NULL,false);
