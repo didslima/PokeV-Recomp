@@ -12862,7 +12862,7 @@ static void ssgi_apply(TexBackend *tb) {
                     post_pc_big=pc;
                 }
             }
-            if (vk_frame_counter()%120==0) LOG("[world] masked emission active\n");
+            if (sun_dump || vk_frame_counter()%120==0) LOG("[world] masked emission active\n");
         }
         unsigned nlights=world_relight && !gtao_env("LARECOMP_WORLD_DARK_TEST",0) &&
             gtao_env("LARECOMP_WORLD_LOCAL",0) && world_emitters.frame==vk_frame_counter()+1 ? world_emitters.count : 0;

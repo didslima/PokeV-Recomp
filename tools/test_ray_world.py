@@ -426,7 +426,11 @@ if args.log:
         assert sum(int(row[4]) > 0 and int(row[5]) > 0 for row in counts) >= 2
     elif args.plaza:
         assert sum(min(map(int, row[3:])) > 0 for row in counts) >= 2
-        assert "[world] masked emission active" in log
+        # Older builds log the active pass once per 120 frames. Short
+        # captures between ticks can instead prove it ran via both fixture
+        # dumps, which are written only inside the same emission pass.
+        assert "[world] masked emission active" in log or all(
+            f"[vk] saved build/fixture_{kind}.png" in log for kind in ("color", "material"))
         assert "[world] mesh lights " in log
         assert "[vk] saved build/emitters.png" in log
     else:
