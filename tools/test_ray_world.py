@@ -63,7 +63,7 @@ src = src.replace("            WORLD_CLOUD_DENSITY", density).replace("         
 brdf = (root / "runtime/nvn/vulkan/world_brdf_glsl.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_BRDF_GLSL", brdf)
 with tempfile.TemporaryDirectory() as folder:
-    for name in ("world", "world_water", "world_dome", "world_air_sources", "world_beams", "world_beam_view", "world_adapt", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_fixture", "world_rejected", "world_source_hits", "world_material", "world_emission"):
+    for name in ("world", "world_water", "world_dome", "world_air_sources", "world_beams", "world_beam_view", "world_adapt", "world_night_curve", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_fixture", "world_rejected", "world_source_hits", "world_material", "world_emission"):
         path = Path(folder) / (name + ".frag")
         body = src.split('if (!strcmp(name, "' + path.name + '")) {', 1)[1].split("\n    }", 1)[0]
         shader = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
@@ -78,6 +78,8 @@ with tempfile.TemporaryDirectory() as folder:
             air_bits = shader[shader.index("uint airHalf("):shader.index("// Integrate compact")]
         if name == "world_beam_view":
             air_bits += shader[shader.index("float airSpline("):shader.index("void main(")]
+        if name == "world_night_curve":
+            curve = shader[shader.index("float shadowStops("):shader.index("void main(")]
         if name == "world_dome":
             volume = shader[shader.index("float cloudRand("):shader.index("layout(binding=0)")]
             volume += shader[shader.index("vec3 cloudSky("):shader.index("void main(")]
@@ -204,7 +206,7 @@ layout(local_size_x=128) in;
 layout(buffer_reference,std430) buffer Results {vec4 sums[];};
 layout(push_constant) uniform Test {uvec2 outAddr;} pc;
 vec3 airLight(vec3 d,vec3 l){return vec3(0);}
-""" + glossy + decode + downlight + volume + air_bits + """
+""" + glossy + decode + downlight + volume + air_bits + curve + """
 // Exercise the live mirror code with one unit source, no falloff
 // clamp, range 2, radius 0.25, behind a tree node containing the eye.
 const int weather=0,emitters=1,WORLD_LIGHT_COUNT=2;
@@ -310,6 +312,11 @@ void main(){
        glossySamples(1,256,.1,1.)!=1 || glossySamples(0,512,.1,1.)!=0 ||
        glossySamples(4,512,.1,1.)!=4) residual+=1.;
     if(!overflowMask())residual+=1.;
+    float level=.0001*exp2(float(k)*.125);
+    float stops=shadowStops(level,.012,2.);
+    float higher=level*1.01;
+    if(!(stops>=0.&&stops<=2.&&shadowStops(level,.012,0.)==0.&&
+         level*exp2(stops)<higher*exp2(shadowStops(higher,.012,2.))))residual+=1.;
     // Exercise every bit after the mask attachment's float round trip.
     for(uint h=0u;h<2u;h++){
         uint bits=airHalf(uvec4(vec4(65535.)),h);
@@ -479,6 +486,17 @@ if args.log:
             if args.dark:
                 assert not traced.convert("RGB").getbbox(), "Residual light after replacing native RGB"
             print("Paired lighting views", traced.size)
+    if "[vk] saved build/night_before.png" in log:
+        from PIL import ImageChops
+        folder = args.log.parent / "build"
+        assert "[vk] saved build/night_after.png" in log
+        with Image.open(folder / "night_before.png") as control, Image.open(folder / "night_after.png") as adjusted:
+            assert control.size == adjusted.size
+            old, new = control.convert("RGB"), adjusted.convert("RGB")
+            assert not ImageChops.subtract(old, new, offset=-1).getbbox(), "Night curve lost light"
+            if args.dark:
+                assert not new.getbbox(), "Night curve added light in darkness"
+            print("Night curve bounds", ImageChops.difference(old, new).getbbox())
     if "[vk] saved build/gather_before.png" in log:
         from PIL import ImageChops
         folder = args.log.parent / "build"

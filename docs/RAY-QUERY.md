@@ -403,6 +403,7 @@ or map is hard-coded. The diagnostic log prints the weight.
 | `LARECOMP_WORLD_RAIN` | 0 | Soften coverage on the observed straight-alpha rain particle shaders. The traced launcher enables this. Pass `--native-rain` before the executable to keep original opacity. Weather timing, movement and depth fade remain game-controlled. This does not trace refraction through particles. |
 | `LARECOMP_WORLD_CLOUDS` | 0 | Exterior cloud coverage from 0 (clear) to 1 with relighting, water and dome replacement active. The traced launcher uses 0.55. Pass `--clouds 0` before the executable to disable the volume. |
 | `LARECOMP_WORLD_MOONLIGHT` | 1 | Nighttime multiplier (0–8) on the existing cold directional beam after night EV. Fades with the night weight. The traced launcher uses 2. Pass `--moonlight 1` before the executable to restore the earlier intensity. This does not depend on a visible lunar disc or change lamp power. |
+| `LARECOMP_WORLD_NIGHT_SHADOWS` | 0 | Maximum extra exposure for deep shadows in stops (0 to 2). Requires the outdoor night meter. |
 | `LARECOMP_WORLD_NIGHT_EV` | 0 | Attenuate the cold beam by up to eight stops, before calculating the atmosphere, reflections and GI. |
 | `LARECOMP_WORLD_NIGHT_CHROMA` | 1 | Retain this fraction of the incoming beam chroma at fixed luminance. |
 | `LARECOMP_WORLD_NIGHT_GRADE` | 0 | Fade the SDR pastel grade toward a less saturated shadow treatment and suppress pastel fog. Requires the pre-HUD pastel pass. |
@@ -415,6 +416,16 @@ It adapts more slowly to darkness than to brightness. The gain applies
 to the camera image after transport, never to the light sources.
 The water, sky and opaque diagnostic captures precede this step.
 It shares the water pass's coverage limits.
+
+For night visibility try `--night-shadows 1` in the traced launcher.
+After the night meter applies global exposure, a luminance curve lifts
+dark foreground pixels with a common RGB multiplier. The correction
+fades with daylight and decreases as luminance rises above the meter
+key. Zero remains zero. Sky pixels and later forward passes such as
+glass and the HUD bypass this curve. The option leaves traced radiance,
+reflections and source sampling unchanged. Large values can amplify
+noise. When enabled with a water pair capture, compare
+`build/night_before.png` and `build/night_after.png` on the same frame.
 
 ### Traced water
 

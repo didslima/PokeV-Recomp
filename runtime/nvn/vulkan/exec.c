@@ -8507,7 +8507,7 @@ static void prep_check(const PipeKey *k, uint64_t vh, uint64_t fh, const ShaderR
 
 static void draw_(CmdRec *r, bool indexed);
 static uint64_t water_path_frame;
-static TexBackend *water_pair[4], *gather_pair[2];
+static TexBackend *water_pair[4], *gather_pair[2], *night_pair[2];
 static bool water_path_enabled(void) {
     return vk_ray_world && ENV("LARECOMP_WORLD_WATER") && atoi(ENV("LARECOMP_WORLD_WATER")) &&
            ENV("LARECOMP_WORLD_RELIGHT") && atoi(ENV("LARECOMP_WORLD_RELIGHT"));
@@ -10985,7 +10985,8 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[73]; // 71-72: diffuse gather controls.
+    static TexBackend img[76]; // 73-75: night exposure curve and controls.
+     // 71-72: diffuse gather controls.
      // 68: compact bright-source mask. 69-70: rejected auxiliary samples.
      // 66: quarter-resolution air scattering, 67: control capture.
      // 65: decoded material. 58-62: RR guides, motion, output. 63: control.  // 22-25: ping-pong diffuse and depth/normal history
@@ -12427,6 +12428,11 @@ void vk_save_skin_pair(uint64_t frame) {
         renderer_save_texture_tex(transmission_dump,"build/transmission.png");
         transmission_dump=NULL;
     }
+    if (night_pair[0] && night_pair[1]) {
+        renderer_save_texture_tex(night_pair[0],"build/night_before.png");
+        renderer_save_texture_tex(night_pair[1],"build/night_after.png");
+        night_pair[0]=night_pair[1]=NULL;
+    }
     if (gather_pair[0] && gather_pair[1]) {
         renderer_save_texture_tex(gather_pair[0],"build/gather_before.png");
         renderer_save_texture_tex(gather_pair[1],"build/gather_after.png");
@@ -13587,6 +13593,23 @@ static void water_apply_pending(void) {
             VkImageView gain=post_view(meter);
             window_scene.meter=gain;
             post_pass_ex(vk_cmd(),"world_gain.frag",&gain,1,tb,NULL,false,NULL,3);
+            float lift=fminf(2.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_NIGHT_SHADOWS",0)));
+            if (lift>0.f) {
+                if (pair) {
+                    night_pair[0]=post_image(74,tb->width,tb->height);
+                    post_pass(vk_cmd(),"bounce_view.frag",&target,1,night_pair[0],NULL,false);
+                }
+                controls[3]=lift*world_night_weight;
+                TexBackend *curve=post_image_f(73,tb->width,tb->height,VK_FORMAT_R16_SFLOAT);
+                VkImageView input[]={target,dnow};
+                post_pass(vk_cmd(),"world_night_curve.frag",input,2,curve,NULL,false);
+                VkImageView adjustment=post_view(curve);
+                post_pass_ex(vk_cmd(),"world_gain.frag",&adjustment,1,tb,NULL,false,NULL,3);
+                if (pair) {
+                    night_pair[1]=post_image(75,tb->width,tb->height);
+                    post_pass(vk_cmd(),"bounce_view.frag",&target,1,night_pair[1],NULL,false);
+                }
+            }
             previous=f+1;
             if (pair) LOG("[world] night meter key %.4f\n",key);
         }

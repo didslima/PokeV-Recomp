@@ -390,13 +390,34 @@ static const char *builtin_src(const char *name, int *stage) {
             "    ev=mix(previous,target,target>previous?.035:.09);\n"
             "}\n";
     }
+    if (!strcmp(name, "world_night_curve.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 460\n"
+            "layout(binding=0) uniform sampler2D hdr;\n"
+            "layout(binding=1) uniform sampler2D dep;\n"
+            "layout(push_constant) uniform Params {vec4 controls;} pc;\n"
+            "layout(location=0) out float stops;\n"
+            "float shadowStops(float luminance,float key,float lift){\n"
+            "    // For lift <= 2 the curve y*(1+(2^lift-1)/(1+y/key)^2)\n"
+            "    // is monotonic. Zero signal remains zero and highlights converge\n"
+            "    // to the original exposure without changing chromaticity.\n"
+            "    float falloff=key/(key+max(0.,luminance));\n"
+            "    return log2(1.+(exp2(lift)-1.)*falloff*falloff);\n"
+            "}\n"
+            "void main(){\n"
+            "    ivec2 p=ivec2(gl_FragCoord.xy);\n"
+            "    float y=dot(texelFetch(hdr,p,0).rgb,vec3(.2126,.7152,.0722));\n"
+            "    stops=texelFetch(dep,p,0).r>0.?shadowStops(y,pc.controls.x,pc.controls.w):0.;\n"
+            "}\n";
+    }
     if (!strcmp(name, "world_gain.frag")) {
         *stage = STAGE_FRAGMENT;
         return
             "#version 460\n"
             "layout(binding=0) uniform sampler2D exposure;\n"
             "layout(location=0) out vec4 factor;\n"
-            "void main(){factor=vec4(vec3(exp2(texelFetch(exposure,ivec2(0),0).r)),1.);}\n";
+            "void main(){ivec2 p=min(ivec2(gl_FragCoord.xy),textureSize(exposure,0)-1);factor=vec4(vec3(exp2(texelFetch(exposure,p,0).r)),1.);}\n";
     }
     // One exact 16-bit integer per float channel, 64 lights per texel.
     // The publication order is unstable, so never select by index stride.
