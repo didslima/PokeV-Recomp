@@ -197,6 +197,14 @@ Não, mas você precisa ter liberado o Torneio da Academia (Academy Ace Tourname
 
 </details>
 
+<details>
+<summary><strong>Posso capturar os Pokémon da outra versão?</strong></summary>
+
+Sim, a partir da v0.28.0. Escolha **Edição Completa** em **Aprimoramentos**, na tela inicial: os Pokémon selvagens e os Pokémon
+Paradoxo da outra versão também aparecem, e dá para trocar pelas duas armaduras do Charcadet. **Vanilla** é o jogo original.
+
+</details>
+
 <a name="pokemon-compass"></a>
 <details>
 <summary><strong>Posso jogar o Pokémon Compass?</strong></summary>

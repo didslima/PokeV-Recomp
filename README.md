@@ -195,6 +195,14 @@ No, but you need to have unlocked the Academy Ace Tournament and to bring a leve
 
 </details>
 
+<details>
+<summary><strong>Can I catch the other version's Pokémon?</strong></summary>
+
+Yes, from v0.28.0. Choose **Complete Edition** in **Enhancements** on the start screen: the other version's wild Pokémon and
+Paradox Pokémon appear too, and both of Charcadet's armors can be traded for. **Vanilla** is the original game.
+
+</details>
+
 <a name="pokemon-compass"></a>
 <details>
 <summary><strong>Can I play Pokémon Compass?</strong></summary>
