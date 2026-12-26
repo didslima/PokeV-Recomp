@@ -12040,9 +12040,13 @@ static void sun_visibility(Prog *pr, VkFormat depth_format, VkImageView depth, V
             world_night_weight=night;
             world_night_grade=night*fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_NIGHT_GRADE",0)));
             if (night>0.f && y>0.f) {
+                // Scale the existing directional source before scattering,
+                // including the exterior beam admitted through room apertures.
+                float moon=fminf(8.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_MOONLIGHT",1)));
+                float scale=exp2f(ev*night)*(1.f+night*(moon-1.f));
                 for (int c=0;c<3;c++)
-                    source[c]=(source[c]+(y-source[c])*night*(1.f-saturation))*exp2f(ev*night);
-                if (frame%120==0) LOG("[world] night weight %.3f EV %.2f chroma %.2f\n",night,ev,saturation);
+                    source[c]=(source[c]+(y-source[c])*night*(1.f-saturation))*scale;
+                if (frame%120==0) LOG("[world] night weight %.3f EV %.2f chroma %.2f moon %.2f scale %.4f\n",night,ev,saturation,moon,scale);
             }
         }
         if (world_relight && (gtao_env("LARECOMP_WORLD_DARK_TEST",0)>0 || !gtao_env("LARECOMP_WORLD_DIRECTIONAL",1)))
@@ -12058,6 +12062,7 @@ static void sun_visibility(Prog *pr, VkFormat depth_format, VkImageView depth, V
             unsigned proposals=(unsigned)fminf(8.f,fmaxf(1.f,gtao_env("LARECOMP_WORLD_LIGHT_CANDIDATES",1)));
             params_pc[9]=(float)(16u*(rays-1u)+proposals);
             if (gtao_env("LARECOMP_WORLD_LANTERN_PROXY",0)) params_pc[9]+=256.f;
+            if (gtao_env("LARECOMP_WORLD_GLOSSY_ADAPTIVE",0)) params_pc[9]+=512.f;
             params_pc[10]=fminf(2.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_LOCAL_RADIUS",0)));
             // The first weather vector remains zero to disable the native mask.
             for (int i=0;i<4;i++) params_pc[4+i]=(float)((address>>(16*i))&65535u);

@@ -23,6 +23,7 @@ PRESET = {
     "LARECOMP_WORLD_WATER": "1",
     "LARECOMP_WORLD_GGX": "1",
     "LARECOMP_WORLD_GLOSSY": "1",
+    "LARECOMP_WORLD_GLOSSY_ADAPTIVE": "1",
     "LARECOMP_WORLD_SECONDARY_GGX": "1",
     # Emitting geometry and light sampling
     "LARECOMP_WORLD_MESH_LIGHTS": "1",
@@ -44,6 +45,7 @@ PRESET = {
     # Sky and night exposure
     "LARECOMP_WORLD_DOME": "1",
     "LARECOMP_WORLD_RAYLEIGH": "0.1",
+    "LARECOMP_WORLD_MOONLIGHT": "2",
     "LARECOMP_WORLD_NIGHT_EV": "-2.85",
     "LARECOMP_WORLD_NIGHT_CHROMA": "0.36",
     "LARECOMP_WORLD_NIGHT_GRADE": "0.62",
@@ -68,15 +70,20 @@ PRESET = {
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rr", action="store_true", help="request NVIDIA Ray Reconstruction")
+    parser.add_argument("--moonlight", type=float, default=float(PRESET["LARECOMP_WORLD_MOONLIGHT"]),
+                        help="night beam multiplier from 0 to 8 (default %(default)s)")
     parser.add_argument("executable", type=Path, help="path to the built game executable")
     parser.add_argument("args", nargs=argparse.REMAINDER, help="game arguments")
     options = parser.parse_args()
+    if not 0 <= options.moonlight <= 8:
+        parser.error("--moonlight must be between 0 and 8")
     game = options.executable.resolve()
     if not game.is_file():
         parser.error(f"missing executable {game}")
 
     env = os.environ.copy()
     env.update(PRESET)
+    env["LARECOMP_WORLD_MOONLIGHT"] = str(options.moonlight)
     env["LARECOMP_WORLD_RR"] = env["LARECOMP_WORLD_RR_RAW"] = "1" if options.rr else "0"
     args = options.args or ["--play", "--game-slot", "scarlet"]
     return subprocess.call([str(game), *args], env=env)

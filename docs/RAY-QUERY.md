@@ -325,6 +325,7 @@ frames. Other rendering paths may still use the base renderer.
 | `LARECOMP_WORLD_MATERIALS` | 1 | Decode the deferred shading model before isolated lighting. Skin and hair models (2 and 3 in stencil bits 3–5) retain diffuse color and dielectric reflectance. Set to 0 for comparison with raw green as metalness. |
 | `LARECOMP_WORLD_GGX` | 1 | In isolated mode, evaluate the direct sun with material roughness, metalness and Smith GGX when the verified G-buffer is present |
 | `LARECOMP_WORLD_SECONDARY_GGX` | 0 | Enable GGX at later hits when glossy paths are enabled and material data is available |
+| `LARECOMP_WORLD_GLOSSY_ADAPTIVE` | 0 | With one glossy path, trace a second sample on smooth surfaces (roughness below 0.25) and polished metals (metalness above 0.5 and roughness below 0.5). Uses the deferred material, independent of water and the separate transparent window shader. |
 | `LARECOMP_WORLD_GLOSSY` | 1 | Additional glossy paths per ray pixel (0–4) on matched GGX materials. Zero disables glossy paths and local highlights |
 | `LARECOMP_WORLD_DARK_TEST` | 0 | Zero directional, local, emission and atmosphere power in isolated mode for light leak checks |
 | `LARECOMP_WORLD_SKY` | 0 | Fraction of diffuse probe replaced by traced sky, 0 to 1 |
@@ -382,6 +383,7 @@ or map is hard-coded. The diagnostic log prints the weight.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
+| `LARECOMP_WORLD_MOONLIGHT` | 1 | Nighttime multiplier (0–8) on the existing cold directional beam after night EV. Fades with the night weight. The traced launcher uses 2. Pass `--moonlight 1` before the executable to restore the earlier intensity. This does not depend on a visible lunar disc or change lamp power. |
 | `LARECOMP_WORLD_NIGHT_EV` | 0 | Attenuate the cold beam by up to eight stops, before calculating the atmosphere, reflections and GI. |
 | `LARECOMP_WORLD_NIGHT_CHROMA` | 1 | Retain this fraction of the incoming beam chroma at fixed luminance. |
 | `LARECOMP_WORLD_NIGHT_GRADE` | 0 | Fade the SDR pastel grade toward a less saturated shadow treatment and suppress pastel fog. Requires the pre-HUD pastel pass. |
