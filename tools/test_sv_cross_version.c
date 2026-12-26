@@ -20,7 +20,7 @@ typedef uint64_t u64;
 void rt_sv_move_arrival(u64 L, u64 f, u64 ci, u64 n);
 void sv_tower_call(u64 L, u64 f, u64 ci, u64 n) { (void)L, (void)f, (void)ci, (void)n; }
 void sv_opposite_call(u64 L, u64 f, u64 ci, u64 n) { (void)L, (void)f, (void)ci, (void)n; }  // (test_sv_opposite_legendary.py)
-int sv_opposite_version(int own) { return own; }
+int sv_opposite_version(int own, bool begins) { (void)begins; return own; }
 static int logs;
 void rt_log(const char *fmt, ...) { (void)fmt; logs++; }
 

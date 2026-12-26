@@ -25,6 +25,7 @@
 //
 // What is missing: a save has no place for "the other one was caught too". It is remembered until a save is loaded or the
 // game ends; then the other one stands there again. Not solved here, on purpose: a new flag needs a decision about saves.
+// Knocked out, it is gone until the area loads again (the game brings its own back at once, if the flag isn't set: it is).
 #include "../hle.h"
 #include "../rt.h"
 #include <pthread.h>
@@ -71,6 +72,7 @@ static struct {
     bool on;         // the option, and its file is there (settled when the RomFS is indexed: never changes while the game runs)
     bool caught;     // this game's own, in the save being played: its flag and its event's state both say so
     bool done;       // the other one, since this save was loaded
+    bool event;      // the event as it began last is the other one's: to its end, whatever is read meanwhile
     int model;       // who stands in the scene as it was read last
     uint32_t reads, opened;  // how often it was read; the read the scene was last opened for (0: never)
     uint64_t save;   // the events' table: a new one with every save loaded
@@ -86,13 +88,17 @@ static uint32_t rd32(uint64_t a) { return *(const uint32_t *)(uintptr_t)a; }
 // The folder to lay over the game's files, or NULL: the option is off, or nothing made yet (tools/za/sv_opposite_legendary.py)
 const char *sv_opposite_layer(void) {
     extern const char *fs_game_slot(void);
-    static char p[128];
+    static char p[256];
     const char *e = getenv("LARECOMP_SV_OPPOSITE_LEGENDARY"), *slot = fs_game_slot();  // (exactly "1")
     bool made = false;
     if (!e || strcmp(e, "1")) return NULL;
     snprintf(p, sizeof p, DIR_ "%s/.made", slot);
     FILE *f = fopen(p, "r");
     if (f) made = fgetc(f) == '1', fclose(f);
+    snprintf(p, sizeof p, DIR_ "%s/romfs/" SCENE "%d.trsog", slot, !strcmp(slot, "violet"));
+    f = made ? fopen(p, "rb") : NULL;
+    made = f;
+    if (f) fclose(f);
     LOG("[opposite] the other game's legendary in Area Zero: %s\n",
         made ? "on (a prototype: its capture isn't remembered)" : "off, its file isn't made yet");
     pthread_mutex_lock(&lock);
@@ -194,7 +200,8 @@ void rt_sv_opposite_script(uint64_t L, uint64_t globals) {
     pthread_mutex_lock(&lock);
     if (save != s.save) {
         LOG("[opposite] a save is loaded: this game's own legendary is %scaught\n", caught ? "" : "not ");
-        s.save = save, s.done = false, s.model = NO_MODEL, s.opened = 0, s.steady = 0;  // (its area is still to be read)
+        s.save = save, s.done = s.event = false;
+        s.model = NO_MODEL, s.opened = 0, s.steady = 0;  // (its area is still to be read)
     } else if (caught != s.caught) LOG("[opposite] this game's own legendary is %scaught\n", caught ? "" : "not ");
     s.caught = caught;
     bool wanted = caught && !s.done && s.model == OTHER && s.opened != s.reads;
@@ -247,7 +254,7 @@ void sv_opposite_call(uint64_t L, uint64_t f, uint64_t ci, uint64_t n) {
     if (f != STATE_FN && f != SET_FLAG_FN) return;
     pthread_mutex_lock(&lock);
     if (s.on && s.caught && f == STATE_FN && (uint32_t)n == 1) state_told(L, ci);
-    else if (s.on && f == SET_FLAG_FN && there()) {
+    else if (s.event && f == SET_FLAG_FN) {
         uint64_t by = caller(ci, EVENT_LINE, EVENT_SIZE);
         if (by && pc_of(by) == EVENT_FLAG_PC) {
             s.done = true;
@@ -257,10 +264,14 @@ void sv_opposite_call(uint64_t L, uint64_t f, uint64_t ci, uint64_t n) {
     pthread_mutex_unlock(&lock);
 }
 
-// sv_cross_version.c: the event's functions ask which game this is (0 Scarlet, 1 Violet; own: the game's answer)
-int sv_opposite_version(int own) {
+// sv_cross_version.c: the event's functions ask which game this is (0 Scarlet, 1 Violet; own: the game's answer). begins: it
+// is the event itself, at its start. Begun with this game's own caught already, it can only be the other one's (the game
+// never starts an event that is over, and only a talk to the other one gets past that: TALK), so the scene isn't asked
+// again: the battle must not be this game's own a second time because the file was read once more in between.
+int sv_opposite_version(int own, bool begins) {
     pthread_mutex_lock(&lock);
-    bool other = s.on && s.caught && s.model == OTHER && s.opened == s.reads;
+    if (begins) s.event = s.on && s.caught && s.opened;
+    bool other = s.event;
     pthread_mutex_unlock(&lock);
     return other ? !own : own;
 }

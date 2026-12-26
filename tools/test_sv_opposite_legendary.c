@@ -139,13 +139,21 @@ static u64 version(Fn f, u64 own) {
 }
 static void caught_in(Fn f) { c_call(called(base(), f, NULL), SET_FLAG, 0, 0, 0); }
 static const Fn BATTLE = {140598, 589, 5}, WORDS = {140718, 21, 2};
-static void nothing_is_told(void) {
-    assert(!talk(ACTIVE, TALK, "sub_018", "End") && !talk(OVER, MAY_START, "sub_018", "End"));
+static bool nobody_talks(void) { return !talk(ACTIVE, TALK, "sub_018", "End") && !talk(OVER, MAY_START, "sub_018", "End"); }
+static void nothing_is_told(void) {  // (nor anything of an event under way: this begins one)
+    assert(nobody_talks());
     for (u64 own = 0; own < 2; own++) assert(version(BATTLE, own) == own && version(WORDS, own) == own);
 }
 
+static void scene_file(const char *game, bool there) {
+    char p[300], *e;
+    snprintf(p, sizeof p, "cache/opposite_legendary/%s/romfs/" SCENES "%d.trsog", game, !strcmp(game, "violet"));
+    for (e = p; (e = strchr(e, '/')); e++) *e = 0, mkdir(p, 0755), *e = '/';
+    if (there) fclose(fopen(p, "w")); else remove(p);
+}
 static void on(const char *game, bool made) {
     char p[200];
+    scene_file(game, true);
     sv_opposite_reset(), world(), slot = game;
     mkdir("cache", 0755), mkdir("cache/opposite_legendary", 0755), snprintf(p, sizeof p, "cache/opposite_legendary/%s", game), mkdir(p, 0755);
     strcat(p, "/.made");
@@ -170,6 +178,7 @@ int main(void) {
     static const char *const NOT[] = {"", "0", "2", "10", "true", " 1"};
     for (int i = 0; i < 6; i++) setenv(FLAG, NOT[i], 1), on("scarlet", true), is_off();
     setenv(FLAG, "1", 1), on("scarlet", false), is_off();
+    on("scarlet", true), scene_file("scarlet", false), sv_opposite_reset(), assert(!sv_opposite_layer()), is_off();  // (made, then lost)
 
     for (int game = 0; game < 2; game++) {
         const char *name = game ? "violet" : "scarlet";
@@ -225,20 +234,33 @@ int main(void) {
             assert(version((Fn){140876, 176, 17}, own) == own && version((Fn){1000, 20, 5}, own) == own);
         }
         // not caught (fled, lost): there again with the next load, and in between not
-        assert(area(game) == OTHER), nothing_is_told(), frames(LONG), assert(w.reopened == 2 && talk(ACTIVE, TALK, "sub_018", "End"));
+        assert(area(game) == OTHER && nobody_talks()), frames(LONG), assert(w.reopened == 2 && talk(ACTIVE, TALK, "sub_018", "End"));
+        // the event has begun: the file read once more, by whatever, changes nothing for it; for those who ask the state it does
+        assert(version(BATTLE, (u64)game) == !(u64)game);
+        set(w.queue, "h", table(0), T), area(game), frames(LONG);
+        assert(version(WORDS, (u64)game) == !(u64)game && version(BATTLE, (u64)game) == !(u64)game && !talk(ACTIVE, TALK, "sub_018", "End"));
+        assert(w.reopened == 2), set(w.queue, "h", 0, 0), frames(LONG), assert(w.reopened == 3 && talk(ACTIVE, TALK, "sub_018", "End"));
         // caught: only the event's own word for it counts
         f = EVENT_, f.pc--, caught_in(f), f = EVENT_, f.line++, caught_in(f), f = EVENT_, f.size++, caught_in(f);
         assert(talk(ACTIVE, TALK, "sub_018", "End"));
-        caught_in(EVENT_);
-        assert(!talk(ACTIVE, TALK, "sub_018", "End") && version(WORDS, (u64)game) == !(u64)game);  // (the words that follow are still its)
+        set(w.queue, "h", table(0), T), area(game), caught_in(EVENT_), set(w.queue, "h", 0, 0), frames(LONG);  // (read again just then, too)
+        assert(w.reopened == 3 && !talk(ACTIVE, TALK, "sub_018", "End") && version(WORDS, (u64)game) == !(u64)game);  // (the words that follow are still its)
         assert(start_over("sub_018", "End"));
-        assert(area(game) == OWN), frames(LONG), assert(w.reopened == 2), nothing_is_told();
+        assert(area(game) == OWN), frames(LONG), assert(w.reopened == 3);
         // another save, this game's own not caught in it; then one where it is: the capture wasn't remembered
         a_save(false, "InProgress"), frames(16), assert(area(game) == OWN), frames(LONG);
-        assert(w.reopened == 2 && !start_over("sub_018", "End")), nothing_is_told();
-        a_save(true, "End"), frames(16), assert(area(game) == OTHER), frames(LONG), assert(w.reopened == 3);
+        assert(w.reopened == 3 && !start_over("sub_018", "End")), nothing_is_told();
+        a_save(true, "End"), frames(16), assert(area(game) == OTHER), frames(LONG), assert(w.reopened == 4);
+        // its words alone begin nothing; then the event as it is played, caught, with nothing read in between
+        assert(version(WORDS, (u64)game) == (u64)game && version(BATTLE, (u64)game) == !(u64)game && version(WORDS, (u64)game) == !(u64)game);
+        assert(talk(ACTIVE, TALK, "sub_018", "End")), caught_in(EVENT_), assert(nobody_talks());
+        // the flag gone, by whatever: the event is this game's own
+        set(w.flags, "FEVT_SUB_018_CAPTURED", 0, 1), frames(16), assert(version(BATTLE, (u64)game) == (u64)game);
+        set(w.flags, "FEVT_SUB_018_CAPTURED", 0, TRUE_), frames(16), assert(version(BATTLE, (u64)game) == !(u64)game);
+        // another save: that event isn't its
+        a_save(false, "InProgress"), frames(16), assert(version(WORDS, (u64)game) == (u64)game), a_save(true, "End"), frames(16);
         // a save loaded over it: nothing is told before its area is there
-        a_save(true, "End"), frames(LONG), assert(w.reopened == 3), nothing_is_told();
+        a_save(true, "End"), frames(LONG), assert(w.reopened == 4), nothing_is_told();
         // the scripts' own function fails: once a load, no more
         w.fails = true, assert(area(game) == OTHER);
         int was = w.reopened;
@@ -254,7 +276,7 @@ int main(void) {
             if (i == 3) fresh(OTHER);
             memcpy(copy, data, 5644), was = w.reopened;
             sv_opposite_scene_read(P(data), path, i == 1 ? 16 : 0, i == 2 ? 5643 : 5644);
-            assert(!memcmp(copy, data, 5644)), frames(LONG), assert(w.reopened == was), nothing_is_told();
+            assert(!memcmp(copy, data, 5644)), frames(LONG), assert(w.reopened == was && nobody_talks());
         }
         // other files: not looked at
         assert(area(game) == OTHER), frames(LONG);
