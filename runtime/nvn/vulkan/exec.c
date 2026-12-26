@@ -15875,9 +15875,11 @@ static pthread_mutex_t mo_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t mo_wind_code[16];
 static uint32_t mo_wind_mask[16];
 static int mo_wind_n;
+static bool mo_wind_auto;
 static pthread_once_t mo_wind_once = PTHREAD_ONCE_INIT;
 static void mo_wind_init(void) {
     const char *e = ENV("LARECOMP_OBJMV_WIND");
+    mo_wind_auto=!e;
     if (!e) e = "7442514600:240";
     for (const char *p = e; *p && mo_wind_n < 16;) {
         char *q;
@@ -15891,6 +15893,12 @@ static void mo_wind_init(void) {
 }
 static uint32_t mo_wind_keep(const Prog *pr) {
     pthread_once(&mo_wind_once, mo_wind_init);
+    // Scarlet's tall and short grass use different vertex addresses.
+    // Identify the captured grass material and its wind/instance layout.
+    // An explicit LARECOMP_OBJMV_WIND list still overrides discovery.
+    if (mo_wind_auto && pr->capture_slots==9 && pr->world_kind==5 &&
+        pr->vi && (pr->vi->cbuf_mask&0x3f0u)==0x3f0u)
+        return (1u<<31) | (1u<<9) | (1u<<6);
     for (int i = 0; i < mo_wind_n; i++) if (pr->code[0] == mo_wind_code[i]) return mo_wind_mask[i];
     return 0;
 }

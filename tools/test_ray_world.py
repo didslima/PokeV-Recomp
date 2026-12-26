@@ -18,8 +18,11 @@ parser.add_argument("--water", choices=("visible", "absent"), help="Require a pa
 parser.add_argument("--history", action="store_true", help="Require a paired offscreen-caster test after a camera turn")
 parser.add_argument("--unlit-fixtures", action="store_true", help="Daytime plaza with all sampled lamps off")
 parser.add_argument("--denoise", action="store_true", help="Require a reprojected, nontrivial sun mask")
+parser.add_argument("--wind", action="store_true", help="Require repeated wind motion replay with active RR")
 parser.add_argument("--rr", action="store_true", help="Require repeated successful HDR Ray Reconstruction")
 args = parser.parse_args()
+if args.wind and not args.rr:
+    parser.error("--wind requires --rr")
 if args.unlit_fixtures and not args.plaza:
     parser.error("--unlit-fixtures requires --plaza")
 if (args.denoise or args.rr) and not args.log:
@@ -491,6 +494,13 @@ if args.log:
         assert ImageChops.difference(noisy, clean).getbbox(), "Unchanged shadow mask"
         assert abs(ImageStat.Stat(noisy).mean[0]-ImageStat.Stat(clean).mean[0]) < 2, "Visibility drift"
         assert clean.getextrema()[0] < 32 and clean.getextrema()[1] > 220
+    if args.wind:
+        start = log.index("[rr] evaluated HDR")
+        draws = re.findall(r"\[objmv\] frame (\d+): (\d+) character draws kept \((\d+) without last frame.s; of them (\d+) wind\), (\d+) drawn again, (\d+) without a variant", log[start:])
+        matched = {frame for frame, count, new, wind, replay, failed in draws
+                   if int(wind) > 0 and int(replay) == int(count) and int(failed) == 0}
+        assert len(matched) >= 2, "Need two full wind replays with LARECOMP_OBJMV_LOG=1"
+        print(len(matched), "complete motion replays including wind")
     if args.rr:
         assert not re.search(r"\[rr\].*failed", log)
         assert re.search(r"\[rr\] evaluated HDR \d+x\d+ result=[0-9a-f]+ count=\d+ reset=0", log)

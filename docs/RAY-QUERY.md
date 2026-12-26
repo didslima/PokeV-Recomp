@@ -834,5 +834,9 @@ buffers. Capture the gameplay frame separately for final color and HUD.
 Run `python tools/test_ray_world.py --log PATH --rr` on a reconstruction
 capture. Add `--plaza` for a city or `--room` for a house. Add
 `--denoise` for a sunlit scene with distinct shadows and highlights.
+For wind replay, capture several stationary frames with
+`LARECOMP_OBJMV_LOG=1` and add `--wind` to the RR check. It requires
+two frames where the renderer replayed every draw, including grass.
+An explicit `LARECOMP_OBJMV_WIND` list overrides grass discovery.
 For a daytime city with all lamp surfaces off, use
 `--plaza --unlit-fixtures` to test the absence of residual emission.
