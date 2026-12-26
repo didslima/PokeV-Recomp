@@ -99,6 +99,7 @@ with tempfile.TemporaryDirectory() as folder:
             subprocess.run([exe, spv], check=True)
             subprocess.run([exe, spv, "emission"], check=True)
             subprocess.run([exe, spv, "patches"], check=True)
+            subprocess.run([exe, spv, "persistent"], check=True)
             subprocess.run([exe, spv, "finish"], check=True)
             # Validate the production depth sampler, then replace just its input
             # with deterministic 2x2 neighborhoods for the buffer-only harness.

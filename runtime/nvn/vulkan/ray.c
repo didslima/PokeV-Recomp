@@ -466,7 +466,7 @@ static struct {
     VkPipeline resolve,hidden,color,distribution;
     VkPipelineLayout color_layout;
     VkDescriptorSetLayout colors;
-    bool retain, audit, patches;
+    bool retain, audit, patches, patch_history;
     float eye[4],inverse[16];
     uint64_t seq, sampled;
     bool built;
@@ -523,7 +523,10 @@ static const char history_source[] =
     "    uint from=fresh?3u*(entry.y-1u):3u*slot;\n"
     "    vec3 anchor=uintBitsToFloat(fresh?mesh.v[from].xyz:cache.v[from].xyz);\n"
     "    // Retain offscreen scenery while the camera remains in the neighborhood.\n"
+    "    // Each sparse slot stores its owner and two 128-bit masks.\n"
+    "    uint bucket=gl_NumWorkGroups.x*128u+20482u+3u*(slot&65535u);\n"
     "    if(distance(anchor,pc.eye.xyz)>72.){\n"
+    "        if(pc.eye.w>=8.)atomicCompSwap(table.v[bucket].x,slot+1u,0u);\n"
     "        table.v[slot]=uvec4(0xffffffffu,0,0,0);\n"
     "        return;\n"
     "    }\n"
@@ -557,7 +560,10 @@ static const char history_source[] =
     "        }\n"
     "#endif\n"
     "        if(inside){\n"
-    "            if(age>15u)table.v[slot]=uvec4(0xffffffffu,0,0,0);\n"
+    "            if(age>15u){\n"
+    "                if(pc.eye.w>=8.)atomicCompSwap(table.v[bucket].x,slot+1u,0u);\n"
+    "                table.v[slot]=uvec4(0xffffffffu,0,0,0);\n"
+    "            }\n"
     "            return;\n"
     "        }\n"
     "        uint dst=atomicAdd(mesh.stats[11],1u);\n"
@@ -580,6 +586,9 @@ static const char history_source[] =
     "        uint cells=0u;\n"
     "        if(glow!=0u && pc.eye.w>=4.)\n"
     "            cells=cache.v[3u*gl_NumWorkGroups.x*128u+slot/4u][slot&3u];\n"
+    "        bool fine=(cells&65536u)!=0u;\n"
+    "        cells&=65535u;\n"
+    "        if(fine&&atomicAdd(table.v[bucket].x,0u)!=slot+1u)glow=0u;\n"
     "        mesh.v[target+1].w=(glow>>8)|((cells&255u)<<24);\n"
     "        mesh.v[target+2].w=finish|((cells>>8)<<24);\n"
     "        if(glow!=0u){\n"
@@ -590,7 +599,15 @@ static const char history_source[] =
     "                vec3 b=uintBitsToFloat(mesh.v[target+1].xyz)-a;\n"
     "                vec3 c=uintBitsToFloat(mesh.v[target+2].xyz)-a;\n"
     "                float area=.5*length(cross(b,c));\n"
-    "                if(cells!=0u)area*=float(bitCount(cells))/16.;\n"
+    "                if(fine){\n"
+    "                    uvec4 left=table.v[bucket+1u],right=table.v[bucket+2u];\n"
+    "                    uint offset=base+12290u+2u*id;\n"
+    "                    table.v[offset]=left;\n"
+    "                    table.v[offset+1u]=right;\n"
+    "                    mesh.v[target+2].w|=0x400000u;\n"
+    "                    ivec4 counts=bitCount(left)+bitCount(right);\n"
+    "                    area*=float(counts.x+counts.y+counts.z+counts.w)/256.;\n"
+    "                }else if(cells!=0u)area*=float(bitCount(cells))/16.;\n"
     "                uint g=glow>>8;\n"
     "                vec3 rgb=vec3(g&63u,(g>>6)&63u,(g>>12)&63u)*(exp2(float(g>>18)-32.)/63.);\n"
     "                float power=area*dot(rgb,vec3(.2126,.7152,.0722));\n"
@@ -630,6 +647,7 @@ static const char color_source[] =
     "void observe(uint slot,bool current){\n"
     "    Data table=Data(pc.indexTable);\n"
     "    Data cache=Data(current?pc.current:pc.history);\n"
+    "    bool detail=current||(pc.flags&32u)!=0u;\n"
     "    uint index=3u*slot+(current?4u:0u);\n"
     "    if(current){\n"
     "        // Some opaque surfaces lack a depth-validated static sample.\n"
@@ -647,13 +665,13 @@ static const char color_source[] =
     "    for(uint i=0;i<3;i++)center+=uintBitsToFloat(cache.v[index+i].xyz)/3.;\n"
     "    mat4 vp=inverse(pc.invVP);\n"
     "    vec4 clip=vp*vec4(center,1.);\n"
-    "    if(!(clip.w>0.)||any(greaterThanEqual(abs(clip.xy),vec2((current?2.:1.)*clip.w))))return;\n"
+    "    if(!(clip.w>0.)||any(greaterThanEqual(abs(clip.xy),vec2((detail?2.:1.)*clip.w))))return;\n"
     "    vec2 uv=clip.xy/clip.w*vec2(.5,-.5)+.5;\n"
     "    ivec2 pixel=clamp(ivec2(uv*vec2(textureSize(dep,0))),ivec2(0),textureSize(dep,0)-1);\n"
     "    float z=texelFetch(dep,pixel,0).r;\n"
     "    vec4 h=pc.invVP*vec4(clip.xy/clip.w,z,1.);\n"
     "    bool valid=all(lessThan(abs(clip.xy),vec2(clip.w)))&&z>0.&&abs(h.w)>=1e-6&&distance(h.xyz/h.w,center)<=.012+.001*clip.w;\n"
-    "    if(!valid&&!current)return;\n"
+    "    if(!valid&&!detail)return;\n"
     "    vec4 base=texelFetch(albedo,pixel,0);\n"
     "    uint finish=1u; // 0 empty, 1 color only. Roughness 2..15, metal and specular 0..3.\n"
     "    if((pc.flags&2u)!=0u){\n"
@@ -677,8 +695,8 @@ static const char color_source[] =
     "        if((pc.flags&8u)!=0u){\n"
     "            // Keep compact bulbs intact. Probe larger faces that are visible\n"
     "            // at useful resolution, including those with a dark center.\n"
-    "            screenOnly=current && (extent>.25||!valid);\n"
-    "            if(extent<=(current?1600.:4.) && extent>.0064 && (glow!=0u || extent>.000049*clip.w*clip.w) &&\n"
+    "            screenOnly=detail && (extent>.25||!valid);\n"
+    "            if(extent<=(detail?1600.:4.) && extent>.0064 && (glow!=0u || extent>.000049*clip.w*clip.w) &&\n"
     "               (current||(cache.v[index].w>>24)==255u)){\n"
     "                vec3 total=vec3(0);\n"
     "                uint res=screenOnly?(extent>4.&&clip.w<20.?64u:extent>4.?32u:16u):4u;\n"
@@ -694,7 +712,7 @@ static const char color_source[] =
     "                    float depth=texelFetch(dep,s,0).r;\n"
     "                    vec4 world=pc.invVP*vec4(q.xy/q.w,depth,1.);\n"
     "                    if(depth<=0.||abs(world.w)<1e-6||distance(world.xyz/world.w,pt)>.012+.001*q.w)continue;\n"
-    "                    if((!valid||screenOnly)&&cells==0u){\n"
+    "                    if(!valid&&cells==0u){\n"
     "                        material=packUnorm4x8(vec4(texelFetch(albedo,s,0).rgb,0.))|0x01000000u;\n"
     "                        finish=1u;\n"
     "                    }\n"
@@ -718,7 +736,21 @@ static const char color_source[] =
     "                glow=fraction<=0.?0u:packEmission(total/(float(res*res)*fraction));\n"
     "                if(cells==65535u)cells=0u;\n"
     "            }\n"
-    "            if(!current&&glow!=0u)cache.v[3u*gl_NumWorkGroups.x*128u+slot/4u][slot&3u]=cells;\n"
+    "            if(!current){\n"
+    "                if(!valid&&glow==0u)return;\n"
+    "                if(detail){\n"
+    "                    uint bucket=gl_NumWorkGroups.x*128u+20482u+3u*(slot&65535u);\n"
+    "                    if(occupied!=0u&&glow!=0u){\n"
+    "                        uint owner=atomicCompSwap(table.v[bucket].x,0u,slot+1u);\n"
+    "                        if(owner==0u||owner==slot+1u){\n"
+    "                            table.v[bucket+1u]=fine0;\n"
+    "                            table.v[bucket+2u]=fine1;\n"
+    "                            cells|=65536u;\n"
+    "                        }else glow=0u; // Collision falls back to live proposals.\n"
+    "                    }else atomicCompSwap(table.v[bucket].x,slot+1u,0u);\n"
+    "                }\n"
+    "                if(glow!=0u)cache.v[3u*gl_NumWorkGroups.x*128u+slot/4u][slot&3u]=cells;\n"
+    "            }\n"
     "        }\n"
     "        if(glow!=0u)atomicAdd(table.v[gl_NumWorkGroups.x*128u].z,1u);\n"
     "    }\n"
@@ -804,6 +836,7 @@ void vk_ray_remember_color(VkImageView dep,VkImageView albedo,VkImageView surfac
     struct { VkDeviceAddress index,history;float inv[16];uint32_t flags,audit;VkDeviceAddress current; }
         pc={live.index.addr,live.history.addr,{0},flags,live.audit,capture.addr};
     if (live.patches) pc.flags|=8u;
+    if (live.patch_history && live.distribution) pc.flags|=32u;
     if (live.patches && live.distribution && (flags&1u)) pc.flags|=16u;
     memcpy(pc.inv,inverse,sizeof pc.inv);
     rec_CmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,live.color);
@@ -889,7 +922,7 @@ static bool history_init(VkDevice dev) {
         vkDestroyShaderModule(dev,ci.stage.module,NULL);
     }
     return r==VK_SUCCESS &&
-        ray_buffer(&live.index, HISTORY_SLOTS*16+32+4096*16+(live.patches?2*AUDIT_BYTES:(live.audit?AUDIT_BYTES:0)), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false) &&
+        ray_buffer(&live.index, HISTORY_SLOTS*16+32+4096*16+(live.patches?2*AUDIT_BYTES:(live.audit?AUDIT_BYTES:0))+(live.patch_history?65536*48:0), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false) &&
         ray_buffer(&live.history, HISTORY_SLOTS*(TRI_BYTES+(live.patches?4:0)), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
 }
 
@@ -900,7 +933,7 @@ static void history_resolve(VkCommandBuffer cmd,VkImageView depth) {
         float eye[4],relativeVP[16];
     } pc = {capture.addr,live.index.addr,live.history.addr,WORLD_MAX+WATER_MAX,HISTORY_MAX,{0},{0}};
     memcpy(pc.eye, live.eye, sizeof pc.eye);
-    pc.eye[3]=live.distribution ? (live.audit ? 2.f : 1.f)+(live.patches ? 4.f : 0.f) : 0.f;
+    pc.eye[3]=live.distribution ? (live.audit ? 2.f : 1.f)+(live.patches ? 4.f : 0.f)+(live.patch_history ? 8.f : 0.f) : 0.f;
     // A single well-conditioned projection for all stale casters. On a
     // singular view, keep nearby geometry rather than evicting it.
     float to_world[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, pc.eye[0],pc.eye[1],pc.eye[2],1};
@@ -941,6 +974,7 @@ static bool world_init(void) {
     live.retain = !ENV("LARECOMP_WORLD_HISTORY") || atoi(ENV("LARECOMP_WORLD_HISTORY"));
     live.audit = live.retain && ENV("LARECOMP_WORLD_PAIR") && ENV("LARECOMP_WORLD_FIXTURE_DUMP") && atoi(ENV("LARECOMP_WORLD_FIXTURE_DUMP"));
     live.patches = ENV("LARECOMP_WORLD_EMISSION_PATCHES") && atoi(ENV("LARECOMP_WORLD_EMISSION_PATCHES"));
+    live.patch_history = live.patches && ENV("LARECOMP_WORLD_PATCH_HISTORY") && atoi(ENV("LARECOMP_WORLD_PATCH_HISTORY"));
     if (live.retain && !history_init(dev)) goto fail;
     uint32_t slots = live.retain ? WORLD_MAX + WATER_MAX + HISTORY_MAX : WORLD_MAX;
     if (!ray_buffer(&capture, WORLD_HEADER + (slots + WATER_MAX) * TRI_BYTES, input | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |

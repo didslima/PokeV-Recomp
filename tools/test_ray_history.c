@@ -16,7 +16,7 @@
         }                                                                                                              \
     } while (0)
 
-enum { FRAMES = 2048, TABLE = 128, BYTES = 512 * 1024 };
+enum { FRAMES = 2048, TABLE = 128, BYTES = 5 * 1024 * 1024 };
 typedef struct {
     VkDeviceAddress mesh, index, history;
     uint32_t first, capacity;
@@ -27,7 +27,8 @@ int main(int argc, char **argv) {
     assert(argc == 2 || argc == 3);
     bool gloss = argc == 3 && !strcmp(argv[2], "gloss");
     bool surface = argc == 3 && !strcmp(argv[2], "surface");
-    bool patches = argc == 3 && !strcmp(argv[2], "patches");
+    bool persistent = argc == 3 && !strcmp(argv[2], "persistent");
+    bool patches = persistent || (argc == 3 && !strcmp(argv[2], "patches"));
     bool glow = patches || (argc == 3 && !strcmp(argv[2], "emission"));
     bool finish = argc == 3 && !strcmp(argv[2], "finish");
     bool hidden = argc == 3 && !strcmp(argv[2], "hidden");
@@ -105,7 +106,7 @@ int main(int argc, char **argv) {
     VkBufferDeviceAddressInfo info = {.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = buffer};
     VkDeviceAddress start = vkGetBufferDeviceAddress(dev, &info);
     Params pc = {
-        .mesh = start, .index = start + 128 * 1024, .history = start + 384 * 1024, .first = 1, .capacity = FRAMES};
+        .mesh = start, .index = start + 128 * 1024, .history = start + 4 * 1024 * 1024, .first = 1, .capacity = FRAMES};
     for (int i = 0; i < 4; i++)
         pc.relativeVP[i * 5] = 1;
     uint32_t *mesh = base, *index = mesh + 128 * 1024 / 4;
@@ -126,6 +127,14 @@ int main(int argc, char **argv) {
             pc.eye[3]=6.f;
             uint32_t *cache=mesh+(pc.history-start)/4;
             cache[TABLE*12]=0x8103;
+            if (persistent) {
+                pc.eye[3]=14.f;
+                cache[TABLE*12]|=65536;
+                uint32_t *record=index+(TABLE+20482)*4;
+                record[0]=1;
+                record[4]=3;
+                record[11]=0xc0000000u;
+            }
         }
         if (finish) index[3] = 0x72778899;
     }
@@ -304,11 +313,11 @@ int main(int argc, char **argv) {
             if (glow) {
                 assert(index[TABLE * 4 + 3] == FRAMES + 1);
                 assert(mesh[19]==0xfe102030 && mesh[23]==(patches ? 0x0380abc0u : 0x80abc0u));
-                assert(mesh[27]==(patches ? 0x810001ffu : 511u));
+                assert(mesh[27]==(persistent ? 0x814001ffu : patches ? 0x810001ffu : 511u));
                 float area, power;
                 memcpy(&area,index+TABLE*4+9,sizeof area);
                 memcpy(&power,index+TABLE*4+10,sizeof power);
-                assert(index[TABLE*4+8]==0 && area==(patches ? .0625f : .25f) && power>0.f);
+                assert(index[TABLE*4+8]==0 && area==(persistent ? .25f/64.f : patches ? .0625f : .25f) && power>0.f);
                 const uint32_t *record=index+(TABLE+4098)*4;
                 float sample[7];
                 memcpy(sample,record,sizeof sample);
@@ -316,6 +325,10 @@ int main(int argc, char **argv) {
                 assert(sample[2]==0.f && sample[3]==area && sample[6]==power);
                 assert(sample[4]>1.666f && sample[4]<1.667f && sample[5]>.416f && sample[5]<.417f);
                 assert(record[7]==0xff778899u);
+                if (persistent) {
+                    const uint32_t *mask=index+(TABLE+12290+FRAMES*2)*4;
+                    assert(mask[0]==3 && mask[7]==0xc0000000u);
+                }
                 assert(index[2] == 0x80abc010);
             }
             if (finish) {
@@ -327,13 +340,14 @@ int main(int argc, char **argv) {
             for (int i = 1; i <= FRAMES; i++)
                 for (int j = 0; j < 12; j++)
                     assert(mesh[16 + i * 12 + j] == (j == 3 ? material :
-                        (glow && j == 11) ? (((i+1u)<<8)|255u|(patches ? 0x81000000u : 0u)) : mesh[16+j]));
+                        (glow && j == 11) ? (((i+1u)<<8)|255u|(persistent ? 0x81400000u : patches ? 0x81000000u : 0u)) : mesh[16+j]));
         } else if (test == 1 || (test == 2 && hidden)) {
             assert(mesh[13] == 1 && index[0] == 42);
             if (test == 2) assert(index[TABLE * 4 + 4] == 1);
         } else
             assert(mesh[13] == 0 && index[0] == UINT32_MAX);
     }
+    if (persistent) assert(index[(TABLE+20482)*4]==0);
     vkDestroyCommandPool(dev, pool, NULL);
     vkDestroyPipeline(dev, pipe, NULL);
     vkDestroyPipelineLayout(dev, layout, NULL);

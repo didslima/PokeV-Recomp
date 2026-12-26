@@ -453,7 +453,17 @@ proposal mask in a separate buffer (256 KiB including reserved audit space).
 Both light sampling and BRDF hits use this same mask and occupied area.
 These large or partially obscured sources require on-screen confirmation
 at the sampled point and contribute nothing to offscreen reflections.
-Coverage below the sampling grid may still be missed. The audit area
+Coverage below the sampling grid may still be missed.
+
+LARECOMP_WORLD_PATCH_HISTORY=1 additionally lets keyed static geometry
+retain the fine mask when it leaves the view. A 3 MiB sparse table
+stores ownership and two 128-bit masks per slot. Each frame the mask
+is copied into that frame's sampling distribution with a new proposal
+ID. Occupied area and shared-exponent radiance are retained, including
+for water reflection hits. Collisions use live sampling without taking
+over another surface's slot. Eviction releases ownership. A hidden
+source may remain stale until observed again. Unkeyed live surfaces
+still require a visible match. The audit area
 is the proposal area, which can include gaps within a cell.
 
 The fixture diagnostic also saves fixture_hits.png. On an emitting
