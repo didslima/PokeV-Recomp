@@ -154,11 +154,20 @@ static void nothing_is_told(void) {  // (nor anything of an event under way: thi
     for (u64 own = 0; own < 2; own++) assert(version(BATTLE, own) == own && version(WORDS, own) == own);
 }
 
+static int cut;  // the file made next is damaged: too short (1), another byte (2), too long (3)
 static void scene_file(const char *game, bool there) {
     char p[300], *e;
     snprintf(p, sizeof p, "cache/opposite_legendary/%s/romfs/" SCENES "%d.trsog", game, !strcmp(game, "violet"));
     for (e = p; (e = strchr(e, '/')); e++) *e = 0, mkdir(p, 0755), *e = '/';
-    if (there) fclose(fopen(p, "w")); else remove(p);
+    if (!there) { remove(p); return; }
+    static uint8_t d[5644];  // (as test_sv_opposite_legendary.py's scene())
+    for (int i = 0; i < 5644; i++) d[i] = (uint8_t)(i * 7 + 3);
+    d[152] = d[2094] = strcmp(game, "violet") ? 0xe6 : 0xe7, d[153] = d[2095] = 3;
+    if (cut) d[5000] ^= cut == 2;
+    FILE *f = fopen(p, "wb");
+    fwrite(d, 1, cut == 1 ? 5643 : 5644, f);
+    if (cut == 3) fputc(0, f);
+    fclose(f);
 }
 static void on(const char *game, bool made) {
     char p[200];
@@ -188,6 +197,8 @@ int main(void) {
     for (int i = 0; i < 6; i++) setenv(FLAG, NOT[i], 1), on("scarlet", true), is_off();
     setenv(FLAG, "1", 1), on("scarlet", false), is_off();
     on("scarlet", true), scene_file("scarlet", false), sv_opposite_reset(), assert(!sv_opposite_layer()), is_off();  // (made, then lost)
+    for (cut = 1; cut < 4; cut++) scene_file("scarlet", true), sv_opposite_reset(), assert(!sv_opposite_layer()), is_off();  // (damaged)
+    cut = 0;
 
     for (int game = 0; game < 2; game++) {
         const char *name = game ? "violet" : "scarlet";

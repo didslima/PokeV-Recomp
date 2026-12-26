@@ -49,8 +49,11 @@ def main():
     out = os.path.join(args.data, 'cache', 'opposite_legendary', args.game)
     path = os.path.join(out, 'romfs', SCENE % i)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, 'wb') as f: f.write(data)
-    with open(os.path.join(out, '.made'), 'w') as f: f.write('1')
+    made = os.path.join(out, '.made')
+    if os.path.exists(made): os.remove(made)  # (stopped half-way, it isn't made: the runtime checks the file as well)
+    with open(path + '.part', 'wb') as f: f.write(data)
+    os.replace(path + '.part', path)
+    with open(made, 'w') as f: f.write('1')
     print('made', path)
 
 

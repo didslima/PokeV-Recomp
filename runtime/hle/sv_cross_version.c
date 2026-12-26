@@ -178,12 +178,12 @@ void rt_sv_cross_version_script(uint64_t L, uint64_t globals) {
     *(uint64_t *)(uintptr_t)(L + 0x10) = rd64(L + 0x30) + off;  // (the stack may have been moved)
 }
 
-// ---- who may be told otherwise. answer(ci, own): the version to say to the function of this CallInfo; own: the game's
 // Area Zero's second legendary (sv_opposite_legendary.c): the battle and all around it, and the words afterwards
 int sv_opposite_version(int own, bool begins);
 static int legendary(uint64_t ci, int own) { (void)ci; return sv_opposite_version(own, true); }
 static int legendary_words(uint64_t ci, int own) { (void)ci; return sv_opposite_version(own, false); }
 
+// ---- who may be told otherwise. answer(ci, own): the version to say to the function of this CallInfo; own: the game's
 static const struct {
     const char *name;
     uint32_t line, size;  // its linedefined and number of instructions: no other function of the scripts has both

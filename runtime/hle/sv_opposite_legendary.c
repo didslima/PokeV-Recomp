@@ -94,6 +94,12 @@ static uint64_t rd64(uint64_t a) { return *(const uint64_t *)(uintptr_t)a; }
 static uint32_t rd32(uint64_t a) { return *(const uint32_t *)(uintptr_t)a; }
 
 // ---- the scene's file (services/fs.c)
+static uint64_t fnv(const uint8_t *d, uint64_t n) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (uint64_t i = 0; i < n; i++) h = (h ^ d[i]) * 0x100000001b3ull;
+    return h;
+}
+
 // The folder to lay over the game's files, or NULL: the option is off, or nothing made yet (tools/za/sv_opposite_legendary.py)
 const char *sv_opposite_layer(void) {
     extern const char *fs_game_slot(void);
@@ -106,10 +112,13 @@ const char *sv_opposite_layer(void) {
     if (f) made = fgetc(f) == '1', fclose(f);
     snprintf(p, sizeof p, DIR_ "%s/romfs/" SCENE "%d.trsog", slot, !strcmp(slot, "violet"));
     f = made ? fopen(p, "rb") : NULL;
-    made = f;
+    // (all of it, and the game's own: the game would get a damaged one in place of its good one)
+    static uint8_t d[SCENE_SIZE + 1];
+    bool there = f, good = f && fread(d, 1, sizeof d, f) == SCENE_SIZE && fnv(d, SCENE_SIZE) == SCENE_FNV[!strcmp(slot, "violet")];
+    made = good;
     if (f) fclose(f);
     LOG("[opposite] the other game's legendary in Area Zero: %s\n",
-        made ? "on (a prototype)" : "off, its file isn't made yet");
+        made ? "on (a prototype)" : there ? "off, its file is damaged" : "off, its file isn't made yet");
     pthread_mutex_lock(&lock);
     s.on = made;
     pthread_mutex_unlock(&lock);
@@ -123,8 +132,7 @@ void sv_opposite_scene_read(uint64_t addr, const char *path, uint64_t off, uint6
     if (strncmp(path, SCENE, n) || (path[n] != '0' && path[n] != '1') || strcmp(path + n + 1, ".trsog")) return;
     int own = path[n] - '0';
     uint8_t *d = (uint8_t *)(uintptr_t)addr;
-    uint64_t h = 0xcbf29ce484222325ull;
-    for (uint64_t i = 0; !off && size == SCENE_SIZE && i < size; i++) h = (h ^ d[i]) * 0x100000001b3ull;
+    uint64_t h = !off && size == SCENE_SIZE ? fnv(d, size) : 0;
     pthread_mutex_lock(&lock);
     if (s.on) {
         s.reads++, s.model = NO_MODEL;
