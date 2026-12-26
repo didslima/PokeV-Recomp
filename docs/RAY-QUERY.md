@@ -243,7 +243,8 @@ culled by occlusion within the frustum. The counter `occluded casters`
 is a subset of the retained triangle count. With no depth view, or
 `LARECOMP_WORLD_OCCLUDED=0`, this extra retention is disabled.
 Other in-view stale triangles are excluded immediately and retired
-after 16 missed builds.
+after 16 consecutive visible misses. Offscreen and depth-occluded builds
+reset this count without marking the surface fresh for color capture.
 This avoids overlaying an older LOD or wind pose on a live surface.
 After the primary pass, a compute shader projects the center of each fresh
 cached triangle. When the measured depth matches it stores linear diffuse

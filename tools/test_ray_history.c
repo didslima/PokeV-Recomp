@@ -244,7 +244,12 @@ int main(int argc, char **argv) {
     VkMemoryBarrier barrier = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
                                .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
                                .dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT};
-    for (int test = 0; test < (history ? 6 : surface ? 3 : 1); test++) {
+    // Briefly cross the frustum edge after a long turn. The first
+    // visible miss suppresses drawing, but must preserve the cache for
+    // a return offscreen. Sixteen consecutive visible misses retire it.
+    const int phases[] = {0, 1, 2, 1, 2, 2, 3, 4, 5};
+    for (int pass = 0; pass < (history && !hidden ? 9 : history ? 6 : surface ? 3 : 1); pass++) {
+        int test = history && !hidden ? phases[pass] : pass;
         if (collision) {
             // A long camera sweep can leave deleted markers in every slot.
             // Make all inserting threads compete for the same reusable hole.
@@ -282,7 +287,8 @@ int main(int argc, char **argv) {
         CHECK(vkBeginCommandBuffer(cmd, &begin));
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
-        for (int step = 0; step <= ((test || !history) ? 0 : FRAMES); step++) {
+        int repeats = !test && history ? FRAMES : history && !hidden && pass == 5 ? 14 : 0;
+        for (int step = 0; step <= repeats; step++) {
             vkCmdDispatch(cmd, (fine || overflow)?256:grid?64:1, 1, 1);
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1,
                                  &barrier, 0, NULL, 0, NULL);
@@ -430,18 +436,22 @@ int main(int argc, char **argv) {
                     const uint32_t *mask=index+(TABLE+12290+FRAMES*2)*4;
                     assert(mask[0]==3 && mask[7]==0xc0000000u);
                 }
-                assert(index[2] == 0x80abc010);
+                assert(index[2] == 0x80abc0ff);
             }
             if (finish) {
                 assert(index[TABLE * 4 + 3] == 0);
                 assert(mesh[19] == 0xfe102030 && mesh[23] == 0 && mesh[27] == 0x72);
-                assert(index[2] == 16);
+                assert(index[2] == 255);
             }
             uint32_t material = (glow || finish) ? 0xfe778899u : 0x90778899u;
             for (int i = 1; i <= FRAMES; i++)
                 for (int j = 0; j < 12; j++)
                     assert(mesh[16 + i * 12 + j] == (j == 3 ? material :
                         (glow && j == 11) ? (((i+1u)<<8)|255u|(persistent ? 0x81400000u : patches ? 0x81000000u : 0u)) : mesh[16+j]));
+        } else if (test == 2 && !hidden && pass != 5) {
+            assert(mesh[13] == 0 && index[0] == 42 && (index[2] & 255) == 1);
+            if (glow) assert(index[2] == 0x80abc001);
+            if (persistent) assert(index[(TABLE+20482)*4] == 1);
         } else if (test == 3) {
             assert(mesh[13] == 0 && index[0] == 42 && index[1] == 0);
         } else if (test == 1 || test == 4 || (test == 2 && hidden)) {
