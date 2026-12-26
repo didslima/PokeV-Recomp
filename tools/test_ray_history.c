@@ -36,8 +36,10 @@ int main(int argc, char **argv) {
     bool hidden = argc == 3 && !strcmp(argv[2], "hidden");
     bool cdf = argc == 3 && !strncmp(argv[2], "cdf", 3);
     bool merge=cdf && !strcmp(argv[2],"cdfmerge");
-    bool grid=cdf && !strcmp(argv[2],"cdfgrid");
-    int entries = grid ? 4096 : merge ? 257 : cdf ? atoi(argv[2]+3) : 0;
+    bool fine=cdf && !strcmp(argv[2],"cdffine");
+    bool overflow=cdf && !strcmp(argv[2],"cdfoverflow");
+    bool grid=fine || overflow || (cdf && !strcmp(argv[2],"cdfgrid"));
+    int entries = fine ? 1023 : overflow ? 1024 : grid ? 4096 : merge ? 257 : cdf ? atoi(argv[2]+3) : 0;
     bool collision = !shadow && !surface && argc == 3 && !gloss && !glow && !finish && !hidden && !cdf;
     bool history = !shadow && !surface && !collision && !gloss && !cdf;
     bool saturated = collision && !strcmp(argv[2], "saturated");
@@ -153,7 +155,9 @@ int main(int argc, char **argv) {
                 index[4*(i+2)+1]=1;
             }
             for (int i=0;i<6;i++) {
-                float v[3]={i<3?-21.f:21.f,3.f,i<3?-21.f:21.f};
+                float step=fine?1.f:3.f;
+                float edge=(fine?15.f:7.f)*step;
+                float v[3]={i<3?-edge:edge,step,i<3?-edge:edge};
                 memcpy(mesh+4*i,v,sizeof v);
             }
         } else if (!merge) pc.mesh=0;
@@ -279,7 +283,7 @@ int main(int argc, char **argv) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
         for (int step = 0; step <= ((test || !history) ? 0 : FRAMES); step++) {
-            vkCmdDispatch(cmd, grid?64:1, 1, 1);
+            vkCmdDispatch(cmd, (fine || overflow)?256:grid?64:1, 1, 1);
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1,
                                  &barrier, 0, NULL, 0, NULL);
         }
@@ -305,17 +309,18 @@ int main(int argc, char **argv) {
             assert(mask[0]==0x00030003 && mask[7]==0xc000c000);
             for (int j=1;j<7;j++) assert(mask[j]==0);
         } else if (grid) {
-            assert(index[7]==0x80000000u);
-            for (int tile=0;tile<64;tile++) {
-                unsigned row=217090+tile*4097;
+            assert(index[7]==(fine?0xc0000000u:0x80000000u));
+            int side=fine?16:8;
+            for (int tile=0;tile<side*side;tile++) {
+                unsigned row=217090+tile*(fine?1024:4097);
                 float norm;
                 memcpy(&norm,index+4*row+2,4);
                 double sum=0;
                 float last=0;
-                for (int i=0;i<4096;i++) {
-                    int d=(i&1)?7:0;
-                    double dx=6*((tile%8)-d),dz=6*((tile/8)-d);
-                    double w=(i%23+1)/(16.+dx*dx+dz*dz);
+                for (int i=0;i<entries;i++) {
+                    int d=(i&1)?side-1:0;
+                    double size=fine?2.:6.,dx=size*((tile%side)-d),dz=size*((tile/side)-d);
+                    double w=(i%23+1)/((fine?1.75:16.)+dx*dx+dz*dz);
                     sum+=w;
                     uint32_t *record=index+4*(row+i+1);
                     float power,prefix;

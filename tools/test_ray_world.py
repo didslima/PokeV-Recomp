@@ -135,7 +135,7 @@ with tempfile.TemporaryDirectory() as folder:
             path.write_text("".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M)), encoding="utf-8")
             subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
             subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
-            for count in (0, 1, 127, 129, 1237, 4096, 5000, "merge", "grid"):
+            for count in (0, 1, 127, 129, 1237, 4096, 5000, "merge", "grid", "fine", "overflow"):
                 subprocess.run([exe, spv, f"cdf{count}"], check=True)
             # Run the production reprojection function with deterministic
             # 4x4 receiver neighborhoods. Change one rejection cue per lane.

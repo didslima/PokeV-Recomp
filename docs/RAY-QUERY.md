@@ -477,6 +477,15 @@ power table remains active. This option is off by default. It requires
 about 4 MiB beyond the full patch-history layout and an extra compute
 dispatch. Sampling variance can change at cell boundaries.
 
+Geometry-backed indoor lamp shades switch this layout to 16×16 cells
+of 2 m, reusing the same allocation. Each cell has one header and room
+for 1023 proposals. A scene with 1024 or more proposals falls back
+to the 8×8 layout. The grid header selects the same scale and stride
+for both halves of MIS. These shades keep their calibrated emission
+on secondary hits even when a nearby screen pixel belongs to a different
+surface. The GPU tests check every cell at both sides of the capacity
+boundary and at the full outdoor capacity.
+
 LARECOMP_WORLD_LANTERN_PROXY=1 is a narrow diagnostic for the
 academy lantern. On connections to bright sources it skips only a
 shadow-only face matching the measured shell slope and area within

@@ -907,8 +907,9 @@ void vk_ray_remember_color(VkImageView dep,VkImageView albedo,VkImageView surfac
             // Reserve a complete table per cell after the sparse mask cache.
             struct { VkDeviceAddress mesh,index; float eye[4]; } grid={vk_ray_vertices(),vk_ray_mesh_lights(),{0}};
             memcpy(grid.eye,live.eye,sizeof grid.eye);
+            bool fabric=(flags>>8)!=0;
             rec_CmdPushConstants(cmd,live.layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof grid,&grid);
-            rec_CmdDispatch(cmd,64,1,1);
+            rec_CmdDispatch(cmd,fabric?256:64,1,1);
             vk_full_barrier(cmd);
         }
     }
@@ -1003,22 +1004,30 @@ static const char distribution_source[] =
             "    bool grid=gl_NumWorkGroups.x>1u;\n"
             "    if(!grid&&any(notEqual(pc.mesh,uvec2(0))))mergeFaces(lights,count,lane);\n"
             "    uint cell=gl_WorkGroupID.x;\n"
-            "    uint base=grid?217090u+cell*4097u+1u:2u;\n"
+            "    // Fit 16x16 tables of at most 1023 faces into the 64x4097\n"
+            "    // existing entries. Fall back to the full-capacity grid on overflow.\n"
+            "    bool fine=gl_NumWorkGroups.x==256u&&count<1024u;\n"
+            "    if(!fine&&cell>=64u)return;\n"
+            "    uint base=grid?217090u+cell*(fine?1024u:4097u)+1u:2u;\n"
             "    uint span=(count+127u)/128u;\n"
             "    uint first=lane*span,last=min(count,first+span);\n"
             "    float sum=0.;\n"
             "    if(grid){\n"
             "        Data mesh=Data(pc.mesh);\n"
-            "        vec3 center=6.*(floor(pc.eye.xyz/6.)+vec3(int(cell&7u)-4,0,int(cell>>3)-4)+.5);\n"
+            "        // Localized shade lights need a finer PDF than street lamps.\n"
+            "        float size=fine?2.:6.;\n"
+            "        float soft=fine?1.75:16.;\n"
+            "        int side=fine?16:8;\n"
+            "        vec3 center=size*(floor(pc.eye.xyz/size)+vec3(int(cell)%side-side/2,0,int(cell)/side-side/2)+.5);\n"
             "        for(uint i=first;i<last;i++){\n"
             "            uvec4 e=lights.v[i+2u];\n"
             "            vec3 a=uintBitsToFloat(mesh.v[e.x].xyz);\n"
             "            vec3 b=uintBitsToFloat(mesh.v[e.x+1u].xyz);\n"
             "            vec3 c=uintBitsToFloat(mesh.v[e.x+2u].xyz);\n"
-            "            vec3 delta=(a+b+c)/3.-center;\n"
+            "            vec3 delta=((a-center)+(b-center)+(c-center))/3.;\n"
             "            // Soften the proposal over one cell. Actual geometry, intensity\n"
             "            // and visibility are evaluated at the shading point as usual.\n"
-            "            float power=uintBitsToFloat(e.z)/clamp(16.+dot(delta,delta),16.,16384.);\n"
+            "            float power=uintBitsToFloat(e.z)/clamp(soft+dot(delta,delta),soft,16384.);\n"
             "            sum+=power;\n"
             "            lights.v[base+i]=uvec4(e.xy,floatBitsToUint(power),0u);\n"
             "        }\n"
@@ -1039,7 +1048,7 @@ static const char distribution_source[] =
             "    if(lane==0u){\n"
             "        if(grid){\n"
             "            lights.v[base-1u].z=floatBitsToUint(laneSum[127]);\n"
-            "            if(cell==0u)lights.v[1].w|=0x80000000u;\n"
+            "            if(cell==0u)lights.v[1].w|=fine?0xc0000000u:0x80000000u;\n"
             "        }else{\n"
             "            lights.v[1].y=count;\n"
             "            lights.v[1].z=floatBitsToUint(laneSum[127]);\n"
@@ -1249,7 +1258,7 @@ static void world_present(uint64_t frame) {
         if (vmaInvalidateAllocation(g_vk.vma, live.stats.allocation, 0, VK_WHOLE_SIZE) == VK_SUCCESS) {
             uint32_t *p = live.stats.mapped;
             if (live.distribution) {
-                if (live.unique) LOG("[world] duplicate emitter proposals %u/%u\n",p[23]&0x7fffffffu,p[21]);
+                if (live.unique) LOG("[world] duplicate emitter proposals %u/%u\n",p[23]&0x3fffffffu,p[21]);
                 if (live.audit && live.sampled==vk_world_pair) save_mesh_sources(p);
                 float power;
                 memcpy(&power,p+22,sizeof power);
