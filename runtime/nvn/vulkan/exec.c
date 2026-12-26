@@ -10986,7 +10986,8 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[78]; // 76-77: terminal emitter comparison.
+    static TexBackend img[80]; // 78-79: glossy surface guides.
+     // 76-77: terminal emitter comparison.
      // 73-75: night exposure curve and controls.
      // 71-72: diffuse gather controls.
      // 68: compact bright-source mask. 69-70: rejected auxiliary samples.
@@ -13026,37 +13027,46 @@ static void ssgi_apply(TexBackend *tb) {
             VkImageView guides[]={gtao.depth,sss_normals,post_view(meta),post_view(reflection),ssgi.albedo};
             post_pass(cb,"world_rr_hit.frag",guides,5,rr_hit,NULL,false);
         }
-        VkImageView f[2] = {post_view(raw),post_view(meta)};
+        VkImageView f[3] = {post_view(raw),post_view(meta),post_view(meta)};
         // A separate experiment lets RR see stochastic radiance before
         // spatial or temporal accumulation. Keep camera jitter and ray seeds.
         bool rr_raw=world_relight && vk_rr_available() && rr_depth && material && sss_normals &&
                     rr_depth->width==tb->width && rr_depth->height==tb->height &&
                     gtao_env("LARECOMP_WORLD_RR_RAW",0) && !gtao_env("LARECOMP_WORLD_DEBUG",0);
+        bool guided=reflection && material && world_relight && !rr_raw;
+        if (guided) {
+            VkImageView inputs[]={ssgi.albedo,material};
+            TexBackend *finish=post_image(78+k,hw,hh);
+            post_pass(cb,"world_finish.frag",inputs,2,finish,NULL,false);
+            f[2]=post_view(finish);
+        }
         if (!rr_raw) {
+            pc[21]=0;
             pc[20]=1;
-            post_pass(cb, "world_filter.frag", f, 2, filt, NULL, false);
+            post_pass(cb, "world_filter.frag", f, 3, filt, NULL, false);
             pc[20]=2;
             f[0]=post_view(filt);
-            post_pass(cb, "world_filter.frag", f, 2, raw, NULL, false);
+            post_pass(cb, "world_filter.frag", f, 3, raw, NULL, false);
             if (room_active) {
                 pc[20]=4;
                 f[0]=post_view(raw);
-                post_pass(cb,"world_filter.frag",f,2,filt,NULL,false);
+                post_pass(cb,"world_filter.frag",f,3,filt,NULL,false);
                 pc[20]=8;
                 f[0]=post_view(filt);
-                post_pass(cb,"world_filter.frag",f,2,raw,NULL,false);
+                post_pass(cb,"world_filter.frag",f,3,raw,NULL,false);
             }
             if (reflection) {
+                pc[21]=guided;
                 pc[20]=1;
                 f[0]=post_view(reflection);
-                post_pass(cb,"world_filter.frag",f,2,filt,NULL,false);
+                post_pass(cb,"world_filter.frag",f,3,filt,NULL,false);
                 if (room_active) {
                     f[0]=post_view(filt);
                     pc[20]=2;
-                    post_pass(cb,"world_filter.frag",f,2,reflection,NULL,false);
+                    post_pass(cb,"world_filter.frag",f,3,reflection,NULL,false);
                     f[0]=post_view(reflection);
                     pc[20]=4;
-                    post_pass(cb,"world_filter.frag",f,2,filt,NULL,false);
+                    post_pass(cb,"world_filter.frag",f,3,filt,NULL,false);
                 }
                 reflection=filt;
             }
@@ -13084,19 +13094,22 @@ static void ssgi_apply(TexBackend *tb) {
             previous_full=world_full;
             TexBackend *out=post_image_f(24+k,hw,hh,fmt);
             post_pc_big=reprojection;
-            VkImageView history[4]={post_view(raw),post_view(meta),
+            VkImageView history[6]={post_view(raw),post_view(meta),
                 valid ? post_view(post_image_f(25-k,hw,hh,fmt)) : post_view(raw),
-                valid ? post_view(post_image_f(23-k,hw,hh,fmt)) : post_view(meta)};
-            post_pass(cb,"world_temporal.frag",history,4,out,NULL,false);
+                valid ? post_view(post_image_f(23-k,hw,hh,fmt)) : post_view(meta),f[2],f[2]};
+            post_pass(cb,"world_temporal.frag",history,6,out,NULL,false);
             static uint64_t last_gloss;
             if (reflection) {
-                bool reuse=valid && last_gloss==frame;
-                reprojection[18]=reuse;
+                static bool previous_guided;
+                bool reuse=valid && last_gloss==frame && previous_guided==guided;
+                previous_guided=guided;
+                if (reuse && guided) history[5]=post_view(post_image(79-k,hw,hh));
+                reprojection[18]=reuse ? (guided ? 2.f : 1.f) : 0.f;
                 reprojection[19]=(variance ? -1.f : 1.f)*(room_active?.95f:.8f);
                 history[0]=post_view(reflection);
                 history[2]=reuse ? post_view(post_image_f(37-k,hw,hh,fmt)) : history[0];
                 reflection=post_image_f(36+k,hw,hh,fmt);
-                post_pass(cb,"world_temporal.frag",history,4,reflection,NULL,false);
+                post_pass(cb,"world_temporal.frag",history,6,reflection,NULL,false);
                 last_gloss=frame+1;
             }
             memcpy(previous,pc,sizeof previous);
@@ -13117,9 +13130,10 @@ static void ssgi_apply(TexBackend *tb) {
                     int passes=wide?4:1;
                     for (int i=0;i<passes;i++) {
                         f[0]=post_view(*light);
+                        pc[21]=lobe && guided;
                         pc[20]=wide?-(1<<i):(lobe?-2:-4);
                         *light=(passes-i)%2?display:filt;
-                        post_pass(cb,"world_filter.frag",f,2,*light,NULL,false);
+                        post_pass(cb,"world_filter.frag",f,3,*light,NULL,false);
                     }
                 }
             }

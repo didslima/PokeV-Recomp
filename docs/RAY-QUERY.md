@@ -875,6 +875,13 @@ variance estimate uses the accepted history after clipping. Raw Ray
 Reconstruction input bypasses this temporal filter.
 Animation without object motion vectors can leave some lag.
 
+The portable glossy filter also records roughness, metallic weight and
+metallic chroma at the ray origin in a pair of alternating RGBA8 images.
+These guide the initial blur, history rejection, neighborhood clamp and
+adaptive passes. A coplanar metal trim and matte wall can have the same
+base luminance but very different reflected radiance. Diffuse filtering
+ignores this extra guide. Raw Ray Reconstruction skips its allocation.
+
 With variance enabled, `LARECOMP_WORLD_WIDE_FILTER=1` runs the adaptive
 filter at strides 1, 2, 4 and 8 in lighting-buffer pixels. Starting
 with adjacent samples reduces gaps around rare bright lamp paths.

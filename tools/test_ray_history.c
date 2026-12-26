@@ -442,15 +442,16 @@ int main(int argc, char **argv) {
             float expected[8]={1,2,2,2,0,0,9,9};
             for (int i=0;i<8;i++) assert(result[i][0]==expected[i]);
         } else if (temporal) {
-            float result[8][4];
+            float result[17][4];
             memcpy(result,base,sizeof result);
             // A bright neighbor may widen the clamp only on the same
             // receiver. Test both moments and the legacy AO path.
-            for (int i=0;i<8;i++) {
+            for (int i=0;i<17;i++) {
                 float value=result[i][0];
                 assert(isfinite(value) && value>=.25f);
-                if (i==0 || i==7) assert(fabsf(value-.85f)<1e-5f);
-                else if (i==4 || i==6) assert(value==.25f);
+                if (i==14 || i==16) assert(value>.5f);
+                else if (i==0 || i==7 || i==12) assert(fabsf(value-.85f)<1e-5f);
+                else if (i==4 || i==6 || (i>=8 && i<=10)) assert(value==.25f);
                 else assert(value<.27f);
                 if (i==5) assert(result[i][3]<.001f);
             }
@@ -594,7 +595,7 @@ int main(int argc, char **argv) {
     else if (guide)
         puts("GPU reflection hit guides verified across seams, material edges and odd extents");
     else if (temporal)
-        puts("GPU indirect history bounded across depth, normal and albedo edges");
+        puts("GPU indirect history and spatial filtering verified across geometry and finish edges");
     else if (shadow)
         puts("GPU shadow reprojection, reset, disocclusion and clipping verified");
     else if (gloss)

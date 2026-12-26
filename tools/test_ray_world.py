@@ -71,10 +71,12 @@ brdf = (root / "runtime/nvn/vulkan/world_brdf_glsl.h").read_text(encoding="utf-8
 src = src.replace("            WORLD_BRDF_GLSL", brdf)
 normal_source = (root / "runtime/nvn/vulkan/world_normal_glsl.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_NORMAL_GLSL", normal_source)
+finish_source = (root / "runtime/nvn/vulkan/world_finish_glsl.h").read_text(encoding="utf-8")
+src = src.replace("            WORLD_FINISH_GLSL", finish_source)
 display = (root / "runtime/nvn/vulkan/world_display_glsl.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_DISPLAY_GLSL", display)
 with tempfile.TemporaryDirectory() as folder:
-    for name in ("world", "world_water", "world_dome", "world_air_sources", "world_beams", "world_beam_view", "world_adapt", "world_night_curve", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_fixture", "world_rejected", "world_source_hits", "world_material", "world_emission"):
+    for name in ("world", "world_water", "world_dome", "world_air_sources", "world_beams", "world_beam_view", "world_adapt", "world_night_curve", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_finish", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_fixture", "world_rejected", "world_source_hits", "world_material", "world_emission"):
         path = Path(folder) / (name + ".frag")
         body = src.split('if (!strcmp(name, "' + path.name + '")) {', 1)[1].split("\n    }", 1)[0]
         shader = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
@@ -102,6 +104,8 @@ with tempfile.TemporaryDirectory() as folder:
             gather = shader[shader.index("vec2 f=fract(coord);"):shader.index("vec4 gi=sum/")]
         if name == "world_rr_hit":
             guide = shader[shader.index("layout(location=0) out float hit;"):]
+        if name == "world_filter":
+            spatial = shader[shader.index("void main("):]
         if name == "world_temporal":
             temporal = shader[shader.index("vec3 normalOf("):]
         if name == "world_sun_history":
@@ -221,19 +225,26 @@ void main(){
             path = Path(folder) / "temporal.comp"
             temporal = temporal.replace("layout(location=0) out vec4 color;", "vec4 color;")
             temporal = temporal.replace("void main()", "void resolve()").replace("gl_FragCoord.xy", "vec2(1.5)")
+            spatial = spatial.replace("void main()", "void blur()").replace("gl_FragCoord.xy", "vec2(1.5)")
             path.write_text("""#version 460
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_buffer_reference_uvec2 : require
-layout(local_size_x=8) in;
+layout(local_size_x=17) in;
 layout(buffer_reference,std430) buffer Results {vec4 sums[];};
 layout(push_constant) uniform Test {uvec2 outAddr;} outputData;
-struct Params {mat4 toPrevious; vec4 dims;};
+struct Params {mat4 toPrevious; vec4 dims; vec4 prm;};
 Params pc;
 int lane;
 #define textureSize(a,b) ivec2(4)
 #define texelFetch(a,b,c) read_ ## a(b)
 vec4 read_light(ivec2 p){return vec4(vec3(all(equal(p,ivec2(1)))?.25:2.),1.);}
 vec4 read_previous(ivec2 p){return vec4(1.,1.,1.,0.);}
+vec4 read_finish(ivec2 p){
+    return vec4(.2,1.,.5,(lane==11||lane>=13)&&any(notEqual(p,ivec2(1)))?.9:.5);
+}
+vec4 read_oldFinish(ivec2 p){
+    return vec4(lane==8?.8:.2,lane==9?0.:1.,lane==10?.9:.5,.5);
+}
 vec4 read_oldSurface(ivec2 p){return vec4(0.,0.,.4,lane==4?.1:.5);}
 vec4 read_surface(ivec2 p){
     vec4 m=vec4(0.,0.,.4,.5);
@@ -244,12 +255,15 @@ vec4 read_surface(ivec2 p){
     }
     return m;
 }
-""" + temporal + """
+""" + temporal + spatial + """
 void main(){
     lane=int(gl_LocalInvocationID.x);
     pc.toPrevious=mat4(1.);
-    pc.dims=vec4(4,4,lane==6?0:1,lane==5||lane==7?-.8:.8);
-    resolve();
+    pc.dims=vec4(4,4,lane==6?0:(lane>=8?2:1),lane==5||lane==7?-.8:.8);
+    // Equal-depth, equal-luminance neighbors differ only in metallic tint.
+    // Test fixed and adaptive blur with glossy and diffuse weights.
+    pc.prm=vec4(lane>=15?-1.:1.,float(lane&1),0.,0.);
+    if(lane>=13)blur();else resolve();
     Results(outputData.outAddr).sums[lane]=color;
 }
 """, encoding="utf-8")

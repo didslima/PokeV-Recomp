@@ -4,6 +4,7 @@
 #include "world_brdf_glsl.h"
 #include "world_display_glsl.h"
 #include "world_normal_glsl.h"
+#include "world_finish_glsl.h"
 // GLSL -> SPIR-V (shaderc), descriptor layouts from the SPIR-V itself, translated NVN programs, built-in shaders.
 #include <pthread.h>
 #include <shaderc/shaderc.h>
@@ -1611,6 +1612,22 @@ static const char *builtin_src(const char *name, int *stage) {
             "    meta=vec4(e,sqrt(max(luma,0.)),texelFetch(dep,p,0).r);\n"
             "}\n";
     }
+    if (!strcmp(name, "world_finish.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 460\n"
+            "layout(binding=0) uniform sampler2D albedo;\n"
+            "layout(binding=1) uniform sampler2D properties;\n"
+            "layout(push_constant) uniform Params {mat4 invVP;vec4 eye;vec4 prm;vec4 dims;vec4 opts;} pc;\n"
+            "layout(location=0) out vec4 guide;\n"
+            "void main(){\n"
+            "    ivec2 p=min(ivec2(gl_FragCoord.xy*(all(equal(pc.dims.xy,pc.dims.zw))?1.:2.)),textureSize(albedo,0)-1);\n"
+            "    vec4 a=texelFetch(albedo,p,0);\n"
+            "    float metal=texelFetch(properties,p,0).g;\n"
+            "    // The surface guide already stores luminance. Retain metallic chroma.\n"
+            "    guide=vec4(a.a,metal,.5+.5*metal*(a.rb-a.gg));\n"
+            "}\n";
+    }
     if (!strcmp(name, "world_temporal.frag")) {
         *stage = STAGE_FRAGMENT;
         return
@@ -1619,8 +1636,11 @@ static const char *builtin_src(const char *name, int *stage) {
             "layout(binding=1) uniform sampler2D surface;\n"
             "layout(binding=2) uniform sampler2D previous;\n"
             "layout(binding=3) uniform sampler2D oldSurface;\n"
+            "layout(binding=4) uniform sampler2D finish;\n"
+            "layout(binding=5) uniform sampler2D oldFinish;\n"
             "layout(push_constant) uniform Reprojection {mat4 toPrevious;vec4 dims;} pc;\n"
             WORLD_NORMAL_GLSL
+            WORLD_FINISH_GLSL
             "layout(location=0) out vec4 color;\n"
             "void main(){\n"
             "    ivec2 p=ivec2(gl_FragCoord.xy), size=textureSize(light,0);\n"
@@ -1633,6 +1653,8 @@ static const char *builtin_src(const char *name, int *stage) {
             "    vec4 meta=texelFetch(surface,p,0);\n"
             "    if(meta.w<=0.||pc.dims.z==0.)return;\n"
             "    vec3 N=normalOf(meta.xy);\n"
+            "    bool glossy=pc.dims.z>1.;\n"
+            "    vec4 receiver=glossy?texelFetch(finish,p,0):vec4(0);\n"
             "    bool full=all(equal(size,ivec2(pc.dims.xy)));\n"
             "    vec2 uv=full?(vec2(p)+.5)/pc.dims.xy:min(vec2(p)*2.+1.5,pc.dims.xy-.5)/pc.dims.xy;\n"
             "    vec4 clip=pc.toPrevious*vec4((uv*2.-1.)*vec2(1,-1),meta.w,1);\n"
@@ -1653,6 +1675,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "        vec2 w=mix(1.-fract(q),fract(q),vec2(o));\n"
             "        float material=1.-smoothstep(.06,.22,abs(meta.z-m.z));\n"
             "        float a=w.x*w.y*material*smoothstep(.72,.97,dot(N,normalOf(m.xy)))*(1.-smoothstep(.002,.016,dz));\n"
+            "        if(glossy)a*=finishMatch(receiver,texelFetch(oldFinish,c,0));\n"
             "        weight+=a;\n"
             "        vec4 prior=texelFetch(previous,c,0);\n"
             "        if(moments){\n"
@@ -1672,6 +1695,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "        float dz=abs(m.w-meta.w)/max(meta.w,1e-6);\n"
             "        float support=(1.-smoothstep(.006,.035,dz))*smoothstep(.65,.94,dot(N,normalOf(m.xy)));\n"
             "        support*=1.-smoothstep(.08,.24,abs(meta.z-m.z));\n"
+            "        if(glossy)support*=finishMatch(receiver,texelFetch(finish,c,0));\n"
             "        vec4 v=mix(color,texelFetch(light,c,0),support);\n"
             "        lo=min(lo,v);hi=max(hi,v);\n"
             "    }\n"
@@ -1850,14 +1874,18 @@ static const char *builtin_src(const char *name, int *stage) {
             "#version 460\n"
             "layout(binding=0) uniform sampler2D light;\n"
             "layout(binding=1) uniform sampler2D surface;\n"
+            "layout(binding=2) uniform sampler2D finish;\n"
             "layout(push_constant) uniform Params {mat4 invVP;vec4 eye;vec4 prm;vec4 dims;vec4 opts;} pc;\n"
             "layout(location=0) out vec4 color;\n"
             WORLD_NORMAL_GLSL
+            WORLD_FINISH_GLSL
             "void main(){\n"
             "    ivec2 c=ivec2(gl_FragCoord.xy), hi=textureSize(light,0)-1;\n"
             "    vec4 center=texelFetch(surface,c,0);\n"
             "    if(center.w<=0.){color=vec4(0);return;}\n"
             "    vec3 N=normalOf(center.xy);\n"
+            "    bool glossy=pc.prm.y>0.;\n"
+            "    vec4 receiver=glossy?texelFetch(finish,c,0):vec4(0);\n"
             "    bool adaptive=pc.prm.x<0.;\n"
             "    const vec3 Y=vec3(.2126,.7152,.0722);\n"
             "    vec4 ref=texelFetch(light,c,0);\n"
@@ -1873,6 +1901,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "        float a=max(0.,dot(N,normalOf(m.xy)));\n"
             "        float material=1.-.7*smoothstep(.08,.30,abs(m.z-center.z));\n"
             "        float w=exp(-dz*48.-float(x*x+y*y)*.24)*a*a*a*a*material;\n"
+            "        if(glossy)w*=finishMatch(receiver,texelFetch(finish,q,0));\n"
             "        vec4 v=texelFetch(light,q,0);\n"
             "        if(adaptive){\n"
             "            float sigma=sqrt(max(0.,ref.a+v.a));\n"
