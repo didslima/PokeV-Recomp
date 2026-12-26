@@ -449,6 +449,11 @@ if args.log:
             if args.dark and pixels:
                 assert not Image.composite(
                     after, Image.new("RGB", after.size), changed).getbbox(), "Residual water light"
+            if "[world] diffuse sky water control" in log:
+                # The control disables an additive term and preserves all
+                # direct, emissive and specular paths. Allow a code of rounding.
+                loss = ImageChops.subtract(original.convert("RGB"), after)
+                assert all(hi <= 1 for _, hi in loss.getextrema()), "Sky transport darkened the water"
             print("Water pixels changed", pixels)
             if "[world] traced background" in log:
                 assert "saved build/dome_after.png" in log

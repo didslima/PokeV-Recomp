@@ -430,16 +430,31 @@ waves filtered by the projected pixel footprint. Set
 `LARECOMP_WORLD_WAVES=0` for a flat interface.
 
 This is a single interface with a homogeneous medium, estimated RGB
-absorption and scattering coefficients in inverse metres, one visibility
-sample for single scattering, and direct sunlight on the bottom. Mirror
-hits use cached diffuse and emission, direct sun and shadowed point
-lights. With a nonzero local radius, reflection rays also see the
-projected disk of in-range lamps before the first blocker. No local
+absorption and scattering coefficients in inverse metres, and one
+visibility sample per incident direction for single scattering. Sun and
+diffuse sky light reach both the water column and the first bottom hit.
+The sky integral uses a vertical sample weighted by pi. For diffuse
+reflection hits, one ray bisects the sky and surface normals, weighted
+by the projected sky fraction. Both estimates use the same atmospheric
+lookup and cloud field as the sky. A single direction can miss partial
+occlusion or a bright patch of sky. Mirror hits also use cached diffuse
+and emission, direct sun and shadowed point lights. With a nonzero local
+radius, reflection rays also see the projected disk of in-range lamps before the first blocker. No local
 light scattering underwater, multiple internal reflections, shoreline foam or
 displacement yet. The depth
 test can miss shore pixels or accept other horizontal depth writes.
 Without a matching outdoor world pass the original surface stays.
 
+To isolate diffuse sky transport, add
+`LARECOMP_WORLD_WATER_SKY_PAIR=1` to a water pair capture. This
+renders the surface twice in the dump frame. The before image keeps
+specular sky and direct light. The after image adds sky illumination to
+the water column, bottom and reflected diffuse surfaces. The capture
+test checks that this additive pass does not reduce any channel by more
+than one code value. Ordinary water pairs still start with native water.
+
+When the water and opaque depths differ by at most 1e-7, a short
+ray must confirm a captured water surface before shading the shoreline.
 For waterfalls a short ray through the depth sample must intersect a
 steep water triangle in the captured scene (material tag 18). The search
 extends 0.8% of camera distance on either side, clamped to 8 cm–4 m.
