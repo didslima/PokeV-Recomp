@@ -10,6 +10,7 @@
 #include "imgui.h"
 #include <algorithm>
 #include <cstdio>
+#include <optional>
 #include <string>
 
 extern "C" {
@@ -41,6 +42,16 @@ void render_dlc_panel(LauncherController &ctrl, const ui_design::FontSet &fonts,
             if (!st.dlc.busy && st.dlc.slots[slot_index(s)].needs_keys) slot = s;
     }
     const int idx = slot_index(slot);
+    // Both games: which of those set up have their DLC, and one that doesn't
+    std::optional<GameSlot> has, lacks;
+    bool offered = false;  // (Ryujinx has the one missing)
+    for (GameSlot s : {GameSlot::Scarlet, GameSlot::Violet}) {
+        if (!ctrl.has_game_files(s)) continue;
+        if (st.games[slot_index(s)].dlc_count > 0) { has = s; continue; }
+        lacks = s;
+        offered |= st.ryujinx_has_dlc[slot_index(s)];
+    }
+    const bool added = both && has && !lacks;
     const DlcSlotState &last = st.dlc.slots[idx];
     const float btn_h = ui_design::sc(36.0f);
 
@@ -66,24 +77,35 @@ void render_dlc_panel(LauncherController &ctrl, const ui_design::FontSet &fonts,
         }
     } else {
         const bool keys = last.needs_keys;
-        const char *label = keys ? UI_TR("Choose prod.keys", "Escolher prod.keys") : UI_TR("Add DLC", "Adicionar DLC");
+        const char *label = keys ? UI_TR("Choose prod.keys", "Escolher prod.keys")
+                          : added ? UI_TR("DLC added", "DLC adicionada") : UI_TR("Add DLC", "Adicionar DLC");
         if (ui::button(id_add, label, ui::ButtonVariant::Secondary, !ctrl.is_exclusive_action_blocked(),
-                       keys ? ui_design::Icon::Folder : ui_design::Icon::Import, 0.0f, btn_h)) {
+                       keys ? ui_design::Icon::Folder : added ? ui_design::Icon::Check : ui_design::Icon::Import, 0.0f, btn_h)) {
             if (both) ctrl.request_add_dlc_games();
             else ctrl.request_add_dlc(slot);
         }
 
-        std::string failed;
+        std::string failed;  // (or another text made here)
         const char *hint;
         if (last.failed) {
             failed = ui::localize_toast_text(last.message);
             hint = failed.c_str();
-        } else if (both ? st.ryujinx_has_dlc[0] || st.ryujinx_has_dlc[1] : st.games[idx].dlc_count == 0 && st.ryujinx_has_dlc[idx]) {
+        } else if (both ? offered : st.games[idx].dlc_count == 0 && st.ryujinx_has_dlc[idx]) {
             hint = UI_TR("Your DLC was found in Ryujinx: one click adds it here too.",
                          "A sua DLC foi encontrada no Ryujinx: um clique a adiciona aqui também.");
         } else if (place == DlcPanelPlace::Home) {
             hint = UI_TR("Do you have the DLC? Choose its file (.nsp) to play The Teal Mask and The Indigo Disk.",
                          "Você tem a DLC? Escolha o arquivo dela (.nsp) para jogar The Teal Mask e The Indigo Disk.");
+        } else if (added) {
+            hint = UI_TR("Every game set up here has its DLC. To add one again, click and choose its file.",
+                         "Todos os jogos configurados aqui já têm a DLC. Para adicionar de novo, clique e escolha o arquivo.");
+        } else if (has) {
+            char some[256];
+            std::snprintf(some, sizeof some, UI_TR("%s already has its DLC. For %s, choose that game's own file (.nsp, .xci or .nup).",
+                                                   "%s já tem a DLC. Para o %s, escolha o arquivo desse jogo (.nsp, .xci ou .nup)."),
+                          slot_display_name(*has), slot_display_name(*lacks));
+            failed = some;
+            hint = failed.c_str();
         } else {
             hint = UI_TR("One button for both games: choose Violet's DLC, Scarlet's, or both files at once (.nsp, .xci or .nup). Each goes to its own game.",
                          "Um botão para os dois jogos: escolha a DLC do Violet, a do Scarlet ou os dois arquivos de uma vez (.nsp, .xci ou .nup). Cada uma vai para o seu jogo.");

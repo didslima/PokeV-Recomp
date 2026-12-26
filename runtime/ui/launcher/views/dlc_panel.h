@@ -9,7 +9,7 @@ namespace launcher::views {
 
 enum class DlcPanelPlace {
     Home,       // the active game: only while the game has no DLC (or one is being added): one row, nothing once it is there
-    GamesPage,  // both games (`slot` says nothing), always: another DLC can be added, or one that was damaged added again
+    GamesPage,  // both games (`slot` says nothing), always: "DLC added" once each has its own, and one that was damaged can still be added again
 };
 
 // Whether render_dlc_panel() would draw anything.
