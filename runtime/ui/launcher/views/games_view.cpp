@@ -273,11 +273,6 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
                                        "Verifique seu dump 4.0.0 e prod.keys e tente novamente."));
             }
 
-            if (dlc_panel_visible(ctrl, slot, DlcPanelPlace::GameCard)) {
-                ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_2)));
-                render_dlc_panel(ctrl, fonts, slot, DlcPanelPlace::GameCard);
-            }
-
             ui::divider(ui_design::SP_3);
 
             const float btn_h = ui_design::sc(36.0f);
@@ -423,6 +418,15 @@ void render_games_view(LauncherController &ctrl, const ui_design::FontSet &fonts
     render_game_card(ctrl, fonts, GameSlot::Scarlet, card_w, cb);
 
     ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_4)));
+
+    // The DLC, once for both games
+    if (dlc_panel_visible(ctrl, st.active_game, DlcPanelPlace::GamesPage)) {
+        if (ui::card_begin("##games_dlc_strip", ImVec2(0.0f, 0.0f), std::nullopt, ImGuiWindowFlags_NoScrollbar)) {
+            render_dlc_panel(ctrl, fonts, st.active_game, DlcPanelPlace::GamesPage);
+        }
+        ui::card_end();
+        ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_4)));
+    }
 
     // Shared Compilation Cache footer strip
     if (ui::card_begin("##shared_cache_strip", ImVec2(0.0f, 0.0f), std::nullopt, ImGuiWindowFlags_NoScrollbar)) {

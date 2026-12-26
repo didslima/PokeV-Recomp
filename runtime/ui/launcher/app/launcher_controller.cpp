@@ -1,5 +1,6 @@
 #include "launcher_controller.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace launcher {
@@ -456,6 +457,7 @@ bool LauncherController::request_add_dlc(GameSlot slot) {
                             "Wait for the current save or build operation to finish first.");
         return false;
     }
+    dlc_for_games_ = false;
     const DlcBackendHooks &h = hooks_.dlc_hooks;
     const DlcSlotState last = dlc_workflow_->snapshot().slots[slot_index(slot)];
     if (last.needs_keys && !last.packages.empty()) {
@@ -473,26 +475,75 @@ bool LauncherController::request_add_dlc(GameSlot slot) {
     return true;
 }
 
+bool LauncherController::request_add_dlc_games() {
+    std::vector<GameSlot> games;
+    for (GameSlot s : {GameSlot::Violet, GameSlot::Scarlet})
+        if (has_game_files(s)) games.push_back(s);
+    if (!dlc_workflow_ || games.empty()) return false;
+    if (is_exclusive_action_blocked()) {
+        notifications_.push(ToastKind::Warning, "Operation already running",
+                            "Wait for the current save or build operation to finish first.");
+        return false;
+    }
+    dlc_for_games_ = true;
+    const DlcBackendHooks &h = hooks_.dlc_hooks;
+    const DlcSnapshot last = dlc_workflow_->snapshot();
+    for (GameSlot s : games) {
+        const DlcSlotState &l = last.slots[slot_index(s)];
+        if (!l.needs_keys || l.packages.empty()) continue;
+        if (!h.open_keys_picker) return false;
+        h.open_keys_picker(s);
+        return true;
+    }
+    std::vector<DlcTarget> found;  // (Ryujinx's, as in request_add_dlc)
+    for (GameSlot s : games) {
+        const int i = slot_index(s);
+        if (last.slots[i].failed || state_.games[i].dlc_count != 0 || !h.find_ryujinx_packages) continue;
+        std::vector<std::string> packages = h.find_ryujinx_packages(s);
+        if (!packages.empty()) found.push_back({s, state_.games[i].install_dir, std::move(packages)});
+    }
+    if (!found.empty()) return start_dlc_import(std::move(found), "");
+    if (!h.open_package_picker) return false;
+    h.open_package_picker(games[0]);
+    return true;
+}
+
 bool LauncherController::request_import_dlc(GameSlot slot, const std::vector<std::string> &packages) {
-    return !packages.empty() && start_dlc_import(slot, packages, "");
+    if (packages.empty()) return false;
+    if (!dlc_for_games_) return start_dlc_import(slot, packages, "");
+    std::vector<DlcTarget> targets;
+    for (GameSlot s : {GameSlot::Violet, GameSlot::Scarlet})
+        if (has_game_files(s)) targets.push_back({s, state_.games[slot_index(s)].install_dir, packages});
+    return start_dlc_import(std::move(targets), "");
 }
 
 bool LauncherController::request_import_dlc_keys(GameSlot slot, const std::string &keys_file) {
     if (keys_file.empty() || !dlc_workflow_) return false;
-    const DlcSlotState last = dlc_workflow_->snapshot().slots[slot_index(slot)];
-    return !last.packages.empty() && start_dlc_import(slot, last.packages, keys_file);
+    const DlcSnapshot last = dlc_workflow_->snapshot();
+    std::vector<DlcTarget> targets;
+    for (GameSlot s : {GameSlot::Violet, GameSlot::Scarlet}) {
+        const DlcSlotState &l = last.slots[slot_index(s)];
+        if (l.packages.empty() || (dlc_for_games_ ? !l.needs_keys : s != slot)) continue;
+        targets.push_back({s, state_.games[slot_index(s)].install_dir, l.packages});
+    }
+    return !targets.empty() && start_dlc_import(std::move(targets), keys_file);
 }
 
 bool LauncherController::start_dlc_import(GameSlot slot, const std::vector<std::string> &packages,
                                           const std::string &keys_file) {
+    return start_dlc_import({DlcTarget{slot, state_.games[slot_index(slot)].install_dir, packages}}, keys_file);
+}
+
+bool LauncherController::start_dlc_import(std::vector<DlcTarget> targets, const std::string &keys_file) {
     if (!dlc_workflow_) return false;
     // (asked again: the game may have been deleted, or something else started, while the file dialog was open)
-    if (!has_game_files(slot)) {
+    targets.erase(std::remove_if(targets.begin(), targets.end(), [this](const DlcTarget &t) { return !has_game_files(t.slot); }),
+                  targets.end());
+    if (targets.empty()) {
         notifications_.push(ToastKind::Error, "Could not add the DLC", "Set up the game first.");
         return false;
     }
-    if (is_exclusive_action_blocked() ||
-        !dlc_workflow_->start_import(slot, state_.games[slot_index(slot)].install_dir, packages, keys_file)) {
+    if (is_exclusive_action_blocked() || !dlc_workflow_->start_import(targets, keys_file)) {
         notify_file_refused();
         return false;
     }

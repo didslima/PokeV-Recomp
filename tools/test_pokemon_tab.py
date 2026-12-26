@@ -82,15 +82,17 @@ int main(int, char **a) {
     // natures: Modest 15 (+SpA -Atk), Adamant 3 (+Atk -SpA), Jolly 13 (+Spe -SpA), Bold 5 (+Def -Atk), Serious 12
     assert(pk::nature_label({15, "Modest"}) == "Modest (+SpA/-Atk)" && pk::nature_label({13, "Jolly"}) == "Jolly (+Spe/-SpA)");
     assert(pk::nature_label({12, "Serious"}) == "Serious" && pk::nature_up(12) == 0 && pk::nature_up(-1) == 0);
-    {   // the list: by what goes up, then by what goes down, each in the game's order; the neutral ones last, one of them enough
+    {   // the list: by what goes up, then by what goes down, each in the game's order; the neutral ones last, all five
         std::vector<int> ids;
-        for (const auto &n : pk::nature_choices(c.natures, 0)) ids.push_back(n.id);
+        for (const auto &n : pk::nature_choices(c.natures)) ids.push_back(n.id);
         for (size_t i = 1; i < ids.size(); i++) {
             const int a = pk::nature_up(ids[i - 1]), b = pk::nature_up(ids[i]);
             assert(!b || (a && (a < b || (a == b && pk::nature_down(ids[i - 1]) < pk::nature_down(ids[i])))));
         }
-        assert(ids.size() == 22 && pk::nature_up(ids[0]) == 1 && pk::nature_down(ids[0]) == 2);
+        assert(ids.size() == 25 && pk::nature_up(ids[0]) == 1 && pk::nature_down(ids[0]) == 2);
         assert(std::count(ids.begin(), ids.end(), 12) == 1 && std::count(ids.begin(), ids.end(), 0) == 1);
+        // a mint keeps the nature by birth; a neutral one has none but Serious, so the Pokémon takes it itself
+        assert(pk::nature_by_birth(3, 15) == 15 && pk::nature_by_birth(12, 15) == 15 && pk::nature_by_birth(0, 15) == 0 && pk::nature_by_birth(0, 0) == 0);
         const auto az = pk::by_name({{1, "Water"}, {2, "Bug"}, {3, "Fire"}});
         assert(az[0].id == 2 && az[1].id == 3 && az[2].id == 1);
     }

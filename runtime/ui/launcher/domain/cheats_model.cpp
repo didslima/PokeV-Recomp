@@ -98,13 +98,6 @@ int cheat_icon_item(const std::string &id) {
     return 0;
 }
 
-std::string cheat_icon_item_list() {
-    std::string out;
-    for (const auto &c : default_cheat_catalog())
-        if (const int item = cheat_icon_item(c.id)) out += (out.empty() ? "" : ",") + std::to_string(item);
-    return out;
-}
-
 int cheat_parse_clamp_qty(const char *text, int current_qty, int max_qty) {
     if (!text) return current_qty;
     while (*text == ' ' || *text == '\t') text++;

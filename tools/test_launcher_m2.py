@@ -2870,9 +2870,9 @@ def build_and_run_vk_glue_suite(cxx, extra_flags, label, td):
 
 
 def check_cheat_icons():
-    """Every item cheat's icon is the item the save editor gives, and what the start screen asks zaprompts for."""
+    """Every item cheat's icon is the item the save editor gives,."""
     model = (ROOT / "runtime/ui/launcher/domain/cheats_model.cpp").read_text(encoding="utf-8")
-    table = model[model.index("int cheat_icon_item("):model.index("std::string cheat_icon_item_list(")]
+    table = model[model.index("int cheat_icon_item("):model.index("int cheat_parse_clamp_qty(")]
     icons = {k: int(v) for k, v in re.findall(r'\{"(\w+)", (\d+)\}', table)}
     engine = (ROOT / "tools/zaimport/SaveCheatEngine.cs").read_text(encoding="utf-8")
     items = {k: int(v) for k, v in re.findall(r'\["(\w+)"\] = new\("\w+", InventoryType\.\w+, (\d+)\)', engine)}

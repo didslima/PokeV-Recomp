@@ -1,5 +1,5 @@
-// "Add DLC" for one game: the button, what it will do or how it went, and the running import's bar. The same panel on Home
-// (the active game) and on the Games page's cards; LauncherController::request_add_dlc() does the work.
+// "Add DLC": the button, what it will do or how it went, and the running import's bar. The same panel on Home (the active
+// game) and, once for both games, on the Games page; LauncherController::request_add_dlc() / _games() do the work.
 #pragma once
 
 #include "../../design/typography.h"
@@ -8,8 +8,8 @@
 namespace launcher::views {
 
 enum class DlcPanelPlace {
-    Home,      // only while the game has no DLC (or one is being added): one row, nothing once it is there
-    GameCard,  // always: another DLC can be added, or one that was damaged added again
+    Home,       // the active game: only while the game has no DLC (or one is being added): one row, nothing once it is there
+    GamesPage,  // both games (`slot` says nothing), always: another DLC can be added, or one that was damaged added again
 };
 
 // Whether render_dlc_panel() would draw anything.

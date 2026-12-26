@@ -802,16 +802,17 @@ static void test_uat_navigation_and_isolation(const fs::path &tmp) {
         assert(std::fabs((nr.max.y - nr.min.y) - (lr.max.y - lr.min.y)) < 0.5f);
         assert(nr.max.x < lr.min.x);
         assert(lr.max.x < vp.x);
-        // Verify the real 3-column ##pk_row1 ImGuiTable was created & stretched properly
+        // Verify the real 4-column ##pk_row1 ImGuiTable was created & stretched properly
         bool found_pk_row1 = false;
         for (int ti = 0; ti < GImGui->Tables.GetBufSize(); ti++) {
             ImGuiTable *tbl = GImGui->Tables.GetByIndex(ti);
-            if (!tbl || tbl->ColumnsCount != 3 || !tbl->OuterWindow || !tbl->OuterWindow->Name) continue;
+            if (!tbl || tbl->ColumnsCount != 4 || !tbl->OuterWindow || !tbl->OuterWindow->Name) continue;
             if (std::strstr(tbl->OuterWindow->Name, "##pk_form_scroll")) {
                 found_pk_row1 = true;
                 assert(tbl->Columns[0].WidthGiven > 80.0f);   // Nickname stretched
-                assert(tbl->Columns[1].WidthGiven >= 72.0f);  // Level fixed
-                assert(tbl->Columns[2].WidthGiven >= 52.0f);  // Shiny fixed
+                assert(tbl->Columns[1].WidthGiven > 80.0f);   // Held item stretched
+                assert(tbl->Columns[2].WidthGiven >= 72.0f);  // Level fixed
+                assert(tbl->Columns[3].WidthGiven >= 52.0f);  // Shiny fixed
                 assert(tbl->OuterRect.Max.x <= vp.x);
             }
         }
@@ -1085,42 +1086,40 @@ static void test_dlc_entry_points(const fs::path &tmp) {
     assert(imports == 1 && imported_slot == 0 && dialogs[0] == 1);
     assert(!drawn("##home_dlc_add_violet") && drawn("##home_play"));  // (nothing left to offer: Home is as before)
 
-    // Games: each card's button is its own game's, whichever is active
+    // Games: one button for both games, none on the cards; Violet has its DLC and Ryujinx nothing: the file dialog
     games();
-    click("##gc_dlc_add_scarlet");
-    assert(dialogs[1] == 1 && dialogs[0] == 1 && ctrl.state().active_game == GameSlot::Violet);
-    click("##gc_dlc_add_violet");  // (another DLC for a game that has one: always picked by hand)
-    assert(dialogs[0] == 2 && imports == 1);
+    assert(!drawn("##gc_dlc_add_scarlet") && !drawn("##gc_dlc_add_violet"));
+    click("##games_dlc_add");
+    assert(dialogs[0] + dialogs[1] == 2 && imports == 1 && ctrl.state().active_game == GameSlot::Violet);
 
-    // Running: the bar and Cancel in place of that card's button, everything that touches game files greyed out
+    // Running: the bar and Cancel in place of the button, everything that touches game files greyed out
     ryujinx[1] = {"/r/s.nsp"};
     hold = true;
     answer = DlcImportResult{};
     answer.message = "cancelled";
-    click("##gc_dlc_add_scarlet");
+    click("##games_dlc_add");
     assert(ctrl.state().dlc.busy && ctrl.state().dlc.target_slot == GameSlot::Scarlet);
-    assert(drawn("##gc_dlc_cancel_scarlet") && !drawn("##gc_dlc_add_scarlet") && drawn("##gc_dlc_add_violet"));
-    click("##gc_dlc_add_violet");
+    assert(drawn("##games_dlc_cancel") && !drawn("##games_dlc_add"));
     click("##gc_delete");
     click("##gc_clear_cache");
     click("##gc_recompile");
-    assert(dialogs[0] == 2 && ctrl.state().confirm_modal.kind == PendingConfirmKind::None && !ctrl.state().build.busy);
-    click("##gc_dlc_cancel_scarlet");
+    assert(ctrl.state().confirm_modal.kind == PendingConfirmKind::None && !ctrl.state().build.busy);
+    click("##games_dlc_cancel");
     finish();
     assert(imports == 2 && !ctrl.state().dlc.busy && !ctrl.is_exclusive_action_blocked());
-    assert(drawn("##gc_dlc_add_scarlet") && !drawn("##gc_dlc_cancel_scarlet"));
+    assert(drawn("##games_dlc_add") && !drawn("##games_dlc_cancel"));
 
     // No prod.keys: the same button asks for them, here and on Home
     hold = false;
     answer.needs_keys = true;
-    click("##gc_dlc_add_scarlet");
+    click("##games_dlc_add");
     finish();
-    click("##gc_dlc_add_scarlet");
-    assert(imports == 3 && keys[1] == 1 && dialogs[1] == 1);
+    click("##games_dlc_add");
+    assert(imports == 3 && keys[1] == 1 && dialogs[0] + dialogs[1] == 2);
     assert(ctrl.switch_active_game(GameSlot::Scarlet));
     ctrl.navigate_to(NavSection::Home);
     click("##home_dlc_add_scarlet");
-    assert(keys[1] == 2 && keys[0] == 0 && dialogs[1] == 1);
+    assert(keys[1] == 2 && keys[0] == 0 && dialogs[0] + dialogs[1] == 2);
     ctrl.shutdown();
 }
 

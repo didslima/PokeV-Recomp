@@ -635,7 +635,8 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                 const int cols = (grid_w >= ui_design::sc(540.0f)) ? 3 : 2;
                 const float gap = ui_design::sc(ui_design::SP_3);
                 const float tile_w = std::floor((grid_w - gap * (cols - 1)) / cols);
-                const float tile_h = ui_design::sc(74.0f);
+                // (as tall as the quick actions beside them: the picture above, its name and level under it)
+                const float tile_h = std::floor(std::clamp(tile_w * 0.62f, ui_design::sc(134.0f), ui_design::sc(168.0f)));
                 const float rad_md = ui_design::sc(ui_design::RAD_MD);
                 ImDrawList *dl = ImGui::GetWindowDrawList();
 
@@ -667,8 +668,9 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
 
                     if (filled) {
                         const auto &mon = party[static_cast<size_t>(i)];
-                        const float spr = ui_design::sc(48.0f);
-                        const ImVec2 spr_a(p.x + ui_design::sc(12.0f), p.y + (tile_h - spr) * 0.5f);
+                        const float text_h = ui_design::sc(46.0f);
+                        const float spr = std::min(tile_h - text_h, tile_w - ui_design::sc(16.0f));
+                        const ImVec2 spr_a(std::floor(p.x + (tile_w - spr) * 0.5f), p.y + ui_design::sc(4.0f));
                         const ImVec2 spr_b(spr_a.x + spr, spr_a.y + spr);
                         uint64_t tid = cb.lookup_party_icon
                                            ? cb.lookup_party_icon(mon.species, mon.form, mon.shiny, mon.egg)
@@ -677,24 +679,24 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                             dl->AddImage(static_cast<ImTextureID>(tid), spr_a, spr_b);
                         } else {
                             ui_design::draw_pokeball_fallback(
-                                dl, ImVec2(spr_a.x + spr * 0.5f, spr_a.y + spr * 0.5f), ui_design::sc(16.0f));
+                                dl, ImVec2(spr_a.x + spr * 0.5f, spr_a.y + spr * 0.5f), ui_design::sc(24.0f));
                         }
 
-                        const float tx = spr_b.x + ui_design::sc(10.0f);
-                        const float text_max_x = b.x - ui_design::sc(mon.shiny ? 26.0f : 10.0f);
-                        dl->PushClipRect(ImVec2(tx, p.y), ImVec2(text_max_x, b.y), true);
-                        if (fonts.body_bold) {
-                            dl->AddText(fonts.body_bold, fonts.body_bold->FontSize * ImGui::GetIO().FontGlobalScale,
-                                        ImVec2(tx, p.y + ui_design::sc(17.0f)), ui_design::to_u32(t.text_primary), mon.name.c_str());
-                        } else {
-                            dl->AddText(ImVec2(tx, p.y + ui_design::sc(17.0f)), ui_design::to_u32(t.text_primary), mon.name.c_str());
-                        }
+                        ImFont *nf = fonts.body_bold ? fonts.body_bold : ImGui::GetFont();
+                        ImFont *cf = fonts.caption ? fonts.caption : ImGui::GetFont();
+                        const float nfsz = nf->FontSize * ImGui::GetIO().FontGlobalScale;
+                        const float cfsz = cf->FontSize * ImGui::GetIO().FontGlobalScale;
+                        const auto centred = [&](ImFont *f, float fsz, float y, ImVec4 col, const char *txt) {
+                            const float room = tile_w - ui_design::sc(16.0f);
+                            const float x = p.x + ui_design::sc(8.0f) + std::max(0.0f, (room - f->CalcTextSizeA(fsz, FLT_MAX, 0.0f, txt).x) * 0.5f);
+                            dl->PushClipRect(ImVec2(p.x + ui_design::sc(8.0f), p.y), ImVec2(b.x - ui_design::sc(8.0f), b.y), true);
+                            dl->AddText(f, fsz, ImVec2(std::floor(x), y), ui_design::to_u32(col), txt);
+                            dl->PopClipRect();
+                        };
                         char lvl_buf[24];
                         std::snprintf(lvl_buf, sizeof lvl_buf, "%s %d", UI_TR("Lv.", "Nv."), mon.level);
-                        ImFont *cf = fonts.caption ? fonts.caption : ImGui::GetFont();
-                        dl->AddText(cf, cf->FontSize * ImGui::GetIO().FontGlobalScale,
-                                    ImVec2(tx, p.y + ui_design::sc(41.0f)), ui_design::to_u32(t.text_secondary), lvl_buf);
-                        dl->PopClipRect();
+                        centred(nf, nfsz, b.y - ui_design::sc(43.0f), t.text_primary, mon.name.c_str());
+                        centred(cf, cfsz, b.y - ui_design::sc(22.0f), t.text_secondary, lvl_buf);
 
                         if (mon.shiny) {
                             ui_design::draw_shiny_sparkles(dl, ImVec2(b.x - ui_design::sc(18.0f), p.y + ui_design::sc(10.0f)),

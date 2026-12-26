@@ -524,7 +524,7 @@ void draw_mon_cell(PokemonWorkflow &wf, const PokemonViewCallbacks &cb, int box,
 
     if (!m) {
         dl->AddRectFilled(pos, b, ui_design::to_u32(t.bg_sidebar), ui_design::sc(ui_design::RAD_SM));
-        dl->AddRect(pos, b, ui_design::to_u32(ui_design::with_alpha(t.border_subtle, 0.55f)), ui_design::sc(ui_design::RAD_SM), 0, 1.0f);
+        dl->AddRect(pos, b, ui_design::to_u32(ui_design::with_alpha(t.border_subtle, t.border_subtle.w * 0.55f)), ui_design::sc(ui_design::RAD_SM), 0, 1.0f);
         return;
     }
 
@@ -561,6 +561,15 @@ void draw_mon_cell(PokemonWorkflow &wf, const PokemonViewCallbacks &cb, int box,
 
     if (shiny && !m->egg) draw_sparkle(dl, ImVec2(b.x - ui_design::sc(10.0f), pos.y + ui_design::sc(10.0f)), ui_design::scf(5.5f), ui_design::to_u32(t.status_warning));
     if (!shown.legal && !m->egg) dl->AddCircleFilled(ImVec2(pos.x + ui_design::sc(9.0f), pos.y + ui_design::sc(9.0f)), ui_design::scf(3.8f), ui_design::to_u32(shown.unknown_origin ? t.status_warning : t.status_danger));
+    const int held = (e != st.edits.end()) ? e->second.item : m->v.item;
+    if (held && !m->egg && cb.lookup_item_icon) {  // (the item it holds: the bag's icon, once made)
+        if (const uint64_t tex = cb.lookup_item_icon(held, icon_budget)) {
+            const float is = std::floor(std::min(ui_design::sc(22.0f), h * 0.42f));
+            const ImVec2 ia(pos.x + ui_design::sc(3.0f), b.y - is - ui_design::sc(3.0f)), ib(ia.x + is, ia.y + is);
+            dl->AddRectFilled(ia, ib, ui_design::to_u32(ui_design::with_alpha(t.bg_canvas, 0.72f)), ui_design::sc(5.0f));
+            dl->AddImage(static_cast<ImTextureID>(tex), ia, ib);
+        }
+    }
     if (e != st.edits.end()) dl->AddCircleFilled(ImVec2(b.x - ui_design::sc(9.0f), b.y - ui_design::sc(9.0f)), ui_design::scf(3.8f), ui_design::to_u32(slot_accent));
 
     if (hov) {
@@ -745,14 +754,19 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
                                          (undo_wraps ? save_btn_h + item_sp_y : 0.0f));
         const float body_h = std::max(ui_design::sc(80.0f), ImGui::GetContentRegionAvail().y - footer_h);
         const float dd_h = std::max(ui_design::sc(compact_v ? 26.0f : 28.0f), ImGui::GetTextLineHeight() + ui_design::sc(10.0f));
-        ImGui::BeginChild("##pk_form_scroll", ImVec2(0.0f, body_h), false,
+        // (wider than its contents by `ring` on each side: a focused field's ring is drawn around it, and was cut off here)
+        const float ring = ui_design::sc(8.0f);
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() - ring);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ring, ui_design::sc(4.0f)));
+        ImGui::BeginChild("##pk_form_scroll", ImVec2(cw + ring * 2.0f, body_h), ImGuiChildFlags_AlwaysUseWindowPadding,
                           ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NavFlattened);
+        ImGui::PopStyleVar();
 
         const float fcw = ImGui::GetContentRegionAvail().x;
         const float col_gap = ui_design::sc(12.0f);
         const float c2 = std::max(ui_design::sc(120.0f), (fcw - col_gap) * 0.5f);
 
-        // Row 1: Nickname | Level | Shiny (aligned label baseline + matched control midline at every resolution)
+        // Row 1: Nickname | Held item | Level | Shiny (aligned label baseline + matched control midline at every resolution)
         const float lvl_w = ui_design::sc((fcw < ui_design::sc(420.0f)) ? 72.0f : 88.0f);
         const char *shiny_lbl = UI_TR("Shiny", "Shiny");
         float shiny_lbl_w = 0.0f;
@@ -764,8 +778,9 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
         const float toggle_off_y = std::max(0.0f, std::floor((ctrl_h - ui_design::sc(20.0f)) * 0.5f));
 
         ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(col_gap * 0.5f, ui_design::sc(2.0f)));
-        if (ImGui::BeginTable("##pk_row1", 3, ImGuiTableFlags_NoPadOuterX | ImGuiTableFlags_SizingFixedFit)) {
-            ImGui::TableSetupColumn("##pk_c_nick", ImGuiTableColumnFlags_WidthStretch);
+        if (ImGui::BeginTable("##pk_row1", 4, ImGuiTableFlags_NoPadOuterX | ImGuiTableFlags_SizingFixedFit)) {
+            ImGui::TableSetupColumn("##pk_c_nick", ImGuiTableColumnFlags_WidthStretch, 0.42f);
+            ImGui::TableSetupColumn("##pk_c_item", ImGuiTableColumnFlags_WidthStretch, 0.58f);  // (a TM's has its move's name)
             ImGui::TableSetupColumn("##pk_c_lvl", ImGuiTableColumnFlags_WidthFixed, lvl_w);
             ImGui::TableSetupColumn("##pk_c_shiny", ImGuiTableColumnFlags_WidthFixed, shiny_w);
 
@@ -778,8 +793,10 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
                 ImGui::SetTooltip("%s", UI_TR("Nickname (empty: the species' name)", "Apelido (vazio: nome da espécie)"));
             }
             ImGui::TableSetColumnIndex(1);
-            ImGui::TextColored(t.text_muted, "%s", UI_TR("Level", "Nível"));
+            ImGui::TextColored(t.text_muted, "%s", UI_TR("Held item", "Item"));
             ImGui::TableSetColumnIndex(2);
+            ImGui::TextColored(t.text_muted, "%s", UI_TR("Level", "Nível"));
+            ImGui::TableSetColumnIndex(3);
             ImGui::TextColored(t.text_muted, "%s", shiny_lbl);
             if (fonts.caption) ImGui::PopFont();
 
@@ -792,8 +809,11 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
                 v.nickname = nick;
             }
             ImGui::TableSetColumnIndex(1);
-            pk_number_field("##level", -FLT_MIN, &v.level, 1, 100, en, UI_TR("Level", "Nível"));
+            pk_dropdown("item", nullptr, ImGui::GetContentRegionAvail().x, &v.item, st.cat.items, st.cat, UI_TR("None", "Nenhum"),
+                        en, fonts, nullptr, false, ctrl_h);
             ImGui::TableSetColumnIndex(2);
+            pk_number_field("##level", -FLT_MIN, &v.level, 1, 100, en, UI_TR("Level", "Nível"));
+            ImGui::TableSetColumnIndex(3);
             if (toggle_off_y > 0.0f) ImGui::SetCursorPosY(ImGui::GetCursorPosY() + toggle_off_y);
             ui::toggle_switch("##shiny", &v.shiny, en);
 
@@ -805,8 +825,8 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
         ImGui::Dummy(ImVec2(0.0f, row_sp));
 
         // Row 2: Nature | Ability. One nature is shown, the one the stats follow: changing it is what a mint does, and the
-        // nature by birth stays (marked in the list).
-        std::vector<pk::Named> natures = pk::nature_choices(st.cat.natures, base->v.nature);
+        // nature by birth stays (marked in the list; but see nature_by_birth).
+        std::vector<pk::Named> natures = pk::nature_choices(st.cat.natures);
         for (auto &n : natures) {
             const int up = pk::nature_up(n.id);
             n.group = up ? std::string("+ ") + pk_stat_tr(up) : std::string(UI_TR("Neutral", "Neutra"));
@@ -829,14 +849,7 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
 
         ImGui::Dummy(ImVec2(0.0f, row_sp));
 
-        // Row 3: Held item (a TM's has its move's name: the whole width)
-        ImGui::BeginGroup();
-        pk_dropdown("item", UI_TR("Held item", "Item"), fcw, &v.item, st.cat.items, st.cat, UI_TR("None", "Nenhum"), en, fonts, nullptr, false, dd_h);
-        ImGui::EndGroup();
-
-        ImGui::Dummy(ImVec2(0.0f, row_sp));
-
-        // Row 4: Tera Type | Ball
+        // Row 3: Tera Type | Ball
         ImGui::BeginGroup();
         pk_dropdown("tera", UI_TR("Tera Type", "Tera Type"), c2, &v.tera, pk::by_name(st.cat.types), st.cat, nullptr,
                     en && base->tera_editable, fonts, nullptr, false, dd_h);
@@ -848,18 +861,21 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
 
         ImGui::Dummy(ImVec2(0.0f, compact_v ? ui_design::sc(ui_design::SP_1) : ui_design::sc(ui_design::SP_3)));
 
-        // Row 5: Moves + "All moves" toggle (those it can't have are marked in the list)
-        if (fonts.caption) ImGui::PushFont(fonts.caption);
-        ImGui::TextColored(t.text_muted, "%s", UI_TR("Moves", "Golpes"));
-        const char *im_lbl = UI_TR("All moves", "Todos os golpes");
-        const float im_w = ImGui::CalcTextSize(im_lbl).x + ui_design::sc(50.0f);
-        ui::align_right(im_w);
-        ImGui::TextColored(st.show_illegal_moves ? t.status_danger : t.text_muted, "%s", im_lbl);
-        if (fonts.caption) ImGui::PopFont();
-        ImGui::SameLine(0.0f, ui_design::sc(6.0f));
-        bool show_ill = st.show_illegal_moves;
-        if (ui::toggle_switch("##illegal_moves", &show_ill, true)) {
-            wf.set_show_illegal_moves(show_ill);
+        // Row 4: Moves + "All moves" toggle (those it can't have are marked in the list)
+        {   // (both texts level with the middle of the switch)
+            const ImVec2 mp = ImGui::GetCursorScreenPos();
+            const float sw_w = ui_design::sc(38.0f), sw_h = ui_design::sc(20.0f);
+            const char *im_lbl = UI_TR("All moves", "Todos os golpes");
+            if (fonts.caption) ImGui::PushFont(fonts.caption);
+            const float text_y = mp.y + std::floor((sw_h - ImGui::GetTextLineHeight()) * 0.5f);
+            ImGui::SetCursorScreenPos(ImVec2(mp.x, text_y));
+            ImGui::TextColored(t.text_muted, "%s", UI_TR("Moves", "Golpes"));
+            ImGui::SetCursorScreenPos(ImVec2(mp.x + fcw - sw_w - ui_design::sc(8.0f) - ImGui::CalcTextSize(im_lbl).x, text_y));
+            ImGui::TextColored(st.show_illegal_moves ? t.status_danger : t.text_muted, "%s", im_lbl);
+            if (fonts.caption) ImGui::PopFont();
+            ImGui::SetCursorScreenPos(ImVec2(mp.x + fcw - sw_w, mp.y));
+            bool show_ill = st.show_illegal_moves;
+            if (ui::toggle_switch("##illegal_moves", &show_ill, true)) wf.set_show_illegal_moves(show_ill);
         }
 
         for (int k = 0; k < 4; k++) {
@@ -884,7 +900,7 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
 
         ImGui::Dummy(ImVec2(0.0f, compact_v ? ui_design::sc(ui_design::SP_1) : ui_design::sc(ui_design::SP_3)));
 
-        // ---- Row 6: Separate IVs section (0..31 per stat + Max action)
+        // ---- Row 5: Separate IVs section (0..31 per stat + Max action)
         const bool compact_grid = (fcw < ui_design::sc(430.0f));
         const int nat_up = pk::nature_up(v.stat_nature);
         const int nat_down = pk::nature_down(v.stat_nature);
@@ -951,7 +967,7 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
             ImGui::Dummy(ImVec2(1.0f, compact_v ? ui_design::sc(ui_design::SP_2) : ui_design::sc(ui_design::SP_3)));
         }
 
-        // ---- Row 7: Smogon-inspired Stats & EVs distribution panel
+        // ---- Row 6: Smogon-inspired Stats & EVs distribution panel
         // Slider scale: 0..63 units (step 1 = 4 EVs, max effective distributable budget 127 units = 508 EVs).
         // Non-multiple-of-4 existing EVs are preserved untouched until the user adjusts that stat's slider.
         {
@@ -1167,26 +1183,44 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
                     pk::ev_apply_slider_step(v.evs, k, step);
                 }
                 if (en && ImGui::IsItemHovered()) {
-                    const int max_ev = pk::slider_to_ev(max_step);
-                    if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) && step != max_step) {
-                        pk::ev_apply_slider_step(v.evs, k, max_step);
-                    }
+                    if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) v.evs[k] = 0;
                     if ((v.evs[k] % 4) != 0) {
-                        ImGui::SetTooltip(UI_TR("%s EV: %d (kept as it is until moved)\nRight click: max (%d)",
-                                                "%s EV: %d (fica como está até mover)\nBotão direito: máx (%d)"),
-                                          snm, v.evs[k], max_ev);
+                        ImGui::SetTooltip(UI_TR("%s EV: %d (kept as it is until moved)\nRight click: 0",
+                                                "%s EV: %d (fica como está até mover)\nBotão direito: 0"),
+                                          snm, v.evs[k]);
                     } else {
-                        ImGui::SetTooltip(UI_TR("%s EV: %d\nRight click: max (%d)", "%s EV: %d\nBotão direito: máx (%d)"),
-                                          snm, v.evs[k], max_ev);
+                        ImGui::SetTooltip(UI_TR("%s EV: %d\nRight click: 0", "%s EV: %d\nBotão direito: 0"), snm, v.evs[k]);
                     }
                 }
 
-                // 4) Effective EV readout (exact saved value, with * marker if non-multiple-of-4)
+                // 4) Effective EV readout (exact saved value, with * marker if non-multiple-of-4). As the IVs' names: a left click
+                // gives it all that is left, a right click takes it all away
+                bool ev_hot = false;
+                if (en) {
+                    const ImVec2 ea(x_ev - ui_design::sc(2.0f), ry + ui_design::sc(3.0f));
+                    const ImVec2 eb(x_ev + ev_col_w + ui_design::sc(4.0f), ry + row_h - ui_design::sc(3.0f));
+                    char nid[12];
+                    std::snprintf(nid, sizeof nid, "##evn%d", k);
+                    ImGui::SetCursorScreenPos(ea);
+                    if (ui_invisible_button(nid, ImVec2(eb.x - ea.x, eb.y - ea.y),
+                                            ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_EnableNav)) {
+                        if (ImGui::IsMouseReleased(ImGuiMouseButton_Right)) v.evs[k] = 0;
+                        else pk::ev_apply_slider_step(v.evs, k, pk::EV_SLIDER_MAX);
+                    }
+                    ev_hot = ImGui::IsItemHovered();
+                    if (ev_hot) {
+                        gdl->AddRectFilled(ea, eb, ui_design::to_u32(t.surface_hover), ui_design::sc(ui_design::RAD_SM));
+                        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                        ImGui::SetTooltip(UI_TR("Left click: the most it can have (%d) · right click: 0", "Botão esquerdo: o máximo possível (%d) · direito: 0"),
+                                          pk::slider_to_ev(pk::ev_slider_max_step(v.evs, k)));
+                    }
+                    if (ImGui::IsItemFocused()) ui::draw_focus_ring(gdl, ea, eb, ui_design::sc(ui_design::RAD_SM));
+                }
                 char evbuf[16];
                 if ((v.evs[k] % 4) != 0) std::snprintf(evbuf, sizeof evbuf, "%d*", v.evs[k]);
                 else std::snprintf(evbuf, sizeof evbuf, "%d", v.evs[k]);
                 const ImVec2 evsz = cf->CalcTextSizeA(cfsz, FLT_MAX, 0.0f, evbuf);
-                const ImVec4 ev_txt_col = (v.evs[k] > 0) ? t.text_primary : t.text_muted;
+                const ImVec4 ev_txt_col = (v.evs[k] > 0 || ev_hot) ? t.text_primary : t.text_muted;
                 gdl->AddText(cf, cfsz, ImVec2(x_ev + ev_col_w - evsz.x, ry + (row_h - evsz.y) * 0.5f),
                              ui_design::to_u32(ev_txt_col), evbuf);
 
@@ -1231,6 +1265,8 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
         }
 
         ImGui::EndChild();
+
+        if (v.stat_nature != before.stat_nature) v.nature = pk::nature_by_birth(v.stat_nature, base->v.nature);
 
         // Apply form edits back to workflow (triggers 350ms debounced PKHeX legality preview)
         if (!(v == before)) {
@@ -1327,6 +1363,7 @@ void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fon
     const bool followed = wf.follow_active_game(lst.active_game);  // (before the icons: they come from this game's files)
 
     if (cb.kick_icons) cb.kick_icons();
+    if (cb.kick_item_icons) cb.kick_item_icons();
     wf.poll();
 
     const auto &st = wf.state();

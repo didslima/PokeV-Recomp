@@ -243,6 +243,88 @@ static void test_keys_asked_for_next(const fs::path &tmp) {
     r.assert_free();
 }
 
+// The Games page's button: every game that is set up, each taking its own
+static void test_both_games(const fs::path &tmp) {
+    const std::string none = "no Pok\xc3\xa9mon DLC packages found in these files";
+    auto for_slots = [none](Rig &r, bool violet, bool scarlet) {  // (whose DLC the picked files hold)
+        r.b.run = [&r, violet, scarlet, none](const JobContext &) {
+            DlcImportResult res;
+            res.ok = r.b.last_slot == GameSlot::Violet ? violet : scarlet;
+            if (!res.ok) res.not_its_dlc = true, res.message = none;
+            return res;
+        };
+    };
+    for (int has = 0; has < 4; has++) {  // one dialog; the files are offered to both
+        Rig r(tmp);
+        const bool v = has & 1, s = has & 2;
+        for_slots(r, v, s);
+        assert(r.c.request_add_dlc_games() && r.b.package_dialogs[0] + r.b.package_dialogs[1] == 1);
+        assert(r.c.request_import_dlc(GameSlot::Violet, {"/d/a.nsp", "/d/b.nsp"}));
+        r.finish();
+        assert(r.b.imports == 2 && r.b.last_dir == "games/scarlet");
+        assert(r.toast("DLC added to Pok\xc3\xa9mon Violet") == v && r.toast("DLC added to Pok\xc3\xa9mon Scarlet") == s);
+        // the one that found nothing of its own is no failure beside the other; neither: said once
+        assert(r.toast("Could not add the DLC", none) == !has && r.last(GameSlot::Violet).failed == !has && !r.last(GameSlot::Scarlet).failed);
+        assert(r.c.state().games[0].has_dlc == v && r.c.state().games[1].has_dlc == s);
+        r.assert_free();
+    }
+    {   // a real failure is told beside the other's success
+        Rig r(tmp);
+        r.b.run = [&r](const JobContext &) {
+            if (r.b.last_slot == GameSlot::Scarlet) return failed("damaged");
+            DlcImportResult ok; ok.ok = true; return ok;
+        };
+        assert(r.c.request_add_dlc_games() && r.c.request_import_dlc(GameSlot::Violet, {"/d/a.nsp"}));
+        r.finish();
+        assert(r.toast("DLC added to Pok\xc3\xa9mon Violet") && r.toast("Could not add the DLC", "damaged") && r.last(GameSlot::Scarlet).failed);
+        r.assert_free();
+    }
+    {   // the keys, asked for once, serve both
+        Rig r(tmp);
+        r.b.run = [&r](const JobContext &) {
+            if (r.b.last_keys.empty()) return failed("prod.keys missing", true);
+            DlcImportResult ok; ok.ok = true; return ok;
+        };
+        assert(r.c.request_add_dlc_games() && r.c.request_import_dlc(GameSlot::Violet, {"/d/a.nsp"}));
+        r.finish();
+        assert(r.b.imports == 2 && r.c.request_add_dlc_games() && r.b.keys_dialogs[0] + r.b.keys_dialogs[1] == 1);
+        assert(r.c.request_import_dlc_keys(GameSlot::Violet, "/k/prod.keys"));
+        r.finish();
+        assert(r.b.imports == 4 && r.c.state().games[0].has_dlc && r.c.state().games[1].has_dlc);
+        r.assert_free();
+    }
+    {   // Ryujinx's, each game's own, by the click
+        Rig r(tmp, GameSlot::Violet, [](Backend &b) { b.ryujinx[0] = {"/r/v.nsp"}; b.ryujinx[1] = {"/r/s.nsp"}; });
+        std::vector<std::string> seen;
+        r.b.run = [&](const JobContext &) { seen.push_back(slot_key(r.b.last_slot) + r.b.last_packages.at(0)); DlcImportResult ok; ok.ok = true; return ok; };
+        assert(r.c.request_add_dlc_games());
+        r.finish();
+        assert((seen == std::vector<std::string>{"violet/r/v.nsp", "scarlet/r/s.nsp"}) && r.b.package_dialogs[0] + r.b.package_dialogs[1] == 0);
+        r.assert_free();
+    }
+    {   // cancelled during the first: the second doesn't start
+        Rig r(tmp);
+        std::atomic<bool> in{false};
+        r.b.run = [&in](const JobContext &ctx) { in = true; until([&] { return ctx.is_cancelled(); }); return failed("cancelled"); };
+        assert(r.c.request_add_dlc_games() && r.c.request_import_dlc(GameSlot::Violet, {"/d/a.nsp"}));
+        until([&] { return in.load(); });
+        r.c.request_cancel_dlc();
+        r.finish();
+        assert(r.b.imports == 1 && !r.last(GameSlot::Violet).failed && !r.last(GameSlot::Scarlet).failed);
+        r.assert_free();
+    }
+    {   // one game set up: that one alone; Home's button after a dialog of the other: its game alone again
+        Rig r(tmp, GameSlot::Violet, [](Backend &b) { b.ready[1] = GameReadiness::NotInstalled; });
+        assert(r.c.request_add_dlc_games() && r.c.request_import_dlc(GameSlot::Violet, {"/d/a.nsp"}));
+        r.finish();
+        assert(r.b.imports == 1 && r.b.last_slot == GameSlot::Violet);
+        Rig q(tmp);
+        assert(q.c.request_add_dlc_games() && q.c.request_add_dlc(GameSlot::Scarlet) && q.c.request_import_dlc(GameSlot::Scarlet, {"/d/a.nsp"}));
+        q.finish();
+        assert(q.b.imports == 1 && q.b.last_slot == GameSlot::Scarlet);
+    }
+}
+
 static void test_game_that_cannot_take_it(const fs::path &tmp) {
     for (GameReadiness bad : {GameReadiness::NotInstalled, GameReadiness::ForeignFiles}) {
         Rig r(tmp, GameSlot::Violet, [bad](Backend &b) { b.ready[1] = bad; b.ryujinx[1] = {"/r/teal.nsp"}; });
@@ -424,6 +506,7 @@ int main(int, char **argv) {
     test_ryujinx_missing_then_added(tmp);
     test_no_dlc_in_the_files(tmp);
     test_keys_asked_for_next(tmp);
+    test_both_games(tmp);
     test_game_that_cannot_take_it(tmp);
     test_conflicting_operations(tmp);
     test_busy_is_always_released(tmp);

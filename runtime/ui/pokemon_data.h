@@ -330,14 +330,16 @@ static inline std::string nature_label(const Named &n, const char *const *stats 
     return n.name + " (+" + stats[nature_up(n.id)] + "/-" + stats[nature_down(n.id)] + ")";
 }
 // The natures to choose for the stats: by what they raise, then by what they lower (Atk, Def, SpA, SpD, Spe), the neutral
-// ones last. Of those only Serious, the one neutral mint, and `own` (the Pokémon's nature by birth) if it is one.
-static inline std::vector<Named> nature_choices(const std::vector<Named> &natures, int own) {
-    std::vector<Named> v;
-    for (auto &n : natures)
-        if (nature_up(n.id) || n.id == 12 || n.id == own) v.push_back(n);
+// ones last.
+static inline std::vector<Named> nature_choices(std::vector<Named> v) {
     auto key = [](const Named &n) { return nature_up(n.id) ? nature_up(n.id) * 10 + nature_down(n.id) : 100; };
     std::stable_sort(v.begin(), v.end(), [&](const Named &a, const Named &b) { return key(a) < key(b); });
     return v;
+}
+// The nature by birth that goes with a nature chosen for the stats: the Pokémon's `own`, as a mint leaves it. There is no
+// mint for a neutral nature other than Serious: the Pokémon has to be of that nature itself (PKHeX: not legal otherwise).
+static inline int nature_by_birth(int chosen, int own) {
+    return nature_up(chosen) || chosen == 12 ? own : chosen;
 }
 static inline std::vector<Named> by_name(std::vector<Named> v) {
     std::stable_sort(v.begin(), v.end(), [](const Named &a, const Named &b) { return fold(a.name) < fold(b.name); });
