@@ -80,7 +80,7 @@ src = src.replace("            WORLD_FINISH_GLSL", finish_source)
 display = (root / "runtime/nvn/vulkan/world_display_glsl.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_DISPLAY_GLSL", display)
 with tempfile.TemporaryDirectory() as folder:
-    for name in ("world", "world_water", "world_dome", "world_air_sources", "world_beams", "world_beam_view", "world_adapt", "world_night_curve", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_finish", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_fixture", "world_rejected", "world_source_hits", "world_material", "world_emission"):
+    for name in ("world", "world_water", "world_dome", "world_air_sources", "world_beams", "world_beam_view", "world_adapt", "world_night_curve", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_finish", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_fixture", "world_receiver", "world_rejected", "world_source_hits", "world_material", "world_emission"):
         path = Path(folder) / (name + ".frag")
         body = src.split('if (!strcmp(name, "' + path.name + '")) {', 1)[1].split("\n    }", 1)[0]
         shader = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
@@ -799,6 +799,18 @@ if args.log:
             if args.dark:
                 assert not new.getbbox(), "Night curve added light in darkness"
             print("Night curve bounds", ImageChops.difference(old, new).getbbox())
+    if "[vk] saved build/receiver_" in log:
+        folder = args.log.parent / "build"
+        shape = None
+        for key in ("color", "finish", "tags"):
+            file = f"receiver_{key}.png"
+            assert f"[vk] saved build/{file}" in log
+            with Image.open(folder / file) as data:
+                assert shape in (None, data.size) and data.convert("RGB").getbbox(), file
+                shape = data.size
+                if key == "tags":
+                    counts_by_tag = data.getchannel(0).histogram()
+                    print("Receiver stencil counts", {i: count for i, count in enumerate(counts_by_tag) if count})
     if "[vk] saved build/gather_before.png" in log:
         from PIL import ImageChops
         folder = args.log.parent / "build"

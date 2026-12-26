@@ -958,6 +958,23 @@ For a source-off control, capture a nonzero sun dump frame with relighting
 and dark test enabled, then run `tools/test_ray_world.py --log LOG --dark`.
 This checks the raw bounce visualization independently of the final HUD.
 
+### Receiver inspection
+
+With isolated lighting, material and stencil inputs and a sun dump frame,
+`LARECOMP_WORLD_RECEIVER_DUMP=1` saves three full-resolution images under
+`build/`. These images inspect the inputs before lighting, and use the same
+decoded metallic channel as the renderer.
+
+* `receiver_color.png` shows base color with a 1/2.2 display exponent.
+* `receiver_finish.png` packs roughness, metallic and specular level in RGB.
+* `receiver_tags.png` stores the stencil byte in red. Green and blue show
+  the signed normal dot products with the view and directional light.
+  Decode each dot product as twice the normalized channel minus one.
+  The normal is sampled before any facing correction.
+
+Pixels with no scene depth are black. Only enable these diagnostics
+for local testing.
+
 ### Outdoor transmission
 
 The optional transmission pass runs on the full-resolution depth grid.

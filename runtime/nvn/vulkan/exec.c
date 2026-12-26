@@ -8523,6 +8523,7 @@ static bool water_path_enabled(void) {
 }
 
 
+static TexBackend *receiver_dump[3];
 static TexBackend *rr_depth, *sun_dump, *bounce_dump, *gloss_dump, *emission_dump, *fixture_dump[3], *rejected_dump[2], *live_dump, *blade_dump, *bias_dump, *filtered_sun_dump, *connection_dump, *balance_dump;
 static NvnTexEntry *gtao_tex_entry(ShaderInfo *si, int i);
 static struct {
@@ -10994,7 +10995,8 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[80]; // 78-79: glossy surface guides.
+    static TexBackend img[83]; // 80-82: receiver audit.
+     // 78-79: glossy surface guides.
      // 76-77: terminal emitter comparison.
      // 73-75: night exposure curve and controls.
      // 71-72: diffuse gather controls.
@@ -12471,6 +12473,12 @@ void vk_save_skin_pair(uint64_t frame) {
         renderer_save_texture_tex(terminal_pair[1],"build/terminal_after.png");
         terminal_pair[0]=terminal_pair[1]=NULL;
     }
+    if (receiver_dump[0]) {
+        renderer_save_texture_tex(receiver_dump[0],"build/receiver_color.png");
+        renderer_save_texture_tex(receiver_dump[1],"build/receiver_finish.png");
+        renderer_save_texture_tex(receiver_dump[2],"build/receiver_tags.png");
+        receiver_dump[0]=receiver_dump[1]=receiver_dump[2]=NULL;
+    }
     if (connection_dump) {
         renderer_save_texture_tex(connection_dump,"build/connections.png");
         connection_dump=NULL;
@@ -12789,6 +12797,21 @@ static void ssgi_apply(TexBackend *tb) {
             post_pass(cb,"world_material.frag",inputs,2,decoded,NULL,false);
             post_nearest_count=saved_count;
             material=post_view(decoded);
+        }
+        if (sun_dump && world_relight && material && world_stencil && gtao_env("LARECOMP_WORLD_RECEIVER_DUMP",0)) {
+            VkImageView inputs[]={gtao.depth,sss_normals,ssgi.albedo,material,world_stencil};
+            float audit[32];
+            memcpy(audit,world_pc,sizeof audit);
+            int saved_count=post_nearest_count;
+            post_nearest_count=5;
+            post_pc_big=audit;
+            for (int i=0;i<3;i++) {
+                audit[28]=(float)i;
+                receiver_dump[i]=post_image(80+i,w,h);
+                post_pass(cb,"world_receiver.frag",inputs,5,receiver_dump[i],NULL,false);
+            }
+            post_pc_big=pc;
+            post_nearest_count=saved_count;
         }
         VkImageView src[8] = {gtao.depth,sss_normals,ssgi.albedo,atmosphere.map,atmosphere.params,world_air,atmosphere.params,ssgi.albedo};
         float shade_gain=0.f;

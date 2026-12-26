@@ -2033,6 +2033,38 @@ static const char *builtin_src(const char *name, int *stage) {
             "                        texelFetch(base,p,0).a,texelFetch(mat,p,0).g);\n"
             "}\n";
     }
+    if (!strcmp(name, "world_receiver.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 460\n"
+            "layout(binding=0) uniform sampler2D dep;\n"
+            "layout(binding=1) uniform sampler2D norms;\n"
+            "layout(binding=2) uniform sampler2D base;\n"
+            "layout(binding=3) uniform sampler2D mat;\n"
+            "layout(binding=4) uniform usampler2D stencilTex;\n"
+            "layout(push_constant) uniform Params {mat4 invVP;vec4 eye;vec4 sun;vec4 dims;vec4 opts;} pc;\n"
+            "layout(location=0) out vec4 debug;\n"
+            WORLD_NORMAL_GLSL
+            "void main(){\n"
+            "    ivec2 p=ivec2(gl_FragCoord.xy);\n"
+            "    debug=vec4(0,0,0,1);\n"
+            "    float z=texelFetch(dep,p,0).r;\n"
+            "    if(z<=0.)return;\n"
+            "    vec4 a=texelFetch(base,p,0);\n"
+            "    vec4 m=texelFetch(norms,p,0);\n"
+            "    if(pc.opts.x==0.)debug.rgb=pow(max(a.rgb,vec3(0)),vec3(1./2.2));\n"
+            "    else if(pc.opts.x==1.)debug.rgb=vec3(a.a,texelFetch(mat,p,0).g,m.a);\n"
+            "    else{\n"
+            "        uvec3 b=uvec3(round(m.rgb*255.));\n"
+            "        vec2 e=vec2(b.x*16u+(b.y>>4),(b.y&15u)*256u+b.z)*(2./4095.)-1.;\n"
+            "        vec3 N=normalOf(e);\n"
+            "        vec2 uv=gl_FragCoord.xy/vec2(textureSize(dep,0));\n"
+            "        vec4 h=pc.invVP*vec4((uv*2.-1.)*vec2(1,-1),z,1.);\n"
+            "        vec3 V=normalize(pc.eye.xyz*h.w-h.xyz);\n"
+            "        debug.rgb=vec3(float(texelFetch(stencilTex,p,0).r)/255.,.5+.5*dot(N,V),.5+.5*dot(N,normalize(pc.sun.xyz)));\n"
+            "    }\n"
+            "}\n";
+    }
     if (!strcmp(name, "world_fixture.frag")) {
         *stage = STAGE_FRAGMENT;
         return
