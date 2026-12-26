@@ -300,6 +300,19 @@ void main(){
         }
         if(bits!=0u)residual+=1.;
     }
+    // A clear path must integrate to the same value for every jitter.
+    for(int segment=0;segment<3;segment++){
+        float limit=segment==0?1.1:(segment==1?160.:1400.);
+        float rate=.00125+float(k%128u)/128000.;
+        float trans=1.,total=0.,previous=0.;
+        for(int j=0;j<(segment==2?14:8);j++){
+            vec2 tap=airStep(j,float(k%128u)/128.,min(limit,160.),limit,rate,trans);
+            if(!(tap.x>=previous-.001 && tap.x<=limit+.001 && tap.y>=0.))residual+=1.;
+            previous=tap.x;
+            total+=tap.y;
+        }
+        if(!(abs(total*rate-(1.-exp(-limit*rate)))<.00001))residual+=1.;
+    }
     vec2 chord=airInterval(8.,0.,20.,1.);
     vec2 clipped=airInterval(8.,0.,7.,1.);
     vec2 behind=airInterval(-1.,0.,7.,1.);

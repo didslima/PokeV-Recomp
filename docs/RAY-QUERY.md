@@ -484,9 +484,13 @@ the water pair. The capture test checks for overlap with changed water.
 Both options use the traced dome and water path. Haze integrates a
 camera-relative exponential height profile beyond 18 metres and uses
 the atmospheric lookup table for its color. The beam pass runs at a
-quarter of each image dimension. Eight near samples and up to six additional samples out to the cloud
-base or 1.4 km test directional visibility through the triangle scene
-and cloud field.
+quarter of each image dimension. Eight near samples and up to six
+additional samples out to the cloud base or 1.4 km test directional
+visibility through the triangle scene and cloud field. Each interval
+gets the exact integral of exponential attenuation. The visibility
+sample is drawn within that interval in proportion to transmittance.
+This keeps a fully visible air column stable across jitter values.
+Geometry and cloud shadow boundaries still have sampling noise.
 The local approximation clips the view segment to a four-metre sphere
 around each bright triangle and checks visibility at two angular
 quadrature points. Sources fade between 56 and 64 metres. It skips
