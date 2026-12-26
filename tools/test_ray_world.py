@@ -400,6 +400,24 @@ if args.log:
             assert all(math.isfinite(float(row[k])) for k in ("x", "y", "z", "area", "u", "v", "power"))
             assert float(row["area"]) >= 0 and float(row["power"]) >= 0
             assert len(row["rgb"]) == 6 and 0 <= int(row["finish"]) <= 255
+        # Before duplicate removal the CSV reported only original power.
+        # Newer captures include the final PDF weights and vertex indices.
+        if records and "original_power" in records[0]:
+            for row in records:
+                weight, original = float(row["power"]), float(row["original_power"])
+                assert math.isfinite(original) and original >= 0
+                assert weight == 0 or weight == original
+                assert int(row["vertex"]) >= 0 and int(row["vertex"]) % 3 == 0
+            info = re.search(
+                r"(?:\[world\] duplicate emitter proposals (\d+)/(\d+)\s+)?"
+                r"\[world\] saved build/mesh_sources.csv at \d+\s+"
+                r"\[world\] mesh lights (\d+)/(\d+) weight (\S+)", log)
+            assert info and int(info[3]) == len(records), "Audit does not match the proposal count"
+            if info[1]:
+                assert int(info[2]) == len(records)
+                assert int(info[1]) <= sum(float(row["power"]) == 0 for row in records)
+            total = math.fsum(float(row["power"]) for row in records)
+            assert math.isclose(total, float(info[5]), rel_tol=2e-5, abs_tol=1e-8), "PDF normalization mismatch"
         print(len(records), "sampled mesh light records")
     if "[vk] saved build/fixture_color.png" in log:
         from PIL import ImageChops
