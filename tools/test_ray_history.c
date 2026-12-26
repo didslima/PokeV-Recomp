@@ -26,7 +26,8 @@ typedef struct {
 
 int main(int argc, char **argv) {
     assert(argc == 2 || argc == 3);
-    bool shadow = argc == 3 && !strcmp(argv[2], "shadow");
+    bool temporal = argc == 3 && !strcmp(argv[2], "temporal");
+    bool shadow = temporal || (argc == 3 && !strcmp(argv[2], "shadow"));
     bool gloss = argc == 3 && !strcmp(argv[2], "gloss");
     bool surface = argc == 3 && !strcmp(argv[2], "surface");
     bool persistent = argc == 3 && !strcmp(argv[2], "persistent");
@@ -423,6 +424,19 @@ int main(int argc, char **argv) {
             }
             assert(total==sum);
             if (merge) assert(index[7]==pairs);
+        } else if (temporal) {
+            float result[8][4];
+            memcpy(result,base,sizeof result);
+            // A bright neighbor may widen the clamp only on the same
+            // receiver. Test both moments and the legacy AO path.
+            for (int i=0;i<8;i++) {
+                float value=result[i][0];
+                assert(isfinite(value) && value>=.25f);
+                if (i==0 || i==7) assert(fabsf(value-.85f)<1e-5f);
+                else if (i==4 || i==6) assert(value==.25f);
+                else assert(value<.27f);
+                if (i==5) assert(result[i][3]<.001f);
+            }
         } else if (shadow) {
             float result[8][4];
             memcpy(result,base,sizeof result);
@@ -549,6 +563,8 @@ int main(int argc, char **argv) {
         puts("GPU non-emissive material kept opaque through offscreen retention");
     else if (cdf)
         printf("GPU emitter distribution verified for %d sources\n", entries);
+    else if (temporal)
+        puts("GPU indirect history bounded across depth, normal and albedo edges");
     else if (shadow)
         puts("GPU shadow reprojection, reset, disocclusion and clipping verified");
     else if (gloss)

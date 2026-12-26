@@ -830,7 +830,11 @@ channel for a running estimate of luminance variance. Diffuse and glossy
 histories are independent. High relative variance permits longer history
 and wider neighborhood clipping. An additional spatial pass only filters
 the displayed estimate, leaving the reprojected samples untouched.
-Disocclusion rejection still uses depth, normal, and material agreement.
+Depth, normal and albedo brightness guide both history rejection
+and the current neighborhood clamp. A bright background sample cannot
+widen a foreground clamp across a large depth discontinuity. The next
+variance estimate uses the accepted history after clipping. Raw Ray
+Reconstruction input bypasses this temporal filter.
 Animation without object motion vectors can leave some lag.
 
 With variance enabled, `LARECOMP_WORLD_WIDE_FILTER=1` runs the adaptive

@@ -93,6 +93,8 @@ with tempfile.TemporaryDirectory() as folder:
             downlight = shader[shader.index("bool recessedLight("):shader.index("void main(")]
         if name == "world_material":
             decode = shader[shader.index("vec4 decodeSurface("):shader.index("void main(")]
+        if name == "world_temporal":
+            temporal = shader[shader.index("vec3 normalOf("):]
         if name == "world_sun_history":
             shadow = shader[shader.index("vec2 octAt("):]
         if name == "world_water":
@@ -205,6 +207,47 @@ void main(){
             subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
             subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
             subprocess.run([exe, spv, "shadow"], check=True)
+            # Run the production indirect resolve with a dark foreground
+            # point adjacent to bright samples on either side of an edge.
+            path = Path(folder) / "temporal.comp"
+            temporal = temporal.replace("layout(location=0) out vec4 color;", "vec4 color;")
+            temporal = temporal.replace("void main()", "void resolve()").replace("gl_FragCoord.xy", "vec2(1.5)")
+            path.write_text("""#version 460
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+layout(local_size_x=8) in;
+layout(buffer_reference,std430) buffer Results {vec4 sums[];};
+layout(push_constant) uniform Test {uvec2 outAddr;} outputData;
+struct Params {mat4 toPrevious; vec4 dims;};
+Params pc;
+int lane;
+#define textureSize(a,b) ivec2(4)
+#define texelFetch(a,b,c) read_ ## a(b)
+vec4 read_light(ivec2 p){return vec4(vec3(all(equal(p,ivec2(1)))?.25:2.),1.);}
+vec4 read_previous(ivec2 p){return vec4(1.,1.,1.,0.);}
+vec4 read_oldSurface(ivec2 p){return vec4(0.,0.,.4,lane==4?.1:.5);}
+vec4 read_surface(ivec2 p){
+    vec4 m=vec4(0.,0.,.4,.5);
+    if(any(notEqual(p,ivec2(1)))){
+        if(lane==1||lane==5)m.w=.1;
+        if(lane==2)m.xy=vec2(1.);
+        if(lane==3)m.z=.95;
+    }
+    return m;
+}
+""" + temporal + """
+void main(){
+    lane=int(gl_LocalInvocationID.x);
+    pc.toPrevious=mat4(1.);
+    pc.dims=vec4(4,4,lane==6?0:1,lane==5||lane==7?-.8:.8);
+    resolve();
+    Results(outputData.outAddr).sums[lane]=color;
+}
+""", encoding="utf-8")
+            spv = path.with_suffix(".spv")
+            subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
+            subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
+            subprocess.run([exe, spv, "temporal"], check=True)
             path = Path(folder) / "gloss.comp"
             path.write_text("""#version 460
 #extension GL_EXT_buffer_reference2 : require
