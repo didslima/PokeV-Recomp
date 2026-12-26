@@ -26,6 +26,7 @@
 // The start screen's save tools change a save in place: edit_before / edit_after carry its line over.
 #include "../hle.h"
 #include "../rt.h"
+#include "sv_opposite_save.h"
 #include "sv_save_format.h"
 #include <errno.h>
 #include <pthread.h>
@@ -356,21 +357,40 @@ bool sv_opposite_save_has(void) {  // the save being played, as loaded or since 
     return has;
 }
 
-// ---- from the start screen: its tools change dir's save in place (the game isn't running on it: save_lock)
-unsigned sv_opposite_edit_before(const char *dir) {
+// ---- from the start screen: its tools change dir's save in place (the game isn't running on it: save_lock). The changed save
+// has another hash, so what was known of it is written down again. Only what was: a save not listed isn't after it either.
+// And only for the same adventure's: where the file system has no locks, another program may have put another save there.
+static bool save_trainer(const char *dir, uint8_t id[16], uint32_t *trainer) {  // (under io)
     char path[1200];
-    uint8_t id[16];
+    uint32_t len = 0;
+    Save save;
     snprintf(path, sizeof path, "%s/main", dir);
-    pthread_mutex_lock(&io);
-    unsigned games = save_id(path, id) ? list_find(dir, id) : 0;
-    pthread_mutex_unlock(&io);
-    return games;
+    if (!save_read(path, &save)) return false;
+    memcpy(id, save.p + save.n, 16);
+    const uint8_t *p = clear_block(&save, TRAINER_KEY, &len);
+    bool known = p && len >= 4;
+    if (known) *trainer = rd32(p);
+    free(save.p);
+    return known;
 }
-void sv_opposite_edit_after(const char *dir, unsigned games) {
+SvOppositeEdit sv_opposite_edit_before(const char *dir) {
     char path[1200];
-    uint8_t id[16];
+    uint8_t id[16], same[16];
+    SvOppositeEdit was = {0, 0};
     snprintf(path, sizeof path, "%s/main", dir);
     pthread_mutex_lock(&io);
-    if (games && save_id(path, id)) list_add(dir, id, (uint8_t)games);
+    if (save_id(path, id)) was.games = list_find(dir, id);
+    if (was.games && (!save_trainer(dir, same, &was.trainer) || memcmp(id, same, 16))) was.games = 0;
+    pthread_mutex_unlock(&io);
+    return was;
+}
+void sv_opposite_edit_after(const char *dir, SvOppositeEdit was) {
+    uint8_t id[16];
+    uint32_t trainer = 0;
+    if (!was.games) return;
+    pthread_mutex_lock(&io);
+    if (!save_trainer(dir, id, &trainer) || trainer != was.trainer)
+        LOG("[opposite] the edited save can't be told to be the same adventure's: nothing known is carried over\n");
+    else list_add(dir, id, (uint8_t)was.games);
     pthread_mutex_unlock(&io);
 }

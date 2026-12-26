@@ -66,8 +66,10 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
   Pokémon of the event's by the save's own trainer (one traded isn't) that the one loaded hadn't, and with every
   later save of the same trainer ID (option off too). The save played is the one the game read last: the title's backup
   screen (Up + B + X) reads `backup`, going back reads `main` again. Any doubt (no file, damaged, a later version's): not
-  caught (met again rather than lost). Whoever changes a save in place carries its line over (`sv_opposite_edit_before` /
-  `_after`). The save's format: `sv_save_format.h`. `tools/test_sv_opposite_save.py`.
+  caught (met again rather than lost). Whoever changes a save in place carries its line over: the start screen's editors
+  go through `launcher::edit_save_in_place` (`runtime/ui/launcher/infra/save_edit.h`; not part of `SaveEditGuard`: an import
+  or a restore puts another save there). `tools/test_save_edit_record.py`.
+  The save's format: `sv_save_format.h`. `tools/test_sv_opposite_save.py`.
 - `runtime/nvn/vulkan/device.c`: present, `[mem]` and `[scale]` log lines, screenshots.
 - `runtime/nvn/maxwell/translate.c`: Maxwell shader -> GLSL/MSL.
 - `runtime/ui/launcher.mm`: the start screen (game-file setup, save import, update check).

@@ -1,7 +1,7 @@
 // tools/test_sv_opposite_save.py: runtime/hle/sv_opposite_save.c between a "game" that reads and commits saves made here
 #include "rt.h"
-#include "hle/sv_save_format.h"
-#include <assert.h>
+#include "hle/sv_opposite_save.h"
+#include "test_sv_saves.h"
 #include <errno.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -15,8 +15,6 @@ void sv_opposite_save_read(const char *path, uint64_t addr, uint64_t size);
 void sv_opposite_save_written(const char *dir);
 void sv_opposite_save_caught(void);
 bool sv_opposite_save_has(void);
-unsigned sv_opposite_edit_before(const char *dir);
-void sv_opposite_edit_after(const char *dir, unsigned games);
 
 static const char *slot = "scarlet";
 const char *fs_game_slot(void) { return slot; }
@@ -38,58 +36,6 @@ int fs_replace_file(const char *from, const char *to) {
     return r;
 }
 void fs_sync_dir_of(const char *path) { (void)path; }
-
-// ---- saves
-#define PARTY 0x3aa1a9adu
-#define BOXES 0x0d66012cu
-static uint8_t file[(2068 + 990 * 344) + 4096];
-static size_t len;
-static void block(uint32_t key, const uint8_t *d, uint32_t n) {
-    uint8_t *p = file + len;
-    p[0] = (uint8_t)key, p[1] = (uint8_t)(key >> 8), p[2] = (uint8_t)(key >> 16), p[3] = (uint8_t)(key >> 24);
-    p[4] = 4, p[5] = (uint8_t)n, p[6] = (uint8_t)(n >> 8), p[7] = (uint8_t)(n >> 16), p[8] = (uint8_t)(n >> 24);
-    memcpy(p + 9, d, n);
-    Stream t = stream(key);
-    for (uint32_t i = 0; i < 5 + n; i++) p[4 + i] ^= stream_at(&t, i);
-    len += 9 + n;
-}
-static bool spoil, no_trainer;
-static uint32_t trainer = 0xabcd1234, other_trainer;  // (other_trainer: the Pokémon's, not the save's)
-static uint8_t origin;                                // (0: of the game that hasn't it)
-// A stored Pokémon, as PKHeX describes the format: written from the other side than the code under test reads it
-static const char ORDER[24][5] = {"ABCD", "ABDC", "ACBD", "ACDB", "ADBC", "ADCB", "BACD", "BADC", "BCAD", "BCDA", "BDAC", "BDCA",
-                                  "CABD", "CADB", "CBAD", "CBDA", "CDAB", "CDBA", "DABC", "DACB", "DBAC", "DBCA", "DCAB", "DCBA"};
-static void mon(uint8_t *m, uint32_t ec, unsigned species, int met) {
-    uint8_t part[4][80] = {{0}};
-    part[0][0] = (uint8_t)species, part[0][1] = (uint8_t)(species >> 8), part[1][7] = 9, part[2][11] = 7;
-    uint32_t by = other_trainer ? other_trainer : trainer;
-    memcpy(part[0] + 0xc - 8, &by, 4), part[2][0xce - 168] = origin ? origin : species == 999 ? 50 : 51;
-    part[3][0x125 - 248] = (uint8_t)(met | 0x80);  // (the top bit: the trainer's gender)
-    memset(m, 0, 344), memcpy(m, &ec, 4);
-    for (int i = 0; i < 4; i++) memcpy(m + 8 + 80 * i, part[ORDER[(ec >> 13 & 31) % 24][i] - 'A'], 80);
-    uint16_t sum = 0, w;
-    for (int i = 8; i < 328; i += 2) memcpy(&w, m + i, 2), sum = (uint16_t)(sum + w);
-    memcpy(m + 6, &sum, 2);
-    uint32_t x = ec;
-    for (int i = 8; i < 328; i += 2) x = x * 0x41c64e6du + 0x6073u, memcpy(&w, m + i, 2), w ^= (uint16_t)(x >> 16), memcpy(m + i, &w, 2);
-}
-typedef struct { unsigned species; int met, place; } Has;  // place: 0-5 the party, from 6 on the boxes; -1: none
-static const Has NOBODY = {0, 0, -1}, MIRAIDON = {999, 72, 3}, KORAIDON = {998, 72, 700};
-static uint32_t ec = 0x12345678;
-static void put(const char *path, const void *d, size_t n) { FILE *f = fopen(path, "wb"); assert(f && fwrite(d, 1, n, f) == n && !fclose(f)); }
-static size_t get(const char *path, void *d, size_t n) { FILE *f = fopen(path, "rb"); if (!f) return 0; n = fread(d, 1, n, f), fclose(f); return n; }
-static void make(int number, Has h) {  // the number: the play time, all that differs between two saves of an adventure
-    static uint8_t party[2068], boxes[990 * 344];
-    memset(party, 0, sizeof party), memset(boxes, 0, sizeof boxes), len = 0;
-    mon(party, ec * 31, 382, 72), mon(boxes + 344 * 20, ec * 7, 999, 68);  // (another met at 72; the ride, met at 68)
-    if (h.place >= 0) mon(h.place < 6 ? party + 344 * h.place : boxes + 344 * (h.place - 6), ec, h.species, h.met);
-    if (spoil) party[344 * h.place + 200] ^= 1;
-    uint8_t me[104] = {0};
-    memcpy(me, &trainer, 4), me[4] = 50;
-    if (!no_trainer) block(0xe3e89bd1u, me, sizeof me);
-    block(0x11111111, (const uint8_t *)&number, 4), block(PARTY, party, sizeof party), block(BOXES, boxes, sizeof boxes);
-    pad(file, len), save_hash(file, len, file + len);
-}
 
 // ---- the game
 #define A "a/save_0"
@@ -117,6 +63,12 @@ static void caught_and_saved(const char *dir) {  // an adventure of three saves,
 }
 static uint32_t check_of(const char *p, size_t n) { uint32_t h = 0x811c9dc5u; while (n--) h = (h ^ (uint8_t)*p++) * 0x01000193u; return h; }
 static void relist(const char *body) { char t[300]; snprintf(t, sizeof t, "%scheck %08x\n", body, check_of(body, strlen(body))); put(LIST, t, strlen(t)); }
+
+static void list_main(void) {  // the save made last, as one caught in Scarlet
+    char body[100] = "opposite_legendary 1\n";
+    for (int i = 0; i < 16; i++) sprintf(body + strlen(body), "%02x", file[len + i]);
+    relist(strcat(body, " scarlet\n"));
+}
 
 static void the_capture(void) {
     // nothing caught: no file, whatever is saved
@@ -217,11 +169,24 @@ static void whose_save(void) {
     writes(A, 500, MIRAIDON), assert(!after_start(A));
     // the start screen's tools change the save: the line goes with it
     make(2, MIRAIDON), put(A "/main", file, len + 32);
-    unsigned g = sv_opposite_edit_before(A);
-    writes(A, 600, MIRAIDON), sv_opposite_edit_after(A, g), assert(g && after_start(A));
-    writes(A, 601, MIRAIDON), g = sv_opposite_edit_before(A), writes(A, 602, MIRAIDON), sv_opposite_edit_after(A, g), assert(!g && !after_start(A));
-    writes(A, 600, MIRAIDON), assert(after_start(A)), sv_opposite_edit_after(A, 3), slot = "violet", assert(after_start(A)), slot = "scarlet";
-    assert(!sv_opposite_edit_before("nowhere/save_0"));
+    SvOppositeEdit g = sv_opposite_edit_before(A);
+    writes(A, 600, MIRAIDON), sv_opposite_edit_after(A, g), assert(g.games && g.trainer == trainer && after_start(A));
+    // ... it failed, the save is as it was; or it is changed twice
+    int was = lines();
+    g = sv_opposite_edit_before(A), sv_opposite_edit_after(A, g), assert(lines() == was && after_start(A));
+    // ... nothing was known of it: nor is after it, though it has the Pokémon
+    writes(A, 601, MIRAIDON), g = sv_opposite_edit_before(A), writes(A, 602, MIRAIDON), sv_opposite_edit_after(A, g), assert(!g.games && !after_start(A));
+    // ... both games' go with it
+    writes(A, 600, MIRAIDON), assert(after_start(A)), sv_opposite_edit_after(A, (SvOppositeEdit){3, trainer}), slot = "violet", assert(after_start(A)), slot = "scarlet";
+    g = sv_opposite_edit_before("nowhere/save_0"), assert(!g.games), sv_opposite_edit_after("nowhere/save_0", (SvOppositeEdit){1, trainer});
+    // ... another adventure's save is there after it, or one that can't be told, or isn't whole: it gets nothing
+    was = lines(), g = sv_opposite_edit_before(A), assert(g.games == 3);
+    trainer++, writes(A, 603, MIRAIDON), trainer--, sv_opposite_edit_after(A, g), assert(lines() == was && !after_start(A));
+    no_trainer = true, writes(A, 604, MIRAIDON), no_trainer = false, sv_opposite_edit_after(A, g), assert(lines() == was && says("carried over"));
+    writes(A, 605, MIRAIDON), file[700] ^= 1, put(A "/main", file, len + 32), sv_opposite_edit_after(A, g), assert(lines() == was);
+    // ... a listed one whose trainer can't be told, or not whole: nothing to carry
+    no_trainer = true, writes(A, 606, MIRAIDON), no_trainer = false, list_main(), assert(after_start(A)), g = sv_opposite_edit_before(A), assert(!g.games);
+    writes(A, 607, MIRAIDON), list_main(), file[700] ^= 1, put(A "/main", file, len + 32), g = sv_opposite_edit_before(A), assert(!g.games);
 }
 
 static void another_adventure(void) {
@@ -251,7 +216,7 @@ static void another_adventure(void) {
     writes(A, 1, NOBODY), loads(A), assert(!sv_opposite_save_has()), make(2, MIRAIDON), put(A "/main", file, len + 32), loads(A), assert(sv_opposite_save_has());
     // a listed save whose trainer can't be told, then one that can or not: nothing carried over
     for (int i = 0; i < 2; i++) {
-        caught_and_saved(A), no_trainer = true, writes(A, 3, MIRAIDON), sv_opposite_edit_after(A, 1), assert(after_start(A));
+        caught_and_saved(A), no_trainer = true, writes(A, 3, MIRAIDON), list_main(), assert(after_start(A));
         no_trainer = i, saves(A, 4, MIRAIDON), no_trainer = false, assert(!after_start(A));
     }
     // another adventure with nothing known of the first: its capture isn't taken for the first's

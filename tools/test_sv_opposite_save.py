@@ -8,7 +8,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 HLE = os.path.join(HERE, '..', 'runtime', 'hle')
 with tempfile.TemporaryDirectory() as tmp:
     os.makedirs(os.path.join(tmp, 'hle'))
-    for f in ('sv_opposite_save.c', 'sv_save_format.h'): shutil.copy(os.path.join(HLE, f), os.path.join(tmp, 'hle', f))
+    for f in ('sv_opposite_save.c', 'sv_opposite_save.h', 'sv_save_format.h'): shutil.copy(os.path.join(HLE, f), os.path.join(tmp, 'hle', f))
     open(os.path.join(tmp, 'rt.h'), 'w').write('#pragma once\n#include <stdint.h>\nvoid rt_log(const char *fmt, ...);\n#define LOG(...) rt_log(__VA_ARGS__)\n')
     open(os.path.join(tmp, 'hle.h'), 'w').write('#pragma once\n#define RT_ON_RESET(fn) void fn(void); void fn(void)\n')
     exe = os.path.join(tmp, 'test')
