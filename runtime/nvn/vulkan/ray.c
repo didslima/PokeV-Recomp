@@ -464,7 +464,7 @@ static struct {
     RayBuffer instance, stats, index, history;
     VkPipelineLayout layout;
     VkPipeline resolve,hidden,color,distribution;
-    bool unique;
+    bool unique, light_grid;
     VkPipelineLayout color_layout;
     VkDescriptorSetLayout colors;
     bool retain, audit, patches, patch_history;
@@ -880,11 +880,19 @@ void vk_ray_remember_color(VkImageView dep,VkImageView albedo,VkImageView surfac
     rec_CmdDispatch(cmd,HISTORY_SLOTS/128,1,1);
     if (pc.flags&16u) {
         vk_full_barrier(cmd);
-        VkDeviceAddress addresses[]={live.unique?vk_ray_vertices():0,vk_ray_mesh_lights()};
+        VkDeviceAddress addresses[4]={live.unique?vk_ray_vertices():0,vk_ray_mesh_lights()};
         rec_CmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,live.distribution);
         rec_CmdPushConstants(cmd,live.layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof addresses,addresses);
         rec_CmdDispatch(cmd,1,1,1);
         vk_full_barrier(cmd);
+        if (live.light_grid) {
+            // Reserve a complete table per cell after the sparse mask cache.
+            struct { VkDeviceAddress mesh,index; float eye[4]; } grid={vk_ray_vertices(),vk_ray_mesh_lights(),{0}};
+            memcpy(grid.eye,live.eye,sizeof grid.eye);
+            rec_CmdPushConstants(cmd,live.layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof grid,&grid);
+            rec_CmdDispatch(cmd,64,1,1);
+            vk_full_barrier(cmd);
+        }
     }
 }
 
@@ -896,7 +904,7 @@ static const char distribution_source[] =
             "#extension GL_EXT_buffer_reference_uvec2 : require\n"
             "layout(local_size_x=128) in;\n"
             "layout(buffer_reference,std430,buffer_reference_align=16) buffer Data {uvec4 v[];};\n"
-            "layout(push_constant) uniform Params {uvec2 mesh,indexTable;} pc;\n"
+            "layout(push_constant) uniform Params {uvec2 mesh,indexTable;vec4 eye;} pc;\n"
             "shared float laneSum[128];\n"
             "// A moving camera may submit the same static face under another draw\n"
             "// identity. Merge repeated light proposals, leaving the BVH intact.\n"
@@ -921,6 +929,7 @@ static const char distribution_source[] =
             "    Data mesh=Data(pc.mesh);\n"
             "    for(uint k=lane;k<1024u;k+=128u)heads[k]=0u;\n"
             "    if(lane==0u)lights.v[1].w=0u;\n"
+            "    memoryBarrierBuffer();\n"
             "    barrier();\n"
             "    for(uint k=lane*2u;k<count;k+=256u){\n"
             "        uint packed=0u;\n"
@@ -952,13 +961,16 @@ static const char distribution_source[] =
             "    for(uint k=lane;k<count;k+=128u){\n"
             "        uint v=lights.v[k+2u].x,best=lights.v[k+2u].w;\n"
             "        uint lowest=lights.v[best+2u].x;\n"
-            "        if(best!=k){\n"
+            "        // Near equality is not transitive. Only copy from a face that\n"
+            "        // survives this pass, so no lane reads another lane's writes.\n"
+            "        if(best!=k&&lights.v[best+2u].w==best){\n"
             "            lights.v[k+2u].z=0u;\n"
-            "            // Redirect the BSDF's PDF lookup to the surviving proposal.\n"
-            "            // Each triangle has one publishing invocation.\n"
             "            if(v!=lowest){\n"
-            "                uint code=mesh.v[v+2u].w;\n"
-            "                mesh.v[v+2u].w=(code&~0x1fff00u)|((best+1u)<<8);\n"
+            "                // The PDF, fine/coarse mask, projection requirement and\n"
+            "                // radiance must describe the same emitting patch.\n"
+            "                mesh.v[v+1u].w=mesh.v[lowest+1u].w;\n"
+            "                uint flags=mesh.v[lowest+2u].w&~0x1fffffu;\n"
+            "                mesh.v[v+2u].w=flags|((best+1u)<<8)|(mesh.v[v+2u].w&255u);\n"
             "            }\n"
             "            atomicAdd(lights.v[1].w,1u);\n"
             "        }\n"
@@ -970,11 +982,29 @@ static const char distribution_source[] =
             "    Data lights=Data(pc.indexTable);\n"
             "    uint lane=gl_LocalInvocationID.x;\n"
             "    uint count=min(lights.v[0].w,4096u);\n"
-            "    if(any(notEqual(pc.mesh,uvec2(0))))mergeFaces(lights,count,lane);\n"
+            "    bool grid=gl_NumWorkGroups.x>1u;\n"
+            "    if(!grid&&any(notEqual(pc.mesh,uvec2(0))))mergeFaces(lights,count,lane);\n"
+            "    uint cell=gl_WorkGroupID.x;\n"
+            "    uint base=grid?217090u+cell*4097u+1u:2u;\n"
             "    uint span=(count+127u)/128u;\n"
             "    uint first=lane*span,last=min(count,first+span);\n"
             "    float sum=0.;\n"
-            "    for(uint i=first;i<last;i++)sum+=uintBitsToFloat(lights.v[i+2u].z);\n"
+            "    if(grid){\n"
+            "        Data mesh=Data(pc.mesh);\n"
+            "        vec3 center=6.*(floor(pc.eye.xyz/6.)+vec3(int(cell&7u)-4,0,int(cell>>3)-4)+.5);\n"
+            "        for(uint i=first;i<last;i++){\n"
+            "            uvec4 e=lights.v[i+2u];\n"
+            "            vec3 a=uintBitsToFloat(mesh.v[e.x].xyz);\n"
+            "            vec3 b=uintBitsToFloat(mesh.v[e.x+1u].xyz);\n"
+            "            vec3 c=uintBitsToFloat(mesh.v[e.x+2u].xyz);\n"
+            "            vec3 delta=(a+b+c)/3.-center;\n"
+            "            // Soften the proposal over one cell. Actual geometry, intensity\n"
+            "            // and visibility are evaluated at the shading point as usual.\n"
+            "            float power=uintBitsToFloat(e.z)/clamp(16.+dot(delta,delta),16.,16384.);\n"
+            "            sum+=power;\n"
+            "            lights.v[base+i]=uvec4(e.xy,floatBitsToUint(power),0u);\n"
+            "        }\n"
+            "    }else for(uint i=first;i<last;i++)sum+=uintBitsToFloat(lights.v[i+2u].z);\n"
             "    laneSum[lane]=sum;\n"
             "    barrier();\n"
             "    for(uint stride=1u;stride<128u;stride*=2u){\n"
@@ -985,12 +1015,18 @@ static const char distribution_source[] =
             "    }\n"
             "    float prefix=lane==0u?0.:laneSum[lane-1u];\n"
             "    for(uint i=first;i<last;i++){\n"
-            "        prefix+=uintBitsToFloat(lights.v[i+2u].z);\n"
-            "        lights.v[i+2u].w=floatBitsToUint(min(prefix,laneSum[lane]));\n"
+            "        prefix+=uintBitsToFloat(lights.v[base+i].z);\n"
+            "        lights.v[base+i].w=floatBitsToUint(min(prefix,laneSum[lane]));\n"
             "    }\n"
             "    if(lane==0u){\n"
-            "        lights.v[1].y=count;\n"
-            "        lights.v[1].z=floatBitsToUint(laneSum[127]);\n"
+            "        if(grid){\n"
+            "            lights.v[base-1u].z=floatBitsToUint(laneSum[127]);\n"
+            "            if(cell==0u)lights.v[1].w|=0x80000000u;\n"
+            "        }else{\n"
+            "            lights.v[1].y=count;\n"
+            "            lights.v[1].z=floatBitsToUint(laneSum[127]);\n"
+            "            if(all(equal(pc.mesh,uvec2(0))))lights.v[1].w=0u;\n"
+            "        }\n"
             "    }\n"
             "}\n";
 
@@ -1026,7 +1062,8 @@ static bool history_init(VkDevice dev) {
         vkDestroyShaderModule(dev,ci.stage.module,NULL);
     }
     return r==VK_SUCCESS &&
-        ray_buffer(&live.index, HISTORY_SLOTS*16+32+4096*16+(live.patches?2*AUDIT_BYTES:(live.audit?AUDIT_BYTES:0))+(live.patch_history?65536*48:0), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false) &&
+        ray_buffer(&live.index, HISTORY_SLOTS*16+(live.light_grid?(217090+64*4097)*16:
+            32+4096*16+(live.patches?2*AUDIT_BYTES:(live.audit?AUDIT_BYTES:0))+(live.patch_history?65536*48:0)), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false) &&
         ray_buffer(&live.history, HISTORY_SLOTS*(TRI_BYTES+(live.patches?4:0)), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
 }
 
@@ -1066,7 +1103,7 @@ static void history_resolve(VkCommandBuffer cmd,VkImageView depth) {
         pc.index=vk_ray_mesh_lights();
         pc.mesh=live.unique?vk_ray_vertices():0;
         rec_CmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,live.distribution);
-        rec_CmdPushConstants(cmd,live.layout,VK_SHADER_STAGE_COMPUTE_BIT,0,16,&pc);
+        rec_CmdPushConstants(cmd,live.layout,VK_SHADER_STAGE_COMPUTE_BIT,0,32,&pc);
         rec_CmdDispatch(cmd,1,1,1);
     }
 }
@@ -1086,6 +1123,7 @@ static bool world_init(void) {
     live.audit = live.retain && ENV("LARECOMP_WORLD_PAIR") && ENV("LARECOMP_WORLD_FIXTURE_DUMP") && atoi(ENV("LARECOMP_WORLD_FIXTURE_DUMP"));
     live.patches = ENV("LARECOMP_WORLD_EMISSION_PATCHES") && atoi(ENV("LARECOMP_WORLD_EMISSION_PATCHES"));
     live.patch_history = live.patches && ENV("LARECOMP_WORLD_PATCH_HISTORY") && atoi(ENV("LARECOMP_WORLD_PATCH_HISTORY"));
+    live.light_grid=live.patches && ENV("LARECOMP_WORLD_LIGHT_GRID") && atoi(ENV("LARECOMP_WORLD_LIGHT_GRID"));
     if (live.retain && !history_init(dev)) goto fail;
     uint32_t slots = live.retain ? WORLD_MAX + WATER_MAX + HISTORY_MAX : WORLD_MAX;
     if (!ray_buffer(&capture, WORLD_HEADER + (slots + WATER_MAX) * TRI_BYTES, input | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
@@ -1193,7 +1231,7 @@ static void world_present(uint64_t frame) {
         if (vmaInvalidateAllocation(g_vk.vma, live.stats.allocation, 0, VK_WHOLE_SIZE) == VK_SUCCESS) {
             uint32_t *p = live.stats.mapped;
             if (live.distribution) {
-                if (live.unique) LOG("[world] duplicate emitter proposals %u/%u\n",p[23],p[21]);
+                if (live.unique) LOG("[world] duplicate emitter proposals %u/%u\n",p[23]&0x7fffffffu,p[21]);
                 if (live.audit && live.sampled==vk_world_pair) save_mesh_sources(p);
                 float power;
                 memcpy(&power,p+22,sizeof power);

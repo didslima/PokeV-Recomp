@@ -1,6 +1,7 @@
 // Headless GPU regression test for the production history compute shader.
 // One workgroup, one submitted triangle, 2,048 builds without resubmission.
 #include <assert.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,7 +17,7 @@
         }                                                                                                              \
     } while (0)
 
-enum { FRAMES = 2048, TABLE = 128, BYTES = 5 * 1024 * 1024 };
+enum { FRAMES = 2048, TABLE = 128, BYTES = 9 * 1024 * 1024 };
 typedef struct {
     VkDeviceAddress mesh, index, history;
     uint32_t first, capacity;
@@ -34,7 +35,8 @@ int main(int argc, char **argv) {
     bool hidden = argc == 3 && !strcmp(argv[2], "hidden");
     bool cdf = argc == 3 && !strncmp(argv[2], "cdf", 3);
     bool merge=cdf && !strcmp(argv[2],"cdfmerge");
-    int entries = merge ? 257 : cdf ? atoi(argv[2]+3) : 0;
+    bool grid=cdf && !strcmp(argv[2],"cdfgrid");
+    int entries = grid ? 4096 : merge ? 257 : cdf ? atoi(argv[2]+3) : 0;
     bool collision = !surface && argc == 3 && !gloss && !glow && !finish && !hidden && !cdf;
     bool history = !surface && !collision && !gloss && !cdf;
     bool saturated = collision && !strcmp(argv[2], "saturated");
@@ -141,7 +143,19 @@ int main(int argc, char **argv) {
     }
     if (cdf) {
         index[3]=entries;
-        if (!merge) pc.mesh=0;
+        if (grid) {
+            // Exercise the first and last vertex, table and cell. Eye at zero.
+            pc.history=0;
+            pc.first=pc.capacity=0;
+            for (int i=0;i<4096;i++) {
+                index[4*(i+2)]=3*(i&1);
+                index[4*(i+2)+1]=1;
+            }
+            for (int i=0;i<6;i++) {
+                float v[3]={i<3?-21.f:21.f,3.f,i<3?-21.f:21.f};
+                memcpy(mesh+4*i,v,sizeof v);
+            }
+        } else if (!merge) pc.mesh=0;
         else {
             // 128 distinct faces followed by their retained copies,
             // then one face sharing an anchor but with a different edge.
@@ -154,7 +168,8 @@ int main(int argc, char **argv) {
                 memcpy(mesh+12*i,tri,sizeof tri);
                 index[4*(i+2)]=3*i;
                 index[4*(i+2)+1]=(i==128?2:1);
-                mesh[12*i+11]=0x400000u|((unsigned)(i+1)<<8)|7u;
+                mesh[12*i+7]=0x12340000u+i;
+                mesh[12*i+11]=(i<128?0x400000u:0xa0800000u)|((unsigned)(i+1)<<8)|(i&255);
             }
         }
         for (int i=0;i<4096;i++) {
@@ -258,12 +273,12 @@ int main(int argc, char **argv) {
             pc.relativeVP[14] = 2;
         }
         if (test == 5) pc.eye[0] = 200; // leave even the wider region
-        mesh[13] = 0;
+        if (!grid) mesh[13] = 0;
         CHECK(vkBeginCommandBuffer(cmd, &begin));
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
         for (int step = 0; step <= ((test || !history) ? 0 : FRAMES); step++) {
-            vkCmdDispatch(cmd, 1, 1, 1);
+            vkCmdDispatch(cmd, grid?64:1, 1, 1);
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1,
                                  &barrier, 0, NULL, 0, NULL);
         }
@@ -288,6 +303,30 @@ int main(int argc, char **argv) {
             const uint32_t *mask=index+(TABLE+12290)*4;
             assert(mask[0]==0x00030003 && mask[7]==0xc000c000);
             for (int j=1;j<7;j++) assert(mask[j]==0);
+        } else if (grid) {
+            assert(index[7]==0x80000000u);
+            for (int tile=0;tile<64;tile++) {
+                unsigned row=217090+tile*4097;
+                float norm;
+                memcpy(&norm,index+4*row+2,4);
+                double sum=0;
+                float last=0;
+                for (int i=0;i<4096;i++) {
+                    int d=(i&1)?7:0;
+                    double dx=6*((tile%8)-d),dz=6*((tile/8)-d);
+                    double w=(i%23+1)/(16.+dx*dx+dz*dz);
+                    sum+=w;
+                    uint32_t *record=index+4*(row+i+1);
+                    float power,prefix;
+                    memcpy(&power,record+2,4);
+                    memcpy(&prefix,record+3,4);
+                    assert(record[0]==3u*(i&1) && record[1]==1);
+                    assert(fabs(w-power)<1e-6);
+                    assert(prefix>=last && fabs(prefix-sum)<sum*1e-5);
+                    last=prefix;
+                }
+                assert(fabs(norm-sum)<sum*1e-5);
+            }
         } else if (cdf) {
             unsigned count=entries>4096 ? 4096 : (unsigned)entries;
             assert(index[5]==count);
@@ -298,7 +337,10 @@ int main(int argc, char **argv) {
                 if (!merge || (i>0 && i<=128) || i>=256) sum+=i%23+1;
                 if (merge && (i==0 || (i>128 && i<256))) {
                     assert(index[4*(i+2)+2]==0);
-                    assert(mesh[12*i+11]==(0x400000u|(((i^128)+1)<<8)|7u));
+                    unsigned winner=i^128;
+                    assert(mesh[12*i+7]==0x12340000u+winner);
+                    unsigned mask=winner<128?0x400000u:0xa0800000u;
+                    assert(mesh[12*i+11]==(mask|((winner+1)<<8)|(i&255)));
                 }
                 memcpy(&actual,index+4*(i+2)+3,sizeof actual);
                 assert(actual==sum);

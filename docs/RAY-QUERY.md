@@ -456,10 +456,23 @@ LARECOMP_WORLD_UNIQUE_LIGHTS=1 merges repeated proposals from the same
 emitting face before drawing samples. Draw IDs can change as the camera
 moves. This compares the three ordered positions within 2.5 mm in a
 shared 25 cm centroid bin. It keeps the observation with the largest
-measured area and redirects the other triangles to its sampling density.
+measured area and redirects the other triangles to its sampling density,
+emitting mask and radiance. A near match to a face that is itself
+being merged is left separate to avoid chains of uncertain matches.
 The geometry remains in the BVH. Adjacent bins, reordered faces and
 sources past the 4096 proposal limit are outside this check. It defaults
 off. Compare the duplicate count and the two power columns in the audit.
+
+With LARECOMP_WORLD_LIGHT_GRID=1 and emission patches enabled, the
+renderer builds a separate sampling distribution for each of 64
+world-aligned cells around the camera. Each 6 m cell weights measured
+power by softened inverse squared distance to its center. The true
+surface distance, cosine, visibility and radiance still determine light
+transport. Both explicit connections and BSDF hits use the distribution
+at the path vertex that spawned the ray. Outside the grid the ordinary
+power table remains active. This option is off by default. It requires
+about 4 MiB beyond the full patch-history layout and an extra compute
+dispatch. Sampling variance can change at cell boundaries.
 
 LARECOMP_WORLD_LANTERN_PROXY=1 is a narrow diagnostic for the
 academy lantern. On connections to bright sources it skips only a
