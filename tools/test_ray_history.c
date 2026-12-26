@@ -20,7 +20,7 @@ enum { FRAMES = 2048, TABLE = 128, BYTES = 5 * 1024 * 1024 };
 typedef struct {
     VkDeviceAddress mesh, index, history;
     uint32_t first, capacity;
-    float eye[4], relativeVP[16];
+    float eye[4], relativeVP[16], radius, pad;
 } Params;
 
 int main(int argc, char **argv) {
@@ -107,7 +107,7 @@ int main(int argc, char **argv) {
     VkBufferDeviceAddressInfo info = {.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = buffer};
     VkDeviceAddress start = vkGetBufferDeviceAddress(dev, &info);
     Params pc = {
-        .mesh = start, .index = start + 128 * 1024, .history = start + 4 * 1024 * 1024, .first = 1, .capacity = FRAMES};
+        .mesh = start, .index = start + 128 * 1024, .history = start + 4 * 1024 * 1024, .first = 1, .capacity = FRAMES, .radius = 72.f};
     for (int i = 0; i < 4; i++)
         pc.relativeVP[i * 5] = 1;
     uint32_t *mesh = base, *index = mesh + 128 * 1024 / 4;
@@ -224,7 +224,7 @@ int main(int argc, char **argv) {
     VkMemoryBarrier barrier = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
                                .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
                                .dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT};
-    for (int test = 0; test < (history ? 4 : surface ? 3 : 1); test++) {
+    for (int test = 0; test < (history ? 6 : surface ? 3 : 1); test++) {
         if (collision) {
             // A long camera sweep can leave deleted markers in every slot.
             // Make all inserting threads compete for the same reusable hole.
@@ -242,16 +242,22 @@ int main(int argc, char **argv) {
             memcpy((char *)&pc+84,&phase,sizeof phase);
             mesh[0]=0;
         } else if (test == 1) {
+            // A crosses 72 m, B remains 71.5 m from the eye.
+            pc.eye[0] = 74.5f;
             pc.relativeVP[0] = .1f;
             pc.relativeVP[14] = 2; // inside XY, clipped by the near plane
         }
+        if (!surface && test == 2) pc.eye[0]=0.f;
         if (!surface && test == 2)
             pc.relativeVP[14] = .3f; // back in view, possibly behind an occluder
         if (test == 3) {
             index[0] = 42;
             index[1] = 1;
-            pc.eye[0] = 200;
-        } // leave the area
+            pc.eye[0] = 100;
+            pc.radius = 128;
+            pc.relativeVP[14] = 2;
+        }
+        if (test == 5) pc.eye[0] = 200; // leave even the wider region
         mesh[13] = 0;
         CHECK(vkBeginCommandBuffer(cmd, &begin));
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
@@ -378,7 +384,9 @@ int main(int argc, char **argv) {
                 for (int j = 0; j < 12; j++)
                     assert(mesh[16 + i * 12 + j] == (j == 3 ? material :
                         (glow && j == 11) ? (((i+1u)<<8)|255u|(persistent ? 0x81400000u : patches ? 0x81000000u : 0u)) : mesh[16+j]));
-        } else if (test == 1 || (test == 2 && hidden)) {
+        } else if (test == 3) {
+            assert(mesh[13] == 0 && index[0] == 42 && index[1] == 0);
+        } else if (test == 1 || test == 4 || (test == 2 && hidden)) {
             assert(mesh[13] == 1 && index[0] == 42);
             if (test == 2) assert(index[TABLE * 4 + 4] == 1);
         } else

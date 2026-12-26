@@ -501,7 +501,7 @@ static const char history_source[] =
     "layout(push_constant) uniform Params {\n"
     "    uvec2 mesh,indexTable,history;\n"
     "    uint first,capacity;\n"
-    "    vec4 eye;mat4 relativeVP;\n"
+    "    vec4 eye;mat4 relativeVP;float radius;\n"
     "} pc;\n"
     "#ifdef WORLD_OCCLUDED\n"
     "layout(binding=0) uniform sampler2D cameraDepth;\n"
@@ -526,7 +526,17 @@ static const char history_source[] =
     "    // Retain offscreen scenery while the camera remains in the neighborhood.\n"
     "    // Each sparse slot stores its owner and two 128-bit masks.\n"
     "    uint bucket=gl_NumWorkGroups.x*128u+20482u+3u*(slot&65535u);\n"
-    "    if(distance(anchor,pc.eye.xyz)>72.){\n"
+    "    vec3 delta=anchor-pc.eye.xyz;\n"
+    "    float radius2=pc.radius*pc.radius;\n"
+    "    if(dot(delta,delta)>radius2){\n"
+    "        // A wall or hillside may still reach the camera neighborhood\n"
+    "        // even if its first vertex has moved outside it. Reject only\n"
+    "        // when the entire bounding box lies beyond the radius.\n"
+    "        vec3 b=uintBitsToFloat(fresh?mesh.v[from+1].xyz:cache.v[from+1].xyz);\n"
+    "        vec3 c=uintBitsToFloat(fresh?mesh.v[from+2].xyz:cache.v[from+2].xyz);\n"
+    "        delta=clamp(pc.eye.xyz,min(anchor,min(b,c)),max(anchor,max(b,c)))-pc.eye.xyz;\n"
+    "    }\n"
+    "    if(dot(delta,delta)>radius2){\n"
     "        if(pc.eye.w>=8.)atomicCompSwap(table.v[bucket].x,slot+1u,0u);\n"
     "        table.v[slot]=uvec4(0xffffffffu,0,0,0);\n"
     "        return;\n"
@@ -986,7 +996,7 @@ static const char distribution_source[] =
 
 static bool history_init(VkDevice dev) {
     if (!color_init(dev)) return false;
-    VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 112};
+    VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 120};
     VkPipelineLayoutCreateInfo li = {.sType=VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
         .setLayoutCount=1,.pSetLayouts=&live.colors,.pushConstantRangeCount=1, .pPushConstantRanges=&range};
     if (vkCreatePipelineLayout(dev,&li,NULL,&live.layout)!=VK_SUCCESS) return false;
@@ -1024,8 +1034,13 @@ static void history_resolve(VkCommandBuffer cmd,VkImageView depth) {
     struct {
         VkDeviceAddress mesh,index,history;
         uint32_t first,capacity;
-        float eye[4],relativeVP[16];
-    } pc = {capture.addr,live.index.addr,live.history.addr,WORLD_MAX+WATER_MAX,HISTORY_MAX,{0},{0}};
+        float eye[4],relativeVP[16],radius,pad;
+    } pc = {capture.addr,live.index.addr,live.history.addr,WORLD_MAX+WATER_MAX,HISTORY_MAX,{0},{0},72.f,0};
+    const char *radius=ENV("LARECOMP_WORLD_HISTORY_RADIUS");
+    if (radius) {
+        float distance=strtof(radius,NULL);
+        if (distance>=8.f && distance<=256.f) pc.radius=distance;
+    }
     memcpy(pc.eye, live.eye, sizeof pc.eye);
     pc.eye[3]=live.distribution ? (live.audit ? 2.f : 1.f)+(live.patches ? 4.f : 0.f)+(live.patch_history ? 8.f : 0.f) : 0.f;
     // A single well-conditioned projection for all stale casters. On a

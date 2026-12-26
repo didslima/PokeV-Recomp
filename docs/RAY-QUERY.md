@@ -188,7 +188,11 @@ Grass and actors are subsets of the totals. A sampled count over capacity
 logs `OVERFLOW` and excess writes are dropped.
 
 A GPU table keeps previously submitted static scenery (landscape and
-stencil class 1) within 72 m of the camera. Offscreen surfaces do not expire on
+stencil class 1) within a default 72 m of the camera. A triangle stays
+eligible when its bounding box intersects that sphere, even if its first
+vertex is outside. A larger radius costs traversal time and table space.
+The retention budget stays fixed, and unseen geometry still requires an
+initial game submission. Offscreen surfaces do not expire on
 a timer when the camera remains in this neighborhood. It stores actual triangle positions, cutout coverage and color.
 The key combines vertex buffer, material, instance, primitive and a 4 m
 world cell. Geometry shaders claim a slot and publish the current source
@@ -257,6 +261,7 @@ frames. Other rendering paths may still use the base renderer.
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `LARECOMP_WORLD_HISTORY` | 1 | Cache static offscreen geometry on the GPU |
+| `LARECOMP_WORLD_HISTORY_RADIUS` | 72 | Static caster retention radius in metres, accepts 8 to 256 |
 | `LARECOMP_WORLD_WEATHER` | 1 | Attenuate sunlight under moving clouds |
 | `LARECOMP_WORLD_TEMPORAL` | 1 | Reproject diffuse lighting and proximity occlusion |
 | `LARECOMP_WORLD_RAYS` | 8 | Sun samples per visibility pixel, 1–32 |
