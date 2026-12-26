@@ -75,6 +75,7 @@ def test_launcher_cheats_wiring():
     flag_fn = launcher[launcher.index('static bool *cheat_runtime_flag('):]
     flag_fn = flag_fn[:flag_fn.index('\n}\n')]
     assert 'if (!strcmp(c.id, "tera_raid_shiny")) return &g_settings.sv_tera_raid_shiny;' in flag_fn
+    assert 'if (!strcmp(c.id, "trade_evolution")) return &g_settings.sv_trade_evo_level;' in flag_fn
     assert 'return &g_settings.sv_higher_shiny_rate;' in flag_fn
     assert '{"tera_raid_shiny", CHEAT_CAT_SHINY, "Tera Raid Shiny Cheat", "Tera Raid Shiny Cheat",' in launcher
     tera = launcher[launcher.index('{"tera_raid_shiny"'):]

@@ -134,7 +134,13 @@ static inline bool json_parse(const std::string &s, Json &out) {
     return r.p == r.end;
 }
 
-struct Named { int id; std::string name; int type = -1, pp = 0, category = -1; };  // (moves only; category: 0 status, 1 physical, 2 special)
+struct Named {
+    int id;
+    std::string name;
+    int type = -1, pp = 0, category = -1;  // (moves only; category: 0 status, 1 physical, 2 special)
+    std::string group{};                   // (lists: a heading before the first of each)
+    bool bad = false;                      // (lists: marked, a move it can't have)
+};
 // for searching and sorting: lower case, Latin-1 letters without their accents ("Flabébé": "flabebe")
 static inline std::string fold(const std::string &s) {
     static const char *const L = "aaaaaaaceeeeiiiidnooooo*ouuuuypsaaaaaaaceeeeiiiidnooooo/ouuuuypy";  // (U+00C0 to U+00FF)
@@ -179,6 +185,9 @@ struct Mon {
     std::string fingerprint, name, trainer;
     bool egg = false, locked = false, legal = false, tera_editable = false;
     bool has_base_stats = false;
+    bool unknown_origin = false;  // (not legal, only because the original game has no such encounter)
+    int met_level = 0;
+    std::string met_place;
     int abilities[3] = {}, stats[6] = {}, base_stats[6] = {};
     std::vector<std::string> issues;
     std::vector<int> legal_moves, types;
@@ -238,6 +247,7 @@ static inline bool read_mon(const Json &j, Mon &m) {
     v.nickname = j["nickname"].str, v.level = j["level"].i(), v.nature = j["nature"].i(), v.stat_nature = j["statNature"].i();
     v.ability_slot = j["abilitySlot"].i(), v.item = j["heldItem"].i(), v.tera = j["teraType"].i(), v.ball = j["ball"].i();
     v.shiny = j["shiny"].b();
+    m.unknown_origin = j["unknownOrigin"].b(), m.met_level = j["metLevel"].i(), m.met_place = j["metPlace"].str;
     m.has_base_stats = read_ints(j["baseStats"], m.base_stats, 6);
     return m.box >= -1 && m.slot >= 0 && m.species > 0 && !m.fingerprint.empty() && read_ints(j["ivs"], v.ivs, 6) &&
            read_ints(j["evs"], v.evs, 6) && read_ints(j["moves"], v.moves, 4) && read_ints(j["stats"], m.stats, 6);
@@ -318,6 +328,20 @@ static inline int nature_down(int n) { static const int S[5] = {1, 2, 5, 3, 4}; 
 static inline std::string nature_label(const Named &n, const char *const *stats = STAT_NAMES) {  // "Modest (+SpA/-Atk)"
     if (!nature_up(n.id)) return n.name;
     return n.name + " (+" + stats[nature_up(n.id)] + "/-" + stats[nature_down(n.id)] + ")";
+}
+// The natures to choose for the stats: by what they raise, then by what they lower (Atk, Def, SpA, SpD, Spe), the neutral
+// ones last. Of those only Serious, the one neutral mint, and `own` (the Pokémon's nature by birth) if it is one.
+static inline std::vector<Named> nature_choices(const std::vector<Named> &natures, int own) {
+    std::vector<Named> v;
+    for (auto &n : natures)
+        if (nature_up(n.id) || n.id == 12 || n.id == own) v.push_back(n);
+    auto key = [](const Named &n) { return nature_up(n.id) ? nature_up(n.id) * 10 + nature_down(n.id) : 100; };
+    std::stable_sort(v.begin(), v.end(), [&](const Named &a, const Named &b) { return key(a) < key(b); });
+    return v;
+}
+static inline std::vector<Named> by_name(std::vector<Named> v) {
+    std::stable_sort(v.begin(), v.end(), [](const Named &a, const Named &b) { return fold(a.name) < fold(b.name); });
+    return v;
 }
 // A click on a stat (1-5): the nature that raises it (or lowers it), the other half kept. On the half that is already
 // there: no change at all (Serious, the one neutral mint). The other half taken: they swap. From a neutral one: against

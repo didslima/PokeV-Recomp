@@ -76,6 +76,11 @@ std::vector<CheatEntry> default_cheat_catalog() {
          "Tera Raids normais de Paldea, offline: o Pok\xc3\xa9mon da raid \xc3\xa9 shiny. Mesma esp\xc3\xa9""cie, estrelas e Tera Type; IVs, "
          "natureza, habilidade e tamanho s\xc3\xa3o os da vers\xc3\xa3o shiny. N\xc3\xa3o vale para raids de evento ou pretas.",
          false, 0, 0, true, 0, false, false, true},
+        // Trade evolutions by level: g_settings.sv_trade_evo_level (runtime/hle/sv_cheats.c), also in F1 > Cheats.
+        {"trade_evolution", CHEAT_CAT_TRAINING, "Trade evolutions by level", "Evoluções por troca por nível",
+         "Pokémon that evolve by trade evolve on level up instead; those that need an item must still be holding it.",
+         "Pokémon que evoluem por troca passam a evoluir ao subir de nível; os que precisam de um item ainda têm que segurá-lo.",
+         false, 0, 0, true, 0, false, false, true},
     };
 }
 
@@ -86,6 +91,7 @@ int cheat_icon_item(const std::string &id) {
         {"exp_candy_xl", 1128}, {"ability_capsule", 645}, {"ability_patch", 1606},
         {"all_tms", 329},            // (TM002's disc: any has the same shape)
         {"tera_raid_shiny", 1833},   // (the Tera Orb)
+        {"trade_evolution", 233},    // (Metal Coat, of Onix's and Scyther's trades: the game has no Linking Cord)
     };
     for (const auto &e : icons)
         if (id == e.id) return e.item;
