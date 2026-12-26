@@ -711,6 +711,10 @@ area for the solid-angle PDF. The extra history storage is 16 MiB.
 A supplemental scan of live opaque geometry checks faces missing a
 cached sample. Near large surfaces use up to 4,096 depth checks, allowing
 a lit pane to be observed even if the triangle center is occluded.
+For opaque faces whose centers project far outside the viewport or
+behind the camera, the scan tests all three vertices against the side
+planes before discarding the face. The individual samples still require
+a positive projection depth and a match against the visible surface.
 Faces up to 40 m from their center can use a finer 16 by 16 triangular
 proposal mask in a separate buffer (448 KiB including reserved audit space).
 Both light sampling and BRDF hits use this same mask and occupied area.

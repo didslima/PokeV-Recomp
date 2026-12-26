@@ -263,7 +263,7 @@ int main(int argc, char **argv) {
     // visible miss suppresses drawing, but must preserve the cache for
     // a return offscreen. Sixteen consecutive visible misses retire it.
     const int phases[] = {0, 1, 2, 1, 2, 2, 3, 4, 5};
-    for (int pass = 0; pass < (history && !hidden ? 9 : history ? 6 : surface ? 5 : 1); pass++) {
+    for (int pass = 0; pass < (history && !hidden ? 9 : history ? 6 : surface ? 10 : 1); pass++) {
         int test = history && !hidden ? phases[pass] : pass;
         if (collision) {
             // A long camera sweep can leave deleted markers in every slot.
@@ -281,6 +281,18 @@ int main(int argc, char **argv) {
             uint32_t phase=(uint32_t)(test+1);
             memcpy((char *)&pc+84,&phase,sizeof phase);
             mesh[0]=0;
+            if (test>=8) {
+                // w' = x + 1/8, so the center is behind the camera.
+                // Keep depth 0.5 across the visible part of the face.
+                float inverse[16]={8,0,-32,-64, 0,8,0,0, 0,0,1,0, 0,0,3.5f,8};
+                memcpy((char *)&pc+16,inverse,sizeof inverse);
+            } else if (test>=5) {
+                // Magnify the triangle so its center projects to NDC -2.5.
+                // Pan fully away and return with the panel switched off.
+                float scale=.1f, offset=test==6 ? 2.f : 0.f;
+                memcpy((char *)&pc+16,&scale,sizeof scale);
+                memcpy((char *)&pc+64,&offset,sizeof offset);
+            }
         } else if (test == 1) {
             // A crosses 72 m, B remains 71.5 m from the eye.
             pc.eye[0] = 74.5f;
@@ -297,7 +309,7 @@ int main(int argc, char **argv) {
             pc.radius = 128;
             pc.relativeVP[14] = 2;
         }
-        if (test == 5) pc.eye[0] = 200; // leave even the wider region
+        if (history && test == 5) pc.eye[0] = 200; // leave even the wider region
         if (persistent && test == 1) index[TABLE*4+3]=7168; // no remaining proposals
         if (!grid) mesh[13] = 0;
         CHECK(vkBeginCommandBuffer(cmd, &begin));
@@ -319,9 +331,10 @@ int main(int argc, char **argv) {
         if (surface) {
             // Full patch, left half hidden, visible right half turns
             // off, fully occluded, finally visible and entirely off.
-            assert((index[2]!=0)==(test!=4));
+            bool emitting=test!=4 && test!=7 && test!=9;
+            assert((index[2]!=0)==emitting);
             const uint32_t *saved = index+(TABLE+35842)*4;
-            assert(saved[0]==(test==4 ? 0u : 1u));
+            assert(saved[0]==(emitting ? 1u : 0u));
             if (test<4) {
                 // Half white, half 0.5. Allow one quantization step
                 // for log2/exp2 rounding at the exponent boundary.
