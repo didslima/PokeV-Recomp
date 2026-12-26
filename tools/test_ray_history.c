@@ -147,10 +147,12 @@ int main(int argc, char **argv) {
     }
     if (surface) {
         struct { VkDeviceAddress index,history; float inv[16]; uint32_t flags,audit; VkDeviceAddress current; }
-            cp = {pc.index,pc.history,{0},31,1,pc.mesh};
+            cp = {pc.index,pc.history,{0},63,1,pc.mesh};
+        uint32_t *cache=mesh+(pc.history-start)/4;
         for (int j=0;j<4;j++) cp.inv[j*5]=1;
         memcpy(&pc,&cp,sizeof cp);
-        index[0]=0;
+        index[0]=42;
+        index[1]=0;
         mesh[0]=mesh[1]=3;
         float face[]={-.75f,-.75f,.5f,0,.75f,-.75f,.5f,0,-.75f,.75f,.5f,0};
         for (int i=0;i<3;i++) {
@@ -159,6 +161,7 @@ int main(int argc, char **argv) {
             v[3]=i==1 ? 0xfdffffffu : 0xffffffffu;
             v[7]=i==2 ? 0xfffffff0u : 0xffffffffu;
             v[11]=0xffffffffu;
+            if (!i) memcpy(cache,v,sizeof face);
         }
     }
     FILE *f = fopen(argv[1], "rb");
@@ -204,7 +207,7 @@ int main(int argc, char **argv) {
     VkMemoryBarrier barrier = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
                                .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
                                .dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT};
-    for (int test = 0; test < (history ? 4 : 1); test++) {
+    for (int test = 0; test < (history ? 4 : surface ? 3 : 1); test++) {
         if (collision) {
             // A long camera sweep can leave deleted markers in every slot.
             // Make all inserting threads compete for the same reusable hole.
@@ -217,11 +220,15 @@ int main(int argc, char **argv) {
             index[4] = 128;
             index[5] = 2;
         }
-        if (test == 1) {
+        if (surface && test) {
+            uint32_t phase=(uint32_t)(test+1);
+            memcpy((char *)&pc+84,&phase,sizeof phase);
+            mesh[0]=0;
+        } else if (test == 1) {
             pc.relativeVP[0] = .1f;
             pc.relativeVP[14] = 2; // inside XY, clipped by the near plane
         }
-        if (test == 2)
+        if (!surface && test == 2)
             pc.relativeVP[14] = .3f; // back in view, possibly behind an occluder
         if (test == 3) {
             index[0] = 42;
@@ -245,6 +252,8 @@ int main(int argc, char **argv) {
         CHECK(vkQueueSubmit(q, 1, &submit, VK_NULL_HANDLE));
         CHECK(vkQueueWaitIdle(q));
         if (surface) {
+            assert((index[2]!=0)==(test!=2));
+            assert(index[(TABLE+20482)*4]==(test==2 ? 0u : 1u));
             assert(index[4*TABLE+3]==1);
             assert(mesh[19]>>24==254 && (mesh[23]&0xffffffu)!=0 && (mesh[23]>>24)==1);
             assert(mesh[27]>>24==0 && ((mesh[27]>>8)&8191u)==1 && (mesh[27]&0x800000u));

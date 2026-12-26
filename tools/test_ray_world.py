@@ -73,11 +73,11 @@ with tempfile.TemporaryDirectory() as folder:
             # patch in the lower-left and foreground over the face center.
             fixture = re.sub(r"layout\(binding=[0-9]\) uniform sampler2D \w+;", "", path.read_text())
             fixture = fixture.replace("textureSize(dep,0)", "ivec2(256)")
-            fixture = fixture.replace("texelFetch(dep,pixel,0).r", ".25").replace("texelFetch(dep,s,0).r", ".5")
+            fixture = fixture.replace("texelFetch(dep,pixel,0).r", ".25").replace("texelFetch(dep,s,0).r", "(pc.audit==2u?.25:.5)")
             for loc in ("pixel", "s"):
                 fixture = fixture.replace(f"texelFetch(albedo,{loc},0)", "vec4(.8)")
                 fixture = fixture.replace(f"texelFetch(normals,{loc},0)", "vec4(.5)")
-                fixture = fixture.replace(f"texelFetch(radiance,{loc},0)", f"vec4({loc}.x<59&&{loc}.y>196?1.:0.)")
+                fixture = fixture.replace(f"texelFetch(radiance,{loc},0)", f"vec4(pc.audit==1u&&{loc}.x<59&&{loc}.y>196?1.:0.)")
             path.write_text(fixture)
             subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
             subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
