@@ -454,9 +454,13 @@ the water pair. The capture test checks for overlap with changed water.
 ### Emission and local lights
 
 `LARECOMP_WORLD_EMISSION=1` (default) carries the masked auxiliary
-material emission on recognized outdoor stencil-1 pixels into primary
+material emission on recognized outdoor stencil-1 pixels and smooth
+stencil-0 window panes into primary
 radiance and depth-validated on-screen secondary hits. It excludes the
-room's baked target and character materials. With `LARECOMP_WORLD_EMISSION_CACHE=1` (default), the static
+room's baked target and character materials. The additional pane
+selector requires roughness near 0.1 and the observed dielectric
+finish. It passes through only the recorded emission, so daytime
+panes with zero emission remain unlit. With `LARECOMP_WORLD_EMISSION_CACHE=1` (default), the static
 geometry cache remembers emission at depth-validated triangle centers.
 It packs RGB and a shared exponent into 24 bits alongside the age
 counter. Only fully opaque triangles within two meters of their

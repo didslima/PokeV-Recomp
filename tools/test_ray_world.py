@@ -284,6 +284,11 @@ void main(){
        glossySamples(1,512,.4,0.)!=1 || glossySamples(1,512,.8,1.)!=1 ||
        glossySamples(1,256,.1,1.)!=1 || glossySamples(0,512,.1,1.)!=0 ||
        glossySamples(4,512,.1,1.)!=4) residual+=1.;
+    vec4 pane=vec4(.15,.24,.68,25./255.);
+    vec3 clearFinish=vec3(1.,0.,64./255.);
+    if(!windowPane(0u,pane,clearFinish) || windowPane(21u,pane,clearFinish) ||
+       windowPane(0u,pane,vec3(1.,.8,.25)) ||
+       windowPane(0u,vec4(.5),clearFinish)) residual+=1.;
     vec4 reflector=vec4(.64,.56,.34,.58);
     vec3 warm=vec3(6.,5.,3.);
     if(!recessedLight(reflector,.72,warm) ||
