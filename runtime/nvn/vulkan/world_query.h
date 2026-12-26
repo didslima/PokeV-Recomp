@@ -23,7 +23,20 @@
     "uint glowCells(Mesh mesh,uint i){\n"\
     "    return (mesh.v[i+1].w>>24)|((mesh.v[i+2].w>>24)<<8);\n"\
     "}\n"\
-    "uint hitGlow(Mesh mesh,uint i){\n"\
+    "uint hitGlow(Mesh mesh,uint i,uvec2 address){\n"\
+    "    uint code=mesh.v[i+2].w;\n"\
+    "    if((code&0x400000u)!=0u){\n"\
+    "        uint id=(code>>8)&8191u;\n"\
+    "        if(id==0u||id>4096u||all(equal(address,uvec2(0))))return 0u;\n"\
+    "        vec2 st=16.*hitBary;\n"\
+    "        ivec2 k=clamp(ivec2(st),ivec2(0),ivec2(15));\n"\
+    "        if(fract(st.x)+fract(st.y)>1.)k=15-k;\n"\
+    "        uint cell=uint(k.x+16*k.y);\n"\
+    "        Mesh lights=Mesh(address);\n"\
+    "        uint bits=lights.v[12290u+2u*(id-1u)+(cell>>7)][(cell>>5)&3u];\n"\
+    "        if((bits&(1u<<(cell&31u)))==0u)return 0u;\n"\
+    "        return mesh.v[i+1].w&0xffffffu;\n"\
+    "    }\n"\
     "    uint cells=glowCells(mesh,i);\n"\
     "    if(cells!=0u){\n"\
     "        vec2 st=4.*hitBary;\n"\
@@ -35,6 +48,8 @@
     "}\n"\
     "bool trace(vec3 origin,vec3 dir,float limit,bool shadow,out uint tri,out float t,out float visibility){\n"\
     "    visibility=1.;\n"\
+    "    uint fallback=~0u;\n"\
+    "    float nearest=limit;\n"\
     "    Mesh mesh=Mesh(WORLD_MESH);\n"\
     "    uvec2 addr=WORLD_SCENE;\n"\
     "    rayQueryEXT q;\n"\
@@ -59,6 +74,14 @@
     "#ifdef WORLD_PROXY_DEPTH\n"\
     "        if(proxy&&falseProxy(origin+dir*rayQueryGetIntersectionTEXT(q,false)))continue;\n"\
     "#endif\n"\
+    "        // Depth-only casters can be coplanar with the actual facade.\n"\
+    "        // For radiance, keep the proxy as a fallback without pruning\n"\
+    "        // a real material just behind it. Visibility rays are unchanged.\n"\
+    "        if(proxy&&!shadow){\n"\
+    "            float d=rayQueryGetIntersectionTEXT(q,false);\n"\
+    "            if(d<=nearest){nearest=d;fallback=i;}\n"\
+    "            continue;\n"\
+    "        }\n"\
     "        float opacity=(mesh.v[i].w>>24)>=251u?1.:unpackUnorm4x8(mesh.v[i].w).a;\n"\
     "        if(!shadow&&opacity<1.){\n"\
     "            float xi=fract(52.982*fract(dot(dir,vec3(19.231,7.17,42.59))+float(i%997u)*.173));\n"\
@@ -70,7 +93,12 @@
     "        }\n"\
     "        rayQueryConfirmIntersectionEXT(q);\n"\
     "    }\n"\
-    "    if(rayQueryGetIntersectionTypeEXT(q,true)!=gl_RayQueryCommittedIntersectionTriangleEXT)return false;\n"\
+    "    bool realHit=rayQueryGetIntersectionTypeEXT(q,true)==gl_RayQueryCommittedIntersectionTriangleEXT;\n"\
+    "    if(fallback!=~0u&&(!realHit||rayQueryGetIntersectionTEXT(q,true)>nearest+.015)){\n"\
+    "        tri=fallback;t=nearest;hitBary=vec2(0);\n"\
+    "        return true;\n"\
+    "    }\n"\
+    "    if(!realHit)return false;\n"\
     "    tri=3u*uint(rayQueryGetIntersectionPrimitiveIndexEXT(q,true));\n"\
     "    if(!shadow)hitBary=rayQueryGetIntersectionBarycentricsEXT(q,true);\n"\
     "    t=rayQueryGetIntersectionTEXT(q,true);\n"\

@@ -242,7 +242,11 @@ int main(int argc, char **argv) {
             assert(mesh[31]==0xfdffffffu && mesh[43]==0xffffffffu && mesh[47]==0xfffffff0u);
             float area;
             memcpy(&area,index+TABLE*4+9,sizeof area);
-            assert(area==1.125f/16.f);
+            assert(area==1.125f*8.f/256.f);
+            assert(mesh[27]&0x400000u);
+            const uint32_t *mask=index+(TABLE+12290)*4;
+            assert(mask[0]==0x00030003 && mask[7]==0xc000c000);
+            for (int j=1;j<7;j++) assert(mask[j]==0);
         } else if (cdf) {
             unsigned count=entries>4096 ? 4096 : (unsigned)entries;
             assert(index[5]==count);

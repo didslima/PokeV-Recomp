@@ -12529,9 +12529,9 @@ static void ssgi_apply(TexBackend *tb) {
         if (world_full) world_pc[29]+=1048576.f;
         if (secondary) world_pc[29]+=2097152.f;
         if (emission && fixture_dump[0] && sun_dump) {
-            VkImageView views[]={gtao.depth,src[7]};
+            VkImageView views[]={gtao.depth,src[7],atmosphere.params};
             fixture_dump[2]=post_image(52,w,h);
-            post_pass(cb,"world_source_hits.frag",views,2,fixture_dump[2],NULL,false);
+            post_pass(cb,"world_source_hits.frag",views,3,fixture_dump[2],NULL,false);
         }
         post_pass(cb, "bounce.frag", src, 8, raw, NULL, false);
         TexBackend *reflection=NULL;

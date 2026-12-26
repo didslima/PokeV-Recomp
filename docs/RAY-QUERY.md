@@ -446,8 +446,11 @@ sampler picks an occupied cell uniformly and uses its share of total
 area for the solid-angle PDF. The extra history storage is 16 MiB.
 
 A supplemental scan of live opaque geometry checks faces missing a
-cached sample. Near large surfaces use up to 256 depth checks, allowing
+cached sample. Near large surfaces use up to 4,096 depth checks, allowing
 a lit pane to be observed even if the triangle center is occluded.
+Faces up to 40 m from their center can use a finer 16 by 16 triangular
+proposal mask in a separate buffer (256 KiB including reserved audit space).
+Both light sampling and BRDF hits use this same mask and occupied area.
 These large or partially obscured sources require on-screen confirmation
 at the sampled point and contribute nothing to offscreen reflections.
 Coverage below the sampling grid may still be missed. The audit area
@@ -458,6 +461,9 @@ pixel, green marks a matching mesh proposal, yellow a cached non-emitting
 region, blue an unmarked opaque surface, magenta a shadow proxy, cyan
 other geometry and red no hit near camera depth. This measures geometric
 coverage, not whether a shadow ray to the proposal is unobstructed.
+For radiance rays a material-bearing hit within 15 mm behind a simplified
+shadow caster takes precedence. An isolated proxy still occludes the
+path. This tie break does not change shadow-ray visibility.
 
 With `LARECOMP_WORLD_MESH_LIGHTS=1`, a GPU scan builds a cumulative
 distribution over up to 4,096 cached emissive triangles. Weights are

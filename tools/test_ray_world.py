@@ -77,7 +77,7 @@ with tempfile.TemporaryDirectory() as folder:
             for loc in ("pixel", "s"):
                 fixture = fixture.replace(f"texelFetch(albedo,{loc},0)", "vec4(.8)")
                 fixture = fixture.replace(f"texelFetch(normals,{loc},0)", "vec4(.5)")
-                fixture = fixture.replace(f"texelFetch(radiance,{loc},0)", f"vec4({loc}.x<60&&{loc}.y>196?1.:0.)")
+                fixture = fixture.replace(f"texelFetch(radiance,{loc},0)", f"vec4({loc}.x<59&&{loc}.y>196?1.:0.)")
             path.write_text(fixture)
             subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
             subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
