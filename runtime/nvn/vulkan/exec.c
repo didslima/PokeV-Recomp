@@ -11863,6 +11863,7 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
         if (world_relight) {
             uint64_t address=gtao_env("LARECOMP_WORLD_COLOR_CACHE",1) &&
                              gtao_env("LARECOMP_WORLD_EMISSION_CACHE",1) ? vk_ray_mesh_lights() : 0;
+            params_pc[9]=fminf(8.f,fmaxf(1.f,gtao_env("LARECOMP_WORLD_LIGHT_CANDIDATES",1)));
             params_pc[10]=fminf(2.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_LOCAL_RADIUS",0)));
             // The first weather vector remains zero to disable the native mask.
             for (int i=0;i<4;i++) params_pc[4+i]=(float)((address>>(16*i))&65535u);
@@ -12402,15 +12403,19 @@ static void ssgi_apply(TexBackend *tb) {
             // can only scale existing light. It cannot turn an object on.
             const char *entry=ENV("LARECOMP_WORLD_FIXTURES");
             for (int i=0;entry && *entry && i<7;i++) {
-                unsigned rgb;
+                unsigned rgb,end;
                 float ev;
                 int n=0;
-                if (sscanf(entry,"%6x:%f%n",&rgb,&ev,&n)!=2 || !isfinite(ev) ||
-                    n<=0 || (entry[n] && entry[n]!=',')) break;
+                if (sscanf(entry,"%6x-%6x:%f%n",&rgb,&end,&ev,&n)!=3) {
+                    if (sscanf(entry,"%6x:%f%n",&rgb,&ev,&n)!=2) break;
+                    end=rgb;
+                }
+                if (!isfinite(ev) || n<=0 || (entry[n] && entry[n]!=',')) break;
                 float *rule=source_pc+4+4*i;
-                rule[0]=(float)((rgb>>16)&255);
-                rule[1]=(float)((rgb>>8)&255);
-                rule[2]=(float)(rgb&255);
+                for (int j=0;j<3;j++) {
+                    int shift=16-8*j;
+                    rule[j]=(float)(256*((rgb>>shift)&255)+((end>>shift)&255));
+                }
                 rule[3]=exp2f(fminf(8.f,fmaxf(-8.f,ev)));
                 source_pc[1]=(float)(i+1);
                 entry+=n;
@@ -12659,7 +12664,10 @@ static void ssgi_apply(TexBackend *tb) {
         a[7]=emission ? src[7] : a[0];
         // Binding 7 carries either masked emission (.25) or metered stops (.5).
         // Fixed exposure uses gains >= 1. Zero is reserved for hybrid lighting.
-        if (emission) pc[31]=.25f;
+        if (emission) {
+            pc[31]=.25f;
+            pc[28]=fminf(1024.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_EMISSION_KNEE",0)));
+        }
         if (room_active && world_relight && !ENV("LARECOMP_WORLD_ROOM_EV")) {
             static uint64_t meter_frame;
             bool reuse=meter_frame && meter_frame==frame;

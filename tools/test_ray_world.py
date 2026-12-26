@@ -54,6 +54,8 @@ with tempfile.TemporaryDirectory() as folder:
             water += shader[shader.index("vec3 reflectedSources("):shader.index("vec3 mirror(")]
         if name == "bounce":
             glossy = shader[shader.index("vec3 fresnel("):shader.index("float random01(inout uint state);")]
+            random = shader[shader.index("float random01(inout uint state){"):].split("}", 1)[0] + "}"
+            reservoir = shader[shader.index("vec3 sampleEmitter("):shader.index("vec3 incoming(")]
             glossy += shader[shader.index("float lightPdf("):shader.index("// Next-event estimation")]
         if name == "world":
             assert "original" not in shader and "binding=2" not in shader
@@ -135,11 +137,29 @@ vec4 sampleLight(int bindingIndex,ivec2 p,int lod){
     return p.x==0?vec4(0.,0.,1.,2.):vec4(1.,.5,.25,0.);
 }
 #define texelFetch sampleLight
-""" + water + """
+""" + water + random + """
+#define Mesh int
+int candidate;
+vec3 proposeEmitter(int m,int l,uint c,float s,vec3 p,vec3 n,vec3 v,vec3 f,float w,inout uint rng,out vec4 ray){
+    float x=float[4](0.,1.,2.,5.)[candidate++];
+    ray=vec4(0.,0.,1.,x);
+    return vec3(x);
+}
+void trace(vec3 p,vec3 d,float t,bool anyHit,out uint id,out float dist,out float visible){
+    id=0;dist=t;visible=t<5.?1.:0.;
+}
+""" + reservoir + """
 void main(){
     uint k=gl_LocalInvocationID.x;
     vec3 sum=vec3(0);
     float disk=0.,lambert=0.,error=0.;
+    float estimate=0.;
+    uint seed=k;
+    for(int trial=0;trial<1024;trial++){
+        candidate=0;
+        estimate+=sampleEmitter(0,0,4u,1.,vec3(0),vec3(0),vec3(0),vec3(0),0.,seed,4).x;
+    }
+    Results(pc.outAddr).sums[k+256u]=vec4(estimate/1024.);
     const float pi=3.14159265;
     uvec4 source=uvec4(0u,floatBitsToUint(pi),floatBitsToUint(1.),0u);
     for(int i=0;i<256;i++){

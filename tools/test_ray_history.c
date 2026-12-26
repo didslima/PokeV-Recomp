@@ -258,8 +258,13 @@ int main(int argc, char **argv) {
         } else if (gloss) {
             // White furnace at alpha=1, F0=1 and N.V = 1 or 1/4.
             // Integral from 0 to 1 of x/(x + N.V). Last channel is a mirror.
-            float result[256][4];
+            float result[384][4];
             memcpy(result, base, sizeof result);
+            // A zero estimate and an occluded value of five leave
+            // (0 + 1 + 2 + 0)/4 after the single visibility test.
+            double estimate=0;
+            for (int i=256;i<384;i++) estimate+=result[i][0]/128.;
+            assert(estimate>.74 && estimate<.76);
             double irradiance=0;
             for (int i=128;i<256;i++) {
                 irradiance+=result[i][0]/128.;

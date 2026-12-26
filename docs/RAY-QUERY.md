@@ -414,12 +414,29 @@ frame. It lists world centroid XYZ, area, projected UV (possibly
 offscreen), linear luminance times area, cached RGB and packed finish.
 Readback is asynchronous, so leave a few frames after the capture.
 Use LARECOMP_WORLD_FIXTURES=RRGGBB:EV for an exact
-color match, for example AABBCC:1.0,112233:-0.5. Up to seven rules
+color match, for example AABBCC:1.0,112233:-0.5. For a known wet/dry
+transition, RRGGBB-RRGGBB:EV matches the segment between two measured
+colors to within one 8-bit step per channel. Up to seven rules
 are accepted. The first match wins. LARECOMP_WORLD_LAMP_EV targets
 warm emitting surfaces with metallic above 0.67 and roughness below
 0.4. Adjustments are additive in stops with the global emission EV,
 clamped individually to +/-8 and default to zero. Both selectors are
 material heuristics. Other objects sharing the material can match too.
+
+LARECOMP_WORLD_EMISSION_KNEE (default 0, disabled) sets a luminance
+threshold for directly viewed material emission before lens effects.
+Above a positive threshold k the display luminance follows k*(2-k/Y).
+It preserves color ratios, the slope at k, and the full energy for path
+sampling. This is a camera control, not a change to source power.
+
+LARECOMP_WORLD_LIGHT_CANDIDATES=1..8 (default 1) resamples the
+primary mesh-light estimate. It selects a candidate in proportion to
+unoccluded luminance, then tests visibility once and compensates for
+the selection probability. Zero and blocked samples still count in
+the average. Subsequent vertices use one candidate. More candidates
+can help when a few nearby lights dominate a large scene, at the cost
+of additional proposal lookups. Noise can increase if the brightest
+proposals are frequently hidden.
 
 Optional LARECOMP_WORLD_EMISSION_PATCHES=1 subdivides the emission
 footprint into 16 equal-area cells per opaque triangle. It requires
