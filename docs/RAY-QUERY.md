@@ -709,6 +709,11 @@ This threshold is for inspection only. It does not identify a fixture.
 * 3 groups blocked bright energy by the type of blocker. Red marks
   a shadow proxy, green a triangle carrying a nonzero emission payload,
   blue another surface. This labels a triangle, not a particular texel.
+* 4 separates sampled light points by projection, including partial
+  triangles across the viewport edge. Red shows blocked offscreen energy,
+  green shows visible offscreen energy and blue shows visible onscreen
+  energy. The classification uses the actual endpoint of each connection
+  even if the triangle center falls on the opposite side of the edge.
 
 The shadow query can terminate on any accepted opaque hit. It does
 not report the nearest one. For linear comparisons undo the diagnostic
@@ -1163,6 +1168,15 @@ Use `--plaza --offscreen-fixtures` after turning away from a lit street.
 It requires a black source buffer and a mesh audit with positive final
 sampling weights only for light centers outside the viewport. This checks
 proposal retention, without asserting that light reaches the camera.
+
+To check illumination with both visible and offscreen sources, use
+`LARECOMP_WORLD_CONNECTION_DUMP=4` with the sun and mesh audits on the
+same frame and run `--plaza --offscreen-light`. At least 0.1% of transport
+pixels must receive a visible connection from an offscreen emitter
+(green at least 16/255 in the diagnostic). For a view without visible
+emitters add `--offscreen-fixtures`. This also permits mode 1 where
+green only counts visible connections to bright sources. This threshold
+tests a known illuminated scene. It does not measure final exposure.
 
 ### Volumetric sky
 

@@ -18,6 +18,7 @@ parser.add_argument("--gpu", action="store_true", help="Run headless Vulkan rete
 parser.add_argument("--log", type=Path)
 parser.add_argument("--water", choices=("visible", "absent"), help="Require a paired water capture")
 parser.add_argument("--history", action="store_true", help="Require a paired offscreen-caster test after a camera turn")
+parser.add_argument("--offscreen-light", action="store_true", help="Require visible diffuse connections to offscreen sources")
 parser.add_argument("--offscreen-fixtures", action="store_true", help="Require only offscreen light proposals after a turn")
 parser.add_argument("--unlit-fixtures", action="store_true", help="Daytime plaza with all sampled lamps off")
 parser.add_argument("--denoise", action="store_true", help="Require a reprojected, nontrivial sun mask")
@@ -36,9 +37,9 @@ if args.shades and not args.room:
     parser.error("--shades requires --room")
 if args.wind and not args.rr:
     parser.error("--wind requires --rr")
-if args.offscreen_fixtures:
+if args.offscreen_light or args.offscreen_fixtures:
     if not (args.log and args.plaza) or args.dark or args.room or args.unlit_fixtures or args.lit_pane or args.unlit_pane:
-        parser.error("--offscreen-fixtures requires --log and --plaza without other fixture checks")
+        parser.error("offscreen lighting checks require --log and --plaza without other fixture checks")
 if args.unlit_fixtures and not args.plaza:
     parser.error("--unlit-fixtures requires --plaza")
 if (args.denoise or args.rr) and not args.log:
@@ -997,6 +998,18 @@ if args.log:
                 assert re.search(r"diffuse paths \d+x\d+, sun [1-9]", log), "No daylight"
             else:
                 assert im.convert("RGB").getbbox(), "No material sources"
+            if args.offscreen_light:
+                audit = re.search(r"\[world\] connection audit mode ([14]) at (\d+)", log)
+                assert audit and f"saved build/mesh_sources.csv at {audit[2]}\n" in log, "Need matching connection and mesh audits"
+                # Mode 1 can only demonstrate this when *all* proposals are offscreen.
+                assert audit[1] == "4" or args.offscreen_fixtures, "Mixed views require connection mode 4"
+                assert "saved build/connections.png" in log
+                with Image.open(args.log.parent / "build" / "connections.png") as preview:
+                    green = preview.convert("RGB").getchannel(1)
+                    lit = sum(green.histogram()[16:])
+                    ratio = lit / (green.width * green.height)
+                    assert ratio >= .001, f"Insufficient offscreen illumination: {ratio:.3%}"
+                    print(lit, "receivers with offscreen connections", f"{ratio:.3%}")
         print(len(counts), "plaza samples with fixtures", "offscreen" if args.offscreen_fixtures else "off" if args.unlit_fixtures else "on")
     else:
         print(outdoor, "outdoor samples with active geometry")

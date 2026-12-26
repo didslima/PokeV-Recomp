@@ -12988,6 +12988,7 @@ static void ssgi_apply(TexBackend *tb) {
             float audit=world_pc[29],bounces=world_pc[28];
             world_pc[29]+=4194304.f;
             world_pc[28]=gtao_env("LARECOMP_WORLD_CONNECTION_DUMP",1);
+            LOG("[world] connection audit mode %.9g at %llu\n",world_pc[28],(unsigned long long)frame);
             post_pass(cb,"bounce.frag",src,8,connection_dump,NULL,false);
             world_pc[29]=audit;
             world_pc[28]=bounces;
