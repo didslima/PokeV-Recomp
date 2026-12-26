@@ -8372,7 +8372,7 @@ static bool water_path_enabled(void) {
 }
 
 
-static TexBackend *sun_dump, *bounce_dump, *gloss_dump, *emission_dump, *fixture_dump[3], *live_dump, *blade_dump, *connection_dump, *balance_dump;
+static TexBackend *sun_dump, *bounce_dump, *gloss_dump, *emission_dump, *fixture_dump[3], *live_dump, *blade_dump, *bias_dump, *connection_dump, *balance_dump;
 static NvnTexEntry *gtao_tex_entry(ShaderInfo *si, int i);
 static struct {
     uint64_t frame;
@@ -12003,6 +12003,8 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
         post_nearest_count=3;
     }
     post_pc_big=pc;
+    bool contact=vk_ray_world && gtao_env("LARECOMP_WORLD_CONTACT",0);
+    if (contact) pc[29]+=64.f;
     post_pass(vk_cmd(),vk_ray_world ? "world.frag" : "sun.frag",in,vk_ray_world ? 5 : 3,dst,NULL,false);
     if (vk_ray_world && frame == (uint64_t)gtao_env("LARECOMP_SUN_DUMP",0) &&
         gtao_env("LARECOMP_HISTORY_COMPARE",0)) {
@@ -12020,7 +12022,15 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
         pc[28]=-pc[28];
         post_pass(vk_cmd(),"world.frag",in,5,blade_dump,NULL,false);
         pc[28]=-pc[28];
+    } else if (contact && frame==(uint64_t)gtao_env("LARECOMP_SUN_DUMP",0) &&
+               gtao_env("LARECOMP_WORLD_CONTACT_COMPARE",0)) {
+        // Reuse the optional grass control target. Only change the origin.
+        bias_dump=post_image(53,mw,mh);
+        pc[29]-=64.f;
+        post_pass(vk_cmd(),"world.frag",in,5,bias_dump,NULL,false);
+        pc[29]+=64.f;
     }
+    if (contact) pc[29]-=64.f;
     post_pc_big=saved;
     post_nearest_count=nearest;
     sun_mask=post_view(dst);
@@ -12225,6 +12235,10 @@ void vk_save_skin_pair(uint64_t frame) {
     if (connection_dump) {
         renderer_save_texture_tex(connection_dump,"build/connections.png");
         connection_dump=NULL;
+    }
+    if (bias_dump) {
+        renderer_save_texture_tex(bias_dump,"build/original_bias.png");
+        bias_dump=NULL;
     }
     if (blade_dump) {
         renderer_save_texture_tex(blade_dump,"build/opaque_blades.png");
