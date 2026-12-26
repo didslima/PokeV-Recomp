@@ -1296,7 +1296,7 @@ void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fon
     }
 
     PokemonWorkflow &wf = *cb.workflow;
-    (void)lst;
+    const bool followed = wf.follow_active_game(lst.active_game);  // (before the icons: they come from this game's files)
 
     if (cb.kick_icons) cb.kick_icons();
     wf.poll();
@@ -1309,6 +1309,14 @@ void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fon
     static bool find_shiny = false;
     static bool find_illegal = false;
     static int find_page = 0;
+    const auto reset_search = [&] {
+        osk_cancel();
+        find_buf[0] = '\0';
+        find_shiny = false;
+        find_illegal = false;
+        find_page = 0;
+    };
+    if (followed) reset_search();
 
     const float total_w = ImGui::GetContentRegionAvail().x;
     const float total_h = ImGui::GetContentRegionAvail().y;
@@ -1335,11 +1343,7 @@ void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fon
         GameSlot cur_slot = st.slot;
         const bool lock_switch = (st.busy && st.active_job == PokemonJobKind::Apply);
         if (ui::game_switcher("##pk_slot_sw", &cur_slot, !lock_switch, true, sw_w)) {
-            osk_cancel();
-            find_buf[0] = '\0';
-            find_shiny = false;
-            find_illegal = false;
-            find_page = 0;
+            reset_search();
             wf.select_slot(cur_slot);
             wf.poll();
         }

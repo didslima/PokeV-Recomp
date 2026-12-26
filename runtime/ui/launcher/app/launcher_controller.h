@@ -154,6 +154,7 @@ public:
     void open_confirm_delete_files(GameSlot slot);
     void open_confirm_clear_cache(GameSlot slot);
     void open_confirm_restore_backup(GameSlot slot, const std::string &backup_dir, const std::string &backup_label);
+    void open_confirm_new_game(GameSlot slot);  // the save becomes a backup, and the game starts from the beginning
     void confirm_pending_modal();
     void cancel_pending_modal();
     void clear_confirm_open_flag();

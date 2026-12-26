@@ -91,6 +91,7 @@ enum class PendingConfirmKind {
     DeleteGameFiles,
     ClearBuildCache,
     RestoreBackup,
+    NewGame,
     InstallUpdate,
 };
 

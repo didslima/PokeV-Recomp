@@ -381,6 +381,7 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
         slot_inited = true;
     }
 
+    if (cb.kick_item_icons) cb.kick_item_icons();
     static std::vector<CheatEntry> catalog;
     if (catalog.empty()) catalog = default_cheat_catalog();
     static int active_cat = CHEAT_CAT_ALL;
@@ -551,9 +552,11 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
             }
 
             // Under the text instead of beside it where they would leave it no room (narrow window or 175-200% scale)
-            // (16: the text's left margin, text_x below)
+            // (text_off: the text's left margin, after the icon)
+            const float icon_sz = ui_design::sc(44.0f);
+            const float text_off = ui_design::sc(14.0f) + icon_sz + ui_design::sc(12.0f);
             const float text_need = ui_design::sc(178.0f);
-            const bool stacked = rw - right_w - ui_design::sc(16.0f) < text_need;
+            const bool stacked = rw - right_w - text_off < text_need;
             const float rh = stacked ? ui_design::sc(108.0f) : ui_design::sc(72.0f);
             const ImVec2 b(pos.x + rw, pos.y + rh);
             const float ctrl_cy = stacked ? b.y - ui_design::sc(26.0f) : pos.y + rh * 0.5f;
@@ -571,7 +574,23 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
                                   ui_design::to_u32(strip_c), rad_md, ImDrawFlags_RoundCornersLeft);
             }
 
-            const float text_x = pos.x + ui_design::sc(16.0f);
+            // The item's own icon, from the player's game; until it is made, and for what isn't an item, a drawn one
+            {
+                const ImVec2 ia(pos.x + ui_design::sc(14.0f), pos.y + ui_design::sc(14.0f));
+                const ImVec2 ib(ia.x + icon_sz, ia.y + icon_sz);
+                const int item = cheat_icon_item(c.id);
+                const uint64_t tex = item && cb.lookup_item_icon ? cb.lookup_item_icon(item) : 0;
+                if (tex) {
+                    dl->AddImage(static_cast<ImTextureID>(tex), ia, ib);
+                } else {
+                    dl->AddRectFilled(ia, ib, ui_design::to_u32(t.surface_2), ui_design::sc(ui_design::RAD_SM));
+                    const ImVec2 mid((ia.x + ib.x) * 0.5f, (ia.y + ib.y) * 0.5f);
+                    ui_design::draw_icon(dl, ui_design::Icon::Enhancements, mid, ui_design::sc(20.0f),
+                                         ui_design::to_u32(c.category == CHEAT_CAT_SHINY ? slot_acc : t.text_muted));
+                }
+            }
+
+            const float text_x = pos.x + text_off;
             dl->PushClipRect(ImVec2(text_x, pos.y), ImVec2(std::max(text_x + ui_design::sc(80.0f), b.x - (stacked ? pad_r : right_w)), b.y), true);
 #ifdef POKEV_UI_TEST_RECORD_BUTTON
             pokev_ui_test_record_text("##cheat_row_text", text_need, b.x - (stacked ? pad_r : right_w) - text_x);

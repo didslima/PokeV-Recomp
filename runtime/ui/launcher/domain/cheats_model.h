@@ -47,6 +47,13 @@ struct CheatToggleState {
 // Returns a fresh initialized vector of all 14 PokeV-Recomp launcher cheats.
 std::vector<CheatEntry> default_cheat_catalog();
 
+// The game's item whose bag icon stands for a cheat (icons: cache/item_icons, made from the player's own game files by
+// zaprompts --item-icons); 0: none fits (the shiny odds: the shiny mark is drawn).
+int cheat_icon_item(const std::string &id);
+
+// Every item above, for zaprompts: "1,632,...".
+std::string cheat_icon_item_list();
+
 // Parses a manually entered cheat quantity; rejects empty/non-digit/non-positive text (keeps current_qty)
 // and clamps values above max_qty to max_qty.
 int cheat_parse_clamp_qty(const char *text, int current_qty, int max_qty);

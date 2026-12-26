@@ -3106,6 +3106,32 @@ static void raid_tables_kick(void) {
     log_err("[launcher] raid tables: %s\n", g_raid_tables_proc ? "being made (" RAID_TABLES ".log)" : "zaprompts didn't start");
 }
 
+// The cheats' icons: the bag's own (item_<number>), the same way, into cache/item_icons/<number>.png. The list of items is
+// in .made: another one (a new cheat) makes them again.
+#define ITEM_ICONS "cache/item_icons"
+static PlatProc g_item_icons_proc;
+static std::vector<std::pair<int, uint64_t>> g_item_icons;  // (item -> texture, 0 = none: emptied when made)
+static void item_icons_kick_for(const std::string &root) {
+    static std::string last_root;
+    if (root.empty() || g_item_icons_proc || last_root == root) return;
+    const std::string items = launcher::cheat_icon_item_list();
+    char made[256] = "", tool[1100];
+    if (FILE *f = fopen(ITEM_ICONS "/.made", "rb")) {
+        if (!fgets(made, sizeof made, f)) made[0] = 0;
+        fclose(f);
+    }
+    if (items == made) { last_root = root; return; }
+    std::string romfs = file_exists(root + "/romfs.bin") ? root + "/romfs.bin" : root + "/romfs";
+    if (!file_exists(romfs + (is_dir(romfs) ? "/arc/data.trpfs" : "")) ||
+        !rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool))
+        return;
+    last_root = root;  // (once a run of the start screen: a failure isn't tried again until the next)
+    mkdir("cache", 0755);
+    const char *argv[] = {tool, "--romfs", romfs.c_str(), "--item-icons", ITEM_ICONS, "--items", items.c_str(), NULL};
+    g_item_icons_proc = plat_spawn(argv, ITEM_ICONS ".log", false);
+    log_err("[launcher] item icons: %s\n", g_item_icons_proc ? "being made (" ITEM_ICONS ".log)" : "zaprompts didn't start");
+}
+
 // The Pokédex units option (settings units, runtime/services/fs.c units_layer): the heights / weights in the other unit
 // system, drawn from the player's romfs.bin into cache/zukan_units/ by zaprompts --zukan-units (tools/za/sv_zukan_units.py:
 // a few seconds, in the background; never shipped). Made once whatever the option says, so turning it on in the F1 menu
@@ -3168,6 +3194,29 @@ static void battle_tower_kick(void) {
 
 static uint64_t party_texture(const void *rgba, int w, int h) {
     return launcher::backend_ui_texture_create_rgba(rgba, w, h);
+}
+
+static void item_icons_clear(void) {
+    for (auto &l : g_item_icons)
+        if (l.second) launcher::backend_ui_texture_destroy(l.second);
+    g_item_icons.clear();
+}
+static uint64_t item_icon(int item) {  // 0: none (yet)
+    for (auto &l : g_item_icons)
+        if (l.first == item) return l.second;
+    uint64_t tex = 0;
+    const std::string name = ITEM_ICONS "/" + std::to_string(item) + ".png";
+    if (SDL_Surface *s0 = file_exists(name) ? SDL_LoadPNG(name.c_str()) : NULL) {
+        if (SDL_Surface *s = SDL_ConvertSurface(s0, SDL_PIXELFORMAT_ABGR8888)) {  // (R, G, B, A bytes)
+            std::vector<uint8_t> px((size_t)s->w * s->h * 4);
+            for (int y = 0; y < s->h; y++) memcpy(&px[(size_t)y * s->w * 4], (uint8_t *)s->pixels + (size_t)y * s->pitch, (size_t)s->w * 4);
+            tex = party_texture(px.data(), s->w, s->h);
+            SDL_DestroySurface(s);
+        }
+        SDL_DestroySurface(s0);
+    }
+    g_item_icons.push_back({item, tex});
+    return tex;
 }
 
 static std::vector<std::pair<std::string, uint64_t>> g_party_icons;  // (mon -> texture, 0 = none: emptied when made)
@@ -4173,6 +4222,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
             party_icons_clear();
             g_party_species_map_loaded = false;
         }
+        if (g_item_icons_proc && plat_proc_wait(g_item_icons_proc, false) >= 0) g_item_icons_proc = 0, item_icons_clear();
         if (g_files_deleted) {  // (Settings > Prelaunch deleted them)
             g_files_deleted = false;
             status = check_game_files(g_root);
@@ -4299,6 +4349,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 controller.shutdown();
                 g_files_size_cache.stop();
                 party_icons_clear();
+                item_icons_clear();
                 hd_stop(false);
                 render_host.shutdown(false);
                 updater_shutdown();
@@ -4437,6 +4488,17 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     if (g_party_icons.size() != had) budget--;
                     return tex;
                 };
+
+                shell_cb.tools.kick_item_icons = [&controller]() {  // (either game's files: the items are the same)
+                    for (launcher::GameSlot s : {launcher::GameSlot::Violet, launcher::GameSlot::Scarlet}) {
+                        const auto &inst = controller.state().games[launcher::slot_index(s)];
+                        if (inst.readiness == launcher::GameReadiness::Ready && !inst.install_dir.empty()) {
+                            item_icons_kick_for(inst.install_dir);
+                            return;
+                        }
+                    }
+                };
+                shell_cb.tools.lookup_item_icon = item_icon;
 
                 // Stage 3D: Native Tools callbacks (Mods, Cheats, HD Textures, Nuzlocke)
                 shell_cb.tools.get_mods = []() {
@@ -6669,6 +6731,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 controller.shutdown();
                 g_files_size_cache.stop();
                 party_icons_clear();
+                item_icons_clear();
                 hd_stop(false);
                 render_host.shutdown(false);
                 updater_shutdown();
@@ -6679,6 +6742,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 controller.shutdown();
                 g_files_size_cache.stop();
                 party_icons_clear();
+                item_icons_clear();
                 hd_stop(false);
                 settings_save();
                 render_host.shutdown(false);
@@ -6693,6 +6757,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 controller.shutdown();
                 g_files_size_cache.stop();
                 party_icons_clear();
+                item_icons_clear();
                 render_host.shutdown(false);
                 updater_shutdown();
                 exit(0);
@@ -6709,6 +6774,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     g_files_size_cache.stop();
     g_files_size_cache_suspended = false;
     party_icons_clear();
+    item_icons_clear();
     updater_shutdown();
     hd_stop(false);  // (the HD textures' scaling would take the GPU from the game: on again when this screen opens)
     if (!use_legacy_shell) {

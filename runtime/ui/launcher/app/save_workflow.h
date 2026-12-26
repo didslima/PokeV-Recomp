@@ -18,6 +18,7 @@ enum class SaveOpKind {
     Import,
     Restore,
     Export,
+    NewGame,
 };
 
 struct SaveOpResult {
@@ -76,6 +77,10 @@ public:
     // Restores a backup directory into `slot`'s isolated save_root/save_0.
     // Automatically moves the current save_0 aside as a backup first.
     bool start_restore(GameSlot slot, const std::string &backup_dir);
+
+    // Moves `slot`'s save_0 aside as a backup, never deleting it: without a save the game starts from the beginning.
+    // (Scarlet and Violet's own menu has no new game while there is a save.) runtime/main.c save_set_aside does the same.
+    bool start_new_game(GameSlot slot);
 
     // Exports `slot`'s save_0 into `out_zip_path` (appending ".zip" if missing).
     bool start_export(GameSlot slot, const std::string &out_zip_path);

@@ -175,6 +175,13 @@ void render_saves_view(LauncherController &ctrl, const ui_design::FontSet &fonts
             ctrl.request_open_save_folder(slot);
         }
 
+        ui::same_row(ui::button_width(UI_TR("New game...", "Novo jogo..."), true), ui_design::sc(ui_design::SP_2));
+        if (ui::button("##saves_new_game", UI_TR("New game...", "Novo jogo..."),
+                       ui::ButtonVariant::Secondary, !busy && save.exists,
+                       ui_design::Icon::Refresh, 0.0f, btn_h)) {
+            ctrl.open_confirm_new_game(slot);
+        }
+
         ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_3)));
         if (fonts.caption) ImGui::PushFont(fonts.caption);
         ImGui::PushStyleColor(ImGuiCol_Text, t.text_muted);

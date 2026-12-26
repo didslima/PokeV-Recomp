@@ -79,6 +79,26 @@ std::vector<CheatEntry> default_cheat_catalog() {
     };
 }
 
+int cheat_icon_item(const std::string &id) {
+    static const struct { const char *id; int item; } icons[] = {  // (the items of tools/zaimport/SaveCheatEngine.cs)
+        {"master_ball", 1},     {"shiny_charm", 632},     {"gold_bottle_cap", 796}, {"rare_candy", 50},
+        {"exp_candy_xs", 1124}, {"exp_candy_s", 1125},    {"exp_candy_m", 1126},    {"exp_candy_l", 1127},
+        {"exp_candy_xl", 1128}, {"ability_capsule", 645}, {"ability_patch", 1606},
+        {"all_tms", 329},            // (TM002's disc: any has the same shape)
+        {"tera_raid_shiny", 1833},   // (the Tera Orb)
+    };
+    for (const auto &e : icons)
+        if (id == e.id) return e.item;
+    return 0;
+}
+
+std::string cheat_icon_item_list() {
+    std::string out;
+    for (const auto &c : default_cheat_catalog())
+        if (const int item = cheat_icon_item(c.id)) out += (out.empty() ? "" : ",") + std::to_string(item);
+    return out;
+}
+
 int cheat_parse_clamp_qty(const char *text, int current_qty, int max_qty) {
     if (!text) return current_qty;
     while (*text == ' ' || *text == '\t') text++;

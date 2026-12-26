@@ -331,6 +331,7 @@ void render_confirm_modal_host(LauncherController &ctrl) {
 
     const char *popup_id = (cm.kind == PendingConfirmKind::DeleteGameFiles) ? "##shell_confirm_delete"
                          : (cm.kind == PendingConfirmKind::RestoreBackup)   ? "##shell_confirm_restore"
+                         : (cm.kind == PendingConfirmKind::NewGame)         ? "##shell_confirm_new_game"
                          : (cm.kind == PendingConfirmKind::InstallUpdate)   ? "##shell_confirm_install_update"
                                                                             : "##shell_confirm_clear_cache";
     const bool just_opened = cm.open_requested;
@@ -372,6 +373,17 @@ void render_confirm_modal_host(LauncherController &ctrl) {
                                 UI_TR("Cancel", "Cancelar"), false,
                                 UI_TR("The save you have now becomes a backup too.",
                                       "O save que você tem agora também vira um backup."));
+    } else if (cm.kind == PendingConfirmKind::NewGame) {
+        char title[128];
+        std::snprintf(title, sizeof title, UI_TR("Start a new game in %s?", "Começar um novo jogo em %s?"),
+                      slot_display_name(cm.target_slot));
+        res = ui::confirm_modal(popup_id, title,
+                                UI_TR("The next time you play, the adventure starts from the beginning.",
+                                      "Na próxima vez que você jogar, a aventura começa do zero."),
+                                UI_TR("New game", "Novo jogo"),
+                                UI_TR("Cancel", "Cancelar"), false,
+                                UI_TR("Your current save isn't deleted: it becomes a backup, and Restore brings it back.",
+                                      "Seu save atual não é apagado: ele vira um backup, e Restaurar traz ele de volta."));
     } else if (cm.kind == PendingConfirmKind::InstallUpdate) {
         const auto &us = ctrl.state().updater_snapshot;
         const bool is_win = (us.install_kind == UPD_INSTALL_WINDOWS_ZIP);

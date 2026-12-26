@@ -566,7 +566,7 @@ int main(int argc, char **argv) {
                 for (const TextFit &t : g_texts) if (t.id == "##cheat_row_text") {
                     const ImGuiWindow *list = nullptr;
                     for (ImGuiWindow *w : ImGui::GetCurrentContext()->Windows) if (w->Active && has(w->Name, "##tools_cheats_list")) list = w;
-                    if (list && t.have > list->ContentRegionRect.GetWidth() - 40 * s) stacked++;
+                    if (list && t.have > list->ContentRegionRect.GetWidth() - 100 * s) stacked++;  // (100: the icon and the margins)
                 }
             });
         }

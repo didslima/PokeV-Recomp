@@ -790,6 +790,59 @@ bool SaveWorkflow::start_restore(GameSlot slot, const std::string &backup_dir) {
     return true;
 }
 
+bool SaveWorkflow::start_new_game(GameSlot slot) {
+    if (!hooks_.resolve_save_root) return false;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (busy_) return false;
+        busy_ = true;
+        active_op_ = SaveOpKind::NewGame;
+    }
+
+    auto task = [this, slot](const JobContext &) -> JobResult {
+        SaveOpResult res;
+        res.kind = SaveOpKind::NewGame;
+        res.slot = slot;
+        auto fail = [&](const char *why) -> JobResult {
+            res.message = why;
+            finish_result(res);
+            return {false, false, res.message};
+        };
+
+        const std::string sr = hooks_.resolve_save_root(slot);
+        if (sr.empty()) return fail("Save directory could not be resolved.");
+        ScopedEditLock lock(hooks_, sr);
+        if (!lock.acquired) {
+            res.lock_busy = lock.busy;
+            return fail("The game is open on this save: close it first. Nothing was changed.");
+        }
+        std::error_code ec, sym_ec;
+        const fs::path s0_p = path_from_utf8(sr) / "save_0";
+        if (!fs::is_directory(s0_p, ec) || fs::is_symlink(s0_p, sym_ec)) return fail("There is no save to set aside.");
+        const std::string backup = saves_next_backup_path(sr, std::time(nullptr), [](const std::string &cand) {
+            std::error_code e;
+            return fs::exists(path_from_utf8(cand), e);
+        });
+        if (backup.empty()) return fail("Could not allocate a unique backup folder: nothing changed.");
+        fs::rename(s0_p, path_from_utf8(backup), ec);
+        if (ec) return fail("The current save couldn't be moved aside: nothing changed.");
+
+        res.ok = true;
+        res.backup_path = backup;
+        res.message = "Your save is now a backup. Press Play to start from the beginning.";
+        finish_result(res);
+        return {true, false, res.message};
+    };
+
+    if (!jobs_.start(kJobKey, guarded(SaveOpKind::NewGame, slot, std::move(task)))) {
+        std::lock_guard<std::mutex> lk(mu_);
+        busy_ = false;
+        active_op_ = SaveOpKind::None;
+        return false;
+    }
+    return true;
+}
+
 bool SaveWorkflow::start_export(GameSlot slot, const std::string &out_zip_path) {
     if (out_zip_path.empty() || !hooks_.resolve_save_root) return false;
     {
