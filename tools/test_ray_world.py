@@ -83,7 +83,7 @@ src = src.replace("            WORLD_FINISH_GLSL", finish_source)
 display = (root / "runtime/nvn/vulkan/world_display_glsl.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_DISPLAY_GLSL", display)
 with tempfile.TemporaryDirectory() as folder:
-    for name in ("world", "world_water", "world_dome", "world_air_sources", "world_beams", "world_beam_view", "world_adapt", "world_night_curve", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_finish", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_dermal", "world_transmission", "world_gloss", "world_fixture", "world_fabric", "world_receiver", "world_rejected", "world_source_hits", "world_material", "world_emission"):
+    for name in ("world", "world_water", "world_dome", "world_air_sources", "world_beams", "world_beam_view", "world_adapt", "world_night_curve", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_finish", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_dermal", "world_transmission", "world_gloss", "world_fixture", "world_facing", "world_fabric", "world_receiver", "world_rejected", "world_source_hits", "world_material", "world_emission"):
         path = Path(folder) / (name + ".frag")
         body = src.split('if (!strcmp(name, "' + path.name + '")) {', 1)[1].split("\n    }", 1)[0]
         shader = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
@@ -102,6 +102,8 @@ with tempfile.TemporaryDirectory() as folder:
             slab = shader[shader.index("float slabSupport("):shader.index("void main(")]
         if name == "world_dermal":
             dermal = shader[shader.index("vec3 dermalWeight("):shader.index("vec3 unpackN(")]
+        if name == "world_facing":
+            facing = shader[shader.index("vec3 normalOf("):shader.index("void main(")]
         if name == "world_fabric":
             fabric = shader[shader.index("float fabricRoughness("):shader.index("void main(")]
         if name == "world_night_curve":
@@ -414,7 +416,7 @@ layout(buffer_reference,std430) buffer Results {vec4 sums[];};
 layout(push_constant) uniform Test {uvec2 outAddr;} pc;
 vec3 airLight(vec3 d,vec3 l){return vec3(0);}
 float random01(inout uint state);
-""" + glossy + slab + dermal + fabric + decode + downlight + volume + air_bits + curve + glass_layer + """
+""" + glossy + facing + slab + dermal + fabric + decode + downlight + volume + air_bits + curve + glass_layer + """
 // Exercise the live mirror code with one unit source, no falloff
 // clamp, range 2, radius 0.25, behind a tree node containing the eye.
 const int weather=0,emitters=1,WORLD_LIGHT_COUNT=2;
@@ -665,6 +667,21 @@ void main(){
     residual+=slabSupport(sideEntry,tangentExit,keyDir);
     residual+=slabSupport(sideEntry,-tangentExit,keyDir);
     residual+=abs(slabSupport(sideEntry,-sideEntry,keyDir)-1.);
+    // Normal packing, reflected view component and preserved tangent.
+    for(int t=0;t<32;t++){
+        vec3 faceV=normalize(vec3(cos(float(t)),sin(float(t)),float(t%5)-2.));
+        float angle=6.2831853*float(k)/128.;
+        vec3 faceN=normalize(vec3(cos(angle),sin(angle),float(t%7)-3.));
+        if(t==0)faceN=vec3(0,0,-1);
+        vec3 packedN=actorPack(faceN);
+        vec3 rawN=actorUnpack(packedN);
+        vec3 corrected=actorFacing(packedN,faceV);
+        vec3 checkN=actorUnpack(corrected);
+        if(distance(rawN,faceN)>.0012 || dot(checkN,faceV)<0.)residual+=1.;
+        if(dot(rawN,faceV)>=0. && any(notEqual(corrected,packedN)))residual+=1.;
+        if(distance(checkN,rawN-2.*min(0.,dot(rawN,faceV))*faceV)>.0035)residual+=1.;
+        if(actorFacingTag(uint(t))!=(t==4||t==21||t==22||t==31))residual+=1.;
+    }
     vec3 mass=vec3(0.);
     for(int i=-2;i<=2;i++)for(int j=-2;j<=2;j++){
         ivec2 d=ivec2(i,j);
@@ -849,6 +866,18 @@ if args.log:
                 if key == "tags":
                     counts_by_tag = data.getchannel(0).histogram()
                     print("Receiver stencil counts", {i: count for i, count in enumerate(counts_by_tag) if count})
+        if "[vk] saved build/receiver_unfaced.png" in log:
+            from PIL import ImageChops
+            with Image.open(folder / "receiver_unfaced.png") as control, Image.open(folder / "receiver_tags.png") as fixed:
+                tag, old, old_sun = control.convert("RGB").split()
+                new_tag, new, new_sun = fixed.convert("RGB").split()
+                assert tag.tobytes() == new_tag.tobytes()
+                actors = tag.point(lambda x: 255 if x in (4, 21, 22, 31) else 0)
+                change = ImageChops.lighter(ImageChops.difference(old, new), ImageChops.difference(old_sun, new_sun))
+                allowed = ImageChops.multiply(actors, old.point(lambda x: 255 if x <= 128 else 0))
+                assert not ImageChops.subtract(change, allowed).getbbox(), "Facing changed a protected receiver"
+                assert not ImageChops.multiply(actors, new.point(lambda x: 255 if x < 127 else 0)).getbbox(), "Reversed actor normal"
+                print("Corrected silhouette normals", sum(change.histogram()[1:]))
         if "[vk] saved build/receiver_original.png" in log:
             from PIL import ImageChops
             with Image.open(folder / "receiver_original.png") as control, Image.open(folder / "receiver_finish.png") as fixed, Image.open(folder / "receiver_tags.png") as tags:
@@ -888,11 +917,19 @@ if args.log:
             changed = ImageChops.lighter(channels[0], ImageChops.lighter(*channels[1:]))
             specular = "[world] glossy material gather comparison" in log
             glass = "[world] glass highlight comparison" in log
-            print("Glass shoulder" if glass else "Glossy gather" if specular else "Diffuse gather", "changed",
+            actor = "[world] actor facing resolve comparison" in log
+            print("Actor resolve" if actor else "Glass shoulder" if glass else "Glossy gather" if specular else "Diffuse gather", "changed",
                   control.width * control.height - changed.histogram()[0], "pixels")
             if args.dark:
                 assert not new.getbbox(), "Residual gather lighting"
-            if glass:
+            if actor:
+                assert "[vk] saved build/receiver_unfaced.png" in log, "Enable the receiver audit for a facing comparison"
+                with Image.open(folder / "receiver_unfaced.png") as original:
+                    tag, nv, _ = original.convert("RGB").split()
+                    allowed = ImageChops.multiply(tag.point(lambda x: 255 if x in (4, 21, 22, 31) else 0),
+                                                  nv.point(lambda x: 255 if x <= 128 else 0))
+                    assert not ImageChops.subtract(changed, allowed).getbbox(), "Changed a protected resolve pixel"
+            elif glass:
                 assert not ImageChops.subtract(new, old, offset=-1).getbbox(), "Glass shoulder brightened a pixel"
                 assert "[vk] saved build/emitters.png" in log, "Glass check requires a matching light dump"
                 with Image.open(folder / "emitters.png") as sources:

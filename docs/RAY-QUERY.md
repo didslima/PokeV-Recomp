@@ -345,6 +345,7 @@ frames. Other rendering paths may still use the base renderer.
 | `LARECOMP_WORLD_ROOM_BOUNCES` | inherited | Override the diffuse and glossy path limit only in recognized rooms, 1–6 |
 | `LARECOMP_WORLD_ROOM_EMISSION` | 0 | Enable geometry-based night emission from the starting house fabric shades |
 | `LARECOMP_WORLD_SHADE_EV` | 1 | Scale emitted radiance from those shades in stops, −8 to +12 |
+| `LARECOMP_WORLD_ACTOR_FACING` | 0 | Orient actor shading normals consistently for primary lighting, bounce rays and reconstruction |
 | `LARECOMP_WORLD_FABRIC` | 0 | Widen selected dielectric outfit highlights in the traced material inputs |
 | `LARECOMP_WORLD_DERMAL` | 0 | Outdoor direct diffuse exchange on visible skin, 0 to 1 |
 | `LARECOMP_WORLD_TRANSMISSION` | 0 | Strength of the outdoor backlighting approximation for skin and red creature body material, 0 to 1 |
@@ -972,10 +973,25 @@ decoded metallic channel as the renderer.
 * `receiver_tags.png` stores the stencil byte in red. Green and blue show
   the signed normal dot products with the view and directional light.
   Decode each dot product as twice the normalized channel minus one.
-  The normal is sampled before any facing correction.
+  By default the normal is sampled before any facing correction.
 
 Pixels with no scene depth are black. Only enable these diagnostics
 for local testing.
+
+### Actor silhouette normals
+
+`LARECOMP_WORLD_ACTOR_FACING=1` corrects normals facing away from the
+camera on stencils 4, 21, 22 and 31. The pass reflects the view component
+while preserving the tangent direction. It runs on a private packed
+normal image and preserves the specular channel. The sun visibility
+trace still uses its own geometric offset. Use the receiver dump to
+compare `receiver_unfaced.png` with `receiver_tags.png`.
+
+With the receiver dump and a paired frame, `LARECOMP_WORLD_GATHER_PAIR=4`
+saves `gather_before.png` and `gather_after.png`. Both images use the
+same traced light samples and guides. Only the full-resolution resolve
+uses the original normals in the first image. This isolates the resolve
+and cannot show changes in ray directions or reconstruction history.
 
 ### Outfit finish and skin shading
 

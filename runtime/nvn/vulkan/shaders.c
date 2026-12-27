@@ -2101,6 +2101,50 @@ static const char *builtin_src(const char *name, int *stage) {
             "                        texelFetch(base,p,0).a,texelFetch(mat,p,0).g);\n"
             "}\n";
     }
+    if (!strcmp(name, "world_facing.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 460\n"
+            "layout(binding=0) uniform sampler2D dep;\n"
+            "layout(binding=1) uniform sampler2D norms;\n"
+            "layout(binding=2) uniform usampler2D stencilTex;\n"
+            "layout(push_constant) uniform Params {mat4 invVP;vec4 eye;vec4 sun;vec4 dims;vec4 opts;} pc;\n"
+            "layout(location=0) out vec4 result;\n"
+            WORLD_NORMAL_GLSL
+            "vec3 actorUnpack(vec3 data){\n"
+            "    uvec3 b=uvec3(round(data*255.));\n"
+            "    vec2 e=vec2(b.x*16u+(b.y>>4),(b.y&15u)*256u+b.z)*(2./4095.)-1.;\n"
+            "    return normalOf(e);\n"
+            "}\n"
+            "vec3 actorPack(vec3 n){\n"
+            "    vec2 e=n.xy/dot(abs(n),vec3(1));\n"
+            "    if(n.z<0.)e=(1.-abs(e.yx))*mix(vec2(-1),vec2(1),greaterThanEqual(e,vec2(0)));\n"
+            "    uvec2 b=uvec2(round(clamp(e*.5+.5,0.,1.)*4095.));\n"
+            "    return vec3(b.x>>4,((b.x&15u)<<4)|(b.y>>8),b.y&255u)/255.;\n"
+            "}\n"
+            "bool actorFacingTag(uint tag){\n"
+            "    return tag==4u||tag==21u||tag==22u||tag==31u;\n"
+            "}\n"
+            "vec3 actorFacing(vec3 data,vec3 v){\n"
+            "    // Full negation reverses the tangent component on a grazing silhouette.\n"
+            "    // Reflect only the view component, allowing for octahedral quantization.\n"
+            "    vec3 n=actorUnpack(data);\n"
+            "    float nv=dot(n,v);\n"
+            "    if(nv>=0.)return data;\n"
+            "    return actorPack(normalize(n+v*(max(.002,-nv)-nv)));\n"
+            "}\n"
+            "void main(){\n"
+            "    ivec2 p=ivec2(gl_FragCoord.xy);\n"
+            "    result=texelFetch(norms,p,0);\n"
+            "    if(!actorFacingTag(texelFetch(stencilTex,p,0).r))return;\n"
+            "    float z=texelFetch(dep,p,0).r;\n"
+            "    if(z<=0.)return;\n"
+            "    vec2 uv=gl_FragCoord.xy/vec2(textureSize(dep,0));\n"
+            "    vec4 h=pc.invVP*vec4((uv*2.-1.)*vec2(1,-1),z,1.);\n"
+            "    if(abs(h.w)<1e-6)return;\n"
+            "    result.rgb=actorFacing(result.rgb,normalize(pc.eye.xyz-h.xyz/h.w));\n"
+            "}\n";
+    }
     if (!strcmp(name, "world_fabric.frag")) {
         *stage = STAGE_FRAGMENT;
         return
