@@ -1160,8 +1160,16 @@ if args.log:
                             # Extinction can reduce a native forward contribution
                             # already present before the atmosphere. Keep the
                             # strict check, but report the source of the failure.
-                            assert not ImageChops.subtract(final, sky_only).getbbox(), "Atmosphere added light"
-                            assert not air.getbbox(), "Atmosphere attenuated residual forward light"
+                            def light_delta(label, src, dst):
+                                red, green, blue = ImageChops.subtract(src, dst).split()
+                                peak = ImageChops.lighter(red, ImageChops.lighter(green, blue))
+                                count = sum(peak.histogram()[1:])
+                                print(f"Atmosphere {label} light at {count} pixels, bounds {peak.getbbox()}")
+                                return count
+                            added = light_delta("added", final, sky_only)
+                            attenuated = light_delta("attenuated", sky_only, final)
+                            assert not added, "Atmosphere added light"
+                            assert not attenuated, "Atmosphere attenuated residual forward light"
                         print("Air scattering bounds", air.getbbox())
                     r, g, b = ImageChops.difference(after, sky_only).split()
                     sky_mask = ImageChops.lighter(r, ImageChops.lighter(g, b)).point(lambda x: 255 if x else 0)
@@ -1176,9 +1184,11 @@ if args.log:
         from PIL import ImageChops
         with Image.open(args.log.parent / "build" / "current.png") as im:
             live = im.convert("RGB").getchannel(0)
-            assert live.size == r.size
-            darkened = sum(ImageChops.subtract(live, r).histogram()[3:])
-            brightened = sum(ImageChops.subtract(r, live).histogram()[3:])
+            # Optional material, water and sky checks reuse r for their own red channel.
+            retained_visibility = rgb.getchannel(0)
+            assert live.size == retained_visibility.size
+            darkened = sum(ImageChops.subtract(live, retained_visibility).histogram()[3:])
+            brightened = sum(ImageChops.subtract(retained_visibility, live).histogram()[3:])
         print(f"Retained geometry darkened {darkened} shadow pixels, brightened {brightened}")
         assert darkened > 0 and brightened == 0, "Inconsistent history visibility"
         assert "[world] weather 1 transform" in log
