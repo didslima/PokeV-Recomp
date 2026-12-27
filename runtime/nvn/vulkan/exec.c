@@ -8544,7 +8544,7 @@ static void prep_check(const PipeKey *k, uint64_t vh, uint64_t fh, const ShaderR
 
 static void draw_(CmdRec *r, bool indexed);
 static uint64_t water_path_frame;
-static TexBackend *terminal_pair[2];
+static TexBackend *terminal_pair[2], *filter_input[2];
 static TexBackend *water_pair[4], *gather_pair[2], *night_pair[2], *day_meter_view;
 static bool water_path_enabled(void) {
     return vk_ray_world && ENV("LARECOMP_WORLD_WATER") && atoi(ENV("LARECOMP_WORLD_WATER")) &&
@@ -11058,7 +11058,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[93]; // 92: daylight meter control. 91: wet ground.
+    static TexBackend img[95]; // 93-94: raw lobes. 92: daylight meter. 91: wet ground.
     // 90: rough body comparison. 88-89: actor normals and audit. 86-87: dermal controls.
      // 84-85: outfit roughness and original. 83: pre-RR transmission. 80-82: receiver audit.
      // 78-79: glossy surface guides.
@@ -12555,6 +12555,10 @@ void vk_save_skin_pair(uint64_t frame) {
         world_pair[0]=world_pair[1]=NULL;
         LOG("[world] paired deferred lighting at %llu\n",(unsigned long long)vk_world_pair);
     }
+    for (int i=0;i<2;i++) if (filter_input[i]) {
+        renderer_save_texture_tex(filter_input[i],i?"build/gloss_raw.png":"build/bounce_raw.png");
+        filter_input[i]=NULL;
+    }
     if (terminal_pair[0] && terminal_pair[1]) {
         renderer_save_texture_tex(terminal_pair[0],"build/terminal_before.png");
         renderer_save_texture_tex(terminal_pair[1],"build/terminal_after.png");
@@ -13221,6 +13225,16 @@ static void ssgi_apply(TexBackend *tb) {
         bool rr_raw=world_relight && vk_rr_available() && rr_depth && material && normal_view &&
                     rr_depth->width==tb->width && rr_depth->height==tb->height &&
                     gtao_env("LARECOMP_WORLD_RR_RAW",0) && !gtao_env("LARECOMP_WORLD_DEBUG",0);
+        // Spatial filtering overwrites the original transport buffers.
+        // Save the inputs on the same frame so ray seeds and poses match.
+        bool filter_pair=!rr_raw && sun_dump && gtao_env("LARECOMP_WORLD_FILTER_PAIR",0);
+        if (filter_pair) {
+            for (int i=0;i<(reflection?2:1);i++) {
+                VkImageView view=i?post_view(reflection):raw_view;
+                filter_input[i]=post_image(93+i,hw,hh);
+                post_pass(cb,"bounce_view.frag",&view,1,filter_input[i],NULL,false);
+            }
+        }
         bool guided=reflection && material && world_relight && !rr_raw;
         if (guided) {
             VkImageView inputs[]={base,material};
@@ -13290,6 +13304,7 @@ static void ssgi_apply(TexBackend *tb) {
             if (reflection) {
                 static bool previous_guided;
                 bool reuse=valid && last_gloss==frame && previous_guided==guided;
+                if (filter_pair) LOG("[world] transport filter diffuse=%d glossy=%d guided=%d variance=%d\n",valid,reuse,guided,variance);
                 previous_guided=guided;
                 if (reuse && guided) history[5]=post_view(post_image(79-k,hw,hh));
                 reprojection[18]=reuse ? (guided ? 2.f : 1.f) : 0.f;

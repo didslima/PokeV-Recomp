@@ -1059,6 +1059,16 @@ The passes reuse the existing scratch image. They do not clamp sample
 energy or change emitter power. The three extra passes per lobe cost
 bandwidth and can soften small reflections or contact shadows.
 
+For a same-frame comparison, enable `LARECOMP_WORLD_FILTER_PAIR=1`
+with a sun dump, glossy transport, temporal accumulation and variance
+filtering. Leave Ray Reconstruction off. The dump adds `bounce_raw.png`
+and `gloss_raw.png` before spatial filtering. Compare each to the
+corresponding `bounce.png` or `gloss.png` from the same frame. Run
+`tools/test_ray_world.py --log game.log --portable` on a lit scene
+after history has accumulated. This checks both histories, the material
+guide and a change to both nonempty lighting buffers. Use `--denoise`
+as well to test the separate direct shadow filter.
+
 The first glossy segment samples visible GGX normals in stretched
 view space. Fresnel and the correlated Smith masking ratio weight its
 contribution. The same material responds to finite lights, including

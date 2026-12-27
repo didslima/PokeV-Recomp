@@ -40,6 +40,7 @@ parser.add_argument("--offscreen-fixtures", action="store_true", help="Require o
 parser.add_argument("--unlit-fixtures", action="store_true", help="Daytime plaza with all sampled lamps off")
 parser.add_argument("--denoise", action="store_true", help="Require a reprojected, nontrivial sun mask")
 parser.add_argument("--wind", action="store_true", help="Require repeated wind motion replay with active RR")
+parser.add_argument("--portable", action="store_true", help="Require a paired portable diffuse and glossy filter capture")
 parser.add_argument("--rr", action="store_true", help="Require repeated successful HDR Ray Reconstruction")
 parser.add_argument("--shades", choices=("entry", "stairs", "off"),
                     help="Check night lamp coverage or an unlit control in the starting house")
@@ -87,6 +88,8 @@ if args.fabric and not args.log:
     parser.error("--fabric requires --log")
 if args.dermal and not args.log:
     parser.error("--dermal requires --log")
+if args.portable and (not args.log or args.rr):
+    parser.error("--portable requires --log without --rr")
 if (args.denoise or args.rr) and not args.log:
     parser.error("--denoise and --rr require --log")
 if args.terminal and not args.log:
@@ -1154,7 +1157,11 @@ if args.log:
                             sky_only = control.convert("RGB")
                         air = ImageChops.difference(sky_only, final)
                         if args.dark:
-                            assert not air.getbbox(), "Residual atmospheric light"
+                            # Extinction can reduce a native forward contribution
+                            # already present before the atmosphere. Keep the
+                            # strict check, but report the source of the failure.
+                            assert not ImageChops.subtract(final, sky_only).getbbox(), "Atmosphere added light"
+                            assert not air.getbbox(), "Atmosphere attenuated residual forward light"
                         print("Air scattering bounds", air.getbbox())
                     r, g, b = ImageChops.difference(after, sky_only).split()
                     sky_mask = ImageChops.lighter(r, ImageChops.lighter(g, b)).point(lambda x: 255 if x else 0)
@@ -1328,6 +1335,21 @@ if args.log:
         assert ImageChops.difference(noisy, clean).getbbox(), "Unchanged shadow mask"
         assert abs(ImageStat.Stat(noisy).mean[0]-ImageStat.Stat(clean).mean[0]) < 2, "Visibility drift"
         assert clean.getextrema()[0] < 32 and clean.getextrema()[1] > 220
+    if args.portable:
+        from PIL import ImageChops
+        assert "[rr] evaluated HDR" not in log and "[rr] stochastic" not in log
+        assert "[world] transport filter diffuse=1 glossy=1 guided=1 variance=1" in log, "Missing valid guided histories"
+        folder = args.log.parent / "build"
+        for lobe in ("bounce", "gloss"):
+            for name in (lobe, lobe + "_raw"):
+                assert f"[vk] saved build/{name}.png" in log, f"Missing {name} capture"
+            with Image.open(folder / f"{lobe}_raw.png") as raw, Image.open(folder / f"{lobe}.png") as result:
+                assert raw.size == result.size == transport
+                first, last = raw.convert("RGB"), result.convert("RGB")
+                assert first.getbbox() and last.getbbox(), f"Empty {lobe} signal"
+                delta = ImageChops.difference(first, last)
+                assert delta.getbbox(), f"Unchanged {lobe} transport"
+                print("Portable filter", lobe, "difference", delta.getextrema())
     if args.wind:
         start = log.index("[rr] evaluated HDR")
         draws = re.findall(r"\[objmv\] frame (\d+): (\d+) character draws kept \((\d+) without last frame.s; of them (\d+) wind\), (\d+) drawn again, (\d+) without a variant", log[start:])
