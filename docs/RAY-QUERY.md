@@ -979,6 +979,10 @@ for local testing.
 
 ### Outfit finish and skin shading
 
+Pass `--skin` before the executable in `tools/play_traced.py` to enable
+both direct diffusion and outdoor transmission. Use `--fabric` for
+outfit roughness. These options work independently.
+
 `LARECOMP_WORLD_FABRIC=1` broadens the microfacet lobe on stencil 0x04.
 The mask fades out for polished surfaces, metals and already rough cloth.
 It includes some leather and accessories because the stencil identifies
@@ -1008,7 +1012,9 @@ The optional transmission pass runs on the full-resolution depth grid.
 It considers stencil 0x15 and red regions of 0x16. For backlit pixels
 a ray follows the directional source through the body. The first hit
 must carry the same material class (opacity tags 252 and 251), within
-75 mm. A second ray tests whether that point can see the source.
+75 mm. The exit normal is oriented toward the light. The model favors
+opposing surface normals and rejects short grazing paths along the same
+surface. A second ray tests whether the exit can see the source.
 A straight slab with approximate RGB attenuation lengths estimates
 the transmitted diffuse light. This cannot disambiguate touching meshes
 of the same material, or model a full scattering random walk. The

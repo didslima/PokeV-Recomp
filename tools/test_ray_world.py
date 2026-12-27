@@ -98,6 +98,8 @@ with tempfile.TemporaryDirectory() as folder:
             air_bits = shader[shader.index("uint airHalf("):shader.index("// Integrate compact")]
         if name == "world_beam_view":
             air_bits += shader[shader.index("float airSpline("):shader.index("void main(")]
+        if name == "world_transmission":
+            slab = shader[shader.index("float slabSupport("):shader.index("void main(")]
         if name == "world_dermal":
             dermal = shader[shader.index("vec3 dermalWeight("):shader.index("vec3 unpackN(")]
         if name == "world_fabric":
@@ -412,7 +414,7 @@ layout(buffer_reference,std430) buffer Results {vec4 sums[];};
 layout(push_constant) uniform Test {uvec2 outAddr;} pc;
 vec3 airLight(vec3 d,vec3 l){return vec3(0);}
 float random01(inout uint state);
-""" + glossy + dermal + fabric + decode + downlight + volume + air_bits + curve + glass_layer + """
+""" + glossy + slab + dermal + fabric + decode + downlight + volume + air_bits + curve + glass_layer + """
 // Exercise the live mirror code with one unit source, no falloff
 // clamp, range 2, radius 0.25, behind a tree node containing the eye.
 const int weather=0,emitters=1,WORLD_LIGHT_COUNT=2;
@@ -655,6 +657,14 @@ void main(){
         residual+=abs(finalRGB.g-(1.-coverage+coverage*(1.-coatF)*passThrough));
         if(finalRGB.b>1.00001||layer.a>coverage||layer.a<0.)residual+=1.;
     }
+    vec3 entry=vec3(0.,0.,-1.), keyDir=vec3(0.,0.,1.);
+    vec3 tangentExit=normalize(vec3(1.,0.,.01));
+    residual+=abs(slabSupport(entry,-entry,keyDir)-1.);
+    residual+=abs(slabSupport(entry,entry,keyDir)-1.);
+    vec3 sideEntry=normalize(vec3(1.,0.,-.01));
+    residual+=slabSupport(sideEntry,tangentExit,keyDir);
+    residual+=slabSupport(sideEntry,-tangentExit,keyDir);
+    residual+=abs(slabSupport(sideEntry,-sideEntry,keyDir)-1.);
     vec3 mass=vec3(0.);
     for(int i=-2;i<=2;i++)for(int j=-2;j<=2;j++){
         ivec2 d=ivec2(i,j);
