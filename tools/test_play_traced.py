@@ -34,6 +34,13 @@ class TracedLaunch(unittest.TestCase):
         self.assertEqual(env["LARECOMP_WORLD_RR"], "0")
         self.assertEqual(env["LARECOMP_WORLD_DENOISE"], "1")
 
+    def test_eye_finish_is_independent(self):
+        default = self.launch()
+        self.assertNotIn("LARECOMP_WORLD_EYES", default)
+        self.assertEqual(self.launch("--eyes"), dict(default, LARECOMP_WORLD_EYES="1"))
+        self.assertEqual(self.launch("--eyes", "--fabric"),
+                         dict(default, LARECOMP_WORLD_EYES="1", LARECOMP_WORLD_FABRIC="1"))
+
     def test_preview(self):
         options = ("--sun-rays", "2", "--diffuse-paths", "1", "--leaf-transmission", "0.25",
                    "--skin", "--coat", "--fabric", "--path-blend", "--haze", "0.75", "--beams", "1",

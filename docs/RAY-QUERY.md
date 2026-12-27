@@ -1217,6 +1217,24 @@ Run `python tools/test_ray_world.py --log game.log --dermal`. The test
 requires both gains and losses in `dermal_on.png` versus `dermal_off.png`
 and checks that all changes lie within the skin stencil.
 
+### Trainer eye finish
+
+Use `--eyes` or `LARECOMP_WORLD_EYES=1` for an experimental smoother
+GGX lobe on the trainer's eye surface. In the lighthouse captures stencil
+5 follows the visible eyes and 7 follows the eyebrows. Only stencil 5
+with metalness below 0.12 and roughness between 0.14 and 0.50 is
+eligible. The weight fades at the upper limits. The pass shares the
+outfit material stage, runs independently of `--fabric`, and preserves
+the base color, specular level and metalness. It adds no light.
+
+This approximates a film using the existing surface normal. There is
+no second refracting surface or iris depth. Highlights from later
+forward draws can remain visible even when the opaque pass has none.
+With `LARECOMP_WORLD_RECEIVER_DUMP=1` and a paired sun capture, use
+`tools/test_ray_world.py --log game.log --eyes` to check the original
+and adjusted roughness. Inspect a frame with open eyes. The test
+checks material selection, not the appearance of later highlights.
+
 ### Rough creature surfaces
 
 `tools/play_traced.py --coat` enables an experimental outdoor diffuse

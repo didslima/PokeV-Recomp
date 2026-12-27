@@ -23,6 +23,7 @@ parser.add_argument("--path-height", action="store_true", help="Require a compat
 parser.add_argument("--leaves", action="store_true", help="Require a leaf-only increase in direct visibility with opaque blades")
 parser.add_argument("--fabric", action="store_true", help="Require a roughness increase confined to eligible outfit pixels")
 parser.add_argument("--coat", action="store_true", help="Require a changed rough creature body and intact eyes")
+parser.add_argument("--eyes", action="store_true", help="Require a narrower lobe on the trainer eye surface")
 parser.add_argument("--dermal", action="store_true", help="Require bidirectional diffuse exchange confined to visible skin")
 parser.add_argument("--dark", action="store_true", help="Verify an isolated light-off capture")
 parser.add_argument("--terminal", choices=("lit", "empty"), help="Check the last-segment lighting pair")
@@ -86,6 +87,8 @@ if args.leaves and not args.log:
     parser.error("--leaves requires --log")
 if args.fabric and not args.log:
     parser.error("--fabric requires --log")
+if args.eyes and not args.log:
+    parser.error("--eyes requires --log")
 if args.dermal and not args.log:
     parser.error("--dermal requires --log")
 if args.portable and (not args.log or args.rr):
@@ -776,6 +779,13 @@ void main(){
         if(tag!=4u)residual+=abs(fabricRoughness(tag,rCloth,0.)-rCloth);
     }
     residual+=abs(fabricRoughness(4u,rCloth,.18)-rCloth);
+    for(uint tag=0u;tag<32u;tag++){
+        float eye=eyeRoughness(tag,rCloth,0.);
+        if(tag!=5u||rCloth<=.14||rCloth>=.5)residual+=abs(eye-rCloth);
+        if(eye>rCloth||eye<min(rCloth,.14))residual+=1.;
+        residual+=abs(eyeRoughness(tag,rCloth,.12)-rCloth);
+    }
+    if(eyeRoughness(5u,.25,0.)>=.19)residual+=1.;
     float widened=fabricRoughness(4u,rCloth,0.);
     if(widened<rCloth || widened>1. || fabricRoughness(4u,.35,0.)<.49)residual+=1.;
     if(widened>fabricRoughness(4u,min(1.,rCloth+1./255.),0.))residual+=1.;
@@ -975,6 +985,8 @@ if args.log:
     if args.fabric:
         for name in ("original", "finish", "tags"):
             assert f"[vk] saved build/receiver_{name}.png" in log, "Enable the receiver dump and fabric finish"
+    if args.eyes:
+        assert "[vk] saved build/receiver_tags.png" in log, "Enable the receiver dump"
     if args.dermal:
         assert "[vk] saved build/receiver_tags.png" in log and "[vk] saved build/dermal_off.png" in log, "Enable the receiver dump, dermal diffusion and the lighting pair"
     if "[vk] saved build/receiver_" in log:
@@ -1001,6 +1013,8 @@ if args.log:
                 assert not ImageChops.subtract(change, allowed).getbbox(), "Facing changed a protected receiver"
                 assert not ImageChops.multiply(actors, new.point(lambda x: 255 if x < 127 else 0)).getbbox(), "Reversed actor normal"
                 print("Corrected silhouette normals", sum(change.histogram()[1:]))
+        if args.eyes:
+            assert "[vk] saved build/receiver_original.png" in log and "[world] eye surface finish enabled" in log
         if "[vk] saved build/receiver_original.png" in log:
             from PIL import ImageChops
             with Image.open(folder / "receiver_original.png") as control, Image.open(folder / "receiver_finish.png") as fixed, Image.open(folder / "receiver_tags.png") as tags:
@@ -1008,6 +1022,16 @@ if args.log:
                 new, metal, spec = fixed.convert("RGB").split()
                 assert m.tobytes() == metal.tobytes() and f.tobytes() == spec.tobytes()
                 wet_change = ImageChops.subtract(r, new)
+                if "[world] eye surface finish enabled" in log:
+                    eyes = tags.getchannel(0).point(lambda x: 255 if x == 5 else 0)
+                    eye_change = ImageChops.multiply(wet_change, eyes)
+                    possible = ImageChops.multiply(m.point(lambda x: 255 if x <= 31 else 0),
+                                                   r.point(lambda x: 255 if 35 <= x <= 128 else 0))
+                    assert not ImageChops.subtract(eye_change, possible).getbbox(), "Eye finish escaped its range"
+                    if args.eyes:
+                        assert eye_change.getbbox(), "No visible eye response"
+                    print("Eye roughness changed", sum(eye_change.histogram()[1:]))
+                    wet_change = ImageChops.subtract(wet_change, eye_change)
                 if "[world] ground wetness " in log:
                     ground = tags.getchannel(0).point(lambda x: 255 if x == 1 else 0)
                     terrain = tags.getchannel(0).point(lambda x: 255 if x == 0 else 0)

@@ -12898,13 +12898,20 @@ static void ssgi_apply(TexBackend *tb) {
             material=post_view(decoded);
         }
         VkImageView base=ssgi.albedo;
-        if (world_relight && material && world_stencil && gtao_env("LARECOMP_WORLD_FABRIC",0)) {
+        bool cloth_finish=world_relight && gtao_env("LARECOMP_WORLD_FABRIC",0);
+        bool eye_finish=world_relight && gtao_env("LARECOMP_WORLD_EYES",0);
+        if (world_relight && material && world_stencil && (cloth_finish || eye_finish)) {
             // Share the adjusted roughness between transport, history and RR.
             TexBackend *fabric=post_image_f(84,w,h,VK_FORMAT_R16G16B16A16_SFLOAT);
             VkImageView inputs[]={world_stencil,base,material};
             int saved_count=post_nearest_count;
             post_nearest_count=3;
+            float finish_pc[32]={cloth_finish?1.f:0.f,eye_finish?1.f:0.f};
+            const float *saved_finish=post_pc_big;
+            post_pc_big=finish_pc;
             post_pass(cb,"world_fabric.frag",inputs,3,fabric,NULL,false);
+            post_pc_big=saved_finish;
+            if (eye_finish && sun_dump) LOG("[world] eye surface finish enabled\n");
             post_nearest_count=saved_count;
             base=post_view(fabric);
         }
