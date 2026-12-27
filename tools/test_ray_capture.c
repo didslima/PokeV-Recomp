@@ -90,6 +90,10 @@ static void test_rain_surface(void) {
     assert(rain_program(0x0c21cfca022aa939ull,0xded95dd2a6299fa2ull));
     assert(!rain_program(0x0c21cfca022aa939ull,0xd4516f7767db9a0cull));
     assert(!rain_program(0x1a47ce70fdf2106eull,0xded95dd2a6299fa2ull));
+    assert(rain_coverage(.55f,0.f,1.f)==.55f);
+    assert(rain_coverage(.75f,.5f,1.f)==.75f);
+    assert(rain_coverage(.25f,.75f,.5f)==.5f);
+    assert(rain_coverage(0.f,1.f,1.f)==1.f);
     RainSurface s={0};
     assert(rain_surface_step(&s,1,0,false)==0);
     for (int i=0;i<5;i++) assert(rain_surface_step(&s,2,1,false)==0);

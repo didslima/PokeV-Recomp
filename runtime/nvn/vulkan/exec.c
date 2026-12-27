@@ -2764,6 +2764,7 @@ static bool translate_program_now(Prog *p) {
     if (vk_ray_world && p->fi->ntex == 4 && p->vi->out_mask == 63 &&
         p->code[0] && p->code[1] && p->cmax[0] >= 0x230 && p->cmax[1] >= 0x230 &&
         ((ENV("LARECOMP_WORLD_RAIN") && atoi(ENV("LARECOMP_WORLD_RAIN"))) ||
+         (ENV("LARECOMP_WORLD_RAIN_CLOUDS") && atof(ENV("LARECOMP_WORLD_RAIN_CLOUDS"))>0) ||
          (ENV("LARECOMP_WORLD_RAIN_WET") && atof(ENV("LARECOMP_WORLD_RAIN_WET"))>0))) {
         uint64_t fs = hmix(1469598103934665603ull, (const void *)(uintptr_t)(p->code[1]+0x30), 0x200);
         uint64_t vs = hmix(1469598103934665603ull, (const void *)(uintptr_t)(p->code[0]+0x30), 0x200);
@@ -12154,6 +12155,12 @@ static void sun_visibility(Prog *pr, VkFormat depth_format, VkImageView depth, V
             // x=0 bypasses the native mask. Share one field across all ray paths.
             world_cloud[0]=!portals && water_path_enabled() && gtao_env("LARECOMP_WORLD_DOME",0)
                 ? fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_CLOUDS",0))) : 0.f;
+            float rain_target=fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_RAIN_CLOUDS",0)));
+            if (rain_target>0 || gtao_env("LARECOMP_WORLD_RAIN_WET",0)>0) {
+                float amount=rain_surface_step(&wet_weather,vk_frame_counter(),rain_draw_frame,portals>0);
+                if (!portals && water_path_enabled() && gtao_env("LARECOMP_WORLD_DOME",0))
+                    world_cloud[0]=rain_coverage(world_cloud[0],rain_target,amount);
+            }
             world_cloud[1]=(float)(frame%2592000u)/60.f;
             memcpy(params_pc+1,world_cloud,sizeof world_cloud);
             for (int i=0;i<4;i++) params_pc[4+i]=(float)((address>>(16*i))&65535u);
@@ -12895,12 +12902,12 @@ static void ssgi_apply(TexBackend *tb) {
         }
         float wet=fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_WET",0)));
         float rain_scale=fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_RAIN_WET",0)));
-        if (rain_scale>0) {
+        if (rain_scale>0 || gtao_env("LARECOMP_WORLD_RAIN_CLOUDS",0)>0) {
             uint64_t now=vk_frame_counter();
-            float rain=rain_surface_step(&wet_weather,now,rain_draw_frame,room_active);
+            float rain=wet_weather.amount;
             wet=fmaxf(wet,rain*rain_scale);
-            if (sun_dump) LOG("[world] rain surface frame %llu last %llu streak %u amount %.3f\n",
-                (unsigned long long)now,(unsigned long long)rain_draw_frame,wet_weather.streak,rain);
+            if (sun_dump) LOG("[world] rain surface frame %llu last %llu streak %u amount %.3f coverage %.3f\n",
+                (unsigned long long)now,(unsigned long long)rain_draw_frame,wet_weather.streak,rain,world_cloud[0]);
         }
         wet_capture=wet>0 && !room_active && world_relight && base && material && world_stencil;
         if (wet_capture) {

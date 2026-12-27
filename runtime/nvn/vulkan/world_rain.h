@@ -34,3 +34,8 @@ static inline float rain_surface_step(RainSurface *s, uint64_t frame, uint64_t s
     }
     return s->amount;
 }
+
+// Keep the chosen dry coverage as a floor. A zero rainy target opts out.
+static inline float rain_coverage(float dry, float target, float amount) {
+    return dry+(fmaxf(dry,target)-dry)*amount;
+}

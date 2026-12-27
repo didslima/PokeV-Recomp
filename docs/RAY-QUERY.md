@@ -518,6 +518,7 @@ or map is hard-coded. The diagnostic log prints the weight.
 | --- | --- | --- |
 | `LARECOMP_WORLD_HAZE` | 0 | Exterior aerial perspective. Pass `--haze 0.75` before the executable to try it. Range 0 to 4. |
 | `LARECOMP_WORLD_BEAMS` | 0 | Experimental direct and local scattering. Pass `--beams 1` before the executable. Range 0 to 4. |
+| `LARECOMP_WORLD_RAIN_CLOUDS` | 0 | Optional rain coverage target. Pass `--rain-clouds 0.9` to increase cloud cover when rain is detected. |
 | `LARECOMP_WORLD_RAIN_WET` | 0 | Maximum rain-driven wetness from 0 to 1. Use `--rain-wetness 0.8` to opt in. Works with `--native-rain` too. |
 | `LARECOMP_WORLD_WET` | 0 | Manual wet ground amount from 0 to 1. In the traced launcher use `--wetness 1` for the strongest effect. Independent of rain particles. |
 | `LARECOMP_WORLD_RAIN` | 0 | Soften coverage on the observed straight-alpha rain particle shaders. The traced launcher enables this. Pass `--native-rain` before the executable to keep original opacity. Weather timing, movement and depth fade remain game-controlled. This does not trace refraction through particles. |
@@ -1434,7 +1435,12 @@ is sampled on sky misses in water, glossy transport and the recognized
 forward glass shader. Shorter paths use fewer integration steps than
 the sky view, so reflection detail can differ.
 
-Coverage is manual and independent of rain particles. Wind advances
+Coverage stays manual unless you set `--rain-clouds`. For example,
+`--clouds 0.55 --rain-clouds 0.9` raises coverage toward 0.9 when
+the renderer detects rain. The target never reduces dry coverage.
+This follows the buildup and drying times of rain-driven wetness and
+can run independently of ground shading. Sky, shadows and reflections
+share the same coverage. Wind advances
 with rendered frames. This first version assumes an observer below
 the layer, excludes room portals, and fades the volume near the horizon.
 It adds shader cost, especially with several glossy samples. The native
