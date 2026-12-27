@@ -1217,6 +1217,27 @@ Run `python tools/test_ray_world.py --log game.log --dermal`. The test
 requires both gains and losses in `dermal_on.png` versus `dermal_off.png`
 and checks that all changes lie within the skin stencil.
 
+### Skin reflectance
+
+Use `--skin-ior 1.40` or `LARECOMP_WORLD_SKIN_IOR=1.40` to try a
+dielectric interface on the skin stencil (21). The control is off by
+default. Indices from 1.30 to 1.50 set normal-incidence reflectance
+to `((ior - 1) / (ior + 1))²` times the authored specular level.
+For example, 1.40 gives about 2.78% at full level, while 1.50 retains
+the original 4%. This sets the input to the existing GGX model and
+diffuse energy split. It does not generate additional illumination.
+The normal direction and the roughness map remain independent.
+
+Use a receiver dump with `LARECOMP_WORLD_GATHER_PAIR=4` and leave
+actor facing correction disabled to compare the original and revised
+surface response with identical transport samples. This comparison
+isolates the final resolve. The earlier transport pass already uses
+the selected index in both views. With facing correction also enabled
+the pair includes both changes. Run
+`python tools/test_ray_world.py --log game.log --skin-ior` on a
+capture with visible skin. The test compares the specular channel
+against the requested ratio and rejects changes outside that stencil.
+
 ### Trainer eye finish
 
 Use `--eyes` or `LARECOMP_WORLD_EYES=1` for an experimental smoother

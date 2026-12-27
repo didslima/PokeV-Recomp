@@ -23,6 +23,7 @@ parser.add_argument("--path-height", action="store_true", help="Require a compat
 parser.add_argument("--leaves", action="store_true", help="Require a leaf-only increase in direct visibility with opaque blades")
 parser.add_argument("--fabric", action="store_true", help="Require a roughness increase confined to eligible outfit pixels")
 parser.add_argument("--coat", action="store_true", help="Require a changed rough creature body and intact eyes")
+parser.add_argument("--skin-ior", action="store_true", help="Require a skin-only change in dielectric reflectance")
 parser.add_argument("--eyes", action="store_true", help="Require a narrower lobe on the trainer eye surface")
 parser.add_argument("--dermal", action="store_true", help="Require bidirectional diffuse exchange confined to visible skin")
 parser.add_argument("--dark", action="store_true", help="Verify an isolated light-off capture")
@@ -87,6 +88,8 @@ if args.leaves and not args.log:
     parser.error("--leaves requires --log")
 if args.fabric and not args.log:
     parser.error("--fabric requires --log")
+if args.skin_ior and not args.log:
+    parser.error("--skin-ior requires --log")
 if args.eyes and not args.log:
     parser.error("--eyes requires --log")
 if args.dermal and not args.log:
@@ -766,6 +769,13 @@ void main(){
         residual+=length(dermalWeight(d,0.,.1,sigma,norm));
     }
     residual+=length(mass-vec3(1.));
+    float skinLevel=float(k)/127.;
+    for(uint tag=0u;tag<32u;tag++){
+        float f0=skinSpecular(tag,skinLevel,1.4);
+        residual+=abs(f0-(tag==21u?skinLevel*25./36.:skinLevel));
+        residual+=abs(skinSpecular(tag,skinLevel,0.)-skinLevel);
+        residual+=abs(skinSpecular(tag,skinLevel,1.5)-skinLevel);
+    }
     float rCloth=float(k)/127.;
     vec4 dryTile=vec4(.9,.6,.3,rCloth);
     vec4 wetTile=wetSurface(dryTile,1.,1.);
@@ -985,6 +995,8 @@ if args.log:
     if args.fabric:
         for name in ("original", "finish", "tags"):
             assert f"[vk] saved build/receiver_{name}.png" in log, "Enable the receiver dump and fabric finish"
+    if args.skin_ior:
+        assert "[vk] saved build/receiver_original.png" in log and "[world] skin IOR " in log
     if args.eyes:
         assert "[vk] saved build/receiver_tags.png" in log, "Enable the receiver dump"
     if args.dermal:
@@ -1020,7 +1032,22 @@ if args.log:
             with Image.open(folder / "receiver_original.png") as control, Image.open(folder / "receiver_finish.png") as fixed, Image.open(folder / "receiver_tags.png") as tags:
                 r, m, f = control.convert("RGB").split()
                 new, metal, spec = fixed.convert("RGB").split()
-                assert m.tobytes() == metal.tobytes() and f.tobytes() == spec.tobytes()
+                assert m.tobytes() == metal.tobytes()
+                ior_match = re.search(r"\[world\] skin IOR ([0-9.]+)", log)
+                if ior_match:
+                    ior = float(ior_match[1])
+                    assert 1.30 <= ior <= 1.50
+                    scale = 25 * ((ior - 1) / (ior + 1))**2
+                    skin = tags.getchannel(0).point(lambda x: 255 if x == 21 else 0)
+                    expected = Image.composite(f.point(lambda x: round(x * scale)), f, skin)
+                    assert ImageChops.difference(expected, spec).getextrema()[1] <= 1
+                    changed_spec = ImageChops.difference(f, spec)
+                    assert not ImageChops.subtract(changed_spec, skin).getbbox(), "Specular change outside skin"
+                    if args.skin_ior:
+                        assert changed_spec.getbbox(), "No skin specular response"
+                    print("Skin specular changes", sum(changed_spec.histogram()[1:]))
+                else:
+                    assert f.tobytes() == spec.tobytes()
                 wet_change = ImageChops.subtract(r, new)
                 if "[world] eye surface finish enabled" in log:
                     eyes = tags.getchannel(0).point(lambda x: 255 if x == 5 else 0)
@@ -1109,16 +1136,24 @@ if args.log:
             specular = "[world] glossy material gather comparison" in log
             glass = "[world] glass highlight comparison" in log
             actor = "[world] actor facing resolve comparison" in log
-            print("Actor resolve" if actor else "Glass shoulder" if glass else "Glossy gather" if specular else "Diffuse gather", "changed",
+            skin_resolve = "[world] skin IOR resolve comparison" in log
+            print("Skin resolve" if skin_resolve else "Actor resolve" if actor else "Glass shoulder" if glass else "Glossy gather" if specular else "Diffuse gather", "changed",
                   control.width * control.height - changed.histogram()[0], "pixels")
             if args.dark:
                 assert not new.getbbox(), "Residual gather lighting"
-            if actor:
+            if skin_resolve and not actor:
+                assert "[vk] saved build/receiver_tags.png" in log
+                with Image.open(folder / "receiver_tags.png") as original:
+                    allowed = original.getchannel(0).point(lambda x: 255 if x == 21 else 0)
+                    assert not ImageChops.subtract(changed, allowed).getbbox(), "Changed a non-skin resolve pixel"
+            elif actor:
                 assert "[vk] saved build/receiver_unfaced.png" in log, "Enable the receiver audit for a facing comparison"
                 with Image.open(folder / "receiver_unfaced.png") as original:
                     tag, nv, _ = original.convert("RGB").split()
                     allowed = ImageChops.multiply(tag.point(lambda x: 255 if x in (4, 21, 22, 31) else 0),
                                                   nv.point(lambda x: 255 if x <= 128 else 0))
+                    if skin_resolve:
+                        allowed = ImageChops.lighter(allowed, tag.point(lambda x: 255 if x == 21 else 0))
                     assert not ImageChops.subtract(changed, allowed).getbbox(), "Changed a protected resolve pixel"
             elif glass:
                 assert not ImageChops.subtract(new, old, offset=-1).getbbox(), "Glass shoulder brightened a pixel"

@@ -92,6 +92,7 @@ def main():
     parser.add_argument("--wetness", type=float, default=0., help="manual outdoor surface wetness (0 to 1)")
     parser.add_argument("--path-height", action="store_true", help="displace stepping stones with a compatible HD alpha height map")
     parser.add_argument("--coat", action="store_true", help="enable rough diffuse shading on creature bodies")
+    parser.add_argument("--skin-ior", type=float, help="skin refractive index for dielectric F0, 1.30 to 1.50")
     parser.add_argument("--skin", action="store_true", help="enable outdoor skin diffusion and thin-surface transmission")
     parser.add_argument("--eyes", action="store_true", help="narrow the glossy reflection on smooth trainer eye surfaces")
     parser.add_argument("--fabric", action="store_true", help="broaden highlights on selected outfit materials")
@@ -106,6 +107,8 @@ def main():
     parser.add_argument("executable", type=Path, help="path to the built game executable")
     parser.add_argument("args", nargs=argparse.REMAINDER, help="game arguments")
     options = parser.parse_args()
+    if options.skin_ior is not None and not 1.30 <= options.skin_ior <= 1.50:
+        parser.error("--skin-ior must be between 1.30 and 1.50")
     if not 1 <= options.sun_rays <= 32:
         parser.error("--sun-rays must be between 1 and 32")
     if not 1 <= options.diffuse_paths <= 24:
@@ -151,6 +154,8 @@ def main():
         env["LARECOMP_WORLD_PATH_HEIGHT"] = "1"
     if options.coat:
         env["LARECOMP_WORLD_COAT"] = "1"
+    if options.skin_ior is not None:
+        env["LARECOMP_WORLD_SKIN_IOR"] = str(options.skin_ior)
     if options.skin:
         env["LARECOMP_WORLD_DERMAL"] = env["LARECOMP_WORLD_TRANSMISSION"] = "1"
     if options.eyes:

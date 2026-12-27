@@ -41,6 +41,12 @@ class TracedLaunch(unittest.TestCase):
         self.assertEqual(self.launch("--eyes", "--fabric"),
                          dict(default, LARECOMP_WORLD_EYES="1", LARECOMP_WORLD_FABRIC="1"))
 
+    def test_skin_reflectance(self):
+        default = self.launch("--skin")
+        self.assertNotIn("LARECOMP_WORLD_SKIN_IOR", default)
+        self.assertEqual(self.launch("--skin", "--skin-ior", "1.40"),
+                         dict(default, LARECOMP_WORLD_SKIN_IOR="1.4"))
+
     def test_preview(self):
         options = ("--sun-rays", "2", "--diffuse-paths", "1", "--leaf-transmission", "0.25",
                    "--skin", "--coat", "--fabric", "--path-blend", "--haze", "0.75", "--beams", "1",
@@ -69,6 +75,7 @@ class TracedLaunch(unittest.TestCase):
 
     def test_invalid(self):
         for option, values in (("--sun-rays", ("0", "33", "1.5")),
+                               ("--skin-ior", ("1.29", "1.501", "nan")),
                                ("--diffuse-paths", ("0", "25", "nan")),
                                ("--grass-transmission", ("0.01", "-1", "inf")),
                                ("--leaf-transmission", ("0.51", "0.001", "nan"))):

@@ -12916,12 +12916,20 @@ static void ssgi_apply(TexBackend *tb) {
             base=post_view(fabric);
         }
         VkImageView normal_view=sss_normals;
-        if (world_relight && world_stencil && gtao_env("LARECOMP_WORLD_ACTOR_FACING",0)) {
+        bool actor_facing=world_relight && world_stencil && gtao_env("LARECOMP_WORLD_ACTOR_FACING",0);
+        float skin_ior=gtao_env("LARECOMP_WORLD_SKIN_IOR",0);
+        if (!world_relight || !world_stencil || !(skin_ior>=1.30f && skin_ior<=1.50f)) skin_ior=0;
+        if (actor_facing || skin_ior>0) {
             TexBackend *facing=post_image(88,w,h);
             VkImageView inputs[]={gtao.depth,sss_normals,world_stencil};
             int saved_count=post_nearest_count;
             post_nearest_count=3;
-            post_pc_big=world_pc;
+            float actor_pc[32];
+            memcpy(actor_pc,world_pc,sizeof actor_pc);
+            actor_pc[28]=actor_facing?1.f:0.f;
+            actor_pc[29]=skin_ior;
+            if (skin_ior>0 && sun_dump) LOG("[world] skin IOR %.6f\n",skin_ior);
+            post_pc_big=actor_pc;
             post_pass(cb,"world_facing.frag",inputs,3,facing,NULL,false);
             post_pc_big=pc;
             post_nearest_count=saved_count;
@@ -12964,14 +12972,15 @@ static void ssgi_apply(TexBackend *tb) {
                 receiver_dump[i]=post_image(80+i,w,h);
                 post_pass(cb,"world_receiver.frag",inputs,5,receiver_dump[i],NULL,false);
             }
-            if (normal_view!=sss_normals) {
+            if (actor_facing) {
                 inputs[1]=sss_normals;
                 audit[28]=2.f;
                 receiver_dump[4]=post_image(89,w,h);
                 post_pass(cb,"world_receiver.frag",inputs,5,receiver_dump[4],NULL,false);
                 inputs[1]=normal_view;
             }
-            if (base!=ssgi.albedo) {
+            if (base!=ssgi.albedo || skin_ior>0) {
+                inputs[1]=sss_normals;
                 inputs[2]=ssgi.albedo;
                 audit[28]=1.f;
                 receiver_dump[3]=post_image(85,w,h);
@@ -13455,8 +13464,9 @@ static void ssgi_apply(TexBackend *tb) {
             bool glass=comparison==3 && pc[29]>0 && pc[31]==.25f;
             float pane=pc[29];
             if (comparison==4) {
-                // Hold transport fixed and vary only the resolve normal.
-                LOG("[world] actor facing resolve comparison\n");
+                // Hold transport fixed and vary only the actor normal and specular level.
+                if (skin_ior>0) LOG("[world] skin IOR resolve comparison\n");
+                if (actor_facing) LOG("[world] actor facing resolve comparison\n");
                 a[3]=sss_normals;
             } else if (glass) {
                 LOG("[world] glass highlight comparison knee %.5f\n",pane);
