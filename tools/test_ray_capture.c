@@ -1,5 +1,6 @@
 #include "nvn/vulkan/ray_capture.h"
 #include "nvn/vulkan/ray_view.h"
+#include "nvn/vulkan/world_rain.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -83,7 +84,33 @@ static void test_refresh(void) {
     assert(ray_needs_refresh(&previous, &view));
 }
 
+static void test_rain_surface(void) {
+    assert(rain_program(0x1a47ce70fdf2106eull,0xd4516f7767db9a0cull));
+    assert(rain_program(0x9c49fe804e027a5aull,0xd4516f7767db9a0cull));
+    assert(rain_program(0x0c21cfca022aa939ull,0xded95dd2a6299fa2ull));
+    assert(!rain_program(0x0c21cfca022aa939ull,0xd4516f7767db9a0cull));
+    assert(!rain_program(0x1a47ce70fdf2106eull,0xded95dd2a6299fa2ull));
+    RainSurface s={0};
+    assert(rain_surface_step(&s,1,0,false)==0);
+    for (int i=0;i<5;i++) assert(rain_surface_step(&s,2,1,false)==0);
+    assert(rain_surface_step(&s,3,2,false)==0);
+    assert(rain_surface_step(&s,4,3,false)>0);
+    for (int i=5;i<=54;i++) rain_surface_step(&s,i,i-1,false);
+    assert(s.amount==1.f);
+    for (int i=55;i<=60;i++) assert(rain_surface_step(&s,i,53,false)==1.f);
+    assert(rain_surface_step(&s,61,53,false)<1.f);
+    for (int i=62;i<=250;i++) rain_surface_step(&s,i,53,false);
+    assert(s.amount==0);
+    for (int i=251;i<=260;i++) rain_surface_step(&s,i,i-1,false);
+    assert(s.amount>0 && rain_surface_step(&s,261,260,true)==0);
+    for (int i=262;i<=270;i++) rain_surface_step(&s,i,i-1,false);
+    assert(s.amount>0 && rain_surface_step(&s,400,399,false)==0);
+    assert(rain_surface_step(&s,1,0,false)==0);
+    for (int i=3;i<40;i+=2) assert(rain_surface_step(&s,i,i-1,false)==0);
+}
+
 int main(void) {
+    test_rain_surface();
     test_reprojection();
     test_refresh();
     const char *vert =

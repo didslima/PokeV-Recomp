@@ -11,6 +11,7 @@ import tempfile
 parser = argparse.ArgumentParser()
 parser.add_argument("--crest", type=int, nargs=4, metavar=("X", "Y", "W", "H"),
                     help="Check a blue crest over warm ground between the opaque and water captures")
+parser.add_argument("--rain-state", choices=("dry","rain"), help="Require a stable weather capture with manual wetness off")
 parser.add_argument("--wet", action="store_true", help="Require a wet ground receiver pair")
 parser.add_argument("--path-blend", action="store_true", help="Require live displacement and the HD sand blend")
 parser.add_argument("--path-height", action="store_true", help="Require a compatible stepping stone draw with live world capture")
@@ -52,6 +53,10 @@ if args.offscreen_light or args.offscreen_fixtures:
         parser.error("offscreen lighting checks require --log and --plaza without other fixture checks")
 if args.unlit_fixtures and not args.plaza:
     parser.error("--unlit-fixtures requires --plaza")
+if args.rain_state:
+    if not args.log or (args.rain_state == "dry" and args.wet):
+        parser.error("--rain-state needs a capture log and dry excludes --wet")
+    args.wet = args.rain_state == "rain"
 if args.wet and not args.log:
     parser.error("--wet requires --log")
 if args.path_blend:
@@ -881,6 +886,15 @@ if args.log:
             if args.dark:
                 assert not new.getbbox(), "Night curve added light in darkness"
             print("Night curve bounds", ImageChops.difference(old, new).getbbox())
+    if args.rain_state:
+        samples = re.findall(r"\[world\] rain surface frame (\d+) last (\d+) streak (\d+) amount ([\d.]+)", log)
+        assert samples, "No automatic wetness sample"
+        frame, last, streak, amount = samples[-1]
+        if args.rain_state == "dry":
+            assert int(streak) == 0 and float(amount) == 0 and "[world] ground wetness " not in log
+        else:
+            assert int(frame) == int(last)+1 and int(streak) == 3 and 0 < float(amount) <= 1
+        print("Weather", args.rain_state, "amount", amount)
     if args.wet:
         assert "[world] ground wetness " in log and "[vk] saved build/receiver_original.png" in log
     if args.path_blend:

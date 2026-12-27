@@ -79,6 +79,7 @@ def main():
     parser.add_argument("--haze", type=float, default=0., help="aerial perspective strength (0 to 4)")
     parser.add_argument("--beams", type=float, default=0., help="experimental volumetric lighting (0 to 4)")
     parser.add_argument("--path-blend", action="store_true", help="include height and blend the calibrated HD sand shoulder")
+    parser.add_argument("--rain-wetness", type=float, default=0., help="wetness driven by observed rain draws (0 to 1)")
     parser.add_argument("--wetness", type=float, default=0., help="manual outdoor surface wetness (0 to 1)")
     parser.add_argument("--path-height", action="store_true", help="displace stepping stones with a compatible HD alpha height map")
     parser.add_argument("--coat", action="store_true", help="enable rough diffuse shading on creature bodies")
@@ -96,6 +97,8 @@ def main():
     options = parser.parse_args()
     if not 0 <= options.haze <= 4 or not 0 <= options.beams <= 4:
         parser.error("--haze and --beams must be between 0 and 4")
+    if not 0 <= options.rain_wetness <= 1:
+        parser.error("--rain-wetness must be between 0 and 1")
     if not 0 <= options.wetness <= 1:
         parser.error("--wetness must be between 0 and 1")
     if not 0 <= options.clouds <= 1:
@@ -112,6 +115,7 @@ def main():
     env.update(PRESET)
     env["LARECOMP_WORLD_HAZE"] = str(options.haze)
     env["LARECOMP_WORLD_BEAMS"] = str(options.beams)
+    env["LARECOMP_WORLD_RAIN_WET"] = str(options.rain_wetness)
     env["LARECOMP_WORLD_WET"] = str(options.wetness)
     if options.path_blend:
         env["LARECOMP_WORLD_PATH_BLEND"] = "1"

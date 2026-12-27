@@ -224,6 +224,25 @@ a simulated water layer. With `LARECOMP_WORLD_RECEIVER_DUMP=1` and
 the usual paired capture, use `tools/test_ray_world.py --log <capture>
 --wet` to check the original and modified roughness on the same frame.
 
+### Rain-driven wetness
+
+With `--rain-wetness`, three consecutive frames submitting recognized
+rain particles start a gradual buildup. The renderer reads the last
+completed frame because particles arrive after opaque lighting. It
+counts a frame once even if multiple rain shaders draw. Full buildup
+takes 45 qualifying frames. After six missed frames, water dries over
+180 frames. Detected rooms, long gaps and renderer resets clear this
+history. A manual wetness value sets a minimum outdoors.
+
+This is a draw-based estimate. Preloading a shader does not count.
+The current detector ignores GPU-indirect draws. Effects rendered with
+other shaders or culled particles can leave the ground dry. A submitted
+draw can count even if the particles end up hidden. Timing depends on
+rendered frames. With manual wetness off, add `--rain-state dry` or
+`--rain-state rain` to the capture validator for a stable weather check.
+The rain check requires the receiver dump. The state transition tests
+in `test_ray_capture.py` run without waiting for in-game weather.
+
 ### Cabo Poco path edges
 
 `--path-blend` includes `--path-height`. Set both
@@ -480,6 +499,7 @@ or map is hard-coded. The diagnostic log prints the weight.
 | --- | --- | --- |
 | `LARECOMP_WORLD_HAZE` | 0 | Exterior aerial perspective. Pass `--haze 0.75` before the executable to try it. Range 0 to 4. |
 | `LARECOMP_WORLD_BEAMS` | 0 | Experimental direct and local scattering. Pass `--beams 1` before the executable. Range 0 to 4. |
+| `LARECOMP_WORLD_RAIN_WET` | 0 | Maximum rain-driven wetness from 0 to 1. Use `--rain-wetness 0.8` to opt in. Works with `--native-rain` too. |
 | `LARECOMP_WORLD_WET` | 0 | Manual wet ground amount from 0 to 1. In the traced launcher use `--wetness 1` for the strongest effect. Independent of rain particles. |
 | `LARECOMP_WORLD_RAIN` | 0 | Soften coverage on the observed straight-alpha rain particle shaders. The traced launcher enables this. Pass `--native-rain` before the executable to keep original opacity. Weather timing, movement and depth fade remain game-controlled. This does not trace refraction through particles. |
 | `LARECOMP_WORLD_CLOUDS` | 0 | Exterior cloud coverage from 0 (clear) to 1 with relighting, water and dome replacement active. The traced launcher uses 0.55. Pass `--clouds 0` before the executable to disable the volume. |

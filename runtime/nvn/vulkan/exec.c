@@ -26,6 +26,7 @@
 #include "grass.h"
 #include "fur.h"
 #include "ray_capture.h"
+#include "world_rain.h"
 #include "ray_scene.h"
 #include "ray_view.h"
 #include "vk_fsr2.h"
@@ -2330,7 +2331,7 @@ typedef struct {
     int stone;             // albedo slot for optional stone displacement
     bool world_point, world_inline, world_probe, world_window, world_rain;
     int world_kind, world_cutout;
-    bool path_blend;
+    bool path_blend, rain_particle;
     int capture_slots;    // diagnostic world triangle capture, zero on normal pipelines
     bool canopy;
     bool starter_eyes;
@@ -2762,12 +2763,12 @@ static bool translate_program_now(Prog *p) {
     // Restrict transmission to the observed straight-alpha rain particle pairs.
     if (vk_ray_world && p->fi->ntex == 4 && p->vi->out_mask == 63 &&
         p->code[0] && p->code[1] && p->cmax[0] >= 0x230 && p->cmax[1] >= 0x230 &&
-        ENV("LARECOMP_WORLD_RAIN") && atoi(ENV("LARECOMP_WORLD_RAIN"))) {
+        ((ENV("LARECOMP_WORLD_RAIN") && atoi(ENV("LARECOMP_WORLD_RAIN"))) ||
+         (ENV("LARECOMP_WORLD_RAIN_WET") && atof(ENV("LARECOMP_WORLD_RAIN_WET"))>0))) {
         uint64_t fs = hmix(1469598103934665603ull, (const void *)(uintptr_t)(p->code[1]+0x30), 0x200);
         uint64_t vs = hmix(1469598103934665603ull, (const void *)(uintptr_t)(p->code[0]+0x30), 0x200);
-        p->world_rain = (fs == 0xd4516f7767db9a0cull &&
-                         (vs == 0x1a47ce70fdf2106eull || vs == 0x9c49fe804e027a5aull)) ||
-                        (fs == 0xded95dd2a6299fa2ull && vs == 0x0c21cfca022aa939ull);
+        p->rain_particle=rain_program(vs,fs);
+        p->world_rain=p->rain_particle && ENV("LARECOMP_WORLD_RAIN") && atoi(ENV("LARECOMP_WORLD_RAIN"));
     }
     if (vk_ray_world && p->fi->ntex==11 && p->code[1] && p->cmax[1]>=0x230 &&
         ENV("LARECOMP_WORLD_GLASS") && atoi(ENV("LARECOMP_WORLD_GLASS"))) {
@@ -7261,7 +7262,11 @@ static int g_cs_n;  // (compute program table below)
 // address (the old Prog / Pipe objects are leaked, so pipeline keys holding their pointers can't collide), compute
 // programs, shared copies - and the heap import: its pages are replaced (re-imported on first use).
 static void lighting_views_reset(void);  // (below, with the water pass)
+static RainSurface wet_weather;
+static uint64_t rain_draw_frame;
 void vk_exec_reset(void) {
+    wet_weather=(RainSurface){0};
+    rain_draw_frame=0;
     pool_reset();
     kv_clear(&prog_kv);
     kv_clear(&pipe_kv);
@@ -10063,6 +10068,9 @@ static void draw_(CmdRec *r, bool indexed) {
         } else if (!use_index) rec_CmdDraw(cb, count, run_n[ri], first, base_inst + run_at[ri]);
         else rec_CmdDrawIndexed(cb, icount, run_n[ri], 0, base_vertex, base_inst + run_at[ri]);
     }
+    if (pr->rain_particle && !sw_cb && !raster_discard && nruns>0 && run_n[0] &&
+        !(g_ind_gpu && ind_ok) && (use_index ? icount : count))
+        rain_draw_frame=vk_frame_counter();
     if (lighting && nruns == 1 && planar_on())  // (and the lighting, onto the mirrored G-buffer)
         planar_light(pr, pp, fii, vset, dyn, nv_dyn, rs0, tint, vl.used_streams, &pl_dc);
     dl_note("draw vs %llx fs %llx%s xfb %d", (unsigned long long)st.program->stages[0].code_addr,
@@ -12880,6 +12888,14 @@ static void ssgi_apply(TexBackend *tb) {
             normal_view=post_view(facing);
         }
         float wet=fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_WET",0)));
+        float rain_scale=fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_RAIN_WET",0)));
+        if (rain_scale>0) {
+            uint64_t now=vk_frame_counter();
+            float rain=rain_surface_step(&wet_weather,now,rain_draw_frame,room_active);
+            wet=fmaxf(wet,rain*rain_scale);
+            if (sun_dump) LOG("[world] rain surface frame %llu last %llu streak %u amount %.3f\n",
+                (unsigned long long)now,(unsigned long long)rain_draw_frame,wet_weather.streak,rain);
+        }
         if (wet>0 && !room_active && world_relight && base && material && world_stencil) {
             TexBackend *ground=post_image_f(91,w,h,VK_FORMAT_R16G16B16A16_SFLOAT);
             VkImageView inputs[]={gtao.depth,normal_view,base,material,world_stencil};
