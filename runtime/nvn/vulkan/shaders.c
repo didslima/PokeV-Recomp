@@ -949,12 +949,18 @@ static const char *builtin_src(const char *name, int *stage) {
             "vec3 foamLight(vec3 P,vec3 N,vec3 L){\n"
             "    vec3 pt=P+.015*N;\n"
             "    vec3 incident=pc.dims.rgb*(max(dot(N,L),0.)*sunlit(pt,L)*cloudShadow(P,L,texelFetch(weather,ivec2(0),0).yz)/pi);\n"
-            "    vec3 skyDir=normalize(vec3(N.x,1.+max(0.,N.y),N.z));\n"
-            "    incident+=sky(skyDir,L)*(.65+.35*N.y)*sunlit(pt,skyDir);\n"
-            // Aerated water scatters overhead light even on a vertical face.
+            // Sample the same cloudy sky as the water column. Keep the
+            // overhead scattering term for aerated water on vertical faces.
+            "    vec3 overhead=vec3(0);\n"
+            "    if(waterSky()){\n"
+            "        vec3 up=vec3(0,1,0);\n"
+            "        vec3 skyDir=normalize(N+up);\n"
+            "        float w=.5*(1.+N.y)*sunlit(pt,skyDir);\n"
+            "        if(w>0.)incident+=skySample(pt,skyDir,L)*w;\n"
+            "        float visible=sunlit(pt,up);\n"
+            "        if(visible>0.)overhead=skySample(pt,up,L)*visible;\n"
+            "    }\n"
             // Advect density downwards and suppress subpixel streaks at range.
-            "    vec3 up=vec3(0,1,0);\n"
-            "    vec3 overhead=sky(up,L)*sunlit(pt,up);\n"
             "    float footprint=distance(P,pc.eye.xyz)/float(textureSize(surface,0).y);\n"
             "    vec3 q=vec3(P.x,P.y+pc.opts.y*6.,P.z)*vec3(.8,.12,.8);\n"
             "    float coarse=cloudNoise(q);\n"

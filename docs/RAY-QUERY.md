@@ -622,7 +622,7 @@ To isolate diffuse sky transport, add
 `LARECOMP_WORLD_WATER_SKY_PAIR=1` to a water pair capture. This
 renders the surface twice in the dump frame. The before image keeps
 specular sky and direct light. The after image adds sky illumination to
-the water column, bottom and reflected diffuse surfaces. The capture
+the water column, bottom, waterfall foam and reflected diffuse surfaces. The capture
 test checks that this additive pass does not reduce any channel by more
 than one code value. Ordinary water pairs still start with native water.
 
@@ -633,7 +633,12 @@ steep water triangle in the captured scene (material tag 18). The search
 extends 0.8% of camera distance on either side, clamped to 8 cm–4 m.
 This rejects unrelated slopes written by other forward passes. Aerated
 water uses the triangle normal, cloud and geometry visibility, and two
-sky directions. Animated world-space noise approximates descending foam
+sky directions. Both directions sample the cloud volume. The surface
+sample uses the projected sky fraction, while the overhead sample
+illuminates spray on near-vertical faces. To check a known waterfall,
+add `--foam-sky X Y W H` to the visible water test with the diffuse
+sky comparison enabled. Supply a rectangle inside the falling water.
+Animated world-space noise approximates descending foam
 with less detail at distance. This is an opaque scattering approximation.
 Unconfirmed pixels retain their original shading, so a thin bright edge
 can remain where raster coverage extends beyond captured geometry.

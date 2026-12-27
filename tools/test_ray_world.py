@@ -13,6 +13,8 @@ parser.add_argument("--crest", type=int, nargs=4, metavar=("X", "Y", "W", "H"),
                     help="Check a blue crest over warm ground between the opaque and water captures")
 parser.add_argument("--day-meter", action="store_true", help="Require a daylight exposure pair")
 parser.add_argument("--rain-state", choices=("dry","rain"), help="Require a stable weather capture with manual wetness off")
+parser.add_argument("--foam-sky", type=int, nargs=4, metavar=("X","Y","W","H"),
+                    help="Require a diffuse sky contribution within a waterfall patch")
 parser.add_argument("--wet-patch", type=int, nargs=4, metavar=("X","Y","W","H"),
                     help="Check exposed paving around the trainer's shoes in a wet capture")
 parser.add_argument("--wet", action="store_true", help="Require a wet ground receiver pair")
@@ -91,6 +93,8 @@ if args.terminal and not args.log:
     parser.error("--terminal requires --log")
 if args.all_proposals and not args.log:
     parser.error("--all-proposals requires --log")
+if args.foam_sky and args.water != "visible":
+    parser.error("--foam-sky requires --water visible")
 if args.water and not args.log:
     parser.error("--water requires --log")
 if args.dark and not args.log:
@@ -1124,6 +1128,14 @@ if args.log:
             if args.dark and pixels:
                 assert not Image.composite(
                     after, Image.new("RGB", after.size), changed).getbbox(), "Residual water light"
+            if args.foam_sky:
+                assert "[world] diffuse sky water control" in log, "Enable the diffuse sky water control"
+                x, y, w, h = args.foam_sky
+                assert 0 <= x < x+w <= after.width and 0 <= y < y+h <= after.height
+                gain = ImageChops.subtract(after, original.convert("RGB")).crop((x, y, x+w, y+h))
+                gains = sum(gain.convert("L").histogram()[3:])
+                assert gains, "Missing skylight on waterfall foam"
+                print("Foam skylight samples", gains)
             if "[world] diffuse sky water control" in log:
                 # The control disables an additive term and preserves all
                 # direct, emissive and specular paths. Allow a code of rounding.
