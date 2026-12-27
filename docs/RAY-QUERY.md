@@ -217,8 +217,11 @@ The adjusted base color and roughness feed lighting, temporal history
 and reflection guides. No screen-space reflection pass is used.
 
 The effect fades from 24 to 38 world units and skips detected rooms.
-A single ray gives hard boundaries around shelter. The scenery stencil
-can include horizontal props and roofs, and absent geometry cannot
+The pass uses the ray’s remaining visibility for partial canopy
+coverage. Opaque roofs still give hard boundaries with one ray.
+The pass also accepts zero-stencil surfaces with valid depth and
+near-maximum roughness and specular level, as seen on outdoor soil.
+The scenery stencil can include horizontal props and roofs. Missing geometry cannot
 intercept rain. This is a material approximation without pooling or
 a simulated water layer. With `LARECOMP_WORLD_RECEIVER_DUMP=1` and
 the usual paired capture, use `tools/test_ray_world.py --log <capture>

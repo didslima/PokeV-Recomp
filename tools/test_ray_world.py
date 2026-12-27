@@ -125,6 +125,8 @@ with tempfile.TemporaryDirectory() as folder:
             dermal = shader[shader.index("vec3 dermalWeight("):shader.index("vec3 unpackN(")]
         if name == "world_facing":
             facing = shader[shader.index("vec3 normalOf("):shader.index("void main(")]
+        if name == "world_wet":
+            wet_surface = shader[shader.index("vec4 wetSurface("):shader.index("void main(")]
         if name == "world_fabric":
             fabric = shader[shader.index("float fabricRoughness("):shader.index("void main(")]
         if name == "world_night_curve":
@@ -437,7 +439,7 @@ layout(buffer_reference,std430) buffer Results {vec4 sums[];};
 layout(push_constant) uniform Test {uvec2 outAddr;} pc;
 vec3 airLight(vec3 d,vec3 l){return vec3(0);}
 float random01(inout uint state);
-""" + glossy + facing + slab + dermal + fabric + decode + downlight + volume + air_bits + curve + glass_layer + """
+""" + glossy + facing + slab + dermal + fabric + wet_surface + decode + downlight + volume + air_bits + curve + glass_layer + """
 // Exercise the live mirror code with one unit source, no falloff
 // clamp, range 2, radius 0.25, behind a tree node containing the eye.
 const int weather=0,emitters=1,WORLD_LIGHT_COUNT=2;
@@ -727,6 +729,14 @@ void main(){
     }
     residual+=length(mass-vec3(1.));
     float rCloth=float(k)/127.;
+    vec4 dryTile=vec4(.9,.6,.3,rCloth);
+    vec4 wetTile=wetSurface(dryTile,1.,1.);
+    residual+=length(wetSurface(dryTile,1.,0.)-dryTile);
+    residual+=length(wetSurface(dryTile,0.,1.)-dryTile);
+    residual+=length(wetSurface(dryTile,1.,.5)-mix(dryTile,wetTile,.5));
+    if(rCloth<=.24)residual+=length(wetTile-dryTile);
+    if(any(greaterThan(wetTile,dryTile)) || any(lessThan(wetTile,vec4(0.))))residual+=1.;
+    if(rCloth>.4 && wetTile.a>=rCloth)residual+=1.;
     for(uint tag=0u;tag<32u;tag++){
         if(tag!=4u)residual+=abs(fabricRoughness(tag,rCloth,0.)-rCloth);
     }
@@ -939,6 +949,11 @@ if args.log:
                 wet_change = ImageChops.subtract(r, new)
                 if "[world] ground wetness " in log:
                     ground = tags.getchannel(0).point(lambda x: 255 if x == 1 else 0)
+                    terrain = tags.getchannel(0).point(lambda x: 255 if x == 0 else 0)
+                    terrain = ImageChops.multiply(terrain, r.point(lambda x: 255 if x >= 253 else 0))
+                    terrain = ImageChops.multiply(terrain, f.point(lambda x: 255 if x >= 253 else 0))
+                    print("Wet terrain samples", sum(ImageChops.multiply(wet_change, terrain).histogram()[1:]))
+                    ground = ImageChops.lighter(ground, terrain)
                     ground = ImageChops.multiply(ground, m.point(lambda x: 255 if x <= 13 else 0))
                     ground = ImageChops.multiply(ground, r.point(lambda x: 255 if x >= 61 else 0))
                     assert not ImageChops.subtract(wet_change, ground).getbbox(), "Wetness changed a protected finish"

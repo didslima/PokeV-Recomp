@@ -2180,10 +2180,18 @@ static const char *builtin_src(const char *name, int *stage) {
             "#define WORLD_SCENE floatBitsToUint(vec2(pc.eye.w,pc.sun.w))\n"
             WORLD_QUERY
             WORLD_NORMAL_GLSL
+            "vec4 wetSurface(vec4 dry,float rain,float visibility){\n"
+            "    float r=dry.a;\n"
+            "    float wet=rain*visibility*smoothstep(.24,.38,r);\n"
+            "    float porous=smoothstep(.55,1.,r);\n"
+            "    return vec4(dry.rgb*(1.-wet*mix(.11,.29,porous)),mix(r,min(r,.19+.32*porous),wet));\n"
+            "}\n"
             "void main(){\n"
             "    ivec2 p=ivec2(gl_FragCoord.xy);\n"
             "    surface=texelFetch(base,p,0);\n"
-            "    if(texelFetch(stencilTex,p,0).r!=1u||surface.a<=.24||texelFetch(mat,p,0).g>.05)return;\n"
+            "    uint tag=texelFetch(stencilTex,p,0).r;\n"
+            "    bool terrain=tag==0u&&surface.a>=.995&&texelFetch(norms,p,0).a>=.995;\n"
+            "    if((tag!=1u&&!terrain)||surface.a<=.24||texelFetch(mat,p,0).g>.05)return;\n"
             "    float z=texelFetch(dep,p,0).r;\n"
             "    vec2 uv=gl_FragCoord.xy/vec2(textureSize(dep,0));\n"
             "    vec4 h=pc.invVP*vec4((uv*2.-1.)*vec2(1.,-1.),z,1.);\n"
@@ -2197,10 +2205,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "    if(wet<=0.)return;\n"
             "    uint id;float dist,visibility;\n"
             "    if(trace(P+n*(.012+.0004*d),vec3(0,1,0),100.,true,id,dist,visibility))return;\n"
-            "    float r=surface.a;\n"
-            "    float porous=smoothstep(.55,1.,r);\n"
-            "    surface.rgb*=1.-wet*mix(.11,.29,porous);\n"
-            "    surface.a=mix(r,min(r,.19+.32*porous),wet);\n"
+            "    surface=wetSurface(surface,wet,visibility);\n"
             "}\n";
     }
     if (!strcmp(name, "world_fabric.frag")) {
