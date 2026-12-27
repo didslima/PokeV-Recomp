@@ -2162,6 +2162,47 @@ static const char *builtin_src(const char *name, int *stage) {
             "    result.rgb=actorFacing(result.rgb,normalize(pc.eye.xyz-h.xyz/h.w));\n"
             "}\n";
     }
+    if (!strcmp(name, "world_wet.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 460\n"
+            "#extension GL_EXT_ray_query : require\n"
+            "#extension GL_EXT_buffer_reference2 : require\n"
+            "#extension GL_EXT_buffer_reference_uvec2 : require\n"
+            "layout(binding=0) uniform sampler2D dep;\n"
+            "layout(binding=1) uniform sampler2D norms;\n"
+            "layout(binding=2) uniform sampler2D base;\n"
+            "layout(binding=3) uniform sampler2D mat;\n"
+            "layout(binding=4) uniform usampler2D stencilTex;\n"
+            "layout(push_constant) uniform Params {mat4 invVP;vec4 eye;vec4 sun;vec4 dims;vec4 opts;} pc;\n"
+            "layout(location=0) out vec4 surface;\n"
+            "#define WORLD_MESH floatBitsToUint(pc.opts.zw)\n"
+            "#define WORLD_SCENE floatBitsToUint(vec2(pc.eye.w,pc.sun.w))\n"
+            WORLD_QUERY
+            WORLD_NORMAL_GLSL
+            "void main(){\n"
+            "    ivec2 p=ivec2(gl_FragCoord.xy);\n"
+            "    surface=texelFetch(base,p,0);\n"
+            "    if(texelFetch(stencilTex,p,0).r!=1u||surface.a<=.24||texelFetch(mat,p,0).g>.05)return;\n"
+            "    float z=texelFetch(dep,p,0).r;\n"
+            "    vec2 uv=gl_FragCoord.xy/vec2(textureSize(dep,0));\n"
+            "    vec4 h=pc.invVP*vec4((uv*2.-1.)*vec2(1.,-1.),z,1.);\n"
+            "    if(z<=0.||abs(h.w)<1e-6)return;\n"
+            "    vec3 P=h.xyz/h.w;\n"
+            "    uvec3 b=uvec3(round(texelFetch(norms,p,0).rgb*255.));\n"
+            "    vec2 e=vec2(b.x*16u+(b.y>>4),(b.y&15u)*256u+b.z)*(2./4095.)-1.;\n"
+            "    vec3 n=normalOf(e);\n"
+            "    float d=distance(P,pc.eye.xyz);\n"
+            "    float wet=pc.opts.x*smoothstep(.62,.96,n.y)*(1.-smoothstep(24.,38.,d));\n"
+            "    if(wet<=0.)return;\n"
+            "    uint id;float dist,visibility;\n"
+            "    if(trace(P+n*(.012+.0004*d),vec3(0,1,0),100.,true,id,dist,visibility))return;\n"
+            "    float r=surface.a;\n"
+            "    float porous=smoothstep(.55,1.,r);\n"
+            "    surface.rgb*=1.-wet*mix(.11,.29,porous);\n"
+            "    surface.a=mix(r,min(r,.19+.32*porous),wet);\n"
+            "}\n";
+    }
     if (!strcmp(name, "world_fabric.frag")) {
         *stage = STAGE_FRAGMENT;
         return

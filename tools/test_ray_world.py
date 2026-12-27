@@ -11,6 +11,7 @@ import tempfile
 parser = argparse.ArgumentParser()
 parser.add_argument("--crest", type=int, nargs=4, metavar=("X", "Y", "W", "H"),
                     help="Check a blue crest over warm ground between the opaque and water captures")
+parser.add_argument("--wet", action="store_true", help="Require a wet ground receiver pair")
 parser.add_argument("--path-blend", action="store_true", help="Require live displacement and the HD sand blend")
 parser.add_argument("--path-height", action="store_true", help="Require a compatible stepping stone draw with live world capture")
 parser.add_argument("--coat", action="store_true", help="Require a changed rough creature body and intact eyes")
@@ -51,6 +52,8 @@ if args.offscreen_light or args.offscreen_fixtures:
         parser.error("offscreen lighting checks require --log and --plaza without other fixture checks")
 if args.unlit_fixtures and not args.plaza:
     parser.error("--unlit-fixtures requires --plaza")
+if args.wet and not args.log:
+    parser.error("--wet requires --log")
 if args.path_blend:
     args.path_height = True
 if args.path_height and not args.log:
@@ -96,7 +99,7 @@ src = src.replace("            WORLD_FINISH_GLSL", finish_source)
 display = (root / "runtime/nvn/vulkan/world_display_glsl.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_DISPLAY_GLSL", display)
 with tempfile.TemporaryDirectory() as folder:
-    for name in ("world", "world_water", "world_dome", "world_air_sources", "world_beams", "world_beam_view", "world_adapt", "world_night_curve", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_finish", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_dermal", "world_transmission", "world_gloss", "world_fixture", "world_facing", "world_fabric", "world_receiver", "world_rejected", "world_source_hits", "world_material", "world_emission"):
+    for name in ("world", "world_water", "world_dome", "world_air_sources", "world_beams", "world_beam_view", "world_adapt", "world_night_curve", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_finish", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_dermal", "world_transmission", "world_gloss", "world_fixture", "world_facing", "world_fabric", "world_wet", "world_receiver", "world_rejected", "world_source_hits", "world_material", "world_emission"):
         path = Path(folder) / (name + ".frag")
         body = src.split('if (!strcmp(name, "' + path.name + '")) {', 1)[1].split("\n    }", 1)[0]
         shader = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
@@ -878,6 +881,8 @@ if args.log:
             if args.dark:
                 assert not new.getbbox(), "Night curve added light in darkness"
             print("Night curve bounds", ImageChops.difference(old, new).getbbox())
+    if args.wet:
+        assert "[world] ground wetness " in log and "[vk] saved build/receiver_original.png" in log
     if args.path_blend:
         assert "[stone] path shoulder blend active" in log, "No calibrated path draw"
     if args.path_height:
@@ -917,7 +922,17 @@ if args.log:
                 r, m, f = control.convert("RGB").split()
                 new, metal, spec = fixed.convert("RGB").split()
                 assert m.tobytes() == metal.tobytes() and f.tobytes() == spec.tobytes()
-                assert not ImageChops.subtract(r, new).getbbox(), "Fabric narrowed a lobe"
+                wet_change = ImageChops.subtract(r, new)
+                if "[world] ground wetness " in log:
+                    ground = tags.getchannel(0).point(lambda x: 255 if x == 1 else 0)
+                    ground = ImageChops.multiply(ground, m.point(lambda x: 255 if x <= 13 else 0))
+                    ground = ImageChops.multiply(ground, r.point(lambda x: 255 if x >= 61 else 0))
+                    assert not ImageChops.subtract(wet_change, ground).getbbox(), "Wetness changed a protected finish"
+                    if args.wet:
+                        assert wet_change.getbbox(), "No ground material changed"
+                    print("Wet ground samples", sum(wet_change.histogram()[1:]))
+                else:
+                    assert not wet_change.getbbox(), "Fabric narrowed a lobe"
                 change = ImageChops.subtract(new, r)
                 keep = tags.getchannel(0).point(lambda x: 255 if x == 4 else 0)
                 keep = ImageChops.multiply(keep, m.point(lambda x: 255 if x <= 46 else 0))

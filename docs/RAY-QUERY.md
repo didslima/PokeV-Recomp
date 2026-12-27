@@ -207,6 +207,23 @@ Run `tools/test_ray_capture.py` to validate strip coverage and shader
 compilation. For a live check, pass `--path-height` to
 `tools/test_ray_world.py` with a Cabo Poco capture log.
 
+### Exposed wet ground
+
+`--wetness` controls the outdoor surface response independently of the
+weather. On upward-facing, rough, nonmetallic scenery, an upward ray
+checks for shelter in the captured scene. Wet surfaces darken and
+reflect light in a narrower lobe. Rougher surfaces retain more scatter.
+The adjusted base color and roughness feed lighting, temporal history
+and reflection guides. No screen-space reflection pass is used.
+
+The effect fades from 24 to 38 world units and skips detected rooms.
+A single ray gives hard boundaries around shelter. The scenery stencil
+can include horizontal props and roofs, and absent geometry cannot
+intercept rain. This is a material approximation without pooling or
+a simulated water layer. With `LARECOMP_WORLD_RECEIVER_DUMP=1` and
+the usual paired capture, use `tools/test_ray_world.py --log <capture>
+--wet` to check the original and modified roughness on the same frame.
+
 ### Cabo Poco path edges
 
 `--path-blend` includes `--path-height`. Set both
@@ -463,6 +480,7 @@ or map is hard-coded. The diagnostic log prints the weight.
 | --- | --- | --- |
 | `LARECOMP_WORLD_HAZE` | 0 | Exterior aerial perspective. Pass `--haze 0.75` before the executable to try it. Range 0 to 4. |
 | `LARECOMP_WORLD_BEAMS` | 0 | Experimental direct and local scattering. Pass `--beams 1` before the executable. Range 0 to 4. |
+| `LARECOMP_WORLD_WET` | 0 | Manual wet ground amount from 0 to 1. In the traced launcher use `--wetness 1` for the strongest effect. Independent of rain particles. |
 | `LARECOMP_WORLD_RAIN` | 0 | Soften coverage on the observed straight-alpha rain particle shaders. The traced launcher enables this. Pass `--native-rain` before the executable to keep original opacity. Weather timing, movement and depth fade remain game-controlled. This does not trace refraction through particles. |
 | `LARECOMP_WORLD_CLOUDS` | 0 | Exterior cloud coverage from 0 (clear) to 1 with relighting, water and dome replacement active. The traced launcher uses 0.55. Pass `--clouds 0` before the executable to disable the volume. |
 | `LARECOMP_WORLD_MOONLIGHT` | 1 | Nighttime multiplier (0–8) on the existing cold directional beam after night EV. Fades with the night weight. The traced launcher uses 2. Pass `--moonlight 1` before the executable to restore the earlier intensity. This does not depend on a visible lunar disc or change lamp power. |

@@ -11031,7 +11031,8 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[91]; // 90: rough body comparison. 88-89: actor normals and audit. 86-87: dermal controls.
+    static TexBackend img[92]; // 91: wet ground.
+    // 90: rough body comparison. 88-89: actor normals and audit. 86-87: dermal controls.
      // 84-85: outfit roughness and original. 83: pre-RR transmission. 80-82: receiver audit.
      // 78-79: glossy surface guides.
      // 76-77: terminal emitter comparison.
@@ -12877,6 +12878,22 @@ static void ssgi_apply(TexBackend *tb) {
             post_pc_big=pc;
             post_nearest_count=saved_count;
             normal_view=post_view(facing);
+        }
+        float wet=fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_WET",0)));
+        if (wet>0 && !room_active && world_relight && base && material && world_stencil) {
+            TexBackend *ground=post_image_f(91,w,h,VK_FORMAT_R16G16B16A16_SFLOAT);
+            VkImageView inputs[]={gtao.depth,normal_view,base,material,world_stencil};
+            float rain_pc[32];
+            memcpy(rain_pc,world_pc,sizeof rain_pc);
+            rain_pc[28]=wet;
+            int saved_count=post_nearest_count;
+            post_nearest_count=5;
+            post_pc_big=rain_pc;
+            post_pass(cb,"world_wet.frag",inputs,5,ground,NULL,false);
+            post_pc_big=pc;
+            post_nearest_count=saved_count;
+            base=post_view(ground);
+            if (sun_dump) LOG("[world] ground wetness %.3f\n",wet);
         }
         if (sun_dump && world_relight && material && world_stencil && gtao_env("LARECOMP_WORLD_RECEIVER_DUMP",0)) {
             VkImageView inputs[]={gtao.depth,normal_view,base,material,world_stencil};
