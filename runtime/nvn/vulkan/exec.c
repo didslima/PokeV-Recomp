@@ -2790,14 +2790,18 @@ static bool translate_program_now(Prog *p) {
         bool water_surface = p->vi->out_mask == 63 && strstr(p->fi->msl,"uniform samplerCube t4;") &&
                              strstr(p->fi->msl,"uniform sampler2D t3;");
         if (cascade || water_surface || strstr(p->fi->msl, "out vec4 c4;")) {
-            bool foliage = ray_mixed_pass(hash) || hash == 0x7445a74eeafa92f0ull || hash == 0x3f511ba3c85ab509ull ||
+            // Pampas plumes and small flowering plants sample cutout alpha
+            // from t0 using CB8[1] UVs and the material threshold in CB7.
+            bool plant_cutout = hash == 0x5aac009b4db97cc1ull || hash == 0x580e43a9f214ad9cull ||
+                                hash == 0x0cb1d3fcce9f0e6dull;
+            bool foliage = plant_cutout || ray_mixed_pass(hash) || hash == 0x7445a74eeafa92f0ull || hash == 0x3f511ba3c85ab509ull ||
                            hash == 0x54f7888110cd7b04ull || hash == 0xc79ca6d14538aa7eull ||
                            hash == 0x43c5602763354e94ull || hash == 0xff8ebc7694b68f1aull;
             p->world_kind = water_surface ? 4 : cascade ? 3 : hash==0x3f511ba3c85ab509ull ? 5 :
                             ray_capture_slots(hash,p->vi->out_mask)==2 ? 0 : foliage ? 1 : 2;
             // A cutout stores slot + 1 and adds three for material UV transforms.
             int slot = ray_mixed_pass(hash) ? 2 : hash == 0x7445a74eeafa92f0ull ? 1 : 0;
-            bool transform = slot || hash==0xff8ebc7694b68f1aull || hash==0x43c5602763354e94ull;
+            bool transform = plant_cutout || slot || hash==0xff8ebc7694b68f1aull || hash==0x43c5602763354e94ull;
             const char *binding = slot==2 ? "binding = 34) uniform sampler2D t2;" :
                                   slot==1 ? "binding = 33) uniform sampler2D t1;" : "binding = 32) uniform sampler2D t0;";
             if ((foliage || cascade) && hash!=0xc79ca6d14538aa7eull && (p->vi->out_mask & 1) &&

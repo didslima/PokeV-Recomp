@@ -1330,6 +1330,13 @@ if args.log:
             from PIL import ImageChops
             assert a.size == b.size and b.convert("RGB").getbbox()
             assert ImageChops.difference(a.convert("RGB"), b.convert("RGB")).getbbox()
+    if args.leaves:
+        plants = re.findall(r"^\[world-draw\] \w+ \w+ (5aac009b4db97cc1|580e43a9f214ad9c|0cb1d3fcce9f0e6d) "
+                            r"slots=9 kind=(\d+) .*stencil=01 .*cap=(\d+)$", log, re.M)
+        if plants:
+            assert all(kind == "1" and 384 <= int(cap) <= 506 for _, kind, cap in plants), \
+                "Plant geometry missing from thin foliage capture"
+            print(len(plants), "cutout plant draws with leaf transmission")
     cascades = [line for line in log.splitlines() if line.startswith("[world-draw]") and "depth=1024x1024x2" in line]
     if cascades:
         assert all("cap=3" in line for line in cascades), "Native caster rasterized"

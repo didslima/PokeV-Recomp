@@ -1299,7 +1299,10 @@ programs and geometry with incompatible varyings remain limitations.
 Cutout visibility uses 64 samples per triangle. Solid variants without
 a discard read albedo once and preserve full coverage. Matched cutout
 variants use the material threshold from CB7 or the grass cutoff of
-0.5. Covered samples are opaque by default.
+0.5. Covered samples are opaque by default. Pampas grass and the
+small flowering plant passes use the first texture with the CB8 UV
+transform and CB7 threshold. This removes solid shadows from the
+transparent area around plumes even with leaf transmission disabled.
 
 For the identified grass blade pass only, LARECOMP_WORLD_GRASS_TRANSMISSION
 accepts a normal-incidence fraction between 0.02 and 0.50. Other values
@@ -1324,7 +1327,9 @@ differences of three or more levels from the transmission pass.
 The control makes both blades and leaves opaque. For a leaf-only
 regression set grass transmission to zero, enable leaf transmission
 and the comparison, then run `tools/test_ray_world.py --log game.log
---leaves` with an outdoor view containing cutout plants.
+--leaves` with an outdoor view containing cutout plants. Set
+`LARECOMP_MATERIAL_FRAME` to the capture frame for the additional
+plant draw checks when those passes appear.
 
 Coarse silhouettes,
 faceted shadow boundaries and camera-dependent color at disocclusions
