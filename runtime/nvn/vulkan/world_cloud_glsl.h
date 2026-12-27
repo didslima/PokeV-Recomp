@@ -21,9 +21,16 @@
             "    float h=(p.y-cloudBase)/cloudDepth;\n" \
             "    if(h<=0.||h>=1.)return 0.;\n" \
             "    vec3 q=vec3(p.x+cfg.y*6.,p.y,p.z+cfg.y*2.)/520.;\n" \
-            "    float shape=.32*cloudNoise(q*.42)+.45*cloudNoise(q)+.17*cloudNoise(q.zxy*2.35+17.)+.06*cloudNoise(q.yzx*5.2+3.);\n" \
+            "    // Rotate the detail grid away from the prevailing wind. Two\n" \
+            "    // smaller bands shape the rim without adding another noise lookup.\n" \
+            "    vec3 r=vec3(.8*q.x+.6*q.z,q.y,.8*q.z-.6*q.x);\n" \
+            "    float broad=.32*cloudNoise(q*.42)+.45*cloudNoise(q);\n" \
+            "    float puff=cloudNoise(r.zxy*3.65+17.);\n" \
+            "    float rim=cloudNoise((q.yzx+.042*puff)*9.4+3.);\n" \
+            "    float shape=broad+.155*puff+.075*rim;\n" \
             "    float edge=.19*pow(abs(2.*h-1.),2.)+.07*h;\n" \
-            "    return smoothstep(.465,.625,shape+.42*(cfg.x-.5)-edge)*smoothstep(0.,.11,h);\n" \
+            "    float body=smoothstep(.502,.588,shape+.42*(cfg.x-.5)-edge);\n" \
+            "    return body*smoothstep(0.,.11,h)*(1.-smoothstep(.88,1.,h));\n" \
             "}\n" \
             "float cloudLight(vec3 p,vec3 l,vec2 cfg,int taps){\n" \
             "    if(cfg.x<=0.||l.y<.015||p.y>=cloudBase+cloudDepth)return 1.;\n" \
@@ -51,7 +58,9 @@
             "        if(density<.001)continue;\n" \
             "        float scatter=1.-exp(-density*stepLen*.009);\n" \
             "        float sun=cloudLight(q,l,cfg,3);\n" \
-            "        vec3 lighting=ambient*1.35+beam*(phase*sun+.042*sqrt(sun)+.012);\n" \
+            "        float altitude=clamp((q.y-cloudBase)/cloudDepth,0.,1.);\n" \
+            "        float skyAccess=mix(1.,.58+.42*altitude,density);\n" \
+            "        vec3 lighting=ambient*(1.35*skyAccess)+beam*(phase*sun+.042*sqrt(sun));\n" \
             "        result+=visibility*scatter*lighting;\n" \
             "        visibility*=1.-scatter;\n" \
             "        if(visibility<.005)break;\n" \

@@ -598,6 +598,13 @@ void main(){
     // shadow transmittance for the same ray and integration step count.
     vec3 up=vec3(0,1,0), at=vec3(float(k)*61.,100.,512.);
     vec2 weatherTest=vec2(.8,13.);
+    vec3 parcel=vec3(at.x,cloudBase+cloudDepth*(float(k)+.5)/128.,at.z);
+    float massAtPoint=cloudDensity(parcel,weatherTest);
+    // Compare the same parcel eight seconds later in the advected field.
+    float carried=cloudDensity(parcel-vec3(48,0,16),weatherTest+vec2(0,8));
+    if(!(massAtPoint>=0.&&massAtPoint<=1.) || abs(massAtPoint-carried)>.0001 ||
+       cloudDensity(vec3(at.x,cloudBase+.01,at.z),weatherTest)>.00001 ||
+       cloudDensity(vec3(at.x,cloudBase+cloudDepth-.01,at.z),weatherTest)>.00001)residual+=1.;
     float trans=cloudShadow(at,up,weatherTest);
     vec3 seen=cloudSky(at,up,up,vec3(0),vec3(1),weatherTest,6);
     if(!(trans>0. && trans<=1.) || abs(seen.r-trans)>.004 ||

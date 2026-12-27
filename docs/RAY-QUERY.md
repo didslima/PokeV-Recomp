@@ -1429,7 +1429,10 @@ In the traced outdoor preset, weather row zero keeps the native cloud
 shadow mask disabled. Its next two components carry coverage and wind
 time. The replacement sky integrates a 340 m thick noise field starting
 at 980 m world height. The layer has soft, rounded forms with larger
-regions of clear air. Extinction along the light direction affects
+regions of clear air. The two finer noise bands shape the edges on
+a rotated grid. Density fades at the top and bottom of the layer and
+dense lower regions receive less sky illumination. Extinction along
+the light direction affects
 surface shadows, secondary lighting and transmission. The same field
 is sampled on sky misses in water, glossy transport and the recognized
 forward glass shader. Shorter paths use fewer integration steps than
@@ -1440,7 +1443,10 @@ Coverage stays manual unless you set `--rain-clouds`. For example,
 the renderer detects rain. The target never reduces dry coverage.
 This follows the buildup and drying times of rain-driven wetness and
 can run independently of ground shading. Sky, shadows and reflections
-share the same coverage. Wind advances
+share the same coverage. During the tested downpour the game reduced
+incoming directional power to about 35 percent of the dry value before
+cloud attenuation. A target near 1 can make the scene quite dark.
+Wind advances
 with rendered frames. This first version assumes an observer below
 the layer, excludes room portals, and fades the volume near the horizon.
 It adds shader cost, especially with several glossy samples. The native
