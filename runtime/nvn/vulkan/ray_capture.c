@@ -123,11 +123,17 @@ float stone_height(int slot, uint64_t albedo) {
 static const char relief[] =
     "layout(set=0,binding=18,std140) uniform RayRow { vec4 rayRow; };\n"
     "layout(set=0,binding=5,std140) uniform Camera { uvec4 cb5[16]; };\n"
+    "#ifndef WORLD_PATH_PATCH\n"
     "layout(set=1,binding=8,std140) uniform Material { uvec4 cb8[2]; };\n"
     "layout(set=1,binding=32+STONE) uniform sampler2D albedo;\n"
+    "#endif\n"
     "#if SLOTS == 6\n"
     "layout(set=1,binding=7,std140) uniform Mix { uvec4 cb7[10]; };\n"
+    "#ifdef WORLD_PATH_PATCH\n"
+    "#define GRID 22\n"
+    "#else\n"
     "#define GRID 15\n"
+    "#endif\n"
     "#else\n"
     "#define GRID 5\n"
     "#endif\n"
@@ -142,7 +148,11 @@ static const char relief[] =
     "#if SLOTS == 6\n"
     "  b4=BLEND(a4); b5=BLEND(a5);\n"
     "  float sand=clamp(b5.w*uintBitsToFloat(cb7[9].w),0.0,1.0);\n"
-    "  float height=textureLod(albedo,uv,1.0).a*(1.0-sand);\n"
+    "  float height=textureLod(albedo,uv,1.0).a;\n"
+    "#ifdef WORLD_PATH_PATCH\n"
+    "  height=smoothstep(.10,.94,height);\n"
+    "#endif\n"
+    "  height*=1.0-sand;\n"
     "#else\n"
     "  vec3 rgb=textureLod(albedo,uv,2.0).rgb;\n"
     "  float lum=dot(rgb,vec3(0.2126,0.7152,0.0722));\n"
@@ -151,6 +161,9 @@ static const char relief[] =
     "  float h=height*rayRow.w*(1.0-smoothstep(6.0,12.0,clip.w));\n"
     "  vec3 delta=b2.xyz*(h*inversesqrt(max(0.0001,dot(b2.xyz,b2.xyz))));\n"
     "  b1.xyz+=delta;\n"
+    "#ifdef WORLD_PATH_PATCH\n"
+    "  pathPoint(w,delta,uv,h);\n"
+    "#endif\n"
     "  gl_Position=clip+uintBitsToFloat(cb5[0])*delta.x+uintBitsToFloat(cb5[1])*delta.y+uintBitsToFloat(cb5[2])*delta.z;\n"
     "  EmitVertex();\n"
     "}\n"
@@ -158,6 +171,16 @@ static const char relief[] =
     "  if(rayRow.w<=0.0) return;\n"
     "  vec3 z=vec3(gl_in[0].gl_Position.w,gl_in[1].gl_Position.w,gl_in[2].gl_Position.w);\n"
     "  if(all(greaterThanEqual(z,vec3(12))) || all(lessThanEqual(z,vec3(0)))) return;\n"
+    "#ifdef WORLD_PATH_PATCH\n"
+    "  // Split long strips across two invocations, sharing their boundary edge.\n"
+    "  int row=gl_InvocationID-1;\n"
+    "  int x=row%GRID,first=row>=GRID?14:0;\n"
+    "  int last=min(first+14,GRID-x);\n"
+    "  for(int y=first;y<last;y++){stoneVertex(x,y);stoneVertex(x+1,y);}\n"
+    "  stoneVertex(x,last);\n"
+    "  if(last<GRID-x)stoneVertex(x+1,last);\n"
+    "  EndPrimitive();\n"
+    "#else\n"
     "#if SLOTS == 6\n"
     "  int x=gl_InvocationID-1;\n"
     "  {\n"
@@ -171,6 +194,7 @@ static const char relief[] =
     "    stoneVertex(x,GRID-x);\n"
     "    EndPrimitive();\n"
     "  }\n"
+    "#endif\n"
     "}\n";
 
 // The counter counts attempted writes. Consumers must clamp it to capacity.
@@ -324,20 +348,64 @@ int world_coverage(const char *source, int selector) {
     return selector;
 }
 
+// Invocation zero keeps the original triangle as a crack seal and as the
+// stable history proxy. The other strips contribute live displaced faces
+// without publishing camera-dependent keys to the retention table.
+static const char path_capture[] =
+    "#define WORLD_PATH_PATCH\n"
+    "#define SLOTS 6\n"
+    "#define albedo leaf\n"
+    "#define b0 v0\n"
+    "#define b1 v1\n"
+    "#define b2 v2\n"
+    "#define b3 v3\n"
+    "#define b4 v4\n"
+    "#define b5 v5\n"
+    "vec3 previousA=vec3(0),previousB=vec3(0);\n"
+    "vec2 uvA=vec2(0),uvB=vec2(0);\n"
+    "float ha=0.,hb=0.;\n"
+    "int emitted=0;\n"
+    "void pathPoint(vec3 w,vec3 delta,vec2 uv,float height){\n"
+    "    if(enabled[0]==0u||mesh.stats[13]!=0u)return;\n"
+    "    vec3 p=delta;\n"
+    "    for(int k=0;k<3;k++)p+=w[k]*(world[k].xyz/world[k].w);\n"
+    "    if(emitted>=2 && max(height,max(ha,hb))>0.){\n"
+    "        vec3 a=(emitted&1)==0?previousA:previousB;\n"
+    "        vec3 b=(emitted&1)==0?previousB:previousA;\n"
+    "        vec3 n=cross(b-a,p-a);\n"
+    "        if(dot(n,n)>1e-18 && all(lessThan(max(max(abs(a),abs(b)),abs(p)),vec3(100000.)))){\n"
+    "            uint idx=atomicAdd(mesh.count,1u);\n"
+    "            atomicAdd(mesh.stats[category],1u);\n"
+    "            if(idx<mesh.cap){\n"
+    "                vec3 rgb=textureLod(leaf,(uvA+uvB+uv)/3.,2.).rgb;\n"
+    "                mesh.v[3*idx]=uvec4(floatBitsToUint(a),packUnorm4x8(vec4(rgb,1)));\n"
+    "                mesh.v[3*idx+1]=uvec4(floatBitsToUint(b),~0u);\n"
+    "                mesh.v[3*idx+2]=uvec4(floatBitsToUint(p),~0u);\n"
+    "            }\n"
+    "        }\n"
+    "    }\n"
+    "    previousA=previousB;previousB=p;uvA=uvB;uvB=uv;ha=hb;hb=height;emitted++;\n"
+    "}\n";
+
 char *world_geometry(uint32_t outputs, int kind, int cutout) {
+    bool path=cutout==WORLD_PATH;
+    if(path){
+        if(outputs!=63 || kind!=2)return NULL;
+        cutout=-3;
+    }
     int mode=cutout>0 ? cutout&~7 : 0;
     if (mode && (mode!=WORLD_THRESHOLD && mode!=WORLD_SOLID)) return NULL;
     if (mode && !(cutout&7)) return NULL;
     if (mode) cutout&=7;
     if (outputs > 0x1fff || kind < 0 || kind > 5 || (cutout < 0 && cutout != -3 && cutout != -5) || cutout > 6 ||
         (cutout && !(outputs & 1))) return NULL;
-    char *s = calloc(1, 12288);
+    char *s = calloc(1, 16384);
     if (!s) return NULL;
-    int pos = snprintf(s, 12288,
+    int pos = snprintf(s, 16384,
         "#version 460\n"
         "#extension GL_EXT_buffer_reference2 : require\n"
         "#extension GL_EXT_buffer_reference_uvec2 : require\n"
-        "layout(triangles) in; layout(triangle_strip,max_vertices=3) out;\n"
+        "%s\n"
         "layout(buffer_reference,std430,buffer_reference_align=16) buffer Index {uvec4 entry[];};\n"
         // An erased slot may precede a still-live displaced key. Search
         // through it before reusing it, or one triangle can be retained twice.
@@ -368,17 +436,23 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
         "layout(location=15) flat in uint objectKey[];\n"
         "layout(location=13) in vec4 world[]; layout(location=14) flat in uint enabled[];\n"
         "layout(set=0,binding=23,std430) buffer Mesh {uint count,cap,stats[14];uvec4 v[];} mesh;\n"
-        "const int category=%d;\n", kind);
+        "const int category=%d;\n", path ?
+            "layout(triangles,invocations=31) in; layout(triangle_strip,max_vertices=31) out;" :
+            "layout(triangles) in; layout(triangle_strip,max_vertices=3) out;", kind);
     for (int i=0;i<13;i++) if (outputs & (1u<<i))
-        pos+=snprintf(s+pos,12288-pos,"layout(location=%d) in vec4 a%d[]; layout(location=%d) out vec4 v%d;\n",i,i,i,i);
+        pos+=snprintf(s+pos,16384-pos,"layout(location=%d) in vec4 a%d[]; layout(location=%d) out vec4 v%d;\n",i,i,i,i);
     if (cutout)
-        pos+=snprintf(s+pos,12288-pos,
+        pos+=snprintf(s+pos,16384-pos,
             "layout(set=1,binding=%d) uniform sampler2D leaf;\n%s",
             32 + (cutout<0 ? -cutout : (cutout-1)%3), (cutout<0 || cutout>3) ? "layout(set=1,binding=8,std140) uniform Leaf {uvec4 cb8[2];};\n" : "");
+    if(path){
+        if(pos<0 || (size_t)pos+sizeof path_capture+sizeof relief+5500>=16384){free(s);return NULL;}
+        pos+=snprintf(s+pos,16384-pos,"%s%s",path_capture,relief);
+    }
     if (mode==WORLD_THRESHOLD)
-        pos+=snprintf(s+pos,12288-pos,
+        pos+=snprintf(s+pos,16384-pos,
             "layout(set=1,binding=7,std140) uniform Coverage {uvec4 cb7[2];};\n");
-    pos+=snprintf(s+pos,12288-pos,
+    pos+=snprintf(s+pos,16384-pos,
         "void capture(){\n"
         " if(enabled[0]==0u||mesh.stats[13]!=0u)return;\n"
         " vec3 p[3];for(int i=0;i<3;i++){\n"
@@ -392,12 +466,12 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
     // Reflect the upper triangles into the otherwise unused half of the mask.
     const char *transform=(cutout<0 || cutout>3) ? "uintBitsToFloat(cb8[1])" : "vec4(1,1,0,0)";
     if (cutout<0 || mode==WORLD_SOLID)
-        pos+=snprintf(s+pos,12288-pos,
+        pos+=snprintf(s+pos,16384-pos,
             " vec4 tr=%s;\n"
             " vec2 uv=((a0[0].xy+a0[1].xy+a0[2].xy)/3.-tr.zw)*tr.xy;\n"
             " rgb=packUnorm4x8(vec4(textureLod(leaf,vec2(uv.x,1.-uv.y),3.).rgb,1.));\n",transform);
     if (cutout>0 && mode!=WORLD_SOLID)
-        pos+=snprintf(s+pos,12288-pos,
+        pos+=snprintf(s+pos,16384-pos,
             " vec4 tr=%s; vec2 uv[3];\n"
             " for(int i=0;i<3;i++){uv[i]=(a0[i].xy-tr.zw)*tr.xy; if(category!=3)uv[i].y=1.-uv[i].y;}\n"
             " float threshold=%s; opacity=uvec2(0); vec3 alb=vec3(0); float samples=0.;\n"
@@ -409,7 +483,7 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
             " }\n"
             " if(samples==0.)return; rgb=packUnorm4x8(vec4(alb/samples,1.));\n",
             transform,mode==WORLD_THRESHOLD ? "uintBitsToFloat(cb7[1].z)" : ".5");
-    pos+=snprintf(s+pos,12288-pos,
+    pos+=snprintf(s+pos,16384-pos,
         " uint idx;\n"
         " if(category==4){\n"
         "  uint water=atomicAdd(mesh.stats[4],1u);if(water>=mesh.stats[10])return;\n"
@@ -443,9 +517,10 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
         " mesh.v[3*idx+1]=uvec4(floatBitsToUint(p[1]),opacity.x);\n"
         " mesh.v[3*idx+2]=uvec4(floatBitsToUint(p[2]),opacity.y);\n"
         "}\n"
-        "void main(){capture();if(enabled[0]==3u)return;for(int i=0;i<3;i++){gl_Position=gl_in[i].gl_Position;\n");
+        "void main(){%scapture();if(enabled[0]==3u)return;for(int i=0;i<3;i++){gl_Position=gl_in[i].gl_Position;\n",
+        path ? "if(gl_InvocationID!=0){stonePatch();return;}" : "");
     for (int i=0;i<13;i++) if (outputs & (1u<<i))
-        pos+=snprintf(s+pos,12288-pos,"v%d=a%d[i];\n",i,i);
+        pos+=snprintf(s+pos,16384-pos,"v%d=a%d[i];\n",i,i);
     strcpy(s+pos,"EmitVertex();}EndPrimitive();}\n");
     return s;
 }

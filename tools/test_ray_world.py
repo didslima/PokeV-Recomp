@@ -11,6 +11,7 @@ import tempfile
 parser = argparse.ArgumentParser()
 parser.add_argument("--crest", type=int, nargs=4, metavar=("X", "Y", "W", "H"),
                     help="Check a blue crest over warm ground between the opaque and water captures")
+parser.add_argument("--path-height", action="store_true", help="Require a compatible stepping stone draw with live world capture")
 parser.add_argument("--coat", action="store_true", help="Require a changed rough creature body and intact eyes")
 parser.add_argument("--dermal", action="store_true", help="Require bidirectional diffuse exchange confined to visible skin")
 parser.add_argument("--dark", action="store_true", help="Verify an isolated light-off capture")
@@ -49,6 +50,8 @@ if args.offscreen_light or args.offscreen_fixtures:
         parser.error("offscreen lighting checks require --log and --plaza without other fixture checks")
 if args.unlit_fixtures and not args.plaza:
     parser.error("--unlit-fixtures requires --plaza")
+if args.path_height and not args.log:
+    parser.error("--path-height requires --log")
 if args.crest and not args.log:
     parser.error("--crest requires --log")
 if args.coat and not args.log:
@@ -872,6 +875,9 @@ if args.log:
             if args.dark:
                 assert not new.getbbox(), "Night curve added light in darkness"
             print("Night curve bounds", ImageChops.difference(old, new).getbbox())
+    if args.path_height:
+        assert "[stone] relief draw 8592a4810605abf8, max 35.0 mm" in log, "No compatible HD path draw"
+        assert "[world] isolated sun transport frame" in log
     if args.coat:
         assert "[vk] saved build/receiver_tags.png" in log and "[vk] saved build/coat_on.png" in log
     if args.dermal:

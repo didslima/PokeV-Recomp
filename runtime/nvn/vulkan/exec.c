@@ -2800,6 +2800,12 @@ static bool translate_program_now(Prog *p) {
                 strstr(p->fi->msl,rock==3 ? "binding = 35) uniform sampler2D t3;" :
                                             "binding = 37) uniform sampler2D t5;"))
                 p->world_cutout = -rock;
+            if (p->world_kind==2 && p->world_cutout==-3 && hash==0x8417f840e720289cull &&
+                p->vi->out_mask==63 && p->fi->ntex>3 && strstr(p->fi->msl,"cb7[9][3]") &&
+                ENV("LARECOMP_WORLD_PATH_HEIGHT") && atoi(ENV("LARECOMP_WORLD_PATH_HEIGHT"))) {
+                p->stone=3;
+                p->world_cutout=WORLD_PATH;
+            }
             p->capture_slots = 9;
             p->shell_hash = 0;
         }
@@ -9312,7 +9318,7 @@ static void draw_(CmdRec *r, bool indexed) {
     if (pr->stone && pr->gs && st.rt.ncolor >= 4) {
         NvnTexture *tex = shader_texture_object(1, &pr->fi->tex[pr->stone]);
         const TexBackend *b = tex ? tex->backend : NULL;
-        bool path = pr->capture_slots == 6;
+        bool path = pr->capture_slots == 6 || pr->world_cutout==WORLD_PATH;
         if (b && path == (b->data_hash == 0x8592a4810605abf8ull) && (!path || b->hd))
             capture_row[3] = stone_height(pr->stone, b->data_hash);
         if (capture_row[3] > 0) {

@@ -184,6 +184,29 @@ shader applies the material UV transform and fades height according to
 the sand blend. Collision, shadow casters and ray geometry remain at
 their original positions. Subdivision can be expensive on large paths.
 
+### Traced stepping stones
+
+The world renderer has a separate opt-in mode. Use `--path-height`
+with `tools/play_traced.py` or set `LARECOMP_WORLD_PATH_HEIGHT=1`.
+It requires the HD stepping-stone albedo described above with a real
+height channel. Leave this off for ordinary opaque replacement textures.
+The renderer recognizes the material and HD replacement flag but cannot
+infer the meaning of arbitrary alpha values.
+
+On the six-varying path pass, the geometry shader divides each nearby
+triangle into 22 segments per edge. It uses the same displaced points
+for rasterization and the live ray scene. Heights below 0.10 are flat,
+those above 0.94 reach 35 mm, and the sand blend and distance fade
+reduce the displacement. Flat subtriangles add no extra ray geometry.
+The original face covers cracks and is the sole retained proxy when
+the draw leaves the scene. Shadows from individual raised edges can
+therefore disappear when the game culls the path. Gameplay collision
+is unchanged.
+
+Run `tools/test_ray_capture.py` to validate strip coverage and shader
+compilation. For a live check, pass `--path-height` to
+`tools/test_ray_world.py` with a Cabo Poco capture log.
+
 ## Live world lighting for Scarlet
 
 This experimental path is off by default. Launch the Vulkan renderer with

@@ -14,7 +14,7 @@ char *ray_capture_geometry(int slots, int stone);
 
 char *world_vertex(const char *source, bool terrain);
 // Positive selectors carry slot+1 (+3 for transformed UVs) and one coverage mode.
-enum { WORLD_THRESHOLD=8, WORLD_SOLID=16 };
+enum { WORLD_THRESHOLD=8, WORLD_SOLID=16, WORLD_PATH=-6 };
 int world_coverage(const char *source, int selector);
 char *world_geometry(uint32_t outputs, int kind, int cutout);
 char *world_point(const char *source);

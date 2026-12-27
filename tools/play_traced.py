@@ -78,6 +78,7 @@ def main():
     parser.add_argument("--rr", action="store_true", help="request NVIDIA Ray Reconstruction")
     parser.add_argument("--haze", type=float, default=0., help="aerial perspective strength (0 to 4)")
     parser.add_argument("--beams", type=float, default=0., help="experimental volumetric lighting (0 to 4)")
+    parser.add_argument("--path-height", action="store_true", help="displace stepping stones with a compatible HD alpha height map")
     parser.add_argument("--coat", action="store_true", help="enable rough diffuse shading on creature bodies")
     parser.add_argument("--skin", action="store_true", help="enable outdoor skin diffusion and thin-surface transmission")
     parser.add_argument("--fabric", action="store_true", help="broaden highlights on selected outfit materials")
@@ -107,6 +108,8 @@ def main():
     env.update(PRESET)
     env["LARECOMP_WORLD_HAZE"] = str(options.haze)
     env["LARECOMP_WORLD_BEAMS"] = str(options.beams)
+    if options.path_height:
+        env["LARECOMP_WORLD_PATH_HEIGHT"] = "1"
     if options.coat:
         env["LARECOMP_WORLD_COAT"] = "1"
     if options.skin:
