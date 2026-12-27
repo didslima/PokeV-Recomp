@@ -18,6 +18,7 @@ enum { WORLD_THRESHOLD=8, WORLD_SOLID=16, WORLD_PATH=-6 };
 int world_coverage(const char *source, int selector);
 char *world_geometry(uint32_t outputs, int kind, int cutout);
 char *world_point(const char *source);
+char *world_path_blend(const char *source);
 char *world_rain(const char *source);
 char *world_glass(const char *source);
 char *world_diffuse_probe(const char *source, bool inline_sun);

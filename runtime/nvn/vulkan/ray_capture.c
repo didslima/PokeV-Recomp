@@ -115,6 +115,31 @@ float stone_height(int slot, uint64_t albedo) {
     return 0;
 }
 
+// The path spans one UV period across its width. The borders cross the
+// wrap on bends. Interpolate UV first, then evaluate the shoulder in the
+// fragment shader so the coarse crack seal and displaced strips agree.
+#define PATH_EDGE "float pathEdge(float v){return 1.-smoothstep(.049,.163,abs(fract(v+.5)-.5));}\n"
+
+char *world_path_blend(const char *source) {
+    if (!source || strstr(source,"pathEdge(")) return NULL;
+    const char *main=strstr(source,"void main() {");
+    const char *sample=main ? strstr(main,"vec4 t = texture(t4,") : NULL;
+    const char *color=sample ? strstr(sample,"r2 = as_u(t[0]);") : NULL;
+    const char weight[]="r6 = as_u((as_f(r23) * as_f(cb7[9][3])));";
+    const char *mix=color ? strstr(color,weight) : NULL;
+    if (!mix || !strstr(source,"cb8[1][3]") || !strstr(source,"v0[1]")) return NULL;
+    size_t size=strlen(source)+1024;
+    char *result=malloc(size);
+    if (!result) return NULL;
+    snprintf(result,size,"%.*slayout(location=6) flat in float pathActive;\n"
+        PATH_EDGE
+        "%.*sif(pathActive>0.)t.rgb=min(vec3(1),t.rgb*vec3(1.75,1.43,1.22));\n"
+        "%.*s%s\n"
+        "if(pathActive>0.)r6=as_u(max(as_f(r6),pathEdge((v0.y-as_f(cb8[1][3]))*as_f(cb8[1][1]))));\n%s",
+        (int)(main-source),source,(int)(color-main),main,(int)(mix-color),color,weight,mix+strlen(weight));
+    return result;
+}
+
 // These passes share the UV transform and tangent basis. Use the same
 // sampler as the material so replacement textures also drive the relief.
 // Keep the original bottom face for the depth prepass and ray proxy.
@@ -130,6 +155,8 @@ static const char relief[] =
     "#if SLOTS == 6\n"
     "layout(set=1,binding=7,std140) uniform Mix { uvec4 cb7[10]; };\n"
     "#ifdef WORLD_PATH_PATCH\n"
+    "layout(location=6) flat out float pathActive;\n"
+    PATH_EDGE
     "#define GRID 22\n"
     "#else\n"
     "#define GRID 15\n"
@@ -150,6 +177,8 @@ static const char relief[] =
     "  float sand=clamp(b5.w*uintBitsToFloat(cb7[9].w),0.0,1.0);\n"
     "  float height=textureLod(albedo,uv,1.0).a;\n"
     "#ifdef WORLD_PATH_PATCH\n"
+    "  pathActive=rayRow.y-1.;\n"
+    "  if(pathActive>0.)sand=max(sand,pathEdge(uv.y));\n"
     "  height=smoothstep(.10,.94,height);\n"
     "#endif\n"
     "  height*=1.0-sand;\n"
@@ -521,6 +550,7 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
         path ? "if(gl_InvocationID!=0){stonePatch();return;}" : "");
     for (int i=0;i<13;i++) if (outputs & (1u<<i))
         pos+=snprintf(s+pos,16384-pos,"v%d=a%d[i];\n",i,i);
+    if(path)pos+=snprintf(s+pos,16384-pos,"pathActive=rayRow.y-1.;\n");
     strcpy(s+pos,"EmitVertex();}EndPrimitive();}\n");
     return s;
 }

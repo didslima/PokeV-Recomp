@@ -2330,6 +2330,7 @@ typedef struct {
     int stone;             // albedo slot for optional stone displacement
     bool world_point, world_inline, world_probe, world_window, world_rain;
     int world_kind, world_cutout;
+    bool path_blend;
     int capture_slots;    // diagnostic world triangle capture, zero on normal pipelines
     bool canopy;
     bool starter_eyes;
@@ -2505,7 +2506,14 @@ static void compile_program(void *arg) {
         free(vs);
         free(gs);
         if (p->gs) {
-            sf = vk_glsl_to_spirv(p->fi->msl, STAGE_FRAGMENT, "fs", &nf);
+            if (p->world_cutout==WORLD_PATH && p->fi->ntex>4 &&
+                ENV("LARECOMP_WORLD_PATH_BLEND") && atoi(ENV("LARECOMP_WORLD_PATH_BLEND"))) {
+                char *blend=world_path_blend(p->fi->msl);
+                if (blend) sf=vk_glsl_to_spirv(blend,STAGE_FRAGMENT,"path blend",&nf);
+                free(blend);
+                p->path_blend=sf!=NULL;
+            }
+            if (!sf) sf = vk_glsl_to_spirv(p->fi->msl, STAGE_FRAGMENT, "fs", &nf);
             if (!vk_ray_world) LOG("[ray] capture shader ready (%d varyings)\n", p->capture_slots);
         } else {
             if (vk_ray_world) LOG("[world] capture stage unavailable for mask %#x\n",p->vi->out_mask);
@@ -9322,6 +9330,18 @@ static void draw_(CmdRec *r, bool indexed) {
         if (b && path == (b->data_hash == 0x8592a4810605abf8ull) && (!path || b->hd))
             capture_row[3] = stone_height(pr->stone, b->data_hash);
         if (capture_row[3] > 0) {
+            if (pr->world_cutout==WORLD_PATH && pr->path_blend) {
+                NvnTexture *sand=shader_texture_object(1,&pr->fi->tex[4]);
+                NvnTexture *normal=shader_texture_object(1,&pr->fi->tex[1]);
+                const TexBackend *s=sand ? sand->backend : NULL, *n=normal ? normal->backend : NULL;
+                if (s && n && s->hd && n->hd && s->data_hash==0xaa2371c5caa69fbbull &&
+                    n->data_hash==0x716b9e8fbc047cd8ull) {
+                    capture_row[1]=2;
+                    static atomic_bool reported;
+                    if (!atomic_load(&reported) && !atomic_exchange(&reported,true))
+                        LOG("[stone] path shoulder blend active\n");
+                }
+            }
             static atomic_bool seen[7];
             int index = path ? 6 : pr->stone;
             if (!atomic_load(&seen[index]) && !atomic_exchange(&seen[index], true))

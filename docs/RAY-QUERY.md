@@ -207,6 +207,29 @@ Run `tools/test_ray_capture.py` to validate strip coverage and shader
 compilation. For a live check, pass `--path-height` to
 `tools/test_ray_world.py` with a Cabo Poco capture log.
 
+### Cabo Poco path edges
+
+`--path-blend` includes `--path-height`. Set both
+`LARECOMP_WORLD_PATH_HEIGHT=1` and `LARECOMP_WORLD_PATH_BLEND=1`
+when running directly. This experiment targets one HD pack. The path
+albedo, sand albedo and sand normal must all be replaced. The source
+hashes identify the game materials, not the contents of the replacement
+files. Different packs can produce a bright or dark border.
+
+The path shader already samples a second sand layer. On the tested
+stretch its vertex weight is zero right up to the edge. The new weight
+uses distance to the repeating UV boundary and preserves stronger
+authored weights. This fades both the color and the normal in material
+space. The sand multiplier (1.75, 1.43, 1.22 in linear RGB) was calibrated
+against the adjacent ground before lighting. The geometry stage uses
+the same falloff for height. Secondary rays still see a single path
+color sample per triangle, so the color transition is approximate in
+indirect lighting.
+
+Use `tools/test_ray_world.py --log <capture> --path-blend` to check
+activation. Compare the receiver color dump as well as gameplay to
+distinguish material changes from lighting differences.
+
 ## Live world lighting for Scarlet
 
 This experimental path is off by default. Launch the Vulkan renderer with
