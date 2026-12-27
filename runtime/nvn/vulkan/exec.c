@@ -8538,7 +8538,7 @@ static void prep_check(const PipeKey *k, uint64_t vh, uint64_t fh, const ShaderR
 static void draw_(CmdRec *r, bool indexed);
 static uint64_t water_path_frame;
 static TexBackend *terminal_pair[2];
-static TexBackend *water_pair[4], *gather_pair[2], *night_pair[2];
+static TexBackend *water_pair[4], *gather_pair[2], *night_pair[2], *day_meter_view;
 static bool water_path_enabled(void) {
     return vk_ray_world && ENV("LARECOMP_WORLD_WATER") && atoi(ENV("LARECOMP_WORLD_WATER")) &&
            ENV("LARECOMP_WORLD_RELIGHT") && atoi(ENV("LARECOMP_WORLD_RELIGHT"));
@@ -11046,7 +11046,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[92]; // 91: wet ground.
+    static TexBackend img[93]; // 92: daylight meter control. 91: wet ground.
     // 90: rough body comparison. 88-89: actor normals and audit. 86-87: dermal controls.
      // 84-85: outfit roughness and original. 83: pre-RR transmission. 80-82: receiver audit.
      // 78-79: glossy surface guides.
@@ -12512,6 +12512,10 @@ void vk_save_skin_pair(uint64_t frame) {
         renderer_save_texture_tex(transmission_dump,"build/transmission.png");
         transmission_dump=NULL;
     }
+    if (day_meter_view) {
+        renderer_save_texture_tex(day_meter_view,"build/day_after.png");
+        day_meter_view=NULL;
+    }
     if (night_pair[0] && night_pair[1]) {
         renderer_save_texture_tex(night_pair[0],"build/night_before.png");
         renderer_save_texture_tex(night_pair[1],"build/night_after.png");
@@ -13861,8 +13865,12 @@ static void water_apply_pending(void) {
         }
         // Camera adaptation after the complete HDR scene. Exclude sky
         // samples from the meter and leave black exactly black.
-        float key=gtao_env("LARECOMP_WORLD_NIGHT_KEY",0);
-        if (world_night_weight>0 && key>0 && tb->width==db->width && tb->height==db->height) {
+        float night_key=fminf(.18f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_NIGHT_KEY",0)));
+        float day_key=fminf(.18f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_DAY_KEY",0)));
+        float day=day_key>0 ? 1.f-world_night_weight : 0;
+        float night=night_key>0 ? world_night_weight : 0;
+        if (day+night>0 && tb->width==db->width && tb->height==db->height) {
+            float key=(day*day_key+night*night_key)/(day+night);
             static uint64_t previous;
             uint64_t f=vk_frame_counter();
             bool valid=previous && previous==f;
@@ -13870,14 +13878,18 @@ static void water_apply_pending(void) {
             TexBackend *meter=post_image_f(48+k,1,1,VK_FORMAT_R32_SFLOAT);
             VkImageView old=valid?post_view(post_image_f(49-k,1,1,VK_FORMAT_R32_SFLOAT)):target;
             VkImageView samples[]={target,dnow,old};
-            float controls[32]={fminf(.18f,key),3.f*world_night_weight,valid};
+            float controls[32]={key,3.f*night+1.5f*day,valid};
             post_pc_big=controls;
             post_pass(vk_cmd(),"world_adapt.frag",samples,3,meter,NULL,false);
             VkImageView gain=post_view(meter);
             window_scene.meter=gain;
             post_pass_ex(vk_cmd(),"world_gain.frag",&gain,1,tb,NULL,false,NULL,3);
             float lift=fminf(2.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_NIGHT_SHADOWS",0)));
-            if (lift>0.f) {
+            if (pair && day>0 && water_pair[2]) {
+                day_meter_view=post_image(92,tb->width,tb->height);
+                post_pass(vk_cmd(),"bounce_view.frag",&target,1,day_meter_view,NULL,false);
+            }
+            if (lift>0.f && night>0.f) {
                 if (pair) {
                     night_pair[0]=post_image(74,tb->width,tb->height);
                     post_pass(vk_cmd(),"bounce_view.frag",&target,1,night_pair[0],NULL,false);
@@ -13894,7 +13906,7 @@ static void water_apply_pending(void) {
                 }
             }
             previous=f+1;
-            if (pair) LOG("[world] night meter key %.4f\n",key);
+            if (pair) LOG("[world] %s meter key %.4f\n",day>0?"day":"night",key);
         }
         post_pc_big=saved;
         post_nearest_count=nearest;

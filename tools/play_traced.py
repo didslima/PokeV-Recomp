@@ -89,6 +89,7 @@ def main():
     parser.add_argument("--native-rain", action="store_true", help="keep the original rain opacity")
     parser.add_argument("--clouds", type=float, default=float(PRESET["LARECOMP_WORLD_CLOUDS"]),
                         help="volumetric coverage from 0 (clear) to 1 (default %(default)s)")
+    parser.add_argument("--day-key", type=float, default=0., help="outdoor daylight exposure target (0 to 0.18, default off)")
     parser.add_argument("--night-shadows", type=float, default=0.,
                         help="additional night shadow exposure in stops, 0 to 2 (default off)")
     parser.add_argument("--moonlight", type=float, default=float(PRESET["LARECOMP_WORLD_MOONLIGHT"]),
@@ -106,6 +107,8 @@ def main():
         parser.error("--wetness must be between 0 and 1")
     if not 0 <= options.clouds <= 1:
         parser.error("--clouds must be between 0 and 1")
+    if not 0 <= options.day_key <= .18:
+        parser.error("--day-key must be between 0 and 0.18")
     if not 0 <= options.night_shadows <= 2:
         parser.error("--night-shadows must be between 0 and 2")
     if not 0 <= options.moonlight <= 8:
@@ -135,6 +138,7 @@ def main():
         env["LARECOMP_WORLD_RAIN"] = "0"
     env["LARECOMP_WORLD_CLOUDS"] = str(options.clouds)
     env["LARECOMP_WORLD_MOONLIGHT"] = str(options.moonlight)
+    env["LARECOMP_WORLD_DAY_KEY"] = str(options.day_key)
     env["LARECOMP_WORLD_NIGHT_SHADOWS"] = str(options.night_shadows)
     env["LARECOMP_WORLD_RR"] = env["LARECOMP_WORLD_RR_RAW"] = "1" if options.rr else "0"
     args = options.args or ["--play", "--game-slot", "scarlet"]

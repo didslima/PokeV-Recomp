@@ -11,6 +11,7 @@ import tempfile
 parser = argparse.ArgumentParser()
 parser.add_argument("--crest", type=int, nargs=4, metavar=("X", "Y", "W", "H"),
                     help="Check a blue crest over warm ground between the opaque and water captures")
+parser.add_argument("--day-meter", action="store_true", help="Require a daylight exposure pair")
 parser.add_argument("--rain-state", choices=("dry","rain"), help="Require a stable weather capture with manual wetness off")
 parser.add_argument("--wet-patch", type=int, nargs=4, metavar=("X","Y","W","H"),
                     help="Check exposed paving around the trainer's shoes in a wet capture")
@@ -55,6 +56,8 @@ if args.offscreen_light or args.offscreen_fixtures:
         parser.error("offscreen lighting checks require --log and --plaza without other fixture checks")
 if args.unlit_fixtures and not args.plaza:
     parser.error("--unlit-fixtures requires --plaza")
+if args.day_meter and not args.log:
+    parser.error("--day-meter needs a capture log")
 if args.wet_patch:
     args.wet = True
 if args.rain_state:
@@ -896,6 +899,18 @@ if args.log:
             if args.dark:
                 assert not traced.convert("RGB").getbbox(), "Residual light after replacing native RGB"
             print("Paired lighting views", traced.size)
+    if args.day_meter:
+        assert "[world] day meter key" in log and "saved build/day_after.png" in log
+    if "[vk] saved build/day_after.png" in log:
+        from PIL import ImageChops
+        folder = args.log.parent / "build"
+        with Image.open(folder / "dome_after.png") as control, Image.open(folder / "day_after.png") as adjusted:
+            assert control.size == adjusted.size
+            old, new = control.convert("RGB"), adjusted.convert("RGB")
+            assert not ImageChops.subtract(old, new, offset=-1).getbbox(), "Day meter reduced exposure"
+            if args.dark:
+                assert not new.getbbox(), "Day exposure added light in darkness"
+            print("Day meter difference", ImageChops.difference(old, new).getextrema())
     if "[vk] saved build/night_before.png" in log:
         from PIL import ImageChops
         folder = args.log.parent / "build"

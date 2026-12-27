@@ -518,6 +518,7 @@ or map is hard-coded. The diagnostic log prints the weight.
 | --- | --- | --- |
 | `LARECOMP_WORLD_HAZE` | 0 | Exterior aerial perspective. Pass `--haze 0.75` before the executable to try it. Range 0 to 4. |
 | `LARECOMP_WORLD_BEAMS` | 0 | Experimental direct and local scattering. Pass `--beams 1` before the executable. Range 0 to 4. |
+| `LARECOMP_WORLD_DAY_KEY` | 0 | Enable outdoor daylight exposure adaptation. Try `--day-key 0.085` for shaded terrain. Range 0 to 0.18. |
 | `LARECOMP_WORLD_RAIN_CLOUDS` | 0 | Optional rain coverage target. Pass `--rain-clouds 0.9` to increase cloud cover when rain is detected. |
 | `LARECOMP_WORLD_RAIN_WET` | 0 | Maximum rain-driven wetness from 0 to 1. Use `--rain-wetness 0.8` to opt in. Works with `--native-rain` too. |
 | `LARECOMP_WORLD_WET` | 0 | Manual wet ground amount from 0 to 1. In the traced launcher use `--wetness 1` for the strongest effect. Independent of rain particles. |
@@ -1422,6 +1423,23 @@ pixels must receive a visible connection from an offscreen emitter
 emitters add `--offscreen-fixtures`. This also permits mode 1 where
 green only counts visible connections to bright sources. This threshold
 tests a known illuminated scene. It does not measure final exposure.
+
+### Outdoor daylight exposure
+
+The optional daylight target shares the night exposure meter. It
+measures the geometric mean of positive scene luminance on a 32 by
+18 grid and skips the sky. The meter can increase exposure by up to
+1.5 stops in daylight. It leaves bright scenes at their original
+exposure once adaptation settles. At twilight the target and stop
+limit transition to the active night settings. This changes camera
+exposure after transport, without increasing the power of light
+sources. It affects the sky as well as opaque surfaces. Bright sky
+detail can clip when the foreground is dark.
+
+Use `LARECOMP_WORLD_WATER_PAIR=1` with the usual sun dump, then run
+`tools/test_ray_world.py --log <capture> --day-meter` to validate the
+same-frame previews `dome_after.png` and `day_after.png`. A neutral
+result is expected when the scene already meets the target.
 
 ### Volumetric sky
 
