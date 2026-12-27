@@ -979,6 +979,22 @@ decoded metallic channel as the renderer.
 Pixels with no scene depth are black. Only enable these diagnostics
 for local testing.
 
+### Forward surfaces after deferred lighting
+
+Non-additive, depth-tested color draws can share the deferred lighting
+attachments. When isolated relighting is pending, the renderer closes
+the pass before these surfaces. Additive light volumes stay in the
+deferred pass, where the traced result replaces them. This preserves
+the game's later forward shading. It does not convert it to path tracing.
+
+For a photo-mode regression, frame Quaxly against a warm path. Enable
+`LARECOMP_WORLD_WATER_PAIR=1` and capture the sun and lighting pair
+on one frame. Pass `--crest X Y W H` to `tools/test_ray_world.py` with
+`--log` and a tight pixel rectangle around the blue crest. The opaque
+controls should still show the path there. The pre-water capture must
+include the crest. This check is specific to the color contrast in
+this scene.
+
 ### Actor silhouette normals
 
 `LARECOMP_WORLD_ACTOR_FACING=1` corrects normals facing away from the

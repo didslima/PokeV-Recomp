@@ -8533,6 +8533,7 @@ static struct {
 } atmosphere;
 static void gtao_before_lighting(Prog *pr);
 static void gtao_mark(NvnTexture *target);
+static bool awaiting_opaque(void);
 static bool gtao_is_lighting(Prog *pr);
 #define GTAO_LIGHTING 0xfe18220311c32b2eull
 
@@ -9365,6 +9366,15 @@ static void draw_(CmdRec *r, bool indexed) {
                 LOG("[world] unsupported lighting %016llx, %d textures at frame %llu\n",
                     (unsigned long long)g_cur_fs_hash,pr->fi->ntex,(unsigned long long)vk_frame_counter());
         }
+    }
+    // Forward surfaces can reuse the lighting attachments. Finish opaque
+    // relighting before a surface overwrites them, but keep additive light
+    // volumes in the deferred pass so PT still replaces their contribution.
+    if (!sw_cb && awaiting_opaque() && in_pass && !st.rt_dirty && (st.channel_mask&7)) {
+        const uint8_t *b=st.blend[0];
+        bool additive=(st.color_state[0]&1) && blend_factor(b[2])==VK_BLEND_FACTOR_ONE &&
+                      blend_op(b[5])==VK_BLEND_OP_ADD;
+        if (!additive && st.ds[0]) vk_end_pass();
     }
     bool water_draw = water_is_surface(pr);
     if (water_draw) {
@@ -12419,6 +12429,8 @@ static void gtao_before_lighting(Prog *pr) {
                         pc[20], pc[16], pc[17], pc[18]);
 }
 
+static bool awaiting_opaque(void) { return gtao.pending && world_relight && sun_mask; }
+
 // The lighting pass has begun drawing into target: its contents are multiplied when it ends
 static void gtao_mark(NvnTexture *target) {
     if (!(gtao.ao || ((ssgi_on() || sss_stencil) && ssgi.albedo) || water_on()) || !target || gtao.frame == 0) return;
@@ -15217,6 +15229,8 @@ static uint64_t sw_cut_li;
 static bool sw_cut_risky;  // (sw_cut_r is a draw of the render thread's, not a record a run can't hold)
 static bool sw_walk_risky_(void);
 static bool sw_walk_risky(void) {
+    // The render thread owns the transition from deferred lights to forward draws.
+    if (awaiting_opaque()) return true;
     // (the answer while the texture bindings, the program, the pool and the targets stay, within a frame: it was asked
     // at every draw of the walk and of sw_tail, 7 % of the render thread at World detail 4x - most draws change none
     // of them. Copy aliases: asked each time)

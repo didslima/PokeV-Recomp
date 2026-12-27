@@ -9,6 +9,8 @@ import subprocess
 import tempfile
 
 parser = argparse.ArgumentParser()
+parser.add_argument("--crest", type=int, nargs=4, metavar=("X", "Y", "W", "H"),
+                    help="Check a blue crest over warm ground between the opaque and water captures")
 parser.add_argument("--coat", action="store_true", help="Require a changed rough creature body and intact eyes")
 parser.add_argument("--dermal", action="store_true", help="Require bidirectional diffuse exchange confined to visible skin")
 parser.add_argument("--dark", action="store_true", help="Verify an isolated light-off capture")
@@ -47,6 +49,8 @@ if args.offscreen_light or args.offscreen_fixtures:
         parser.error("offscreen lighting checks require --log and --plaza without other fixture checks")
 if args.unlit_fixtures and not args.plaza:
     parser.error("--unlit-fixtures requires --plaza")
+if args.crest and not args.log:
+    parser.error("--crest requires --log")
 if args.coat and not args.log:
     parser.error("--coat requires --log")
 if args.dermal and not args.log:
@@ -971,6 +975,19 @@ if args.log:
                 # The exterior pass adds missing diffuse energy. The indoor
                 # exposure shoulder can redistribute individual channels.
                 assert not ImageChops.subtract(old, new, offset=-1).getbbox(), "Gather darkened an exterior"
+    if args.crest:
+        folder = args.log.parent / "build"
+        x, y, w, h = args.crest
+        counts = []
+        for stage in ("pair_native", "pair_traced", "water_before"):
+            assert f"[vk] saved build/{stage}.png" in log
+            with Image.open(folder / f"{stage}.png") as image:
+                assert 0 <= x < x+w <= image.width and 0 <= y < y+h <= image.height
+                patch = image.crop((x, y, x+w, y+h)).convert("RGB")
+                counts.append(sum(b > r+40 and g > r+30 for r, g, b in zip(*[c.tobytes() for c in patch.split()])))
+        print("Crest pixels at native resolve, traced resolve and before water", *counts)
+        assert max(counts[:2]) < .05*w*h, "Forward material submitted before opaque resolve"
+        assert counts[2] > .20*w*h, "Missing forward crest after opaque resolve"
     if args.water:
         from PIL import ImageChops
         folder = args.log.parent / "build"
