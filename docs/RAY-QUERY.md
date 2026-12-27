@@ -347,6 +347,7 @@ frames. Other rendering paths may still use the base renderer.
 | `LARECOMP_WORLD_SHADE_EV` | 1 | Scale emitted radiance from those shades in stops, −8 to +12 |
 | `LARECOMP_WORLD_ACTOR_FACING` | 0 | Orient actor shading normals consistently for primary lighting, bounce rays and reconstruction |
 | `LARECOMP_WORLD_FABRIC` | 0 | Widen selected dielectric outfit highlights in the traced material inputs |
+| `LARECOMP_WORLD_COAT` | 0 | Directional diffuse response on rough creature body surfaces, 0 to 1 |
 | `LARECOMP_WORLD_DERMAL` | 0 | Outdoor direct diffuse exchange on visible skin, 0 to 1 |
 | `LARECOMP_WORLD_TRANSMISSION` | 0 | Strength of the outdoor backlighting approximation for skin and red creature body material, 0 to 1 |
 | `LARECOMP_WORLD_VARIANCE` | 0 | Adapt isolated temporal history and spatial filtering to luminance variance, requires temporal accumulation |
@@ -1021,6 +1022,23 @@ set `LARECOMP_WORLD_PAIR` and `LARECOMP_SUN_DUMP` to the same frame.
 Run `python tools/test_ray_world.py --log game.log --dermal`. The test
 requires both gains and losses in `dermal_on.png` versus `dermal_off.png`
 and checks that all changes lie within the skin stencil.
+
+### Rough creature surfaces
+
+`tools/play_traced.py --coat` enables an experimental outdoor diffuse
+lobe on stencil 22. It uses the two projected view and light directions
+to shift some diffuse energy toward the source. Directions at opposite
+azimuths have equal and opposite corrections. The response is reciprocal
+and integrates to the same energy as Lambert under uniform illumination.
+The weight fades to zero below roughness 0.42. Eye stencils, glossy
+reflections, indirect lighting and later transparent draws are unchanged.
+The pass shares the skin dispatch during play. It cannot distinguish
+scales from fur on a shared rough body material.
+
+Use the receiver dump with a paired sun frame and
+`tools/test_ray_world.py --log game.log --coat` to check a sunlit
+creature. Compare `dermal_on.png` (before the coat contribution) with
+`coat_on.png` on that frame. Both precede slab transmission and RR.
 
 ### Outdoor transmission
 

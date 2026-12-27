@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 
 parser = argparse.ArgumentParser()
+parser.add_argument("--coat", action="store_true", help="Require a changed rough creature body and intact eyes")
 parser.add_argument("--dermal", action="store_true", help="Require bidirectional diffuse exchange confined to visible skin")
 parser.add_argument("--dark", action="store_true", help="Verify an isolated light-off capture")
 parser.add_argument("--terminal", choices=("lit", "empty"), help="Check the last-segment lighting pair")
@@ -46,6 +47,8 @@ if args.offscreen_light or args.offscreen_fixtures:
         parser.error("offscreen lighting checks require --log and --plaza without other fixture checks")
 if args.unlit_fixtures and not args.plaza:
     parser.error("--unlit-fixtures requires --plaza")
+if args.coat and not args.log:
+    parser.error("--coat requires --log")
 if args.dermal and not args.log:
     parser.error("--dermal requires --log")
 if (args.denoise or args.rr) and not args.log:
@@ -682,6 +685,19 @@ void main(){
         if(distance(checkN,rawN-2.*min(0.,dot(rawN,faceV))*faceV)>.0035)residual+=1.;
         if(actorFacingTag(uint(t))!=(t==4||t==21||t==22||t==31))residual+=1.;
     }
+    // Reciprocity, nonnegative BRDF, smooth lacquer and white furnace.
+    vec3 coatN=vec3(0.,0.,1.);
+    float coatCos=(float(k)+.5)/128.;
+    vec3 coatV=vec3(sqrt(1.-coatCos*coatCos),0.,coatCos);
+    for(int q=0;q<32;q++){
+        float zc=(float(q)+.5)/32.;
+        vec3 coatL=vec3(sqrt(1.-zc*zc),0.,zc);
+        float change=coatDelta(coatN,coatV,coatL,1.);
+        if(change<0. || change>.641)residual+=1.;
+        residual+=abs(change-coatDelta(coatN,coatL,coatV,1.));
+        residual+=abs(change+coatDelta(coatN,coatV,coatL*vec3(-1,-1,1),1.));
+        residual+=abs(coatDelta(coatN,coatV,coatL,.4));
+    }
     vec3 mass=vec3(0.);
     for(int i=-2;i<=2;i++)for(int j=-2;j<=2;j++){
         ivec2 d=ivec2(i,j);
@@ -852,6 +868,8 @@ if args.log:
             if args.dark:
                 assert not new.getbbox(), "Night curve added light in darkness"
             print("Night curve bounds", ImageChops.difference(old, new).getbbox())
+    if args.coat:
+        assert "[vk] saved build/receiver_tags.png" in log and "[vk] saved build/coat_on.png" in log
     if args.dermal:
         assert "[vk] saved build/receiver_tags.png" in log and "[vk] saved build/dermal_off.png" in log, "Enable the receiver dump, dermal diffusion and the lighting pair"
     if "[vk] saved build/receiver_" in log:
@@ -903,9 +921,22 @@ if args.log:
                     if args.dermal:
                         assert change.getbbox(), f"Missing skin diffusion {label}"
                     print("Skin diffusion", label, sum(change.histogram()[1:]), "peak", change.getextrema()[1])
+                result = fixed.convert("RGB")
+                if "[vk] saved build/coat_on.png" in log:
+                    with Image.open(folder / "coat_on.png") as coat, Image.open(folder / "receiver_finish.png") as finish:
+                        after = coat.convert("RGB")
+                        r, g, b = ImageChops.difference(after, result).split()
+                        change = ImageChops.lighter(r, ImageChops.lighter(g, b))
+                        allowed = tags.getchannel(0).point(lambda x: 255 if x == 22 else 0)
+                        allowed = ImageChops.multiply(allowed, finish.getchannel(0).point(lambda x: 255 if x >= 107 else 0))
+                        assert not ImageChops.subtract(change, allowed).getbbox(), "Coat changed a protected material"
+                        if args.coat:
+                            assert change.getbbox(), "No visible rough body response"
+                        print("Rough coat changes", sum(change.histogram()[1:]), "peak", change.getextrema()[1])
+                        result = after
                 if "[vk] saved build/transmission_off.png" in log:
                     with Image.open(folder / "transmission_off.png") as slab:
-                        assert fixed.convert("RGB").tobytes() == slab.convert("RGB").tobytes(), "Skin controls used different inputs"
+                        assert result.tobytes() == slab.convert("RGB").tobytes(), "Skin controls used different inputs"
     if "[vk] saved build/gather_before.png" in log:
         from PIL import ImageChops
         folder = args.log.parent / "build"

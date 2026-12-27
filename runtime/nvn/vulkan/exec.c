@@ -8523,7 +8523,7 @@ static bool water_path_enabled(void) {
 }
 
 
-static TexBackend *receiver_dump[5], *dermal_pair[2];
+static TexBackend *receiver_dump[5], *dermal_pair[3];
 static TexBackend *rr_depth, *sun_dump, *bounce_dump, *gloss_dump, *emission_dump, *fixture_dump[3], *rejected_dump[2], *live_dump, *blade_dump, *bias_dump, *filtered_sun_dump, *connection_dump, *balance_dump;
 static NvnTexEntry *gtao_tex_entry(ShaderInfo *si, int i);
 static struct {
@@ -10995,7 +10995,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[90]; // 88-89: actor normals and audit. 86-87: dermal controls.
+    static TexBackend img[91]; // 90: rough body comparison. 88-89: actor normals and audit. 86-87: dermal controls.
      // 84-85: outfit roughness and original. 83: pre-RR transmission. 80-82: receiver audit.
      // 78-79: glossy surface guides.
      // 76-77: terminal emitter comparison.
@@ -12437,6 +12437,10 @@ void vk_save_skin_pair(uint64_t frame) {
     if (dermal_pair[0]) {
         renderer_save_texture_tex(dermal_pair[0],"build/dermal_off.png");
         renderer_save_texture_tex(dermal_pair[1],"build/dermal_on.png");
+        if (dermal_pair[2]) {
+            renderer_save_texture_tex(dermal_pair[2],"build/coat_on.png");
+            dermal_pair[2]=NULL;
+        }
         dermal_pair[0]=dermal_pair[1]=NULL;
     }
     if (transmission_off) {
@@ -13349,7 +13353,8 @@ static void ssgi_apply(TexBackend *tb) {
         }
         // Signed diffuse-only exchange in linear HDR, before slab transmission and RR.
         float dermal=gtao_env("LARECOMP_WORLD_DERMAL",0);
-        if (world_relight && !room_active && world_stencil && !pc[30] && dermal>0 &&
+        float coat=material && gtao_env("LARECOMP_WORLD_MATERIALS",1) ? gtao_env("LARECOMP_WORLD_COAT",0) : 0;
+        if (world_relight && !room_active && world_stencil && !pc[30] && (dermal>0 || coat>0) &&
             (pc[31]==.25f || pc[31]>=1.f) && w==tb->width && h==tb->height) {
             if (pair && sun_dump) {
                 dermal_pair[0]=post_image(86,w,h);
@@ -13359,17 +13364,28 @@ static void ssgi_apply(TexBackend *tb) {
             memcpy(di,world_pc,sizeof di);
             di[27]=fminf(1,dermal)*fmaxf(1,pc[31]);
             di[28]=pc[19];
+            float gain=fminf(1,fmaxf(0,coat))*fmaxf(1,pc[31]);
+            // Only split the two stencil classes for same-frame diagnostics.
+            di[29]=pair && sun_dump ? 0.f : gain;
             post_pc_big=di;
             VkImageView layers[]={gtao.depth,normal_view,base,world_stencil,a[6]};
             int count=post_nearest_count;
             post_nearest_count=4;
-            post_pass_ex(cb,"world_dermal.frag",layers,5,tb,NULL,false,NULL,4);
-            post_nearest_count=count;
-            post_pc_big=pc;
+            if (di[27]>0 || di[29]>0)
+                post_pass_ex(cb,"world_dermal.frag",layers,5,tb,NULL,false,NULL,4);
             if (pair && sun_dump) {
                 dermal_pair[1]=post_image(87,w,h);
                 post_pass(cb,"bounce_view.frag",&lit,1,dermal_pair[1],NULL,false);
+                if (gain>0) {
+                    di[27]=0;
+                    di[29]=gain;
+                    post_pass_ex(cb,"world_dermal.frag",layers,5,tb,NULL,false,NULL,4);
+                    dermal_pair[2]=post_image(90,w,h);
+                    post_pass(cb,"bounce_view.frag",&lit,1,dermal_pair[2],NULL,false);
+                }
             }
+            post_nearest_count=count;
+            post_pc_big=pc;
         }
         float transmission=gtao_env("LARECOMP_WORLD_TRANSMISSION",0);
         if (world_relight && !room_active && world_stencil && !pc[30] && transmission>0 &&
