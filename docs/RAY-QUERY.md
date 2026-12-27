@@ -30,6 +30,35 @@ if the loader reports a version mismatch. On Windows see the
 [build instructions](BUILD-windows.md). Keep the previous runtime and
 library together until the new pair has been tested.
 
+### Reproduce the outdoor preview
+
+Use this starting point for the lighting and material options used
+in the outdoor preview. It leaves the portable filter active. Add
+`--rr` before the executable to change reconstruction.
+
+```sh
+python tools/play_traced.py --sun-rays 2 --diffuse-paths 1 --leaf-transmission 0.25 --skin --coat --fabric --haze 0.75 --beams 1 --day-key 0.085 --rain-clouds 0.85 --rain-wetness 0.65 path/to/PokeV-Recomp.exe
+```
+
+Add [`--path-blend`](#cabo-poco-path-edges) only with compatible
+replacement textures. The preview used a calibrated path, sand and
+normal set. The launcher does not install replacements or change the
+save directory, controller layout or resolution.
+
+| Option | Launcher default | Effect |
+| --- | --- | --- |
+| `--sun-rays` | 6 | 1–32 samples per sun visibility pixel |
+| `--diffuse-paths` | 3 | 1–24 paths per indirect pixel, independent of bounce depth |
+| `--grass-transmission` | 0.25 | Light transmitted through recognized grass blades |
+| `--leaf-transmission` | Inherit environment, otherwise off | Light transmitted through cutout foliage |
+
+Each transmission value can be zero or between 0.02 and 0.5. For a
+leaf-only test, use `--grass-transmission 0 --leaf-transmission 0.25`.
+The sample counts above are launcher defaults. The runtime has separate
+fallbacks for direct launches. Fewer samples can increase noise and make
+temporal history more visible. Run `python tools/test_play_traced.py`
+to check argument handling and the child environment without a game.
+
 ## Vulkan ray query diagnostic
 
 Set `LARECOMP_RAY_QUERY=1` before launch to run a small compute test on
@@ -647,6 +676,14 @@ can remain where raster coverage extends beyond captured geometry.
 scene. Run `tools/test_ray_world.py --log PATH --water visible` or
 `--water absent` for a control facing inland. With `--dark` the test
 also requires black at every changed pixel.
+
+When the atmosphere pair is present, the dark test reports separate
+pixel counts and bounding boxes for increases and decreases in any RGB
+channel. Both must be zero. In a night coastline capture the opaque
+buffer was black, but the atmosphere attenuated residual light near the
+shore and horizon. Inspect `air_before.png` before attributing this to
+a light source in the scattering pass. That capture still fails the
+strict test. The origin of the residual is unresolved.
 
 With the traced water pass active, `LARECOMP_WORLD_DOME=1` draws a
 clear sky at zero depth using the same atmosphere as GI and water.

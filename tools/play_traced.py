@@ -76,6 +76,14 @@ PRESET = {
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rr", action="store_true", help="request NVIDIA Ray Reconstruction")
+    parser.add_argument("--sun-rays", type=int, default=int(PRESET["LARECOMP_WORLD_RAYS"]),
+                        help="samples per sun visibility pixel, 1 to 32 (default %(default)s)")
+    parser.add_argument("--diffuse-paths", type=int, default=int(PRESET["LARECOMP_WORLD_PATHS"]),
+                        help="paths per indirect lighting pixel, 1 to 24 (default %(default)s)")
+    parser.add_argument("--grass-transmission", type=float, default=float(PRESET["LARECOMP_WORLD_GRASS_TRANSMISSION"]),
+                        help="grass blade transmission, 0 or 0.02 to 0.5 (default %(default)s)")
+    parser.add_argument("--leaf-transmission", type=float,
+                        help="cutout leaf transmission, 0 or 0.02 to 0.5 (default inherits the environment)")
     parser.add_argument("--haze", type=float, default=0., help="aerial perspective strength (0 to 4)")
     parser.add_argument("--beams", type=float, default=0., help="experimental volumetric lighting (0 to 4)")
     parser.add_argument("--path-blend", action="store_true", help="include height and blend the calibrated HD sand shoulder")
@@ -97,6 +105,13 @@ def main():
     parser.add_argument("executable", type=Path, help="path to the built game executable")
     parser.add_argument("args", nargs=argparse.REMAINDER, help="game arguments")
     options = parser.parse_args()
+    if not 1 <= options.sun_rays <= 32:
+        parser.error("--sun-rays must be between 1 and 32")
+    if not 1 <= options.diffuse_paths <= 24:
+        parser.error("--diffuse-paths must be between 1 and 24")
+    for kind, value in (("grass", options.grass_transmission), ("leaf", options.leaf_transmission)):
+        if value is not None and value != 0 and not 0.02 <= value <= 0.5:
+            parser.error(f"--{kind}-transmission must be 0 or between 0.02 and 0.5")
     if not 0 <= options.haze <= 4 or not 0 <= options.beams <= 4:
         parser.error("--haze and --beams must be between 0 and 4")
     if not 0 <= options.rain_clouds <= 1:
@@ -119,6 +134,11 @@ def main():
 
     env = os.environ.copy()
     env.update(PRESET)
+    env["LARECOMP_WORLD_RAYS"] = str(options.sun_rays)
+    env["LARECOMP_WORLD_PATHS"] = str(options.diffuse_paths)
+    env["LARECOMP_WORLD_GRASS_TRANSMISSION"] = str(options.grass_transmission)
+    if options.leaf_transmission is not None:
+        env["LARECOMP_WORLD_LEAF_TRANSMISSION"] = str(options.leaf_transmission)
     env["LARECOMP_WORLD_HAZE"] = str(options.haze)
     env["LARECOMP_WORLD_BEAMS"] = str(options.beams)
     env["LARECOMP_WORLD_RAIN_CLOUDS"] = str(options.rain_clouds)

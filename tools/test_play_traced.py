@@ -1,0 +1,76 @@
+"""Exercise the PT launcher without starting a game or requiring Vulkan."""
+
+import contextlib
+import io
+import os
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+import play_traced
+
+
+class TracedLaunch(unittest.TestCase):
+    game = str(Path(__file__).resolve())
+
+    def launch(self, *args, extra=(), inherited=None):
+        with patch.dict(os.environ, inherited or {}, clear=True), \
+                patch.object(sys, "argv", ["play_traced.py", *args, self.game, *extra]), \
+                patch.object(play_traced.subprocess, "call", return_value=7) as run:
+            self.assertEqual(play_traced.main(), 7)
+            self.assertEqual(dict(os.environ), inherited or {})
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0],
+                             [self.game, *(extra or ("--play", "--game-slot", "scarlet"))])
+            return run.call_args.kwargs["env"]
+
+    def test_defaults(self):
+        env = self.launch()
+        self.assertEqual(env["LARECOMP_WORLD_RAYS"], "6")
+        self.assertEqual(env["LARECOMP_WORLD_PATHS"], "3")
+        self.assertEqual(env["LARECOMP_WORLD_GRASS_TRANSMISSION"], "0.25")
+        self.assertNotIn("LARECOMP_WORLD_LEAF_TRANSMISSION", env)
+        self.assertEqual(env["LARECOMP_WORLD_RR"], "0")
+        self.assertEqual(env["LARECOMP_WORLD_DENOISE"], "1")
+
+    def test_preview(self):
+        options = ("--sun-rays", "2", "--diffuse-paths", "1", "--leaf-transmission", "0.25",
+                   "--skin", "--coat", "--fabric", "--path-blend", "--haze", "0.75", "--beams", "1",
+                   "--day-key", "0.085", "--rain-clouds", "0.85", "--rain-wetness", "0.65")
+        env = self.launch(*options)
+        self.assertEqual(env["LARECOMP_WORLD_RAYS"], "2")
+        self.assertEqual(env["LARECOMP_WORLD_PATHS"], "1")
+        self.assertEqual(env["LARECOMP_WORLD_LEAF_TRANSMISSION"], "0.25")
+        for name in ("PATH_BLEND", "PATH_HEIGHT", "DERMAL", "TRANSMISSION", "COAT", "FABRIC"):
+            self.assertEqual(env["LARECOMP_WORLD_" + name], "1")
+        rr = self.launch("--rr", *options)
+        self.assertEqual(rr, dict(env, LARECOMP_WORLD_RR="1", LARECOMP_WORLD_RR_RAW="1"))
+
+    def test_override_and_forward(self):
+        key = "LARECOMP_WORLD_LEAF_TRANSMISSION"
+        base = {key: "0.12"}
+        self.assertEqual(self.launch(inherited=base)[key], "0.12")
+        env = self.launch("--leaf-transmission", "0", "--grass-transmission", "0.02",
+                          "--sun-rays", "32", "--diffuse-paths", "24",
+                          extra=("--play", "--game-slot", "scarlet", "--rr"), inherited=base)
+        self.assertEqual(float(env[key]), 0)
+        self.assertEqual(env["LARECOMP_WORLD_GRASS_TRANSMISSION"], "0.02")
+        self.assertEqual(env["LARECOMP_WORLD_RR"], "0")
+        self.assertEqual(env["LARECOMP_WORLD_RAYS"], "32")
+        self.assertEqual(env["LARECOMP_WORLD_PATHS"], "24")
+
+    def test_invalid(self):
+        for option, values in (("--sun-rays", ("0", "33", "1.5")),
+                               ("--diffuse-paths", ("0", "25", "nan")),
+                               ("--grass-transmission", ("0.01", "-1", "inf")),
+                               ("--leaf-transmission", ("0.51", "0.001", "nan"))):
+            for value in values:
+                with self.subTest(option=option, value=value), contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as failure:
+                        self.launch(option, value)
+                    self.assertEqual(failure.exception.code, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
