@@ -145,7 +145,7 @@ with tempfile.TemporaryDirectory() as folder:
         if name == "world_transmission":
             slab = shader[shader.index("float slabSupport("):shader.index("void main(")]
         if name == "world_dermal":
-            dermal = shader[shader.index("vec3 dermalWeight("):shader.index("vec3 unpackN(")]
+            dermal = shader[shader.index("float dermalSigma("):shader.index("vec3 unpackN(")]
         if name == "world_facing":
             facing = shader[shader.index("vec3 normalOf("):shader.index("void main(")]
         if name == "world_wet":
@@ -749,13 +749,18 @@ void main(){
         residual+=abs(coatDelta(coatN,coatV,coatL,.4));
     }
     vec3 mass=vec3(0.);
-    for(int i=-2;i<=2;i++)for(int j=-2;j<=2;j++){
+    int height=int(k%5u)==0?720:int(k%5u)==1?1080:int(k%5u)==2?1440:int(k%5u)==3?2160:4320;
+    float sigma=dermalSigma(height);
+    int radius=dermalRadius(sigma);
+    float norm=dermalNorm(sigma,radius);
+    if(radius<2||radius>6||(height==2160&&radius!=5))residual+=1.;
+    for(int i=-radius;i<=radius;i++)for(int j=-radius;j<=radius;j++){
         ivec2 d=ivec2(i,j);
-        mass+=dermalWeight(d,0.,1.);
-        vec3 w=dermalWeight(d,float(k)*1.e-6,1.);
-        residual+=length(w-dermalWeight(-d,float(k)*1.e-6,1.));
+        mass+=dermalWeight(d,0.,1.,sigma,norm);
+        vec3 w=dermalWeight(d,float(k)*1.e-6,1.,sigma,norm);
+        residual+=length(w-dermalWeight(-d,float(k)*1.e-6,1.,sigma,norm));
         if(w.r<w.g || w.g<w.b || w.b<0.)residual+=1.;
-        residual+=length(dermalWeight(d,0.,.1));
+        residual+=length(dermalWeight(d,0.,.1,sigma,norm));
     }
     residual+=length(mass-vec3(1.));
     float rCloth=float(k)/127.;

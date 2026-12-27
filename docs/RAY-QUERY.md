@@ -1197,13 +1197,19 @@ visible outfit to require a positive change and verify that protected
 materials, metalness and specular strength are unchanged.
 
 `LARECOMP_WORLD_DERMAL=1` redistributes directional diffuse irradiance
-before transmission and reconstruction. The five-by-five filter exchanges
-light between visible samples of stencil 0x15. It weights pairs by
-world-space distance and normal agreement, with widths of 4, 2 and
-1.2 mm for red, green and blue. Rejected weight stays at the center.
-A uniform incident field gives zero correction. Glossy highlights and
-indirect lighting bypass this filter. The two-pixel radius limits the
-physical reach at close range. The filter cannot see hidden surfaces.
+before transmission and reconstruction. The filter exchanges light
+between visible samples of stencil 0x15. A normalized Gaussian envelope
+scales with render height. At 1080p the radius is three pixels and at
+2160p it is five pixels. The radius is capped at six to bound the number
+of taps. Interior samples on the path from both endpoints must pass the
+skin stencil check, so a strand of hair or a gap can stop the exchange.
+
+World-space distance and normal agreement further attenuate each pair,
+with widths of 4, 2 and 1.2 mm for red, green and blue. Rejected weight
+stays at the center. A uniform incident field gives zero correction.
+Glossy highlights and indirect lighting bypass this filter. The screen
+radius limits the physical reach at close range. Hidden surfaces cannot
+contribute to this exchange.
 
 To validate a capture with a lit face, enable the receiver dump and
 set `LARECOMP_WORLD_PAIR` and `LARECOMP_SUN_DUMP` to the same frame.
