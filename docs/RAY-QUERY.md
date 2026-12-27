@@ -1139,7 +1139,10 @@ It includes some leather and accessories because the stencil identifies
 a draw class. This option allocates an extra full-resolution RGBA16F
 image to keep the traced inputs and reconstruction guides consistent.
 Receiver dumps include `receiver_original.png` for direct comparison
-with `receiver_finish.png` on the same frame.
+with `receiver_finish.png` on the same frame. Use
+`tools/test_ray_world.py --log game.log --fabric` on a capture with a
+visible outfit to require a positive change and verify that protected
+materials, metalness and specular strength are unchanged.
 
 `LARECOMP_WORLD_DERMAL=1` redistributes directional diffuse irradiance
 before transmission and reconstruction. The five-by-five filter exchanges
@@ -1306,10 +1309,22 @@ Bounce rays sample that same probability. The opacity byte is kept in
 the stored triangle, without changing its cutout bits. This is a scalar
 thin-sheet approximation and does not model spectral scattering.
 
+A separate opt-in setting, `LARECOMP_WORLD_LEAF_TRANSMISSION`, accepts
+the same range for stencil 1 cutout foliage. It requires a recognized
+foliage pass, an alpha discard and at least one hole in the triangle's
+coverage mask. Fully covered triangles remain opaque even when adjacent
+triangles transmit light. This conservative rule can cause variation
+within a leaf, but protects solid parts of mixed meshes. The setting
+does not change depth proxies or the color of visible surfaces.
+
 Set LARECOMP_WORLD_GRASS_COMPARE=1 alongside a sun dump to write
 opaque_blades.png for the same frame and rays as sun.png. The field
 log check verifies increased visibility and rejects darker control
 differences of three or more levels from the transmission pass.
+The control makes both blades and leaves opaque. For a leaf-only
+regression set grass transmission to zero, enable leaf transmission
+and the comparison, then run `tools/test_ray_world.py --log game.log
+--leaves` with an outdoor view containing cutout plants.
 
 Coarse silhouettes,
 faceted shadow boundaries and camera-dependent color at disocclusions

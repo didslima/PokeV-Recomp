@@ -532,7 +532,10 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
         " }\n"
         " if((enabled[0]==4u||enabled[0]==5u)&&(rgb>>24)==255u)rgb=(rgb&0xffffffu)|((256u-enabled[0])<<24);\n"
         " if(enabled[0]==8u&&(rgb>>24)==255u)rgb=(rgb&0xffffffu)|0x7f000000u;\n"
-        " if(category==5&&enabled[0]>=384u&&enabled[0]<=506u)rgb=(rgb&0xffffffu)|(enabled[0]<<24);\n"
+        // Foliage and opaque props share programs. Require actual holes in
+        // the cutout mask before treating a foliage triangle as a sheet.
+        " bool sheet=category==5||(category==1&&any(notEqual(opacity,uvec2(~0u))));\n"
+        " if(sheet&&enabled[0]>=384u&&enabled[0]<=506u)rgb=(rgb&0xffffffu)|(enabled[0]<<24);\n"
         " if(category==3)rgb=(rgb&0xffffffu)|0xfd000000u;\n"
         // A draw includes the stand, the bulb, two shells and trim.
         // Match only the outer fabric by its edge height. A zero-emission

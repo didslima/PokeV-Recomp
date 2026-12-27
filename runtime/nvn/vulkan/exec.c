@@ -9692,15 +9692,20 @@ static void draw_(CmdRec *r, bool indexed) {
                 if (b && draw_count==4752 && b->data_hash==0x81c8bd97cbc6f241ull) capture_row[2]=6;
                 if (b && draw_count==1560 && b->data_hash==0xa6d5b8843dbfd7afull) capture_row[2]=7;
             }
-            if (pr->world_kind==5 && capture_row[2]==1) {
-                static int opacity=-1;
-                if (opacity<0) {
-                    const char *s=ENV("LARECOMP_WORLD_GRASS_TRANSMISSION");
+            bool blade=pr->world_kind==5;
+            bool leaves=tag==1 && pr->world_kind==1 && pr->world_cutout>0 &&
+                        !(pr->world_cutout&WORLD_SOLID);
+            if ((blade || leaves) && capture_row[2]==1) {
+                static int opacity[2]={-1,-1};
+                int *value=&opacity[leaves];
+                if (*value<0) {
+                    const char *s=leaves ? ENV("LARECOMP_WORLD_LEAF_TRANSMISSION") :
+                                           ENV("LARECOMP_WORLD_GRASS_TRANSMISSION");
                     float t=s?strtof(s,NULL):0.f;
-                    opacity=t>=.02f && t<=.5f ? (int)lroundf((1.f-t)*255.f) : 0;
-                    if (opacity) LOG("[world] blade normal transmittance %.3f\n",1.f-opacity/255.f);
+                    *value=t>=.02f && t<=.5f ? (int)lroundf((1.f-t)*255.f) : 0;
+                    if (*value) LOG("[world] %s normal transmittance %.3f\n",leaves?"leaf":"blade",1.f-*value/255.f);
                 }
-                if (opacity) capture_row[2]=(float)(256+opacity);
+                if (*value) capture_row[2]=(float)(256+*value);
             }
             // Keep only landscape and static scenery. Neither guest buffer
             // pointers nor instance numbers alone identify a placed mesh.

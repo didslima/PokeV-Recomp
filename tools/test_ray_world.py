@@ -18,6 +18,8 @@ parser.add_argument("--wet-patch", type=int, nargs=4, metavar=("X","Y","W","H"),
 parser.add_argument("--wet", action="store_true", help="Require a wet ground receiver pair")
 parser.add_argument("--path-blend", action="store_true", help="Require live displacement and the HD sand blend")
 parser.add_argument("--path-height", action="store_true", help="Require a compatible stepping stone draw with live world capture")
+parser.add_argument("--leaves", action="store_true", help="Require a leaf-only increase in direct visibility with opaque blades")
+parser.add_argument("--fabric", action="store_true", help="Require a roughness increase confined to eligible outfit pixels")
 parser.add_argument("--coat", action="store_true", help="Require a changed rough creature body and intact eyes")
 parser.add_argument("--dermal", action="store_true", help="Require bidirectional diffuse exchange confined to visible skin")
 parser.add_argument("--dark", action="store_true", help="Verify an isolated light-off capture")
@@ -77,6 +79,10 @@ if args.crest and not args.log:
     parser.error("--crest requires --log")
 if args.coat and not args.log:
     parser.error("--coat requires --log")
+if args.leaves and not args.log:
+    parser.error("--leaves requires --log")
+if args.fabric and not args.log:
+    parser.error("--fabric requires --log")
 if args.dermal and not args.log:
     parser.error("--dermal requires --log")
 if (args.denoise or args.rr) and not args.log:
@@ -885,16 +891,23 @@ if args.log:
         r, g, b = rgb.split()
         assert r.tobytes() == g.tobytes() == b.tobytes()
     control = args.log.parent / "build" / "opaque_blades.png"
-    if control.exists() and "[world] blade normal transmittance" in log:
+    blades = "[world] blade normal transmittance" in log
+    leaves = "[world] leaf normal transmittance" in log
+    if args.leaves:
+        assert leaves and not blades, "Enable leaves with grass transmission set to zero"
+        assert control.exists() and "[vk] saved build/opaque_blades.png" in log, "Enable the grass comparison"
+    if control.exists() and (blades or leaves):
         from PIL import ImageChops
         with Image.open(control) as im:
             opaque = im.convert("RGB").getchannel(0)
         assert opaque.size == r.size
         brighter = sum(ImageChops.subtract(r, opaque).histogram()[3:])
         darker = sum(ImageChops.subtract(opaque, r).histogram()[3:])
-        print(f"Blade transmission increased visibility at {brighter} pixels and reduced it at {darker}")
-        assert darker == 0, "Blade transmission must not reduce direct visibility"
-        if not (args.room or args.plaza) and re.search(r'grass [1-9][0-9]* actors', log):
+        print(f"Sheet transmission increased visibility at {brighter} pixels and reduced it at {darker}")
+        assert darker == 0, "Sheet transmission must not reduce direct visibility"
+        if args.leaves:
+            assert brighter > 0, "No leaf shadows changed"
+        if blades and not (args.room or args.plaza) and re.search(r'grass [1-9][0-9]* actors', log):
             assert brighter > 0, "Expected visible blade shadows in the field control"
     if "[world] paired deferred lighting at " in log:
         from PIL import ImageChops
@@ -947,6 +960,9 @@ if args.log:
         assert "[world] isolated sun transport frame" in log
     if args.coat:
         assert "[vk] saved build/receiver_tags.png" in log and "[vk] saved build/coat_on.png" in log
+    if args.fabric:
+        for name in ("original", "finish", "tags"):
+            assert f"[vk] saved build/receiver_{name}.png" in log, "Enable the receiver dump and fabric finish"
     if args.dermal:
         assert "[vk] saved build/receiver_tags.png" in log and "[vk] saved build/dermal_off.png" in log, "Enable the receiver dump, dermal diffusion and the lighting pair"
     if "[vk] saved build/receiver_" in log:
@@ -1014,6 +1030,8 @@ if args.log:
                 keep = ImageChops.multiply(keep, m.point(lambda x: 255 if x <= 46 else 0))
                 keep = ImageChops.multiply(keep, r.point(lambda x: 255 if 40 <= x <= 179 else 0))
                 assert not ImageChops.subtract(change, keep).getbbox(), "Fabric changed a protected finish"
+                if args.fabric:
+                    assert change.getbbox(), "No outfit pixels gained roughness"
                 print("Outfit roughness changed", sum(change.histogram()[1:]))
         if "[vk] saved build/dermal_off.png" in log:
             from PIL import ImageChops
