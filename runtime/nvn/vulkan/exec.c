@@ -7263,9 +7263,11 @@ static int g_cs_n;  // (compute program table below)
 // programs, shared copies - and the heap import: its pages are replaced (re-imported on first use).
 static void lighting_views_reset(void);  // (below, with the water pass)
 static RainSurface wet_weather;
+static atomic_bool wet_capture;
 static uint64_t rain_draw_frame;
 void vk_exec_reset(void) {
     wet_weather=(RainSurface){0};
+    wet_capture=false;
     rain_draw_frame=0;
     pool_reset();
     kv_clear(&prog_kv);
@@ -9671,6 +9673,10 @@ static void draw_(CmdRec *r, bool indexed) {
         } else if (pr->capture_slots == 9) {
             unsigned tag = st.stencil_ref[0] & 255;
             capture_row[2] = tag==0x15 ? 4 : tag==0x16 ? 5 : 1;
+            // Keep moving accessories opaque for lighting but distinguish
+            // them from permanent shelter, like the existing skin/body tags.
+            if ((tag==4 || tag==5 || tag==6 || tag==7 || tag==31) && wet_capture)
+                capture_row[2]=8;
             // The same G-buffer shader shades most of the house. Identify
             // the two fabric draws by their immutable material and layout.
             uint32_t draw_count=(uint32_t)r->x[2];
@@ -12896,7 +12902,8 @@ static void ssgi_apply(TexBackend *tb) {
             if (sun_dump) LOG("[world] rain surface frame %llu last %llu streak %u amount %.3f\n",
                 (unsigned long long)now,(unsigned long long)rain_draw_frame,wet_weather.streak,rain);
         }
-        if (wet>0 && !room_active && world_relight && base && material && world_stencil) {
+        wet_capture=wet>0 && !room_active && world_relight && base && material && world_stencil;
+        if (wet_capture) {
             TexBackend *ground=post_image_f(91,w,h,VK_FORMAT_R16G16B16A16_SFLOAT);
             VkImageView inputs[]={gtao.depth,normal_view,base,material,world_stencil};
             float rain_pc[32];

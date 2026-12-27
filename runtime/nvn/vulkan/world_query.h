@@ -74,6 +74,9 @@
     "    Mesh mesh=Mesh(WORLD_MESH);\n"\
     "    uvec2 addr=WORLD_SCENE;\n"\
     "    rayQueryEXT q;\n"\
+    "#ifdef WORLD_RAIN_SHELTER\n"\
+    "    vec2 actors=vec2(limit,-limit),proxies=actors;\n"\
+    "#endif\n"\
     "    uint flags=gl_RayFlagsNoOpaqueEXT|(shadow?gl_RayFlagsTerminateOnFirstHitEXT:0u);\n"\
     "    rayQueryInitializeEXT(q,accelerationStructureEXT(addr),flags,255,origin,.003,dir,limit);\n"\
     "    while(rayQueryProceedEXT(q)){\n"\
@@ -89,8 +92,17 @@
     "#ifdef WORLD_IGNORE_WATER\n"\
     "        if((mesh.v[i].w>>24)==18u)continue;\n"\
     "#endif\n"\
+    "        uint materialTag=mesh.v[i].w>>24;\n"\
     "        bool payload=(mesh.v[i].w>>24)==254u;\n"\
     "        if(!payload&&(mesh.v[i+1+(j>>5)].w&(1u<<(j&31)))==0u)continue;\n"\
+    "#ifdef WORLD_RAIN_SHELTER\n"\
+    "        if(materialTag==127u||materialTag==251u||materialTag==252u||materialTag==253u){\n"\
+    "            float tHit=rayQueryGetIntersectionTEXT(q,false);\n"\
+    "            if(materialTag==253u)proxies=vec2(min(proxies.x,tHit),max(proxies.y,tHit));\n"\
+    "            else actors=vec2(min(actors.x,tHit),max(actors.y,tHit));\n"\
+    "            continue;\n"\
+    "        }\n"\
+    "#endif\n"\
     "        bool proxy=(mesh.v[i].w>>24)==253u;\n"\
     "#ifdef WORLD_PROXY_DEPTH\n"\
     "        if(proxy&&falseProxy(origin+dir*rayQueryGetIntersectionTEXT(q,false)))continue;\n"\
@@ -110,7 +122,7 @@
     "            if(d<=nearest){nearest=d;fallback=i;}\n"\
     "            continue;\n"\
     "        }\n"\
-    "        float opacity=(mesh.v[i].w>>24)>=251u?1.:unpackUnorm4x8(mesh.v[i].w).a;\n"\
+    "        float opacity=(materialTag>=251u||materialTag==127u)?1.:unpackUnorm4x8(mesh.v[i].w).a;\n"\
     "        // Alpha bytes 128..250 are thin blade optical coverage.\n"\
     "        // Beer-Lambert through a sheet. Grazing paths see more tissue.\n"\
     "        if((mesh.v[i].w>>24)>=128u&&(mesh.v[i].w>>24)<=250u){\n"\
@@ -137,6 +149,11 @@
     "        tri=fallback;t=nearest;hitBary=vec2(0);\n"\
     "        return true;\n"\
     "    }\n"\
+    "#ifdef WORLD_RAIN_SHELTER\n"\
+    "    // A shadow proxy can duplicate a moving body. Keep independent\n"\
+    "    // shelter above or below the actor, regardless of traversal order.\n"\
+    "    if(proxies.x<=proxies.y&&(proxies.x<actors.x-.12||proxies.y>actors.y+.12))visibility=0.;\n"\
+    "#endif\n"\
     "    if(!realHit)return false;\n"\
     "    tri=3u*uint(rayQueryGetIntersectionPrimitiveIndexEXT(q,true));\n"\
     "    if(!shadow)hitBary=rayQueryGetIntersectionBarycentricsEXT(q,true);\n"\

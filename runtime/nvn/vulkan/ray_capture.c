@@ -531,6 +531,7 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
         "  }\n"
         " }\n"
         " if((enabled[0]==4u||enabled[0]==5u)&&(rgb>>24)==255u)rgb=(rgb&0xffffffu)|((256u-enabled[0])<<24);\n"
+        " if(enabled[0]==8u&&(rgb>>24)==255u)rgb=(rgb&0xffffffu)|0x7f000000u;\n"
         " if(category==5&&enabled[0]>=384u&&enabled[0]<=506u)rgb=(rgb&0xffffffu)|(enabled[0]<<24);\n"
         " if(category==3)rgb=(rgb&0xffffffu)|0xfd000000u;\n"
         // A draw includes the stand, the bulb, two shells and trim.

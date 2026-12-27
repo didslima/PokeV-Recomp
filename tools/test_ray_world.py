@@ -12,6 +12,8 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--crest", type=int, nargs=4, metavar=("X", "Y", "W", "H"),
                     help="Check a blue crest over warm ground between the opaque and water captures")
 parser.add_argument("--rain-state", choices=("dry","rain"), help="Require a stable weather capture with manual wetness off")
+parser.add_argument("--wet-patch", type=int, nargs=4, metavar=("X","Y","W","H"),
+                    help="Check exposed paving around the trainer's shoes in a wet capture")
 parser.add_argument("--wet", action="store_true", help="Require a wet ground receiver pair")
 parser.add_argument("--path-blend", action="store_true", help="Require live displacement and the HD sand blend")
 parser.add_argument("--path-height", action="store_true", help="Require a compatible stepping stone draw with live world capture")
@@ -53,6 +55,8 @@ if args.offscreen_light or args.offscreen_fixtures:
         parser.error("offscreen lighting checks require --log and --plaza without other fixture checks")
 if args.unlit_fixtures and not args.plaza:
     parser.error("--unlit-fixtures requires --plaza")
+if args.wet_patch:
+    args.wet = True
 if args.rain_state:
     if not args.log or (args.rain_state == "dry" and args.wet):
         parser.error("--rain-state needs a capture log and dry excludes --wet")
@@ -960,6 +964,20 @@ if args.log:
                     if args.wet:
                         assert wet_change.getbbox(), "No ground material changed"
                     print("Wet ground samples", sum(wet_change.histogram()[1:]))
+                    if args.wet_patch:
+                        x, y, w, h = args.wet_patch
+                        assert 0 <= x < x+w <= r.width and 0 <= y < y+h <= r.height
+                        box = (x, y, x+w, y+h)
+                        tiles = tags.getchannel(0).crop(box)
+                        assert tiles.histogram()[4] >= 100, "Missing shoes in test patch"
+                        dry = r.crop(box)
+                        metal = m.crop(box)
+                        delta = wet_change.crop(box)
+                        samples = [v for tag, a, b, v in zip(tiles.tobytes(), dry.tobytes(),
+                                   metal.tobytes(), delta.tobytes()) if tag == 1 and a >= 95 and b < 10]
+                        assert len(samples) >= 500, "Missing rough paving in test patch"
+                        print("Dry samples by shoes", samples.count(0), "of", len(samples))
+                        assert samples.count(0) < .05 * len(samples), "Moving actor leaves a dry patch"
                 else:
                     assert not wet_change.getbbox(), "Fabric narrowed a lobe"
                 change = ImageChops.subtract(new, r)

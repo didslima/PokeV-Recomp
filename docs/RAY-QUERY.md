@@ -227,6 +227,22 @@ a simulated water layer. With `LARECOMP_WORLD_RECEIVER_DUMP=1` and
 the usual paired capture, use `tools/test_ray_world.py --log <capture>
 --wet` to check the original and modified roughness on the same frame.
 
+The shelter query ignores moving actor surfaces. During wet capture,
+opacity marker 127 identifies outfits and accessories alongside the
+existing skin and creature tags. Lighting rays continue to treat these
+triangles as opaque where covered. The shelter ray compares the range of
+actor hits with shadow proxy hits along that ray. A proxy within the
+actor interval plus 12 cm on either end is treated as a duplicate.
+Independent overhead proxies and ordinary roof triangles still block
+rain. On silhouettes where only the proxy intersects, a few dry pixels
+can remain. The first frame of a wet transition can still lack the
+additional actor marker.
+
+For the 1920 by 1080 Academy plaza view, use
+`--wet-patch 880 962 179 73` on the paired receiver capture. This
+checks for exposed paving around the trainer's shoes and requires
+fewer than five percent of those samples to remain dry.
+
 ### Rain-driven wetness
 
 With `--rain-wetness`, three consecutive frames submitting recognized

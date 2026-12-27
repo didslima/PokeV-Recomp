@@ -2178,6 +2178,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "layout(location=0) out vec4 surface;\n"
             "#define WORLD_MESH floatBitsToUint(pc.opts.zw)\n"
             "#define WORLD_SCENE floatBitsToUint(vec2(pc.eye.w,pc.sun.w))\n"
+            "#define WORLD_RAIN_SHELTER\n"
             WORLD_QUERY
             WORLD_NORMAL_GLSL
             "vec4 wetSurface(vec4 dry,float rain,float visibility){\n"
