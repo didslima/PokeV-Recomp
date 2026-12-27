@@ -23,6 +23,7 @@ parser.add_argument("--dermal", action="store_true", help="Require bidirectional
 parser.add_argument("--dark", action="store_true", help="Verify an isolated light-off capture")
 parser.add_argument("--terminal", choices=("lit", "empty"), help="Check the last-segment lighting pair")
 parser.add_argument("--all-proposals", action="store_true", help="Require a nonempty mesh audit with no dropped proposals")
+parser.add_argument("--glass-sky", choices=("on","off"), help="Require a reflected sky lighting setting in a glass capture")
 parser.add_argument("--glass", type=float, help="Require a traced forward glass pass with the specified transmission")
 parser.add_argument("--plaza", action="store_true", help="Check urban geometry and a material emission dump")
 parser.add_argument("--room", action="store_true", help="Check a house capture with traced window lighting")
@@ -45,6 +46,8 @@ for state in ("lit", "unlit"):
 args = parser.parse_args()
 if (args.lit_pane or args.unlit_pane) and not (args.log and args.plaza):
     parser.error("window checks require --log and --plaza")
+if args.glass_sky and args.glass is None:
+    parser.error("--glass-sky requires --glass")
 if args.glass is not None and (not args.log or not 0 <= args.glass <= 1):
     parser.error("--glass requires --log and a transmission between 0 and 1")
 if args.shades and not args.room:
@@ -847,6 +850,10 @@ if args.log:
         assert "[world] glass rays enabled" in log
         passes = re.findall(r"\[world\] traced forward glass (\d+)x(\d+) transmission ([\d.]+)", log)
         assert passes and any(abs(float(t) - args.glass) <= .00051 for w, h, t in passes), passes
+        if args.glass_sky:
+            mode = int(args.glass_sky == "on")
+            pairs = re.findall(r"\[world\] traced forward glass \d+x\d+ transmission ([\d.]+) sky ([01])", log)
+            assert any(abs(float(t) - args.glass) <= .00051 and int(sky) == mode for t,sky in pairs), pairs
         print("Forward glass transmission", args.glass)
     counts = re.findall(r"\[world\] frame \d+ triangles (\d+)/(\d+) terrain (\d+) foliage (\d+) other (\d+) cascade (\d+)", log)
     outdoor = 0

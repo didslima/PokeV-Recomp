@@ -7556,6 +7556,7 @@ static struct {
     TexBackend *target;
     VkImageView meter;
     float transmission;
+    bool sky, sky_audit;
 } window_scene;
 // The exterior backdrop is a forward draw after deferred lighting. Its material
 // chooses a directional source with CB7[33].y, just as opaque geometry selects
@@ -7738,7 +7739,9 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
                         blend_factor(blend[2])==VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA &&
                         blend_op(blend[5])==VK_BLEND_OP_ADD)
                         rs[22][0]=window_scene.transmission;
-                    if (!logged) LOG("[world] traced forward glass %ux%u transmission %.3f\n",window_scene.target->width,window_scene.target->height,rs[22][0]);
+                    rs[22][1]=window_scene.sky;
+                    rs[22][2]=window_scene.sky_audit;
+                    if (!logged) LOG("[world] traced forward glass %ux%u transmission %.3f sky %d audit %d\n",window_scene.target->width,window_scene.target->height,rs[22][0],window_scene.sky,window_scene.sky_audit);
                     logged=true;
                 }
                 nt=22;
@@ -13861,6 +13864,8 @@ static void water_apply_pending(void) {
             window_scene.frame=vk_frame_counter()+1;
             window_scene.target=tb;
             window_scene.meter=VK_NULL_HANDLE;
+            window_scene.sky_audit=gtao_env("LARECOMP_WORLD_GLASS_AUDIT",0)>0;
+            window_scene.sky=gtao_env("LARECOMP_WORLD_GLASS_SKY",1)>0;
             window_scene.transmission=fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_GLASS_TRANSMISSION",0)));
         }
         // Camera adaptation after the complete HDR scene. Exclude sky

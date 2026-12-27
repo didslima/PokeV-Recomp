@@ -560,9 +560,13 @@ shader still computes layer coverage. Glass normals use camera-relative
 position derivatives so nearby window reflections remain stable far from
 the world origin. A ray from the pane follows the geometric reflection
 direction and uses dielectric Fresnel for the reflected RGB.
-It sees the shared atmosphere, visible emitter patches, and direct sun
-visibility on the first surface hit. This pass has no indirect bounce,
-normal-map perturbation or refraction. Its RGB bypass removes a blue
+It sees the shared atmosphere, visible emitter patches and direct sun
+visibility on the first surface hit. A single visibility ray toward the
+bisector of the hit normal and zenith samples the clouded sky. The
+projected upper hemisphere weight is (1 + normal.y) / 2. This estimates
+diffuse skylight on reflected geometry, without tracing further surface
+bounces. It can miss skylight through narrow openings. This pass lacks
+normal-map perturbation and refraction. Its RGB bypass removes a blue
 window contribution that survived even with both native cubes disabled.
 
 The traced launcher sets `LARECOMP_WORLD_GLASS_TRANSMISSION=0.36`
@@ -575,6 +579,14 @@ Only the underlying traced image supplies transmitted light. This
 approximation does not simulate scattering inside the curtain. Other
 blend modes keep the original coverage. Run the world test with
 `--glass 0.36` and a log to require the enabled pass and matching setting.
+
+Set `LARECOMP_WORLD_GLASS_SKY=0` to disable the extra sky sample
+while preserving sky reflections on misses. Check the log with
+`--glass 0.36 --glass-sky on` or `--glass 0.36 --glass-sky off`.
+For a separate diagnostic capture, `LARECOMP_WORLD_GLASS_AUDIT=1`
+replaces the traced pane with opaque colors. Blue marks a reflection
+miss, green marks a surface with positive diffuse skylight, and red
+marks other surface hits. These colors precede the game display grade.
 
 Check the log for both "glass rays enabled" and "traced forward glass".
 A missing variant, inactive frame, different target or untranslated shader
