@@ -16,7 +16,7 @@
             "    vec4 t=mix(a,b,u.z);\n" \
             "    return mix(mix(t.x,t.y,u.x),mix(t.z,t.w,u.x),u.y);\n" \
             "}\n" \
-            "const float cloudBase=980.,cloudDepth=340.;\n" \
+            "const float cloudBase=980.,cloudDepth=420.;\n" \
             "// A lattice of offset, round lobes. Radius plus jitter is below one\n" \
             "// cell so the same four neighbors suffice across cell boundaries.\n" \
             "float cloudLobes(vec2 p,float h){\n" \
@@ -37,17 +37,19 @@
             "float cloudMass(vec3 p,vec2 cfg,float span){\n" \
             "    float h=(p.y-cloudBase)/cloudDepth;\n" \
             "    if(h<=0.||h>=1.)return 0.;\n" \
-            "    vec3 q=vec3(p.x+cfg.y*6.,p.y,p.z+cfg.y*2.)/520.;\n" \
+            "    vec3 q=vec3(p.x+cfg.y*6.,p.y,p.z+cfg.y*2.)/vec3(710.,580.,710.);\n" \
             "    vec3 r=vec3(.8*q.x+.6*q.z,q.y,.8*q.z-.6*q.x);\n" \
             "    // Two scales of organization leave clear lanes between cloud banks.\n" \
             "    float bank=cloudNoise(q*.39);\n" \
-            "    float broad=.38*bank+.38*cloudNoise(q);\n" \
+            "    float broad=.44*bank+.32*cloudNoise(q);\n" \
             "    float resolved=1.-smoothstep(12.,64.,span);\n" \
             "    float puff=cloudNoise(r.zxy*6.8+17.);\n" \
             "    float rim=.5;\n" \
             "    if(resolved>0.)rim=mix(.5,cloudNoise((q.yzx+.042*puff)*19.4+3.),resolved);\n" \
-            "    float cap=cloudLobes(r.xz*1.68+.12*(puff-.5),h);\n" \
-            "    float shape=broad+.204*cap+.094*puff+.045*rim;\n" \
+            "    float cap=cloudLobes(r.xz*1.46+.085*(puff-.5),h);\n" \
+            "    // Large lobes share a bank. Smaller lobes interrupt the contour.\n" \
+            "    float shoulder=cloudLobes(r.xz*3.65+vec2(.71,.34),h);\n" \
+            "    float shape=broad+.181*cap+.079*shoulder+.076*puff+.036*rim;\n" \
             "    float edge=.17*pow(abs(2.*h-1.),2.)+.024*h;\n" \
             "    // Stretch small scallops vertically to resolve overhead silhouettes.\n" \
             "    float detail=1.-smoothstep(5.,29.,span);\n" \
@@ -95,11 +97,11 @@
             "        float altitude=clamp((q.y-cloudBase)/cloudDepth,0.,1.);\n" \
             "        float skyAccess=mix(1.,.58+.42*altitude,density);\n" \
             "        // Shape the direct lobe without introducing an unlit emission term.\n" \
-            "        float lit=smoothstep(.12,.72,sun);\n" \
-            "        vec3 tint=mix(vec3(.71,1.,1.24),vec3(1.,.99,.94),lit);\n" \
+            "        float lit=smoothstep(.18,.69,sun);\n" \
+            "        vec3 tint=mix(vec3(.67,.98,1.31),vec3(1.,.99,.91),lit);\n" \
             "        vec3 lighting=ambient*tint*(1.55*skyAccess);\n" \
-            "        float key=mix(sun,lit,.49);\n" \
-            "        lighting+=beam*vec3(1.,.98,.93)*(phase*key+.042*sqrt(sun));\n" \
+            "        float key=mix(sun,lit,.64);\n" \
+            "        lighting+=beam*vec3(1.,.975,.90)*(phase*key+.053*sqrt(sun));\n" \
             "        result+=visibility*scatter*lighting;\n" \
             "        visibility*=1.-scatter;\n" \
             "        if(visibility<.005)break;\n" \
