@@ -2735,7 +2735,12 @@ static const char *builtin_src(const char *name, int *stage) {
             "                float d=(1.-nh*nh)+nh*nh*a2;\n"
             "                float D=a2/(3.14159265*d*d);\n"
             "                float G=.5/max(1e-6,nl*sqrt(nv*nv*(1.-a2)+a2)+nv*sqrt(nl*nl*(1.-a2)+a2));\n"
-            "                spec=(F0+(1.-F0)*pow(1.-vh,5.))*D*G;\n"
+            // Shared upright blade normals can cross N.V=0 together on
+            // an entire scanline. Fade the rough dielectric sun lobe over
+            // the last three degrees instead of cutting it off at grazing.
+            "                float horizon=mix(1.,smoothstep(0.,.052,nv),\n"
+            "                                  (1.-metal)*smoothstep(.55,.9,rough));\n"
+            "                spec=(F0+(1.-F0)*pow(1.-vh,5.))*D*G*horizon;\n"
             "            }\n"
             "        }\n"
             "        vec3 direct=(diffuse/3.14159265+spec)*pc.eye.rgb*(nl*v);\n"
