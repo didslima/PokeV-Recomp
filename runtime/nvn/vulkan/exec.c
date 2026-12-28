@@ -13574,6 +13574,7 @@ static void ssgi_apply(TexBackend *tb) {
             // Only split the two stencil classes for same-frame diagnostics.
             di[29]=pair && sun_dump ? 0.f : gain;
             di[30]=pair && sun_dump ? 0.f : planes*fmaxf(1,pc[31]);
+            di[31]=di[30]*fminf(1,fmaxf(0,dermal));
             post_pc_big=di;
             VkImageView layers[]={gtao.depth,normal_view,base,world_stencil,a[6]};
             int count=post_nearest_count;
@@ -13595,6 +13596,7 @@ static void ssgi_apply(TexBackend *tb) {
                     post_pass(cb,"bounce_view.frag",&lit,1,plane_pair[0],NULL,false);
                     di[27]=di[29]=0;
                     di[30]=planes*fmaxf(1,pc[31]);
+                    di[31]=di[30]*fminf(1,fmaxf(0,dermal));
                     post_pass_ex(cb,"world_dermal.frag",layers,5,tb,NULL,false,NULL,4);
                     plane_pair[1]=post_image(96,w,h);
                     post_pass(cb,"bounce_view.frag",&lit,1,plane_pair[1],NULL,false);

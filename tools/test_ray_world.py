@@ -760,6 +760,10 @@ void main(){
     float ramp=actorRamp(cosine);
     if(actorRamp(0.)!=0. || ramp<0. || ramp>1. || ramp>actorRamp(cosine+1./128.) ||
        abs(ramp-cosine)>.17)residual+=1.;
+    float centerFlux=skinFlux(cosine,cosine,1.,.72);
+    residual+=abs(centerFlux-mix(cosine,ramp,.72));
+    residual+=abs(centerFlux-(skinFlux(cosine,cosine,1.,0.)+skinFlux(cosine,cosine,0.,.72)));
+    if(centerFlux<0. || skinFlux(0.,cosine,1.,1.)!=0.)residual+=1.;
     // Reciprocity, nonnegative BRDF, smooth lacquer and white furnace.
     vec3 coatN=vec3(0.,0.,1.);
     float coatCos=(float(k)+.5)/128.;

@@ -1303,8 +1303,10 @@ starts at zero and the same traced visibility multiplies both responses,
 so it cannot light the back of a face or erase a cast shadow. The change
 is confined to outfit (4), skin (21) and creature body (22) stencils.
 These classify surfaces, so some accessories can also be affected.
-There is no outline or color quantization. Indirect light, glossy
-reflections, diffusion, coat and transmission retain their own responses.
+There is no outline or color quantization. Skin diffusion exchanges the
+remapped direct irradiance between samples. In split captures the last
+pass exchanges just the difference, keeping the previous control intact.
+Indirect light, glossy reflections, coat and transmission retain their own responses.
 
 With paired receiver diagnostics, compare `planes_off.png` and
 `planes_on.png` after the coat pass and before transmission. The normal
