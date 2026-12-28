@@ -84,7 +84,10 @@ def main():
                         help="paths per indirect lighting pixel, 1 to 24 (default %(default)s)")
     parser.add_argument("--surf", action="store_true", help="add wave foam along shallow sloping shores")
     parser.add_argument("--caustics", action="store_true", help="focus direct light on shallow underwater surfaces")
-    parser.add_argument("--grass-clusters", action="store_true", help="add a neighboring clump to recognized native grass draws")
+    grass = parser.add_mutually_exclusive_group()
+    grass.add_argument("--grass-clusters", action="store_const", const=1, help="add one neighboring native grass clump")
+    grass.add_argument("--grass-layers", dest="grass_clusters", type=int, choices=(0, 1, 2),
+                       help="extra native grass clumps per root (2 adds shorter blades)")
     parser.add_argument("--grass-transmission", type=float, default=float(PRESET["LARECOMP_WORLD_GRASS_TRANSMISSION"]),
                         help="grass blade transmission, 0 or 0.02 to 0.5 (default %(default)s)")
     parser.add_argument("--leaf-transmission", type=float,
@@ -123,7 +126,9 @@ def main():
         if getattr(options, key) is None:
             setattr(options, key, value if options.stylized else 0.)
     if options.stylized:
-        options.grass_clusters = options.skin = options.eyes = options.fabric = options.coat = True
+        if options.grass_clusters is None:
+            options.grass_clusters = 1
+        options.skin = options.eyes = options.fabric = options.coat = True
         for key, value in dict(sky_palette=.85, actor_ramp=.72, actor_stops=1.5, actor_shade=1.25, skin_ior=1.4, leaf_transmission=.25).items():
             if getattr(options, key) is None:
                 setattr(options, key, value)
@@ -176,8 +181,8 @@ def main():
         env["LARECOMP_WORLD_SURF"] = "1"
     if options.caustics:
         env["LARECOMP_WORLD_CAUSTICS"] = "1"
-    if options.grass_clusters:
-        env["LARECOMP_WORLD_GRASS_CLUSTERS"] = "1"
+    if options.grass_clusters is not None:
+        env["LARECOMP_WORLD_GRASS_CLUSTERS"] = str(options.grass_clusters)
     if options.leaf_transmission is not None:
         env["LARECOMP_WORLD_LEAF_TRANSMISSION"] = str(options.leaf_transmission)
     env["LARECOMP_WORLD_HAZE"] = str(options.haze)

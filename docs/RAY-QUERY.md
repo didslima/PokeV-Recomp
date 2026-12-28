@@ -1487,6 +1487,13 @@ program also runs during motion replay, and the extra triangles enter the
 live ray scene with the same cutout and transmission rules. Budget extra
 triangle capacity in dense areas. This does not extend the culling range.
 
+Use `--grass-layers 2` for two extra clumps per root. Each added
+clump uses a slimmer profile with a sideways lean. The second grows
+7 to 15 cm from the original root, at a different angle and about
+32 to 59 percent of the original height. Both copies participate in
+wind replay and ray capture. The stylized preset stays at one extra
+clump. Use `--grass-layers 0` to disable both.
+
 This option is independent of terrain shells. It requires the captured
 grass program, its XZ instance reads, the expected blade index counts,
 per-vertex streams and a direct scenery draw. Other surfaces get no

@@ -70,6 +70,9 @@ class TracedLaunch(unittest.TestCase):
         self.assertEqual(env["LARECOMP_WORLD_ACTOR_STOPS"], "1.5")
         self.assertEqual(env["LARECOMP_FAR_BLUR"], "-1")
         self.assertEqual(env["LARECOMP_WORLD_GRASS_CLUSTERS"], "1")
+        for layers in ("0", "2"):
+            self.assertEqual(self.launch("--stylized", "--grass-layers", layers),
+                             dict(env, LARECOMP_WORLD_GRASS_CLUSTERS=layers))
         self.assertNotIn("LARECOMP_GRASS_SHELLS", env)
         self.assertNotIn("LARECOMP_WORLD_PATH_HEIGHT", env)
         self.assertEqual(env["LARECOMP_WORLD_RR"], "0")
@@ -130,6 +133,7 @@ class TracedLaunch(unittest.TestCase):
 
     def test_invalid(self):
         for option, values in (("--sun-rays", ("0", "33", "1.5")),
+                               ("--grass-layers", ("-1", "3", "1.5")),
                                ("--actor-shade", ("-0.1", "2.1", "nan")),
                                ("--actor-stops", ("-0.1", "2.1", "nan")),
                                ("--actor-ramp", ("-0.1", "1.1", "nan")),

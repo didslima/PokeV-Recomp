@@ -6,7 +6,7 @@
 // The two wind programs fetch their XZ root before sampling terrain height
 // and player interaction. Move the root there, keeping all vertices of a
 // clump together even when the visible instance table is reordered.
-char *grass_cluster_vertex(const char *source) {
+char *grass_cluster_vertex(const char *source, bool dense) {
     static const char id[] = "uint(gl_InstanceIndex)";
     static const char remap[] = "(uint(gl_InstanceIndex)&65535u)";
     const char *at, *first, *second, *end;
@@ -28,7 +28,7 @@ char *grass_cluster_vertex(const char *source) {
     if (!strstr(source,"in vec4 a0;") || !strstr(end,"as_u(a0[0])") ||
         !strstr(end,"as_u(a0[1])") || !strstr(end,"as_u(a0[2])") ||
         strstr(source,"clusterBlade")) return NULL;
-    char extra[1024];
+    char extra[1536];
     int len = snprintf(extra, sizeof extra,
         "\n    vec4 clusterBlade=a0;\n"
         "    if ((uint(gl_InstanceIndex)&65536u)!=0u) {\n"
@@ -39,9 +39,20 @@ char *grass_cluster_vertex(const char *source) {
         "        key^=key>>16; key*=0x846ca68bu; key^=key>>16;\n"
         "        clusterBlade.y*=.50+.44*float(key&65535u)/65535.;\n"
         "        clusterBlade.xz*=.68+.26*float(key>>16)/65535.;\n"
+        "        if (%s) {\n"
+        "            clusterBlade.xz*=.73;\n"
+        "            clusterBlade.xz+=clusterBlade.y*.285*vec2(cos(angle),sin(angle));\n"
+        "        }\n"
+        "        if ((uint(gl_InstanceIndex)&131072u)!=0u) {\n"
+        "            angle+=2.399963;\n"
+        "            radius=.25-radius;\n"
+        "            clusterBlade.y*=.63;\n"
+        "            clusterBlade.xz*=.92;\n"
+        "            clusterBlade.xz+=clusterBlade.y*.49*vec2(cos(angle),sin(angle));\n"
+        "        }\n"
         "        r%u=as_u(as_f(r%u)+cos(angle)*radius);\n"
         "        r%u=as_u(as_f(r%u)+sin(angle)*radius);\n"
-        "    }\n#define a0 clusterBlade\n", x, z, x, x, z, z);
+        "    }\n#define a0 clusterBlade\n", x, z, dense ? "true" : "false", x, x, z, z);
     if (len <= 0 || (size_t)len >= sizeof extra) return NULL;
     static const char undo[] = "\n#undef a0\n";
     char *result = malloc(strlen(source) + sizeof remap + sizeof extra + sizeof undo);

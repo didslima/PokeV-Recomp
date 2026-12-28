@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 // Direct draws only. The caller owns the returned translation.
-char *grass_cluster_vertex(const char *source);
+char *grass_cluster_vertex(const char *source, bool dense);
 
 // Optional grass on the two known layered terrain passes. The generated sources
 // own their memory. Keep both game stages unchanged when any precondition fails.

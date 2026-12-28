@@ -39,14 +39,19 @@ int main(void) {
         " r1 = cbr(cb9, (r2) + 4u);\n"
         " r2 = as_u(a0[0]) ^ as_u(a0[1]) ^ as_u(a0[2]);\n"
         " gl_Position=vec4(as_f(r0)-as_f(cb8[34][0]),as_f(r1)-as_f(cb8[34][2]),0,1);}\n";
-    assert(!grass_cluster_vertex(NULL) && !grass_cluster_vertex(v));
-    char *clumps = grass_cluster_vertex(wind);
+    assert(!grass_cluster_vertex(NULL, true) && !grass_cluster_vertex(v, true));
+    char *clumps = grass_cluster_vertex(wind, true);
     assert(clumps && strstr(clumps, "gl_InstanceIndex)&65535u") && strstr(clumps, "gl_InstanceIndex)&65536u"));
+    assert(strstr(clumps,"gl_InstanceIndex)&131072u") && strstr(clumps,"clusterBlade.xz+="));
     assert(strstr(clumps,"float radius") < strstr(clumps,"cb8[34][0]"));
     assert(strstr(clumps,"clusterBlade.y*=") && strstr(clumps,"clusterBlade.xz*="));
     assert(strstr(clumps,"#define a0 clusterBlade") < strstr(clumps,"as_u(a0[0])"));
     assert(strstr(clumps,"#undef a0"));
-    assert(!grass_cluster_vertex(clumps));
+    assert(!grass_cluster_vertex(clumps, true));
+    assert(strstr(clumps,"if (true)"));
+    char *simple = grass_cluster_vertex(wind, false);
+    assert(simple && strstr(simple,"if (false)"));
+    free(simple);
     save("clumps.vert", clumps);
     free(clumps);
     char *a, *b;
