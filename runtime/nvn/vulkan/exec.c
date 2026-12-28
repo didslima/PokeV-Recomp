@@ -13882,21 +13882,31 @@ static void water_apply_pending(void) {
         const float *saved=post_pc_big;
         int nearest=post_nearest_count;
         post_nearest_count=4;
-        post_pc_big=water_path_pc;
+        float water[32];
+        memcpy(water,water_path_pc,sizeof water);
+        bool focus=gtao_env("LARECOMP_WORLD_CAUSTICS",0)>0;
+        if (focus) water[27]+=.25f;
+        post_pc_big=water;
         VkImageView layers[]={dnow,dpre,world_air,atmosphere.params,water_emitters?water_emitters:atmosphere.params};
         bool pair=sun_dump && gtao_env("LARECOMP_WORLD_WATER_PAIR",0);
         VkImageView target=post_view(tb);
         if (pair) {
-            if (gtao_env("LARECOMP_WORLD_WATER_SKY_PAIR",0)) {
+            bool focus_pair=focus && gtao_env("LARECOMP_WORLD_CAUSTICS_PAIR",0);
+            if (focus_pair || gtao_env("LARECOMP_WORLD_WATER_SKY_PAIR",0)) {
                 // Capture the same surface without diffuse sky transport.
                 // Keep the integer light count and feature bits unchanged.
                 float control[32];
-                memcpy(control,water_path_pc,sizeof control);
-                LOG("[world] diffuse sky water control\n");
-                control[27]+=.5f;
+                memcpy(control,water,sizeof control);
+                if (focus_pair) {
+                    LOG("[world] water focusing control\n");
+                    control[27]-=.25f;
+                } else {
+                    LOG("[world] diffuse sky water control\n");
+                    control[27]+=.5f;
+                }
                 post_pc_big=control;
                 post_pass_ex(vk_cmd(),"world_water.frag",layers,5,tb,NULL,false,NULL,5);
-                post_pc_big=water_path_pc;
+                post_pc_big=water;
             }
             water_pair[0]=post_image(44,tb->width,tb->height);
             post_pass(vk_cmd(),"bounce_view.frag",&target,1,water_pair[0],NULL,false);

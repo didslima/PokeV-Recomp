@@ -181,6 +181,7 @@ with tempfile.TemporaryDirectory() as folder:
             glow_hit = shader[shader.index("vec2 hitBary;"):shader.index("bool trace(")]
             water = shader[shader.index("const float eta="):shader.index("vec3 positionAt(")]
             water += shader[shader.index("float dielectric("):shader.index("vec3 sky(")]
+            water += shader[shader.index("vec2 waveSlope("):shader.index("vec3 waterNormal(")]
             water += shader[shader.index("vec3 reflectedSources("):shader.index("vec3 mirror(")]
         if name == "bounce":
             glossy = shader[shader.index("vec3 fresnel("):shader.index("float random01(inout uint state);")]
@@ -842,6 +843,20 @@ void main(){
     residual+=length(reflectedSources(p,-d,2.));
     residual+=length(reflectedSources(p,d.yzx,2.));
     residual+=length(reflectedSources(vec3(0,0,-3),d,10.));
+    vec2 sampleXZ=vec2(float(k)*.073,1.34);
+    mat2 bend,unusedBend;
+    vec2 axisX=vec2(.1,0.),axisZ=axisX.yx;
+    waveSlope(sampleXZ,axisX,axisZ,1.,bend);
+    for(int axis=0;axis<2;axis++){
+        vec2 stepXZ=(axis==0?axisX:axisZ)*.01;
+        vec2 dp=waveSlope(sampleXZ+stepXZ,axisX,axisZ,1.,unusedBend);
+        vec2 dm=waveSlope(sampleXZ-stepXZ,axisX,axisZ,1.,unusedBend);
+        if(distance((dp-dm)*500.,bend[axis])>.007) residual+=1.;
+    }
+    float focus=waveFocus(sampleXZ,up,2.,.02,1.);
+    if(!(focus>=.58 && focus<=2.06) || waveFocus(sampleXZ,up,0.,0.,1.)!=1. ||
+       waveFocus(sampleXZ,up,8.,0.,1.)!=1. || waveFocus(sampleXZ,up,1.,.35,1.)!=1. ||
+       waveFocus(sampleXZ,vec3(1,0,0),2.,.02,1.)!=1.)residual+=1.;
     float edge=dielectric(float(k)/127.);
     float reflectionError=abs(dielectric(0.)-1.)+abs(dielectric(1.)-.02037319);
     Results(pc.outAddr).sums[k+128u]=vec4(lambert/256.,error,residual,reflectionError+abs(edge-clamp(edge,0.,1.)));
