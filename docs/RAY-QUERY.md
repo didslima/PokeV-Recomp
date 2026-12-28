@@ -1592,11 +1592,15 @@ result is expected when the scene already meets the target.
 In the traced outdoor preset, weather row zero keeps the native cloud
 shadow mask disabled. Its next two components carry coverage and wind
 time. The replacement sky integrates a 340 m thick noise field starting
-at 980 m world height. The layer has soft, rounded forms with larger
-regions of clear air. The two finer noise bands shape the edges on
-a rotated grid. Density fades at the top and bottom of the layer and
-dense lower regions receive less sky illumination. Extinction along
-the light direction affects
+at 980 m world height. Offset ellipsoidal lobes on a rotated grid
+break up the larger regions. Two finer noise bands erode their edges.
+Dense lower regions receive less sky illumination. Cool scattered
+light and a soft direct-light ramp separate the shaded and sunlit
+volumes. The primary ray takes extra samples toward the horizon, with
+a fractional last interval to avoid sudden changes as the camera tilts.
+Turning off Distance blur also disables the far-field blur weight for
+sky pixels. Short focus ramps and lens-driven passes are unchanged.
+Extinction along the light direction affects
 surface shadows, secondary lighting and transmission. The same field
 is sampled on sky misses in water, glossy transport and the recognized
 forward glass shader. Shorter paths use fewer integration steps than

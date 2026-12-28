@@ -4972,8 +4972,10 @@ static VkSpan far_blur_copy(ShaderInfo *si, Range r, uint64_t *sizep) {
     memset(tmp, 0, size);
     memcpy(tmp, (const void *)(uintptr_t)r.addr, have);
     if (n != 1 && have >= 94 * 16 && tmp[370] >= 1000.0f && tmp[371] == 0.0f) {  // (the field's ramp, no lens model mixed in)
-        float f = n < 0 ? 1e6f : (float)n;
-        tmp[369] *= f, tmp[370] *= f;
+        // The inverse depth of the sky can exceed even the longest ramp.
+        // cb3[93].w scales the final blur mix, including the sky.
+        if (n < 0) tmp[375] = 0.f;
+        else tmp[369] *= n, tmp[370] *= n;
     }
     if (bloom) {
         float b = bloom_strength();
