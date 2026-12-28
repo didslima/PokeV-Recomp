@@ -12,9 +12,11 @@ int stone_slot(uint64_t hash);
 float stone_height(int slot, uint64_t albedo);
 char *ray_capture_geometry(int slots, int stone);
 
+char *world_ridge_fragment(const char *source);
+char *world_ridge_vertex(const char *source);
 char *world_vertex(const char *source, bool terrain);
 // Positive selectors carry slot+1 (+3 for transformed UVs) and one coverage mode.
-enum { WORLD_THRESHOLD=8, WORLD_SOLID=16, WORLD_PATH=-6 };
+enum { WORLD_THRESHOLD=8, WORLD_SOLID=16, WORLD_PATH=-6, WORLD_RIDGE=-7 };
 int world_coverage(const char *source, int selector);
 char *world_geometry(uint32_t outputs, int kind, int cutout);
 char *world_point(const char *source);

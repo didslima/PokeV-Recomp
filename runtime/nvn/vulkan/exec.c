@@ -2505,7 +2505,8 @@ static void compile_program(void *arg) {
         if (p->capture_slots == 9 && p->world_kind == 5 && p->vi->out_mask == 15 &&
             (p->vi->cbuf_mask & 0x3f0u) == 0x3f0u && layers > 0)
             cluster = grass_cluster_vertex(p->vi->msl, layers >= 2);
-        char *vs = p->capture_slots == 9 ? world_vertex(cluster ? cluster : p->vi->msl, p->world_kind == 0)
+        char *vs = p->world_cutout==WORLD_RIDGE ? world_ridge_vertex(p->vi->msl) :
+                   p->capture_slots == 9 ? world_vertex(cluster ? cluster : p->vi->msl, p->world_kind == 0)
                                         : ray_capture_vertex(p->vi->msl, p->capture_slots);
         p->grass_cluster = !cluster ? 0 : layers >= 2 ? 2 : 1;
         free(cluster);
@@ -2517,6 +2518,11 @@ static void compile_program(void *arg) {
         free(vs);
         free(gs);
         if (p->gs) {
+            if (p->world_cutout==WORLD_RIDGE) {
+                char *rock=world_ridge_fragment(p->fi->msl);
+                if (rock) sf=vk_glsl_to_spirv(rock,STAGE_FRAGMENT,"cliff detail",&nf);
+                free(rock);
+            }
             if (p->world_cutout==WORLD_PATH && p->fi->ntex>4 &&
                 ENV("LARECOMP_WORLD_PATH_BLEND") && atoi(ENV("LARECOMP_WORLD_PATH_BLEND"))) {
                 char *blend=world_path_blend(p->fi->msl);
@@ -2821,7 +2827,8 @@ static bool translate_program_now(Prog *p) {
             // Its first color layer uses t1 and the cb8[1] UV transform.
             if (hash == 0x3d29d0c7102a6831ull && p->vi->out_mask == 61 &&
                 strstr(p->fi->msl,"cb8[1]") && strstr(p->fi->msl,"binding = 33) uniform sampler2D t1;"))
-                p->world_cutout = WORLD_SOLID | 5;
+                p->world_cutout = ENV("LARECOMP_WORLD_RIDGE") && atoi(ENV("LARECOMP_WORLD_RIDGE"))>0 ?
+                                  WORLD_RIDGE : WORLD_SOLID | 5;
             // Solid paving and other stone carry albedo in t3/t5.
             int rock = stone_slot(hash);
             if (rock && (p->vi->out_mask & 1) && strstr(p->fi->msl,"cb8[1]") &&
@@ -9712,6 +9719,17 @@ static void draw_(CmdRec *r, bool indexed) {
                 const TexBackend *b=tex?tex->backend:NULL;
                 if (b && draw_count==4752 && b->data_hash==0x81c8bd97cbc6f241ull) capture_row[2]=6;
                 if (b && draw_count==1560 && b->data_hash==0xa6d5b8843dbfd7afull) capture_row[2]=7;
+            }
+            if (pr->world_cutout==WORLD_RIDGE && tag==1 && pr->fi->ntex>1) {
+                NvnTexture *tex=shader_texture_object(1,&pr->fi->tex[1]);
+                const TexBackend *b=tex?tex->backend:NULL;
+                if (b && b->data_hash==0x7890216ab9fa457full) {
+                    const char *opt=ENV("LARECOMP_WORLD_RIDGE");
+                    int strength=opt ? atoi(opt) : 0;
+                    // 256..506 are leaf transmission tags. Keep rock control
+                    // outside that range and preserve the ordinary opaque fallback.
+                    if (strength>0) capture_row[2]=512+(strength>100 ? 100 : strength);
+                }
             }
             bool blade=pr->world_kind==5;
             bool leaves=tag==1 && pr->world_kind==1 && pr->world_cutout>0 &&

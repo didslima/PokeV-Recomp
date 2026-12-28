@@ -99,6 +99,16 @@ class TracedLaunch(unittest.TestCase):
         self.assertEqual(self.launch("--night-shadows", "0.8", "--actor-stops", "1.5"),
                          dict(default, LARECOMP_WORLD_ACTOR_STOPS="1.5"))
 
+    def test_rock_and_palette_opt_in(self):
+        default = self.launch("--stylized")
+        self.assertNotIn("LARECOMP_WORLD_RIDGE", default)
+        self.assertNotIn("LARECOMP_WORLD_ACTOR_PALETTE", default)
+        self.assertEqual(self.launch("--stylized", "--cliff-detail", "80", "--actor-palette", ".5"),
+                         dict(default, LARECOMP_WORLD_RIDGE="80", LARECOMP_WORLD_ACTOR_PALETTE="0.5"))
+        for key, value in (("--cliff-detail", "101"), ("--actor-palette", "-0.1")):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.launch(key, value)
+
     def test_actor_ramp(self):
         default = self.launch("--skin", "--coat")
         self.assertNotIn("LARECOMP_WORLD_ACTOR_RAMP", default)

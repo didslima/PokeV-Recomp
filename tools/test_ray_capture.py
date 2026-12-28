@@ -23,6 +23,15 @@ with tempfile.TemporaryDirectory() as folder:
     for i in range(13):
         assert (f"layout(location={i}) in vec4 a{i}[];" in geometry) == bool(0x1ef6 & (1 << i))
         assert (f"v{i}=a{i}[" in geometry) == bool(0x1ef6 & (1 << i))
+    ridge = Path(folder, "ridge.geom").read_text()
+    assert "max_vertices=12" in ridge and "face*0x85ebca6bu" in ridge
+    assert "capture(p[f.x],p[f.y],p[f.z]" in ridge
+    # The three corner triangles and center have equal signed area.
+    points = [(0, 0), (2, 0), (0, 2), (1, 0), (1, 1), (0, 1)]
+    for k in range(4):
+        ids = (3, 4, 5) if k == 3 else (k, 3+k, 3+(k+2)%3)
+        a, b, c = [points[i] for i in ids]
+        assert (b[0]-a[0])*(c[1]-a[1]) - (c[0]-a[0])*(b[1]-a[1]) == 1
     # Check every strip seam, the winding of the ray faces and the
     # geometry output budget against the actual generated layout.
     path = Path(folder, "world_path.geom").read_text()
@@ -47,7 +56,7 @@ with tempfile.TemporaryDirectory() as folder:
     for shader in ("test.vert", "four.geom", "six.geom", "paving.geom", "wall.geom", "ground.vert", "ground.geom", "path.geom", "branch.geom", "canopy.geom",
                    "world.vert", "world_ground.vert", "world_sparse.geom", "world_grass.geom",
                    "world_cascade.geom", "world_canopy.geom", "world_solid.geom",
-                   "world_stone.geom", "world_water.geom", "world_blades.geom", "world_local.frag", "world_inline.frag", "world_diffuse.frag", "world_glass.frag", "world_rain.frag", "world_large.geom", "world_path.geom", "world_path.frag", "world_plume.geom", "world_cliff.geom"):
+                   "world_stone.geom", "world_water.geom", "world_blades.geom", "world_local.frag", "world_inline.frag", "world_diffuse.frag", "world_glass.frag", "world_rain.frag", "world_large.geom", "world_path.geom", "world_path.frag", "world_plume.geom", "world_cliff.geom","ridge.vert","ridge.geom","ridge.frag"):
         subprocess.run(["glslc", "--target-env=vulkan1.2", shader, "-o", "test.spv"],
                        cwd=folder, check=True)
         subprocess.run(["spirv-val", "--target-env", "vulkan1.2", "test.spv"], cwd=folder, check=True)

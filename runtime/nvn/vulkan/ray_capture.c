@@ -1,4 +1,5 @@
 #include "world_query.h"
+#include "world_normal_glsl.h"
 #include "world_sky_glsl.h"
 #include "world_cloud_glsl.h"
 #include "ray_capture.h"
@@ -347,7 +348,7 @@ char *ray_capture_geometry(int slots, int stone) {
 
 // Append the inverse camera transform *after* animation, skinning, wind and
 // instancing. Terrain already exports world space at location 1.
-char *world_vertex(const char *source, bool terrain) {
+static char *capture_vertex(const char *source, bool terrain, bool ridge) {
     if (!source || strstr(source, "binding = 18") || strstr(source, "gl_ClipDistance") ||
         strstr(source, "gl_Layer") || !strstr(source, terrain ? "out vec4 v1;" : "cb5[0]")) return NULL;
     static const char prefix[] =
@@ -363,9 +364,22 @@ char *world_vertex(const char *source, bool terrain) {
         "  if(abs(determinant(basis))>.00001)world=vec4(inverse(basis)*(gl_Position.xyw-vp[3].xyw),1.);\n"
         "  else world=inverse(vp)*gl_Position;\n"
         " }\n";
-    char tail[sizeof prefix + sizeof inverse_camera + 64];
-    snprintf(tail,sizeof tail,"%s%s}\n",prefix,terrain ? "world=vec4(v1.xyz,1.);\n" : inverse_camera);
+    static const char projection[] =
+        "layout(location=8) flat out mat3x4 project;\n";
+    static const char columns[] =
+        "project=mat3x4(uintBitsToFloat(cb5[0]),uintBitsToFloat(cb5[1]),uintBitsToFloat(cb5[2]));\n";
+    char tail[sizeof prefix + sizeof inverse_camera + sizeof projection + sizeof columns + 64];
+    snprintf(tail,sizeof tail,"%s%s%s%s}\n",ridge ? projection : "",prefix,
+             terrain ? "world=vec4(v1.xyz,1.);\n" : inverse_camera,ridge ? columns : "");
     return shell_wrap(source,tail);
+}
+
+char *world_vertex(const char *source, bool terrain) {
+    return capture_vertex(source,terrain,false);
+}
+
+char *world_ridge_vertex(const char *source) {
+    return capture_vertex(source,false,true);
 }
 
 // Preserve sparse varying locations. The raster triangle is always emitted,
@@ -416,7 +430,103 @@ static const char path_capture[] =
     "    previousA=previousB;previousB=p;uvA=uvB;uvB=uv;ha=hb;hb=height;emitted++;\n"
     "}\n";
 
+char *world_ridge_fragment(const char *source) {
+    if(!source || !strstr(source,"out vec4 c1;") || !strstr(source,"out vec4 c2;") || strstr(source,"ridgePoint"))return NULL;
+    static const char tail[] =
+        WORLD_NORMAL_GLSL
+        "layout(location=8) in vec4 ridgePoint;\n"
+        "float grain(vec3 p){\n"
+        "    vec3 i=floor(p),f=fract(p);\n"
+        "    f=f*f*(3.-2.*f);\n"
+        "    vec4 s=vec4(0.,1.,157.,158.)+dot(i,vec3(1.,157.,113.));\n"
+        "    vec4 a=fract(s*.1031),b=fract((s+113.)*.1031);\n"
+        "    a*=a+33.33;b*=b+33.33;\n"
+        "    vec4 v=mix(fract(a*(a+a)),fract(b*(b+b)),f.z);\n"
+        "    return dot(mix(v.xy,v.zw,f.y),vec2(1.-f.x,f.x))-.5;\n"
+        "}\n"
+        "void main(){\n"
+        "    shellOriginal();\n"
+        "    if(ridgePoint.w<=0.)return;\n"
+        "    vec3 p=ridgePoint.xyz;\n"
+        "    vec3 dx=dFdx(p),dy=dFdy(p);\n"
+        "    float footprint=max(length(dx),length(dy));\n"
+        "    float broad=grain(p*.042);\n"
+        "    vec3 q=p+vec3(4.,7.,-4.)*broad;\n"
+        "    float seam=grain(q*vec3(.034,.32,.034));\n"
+        "    float outcrop=grain(q*vec3(.19,.064,.19));\n"
+        "    float flake=grain(q*.62)*(1.-smoothstep(.45,1.9,footprint));\n"
+        "    float strata=grain(q*vec3(.024,.135,.024)+.34*outcrop);\n"
+        "    float relief=3.4*broad+1.6*outcrop+.76*seam+.19*flake+1.95*strata;\n"
+        "    float mineral=clamp(.24*broad+.22*outcrop+.13*seam+.33*strata,-.28,.28);\n"
+        "    vec2 h=vec2(dFdx(relief),dFdy(relief));\n"
+        "    uvec3 b=uvec3(round(c2.rgb*255.));\n"
+        "    vec3 n=normalOf(vec2(b.x*16u+(b.y>>4),(b.y&15u)*256u+b.z)*(2./4095.)-1.);\n"
+        "    vec3 s=cross(dy,n),t=cross(n,dx);\n"
+        "    float det=dot(dx,s);\n"
+        "    vec3 grad=(s*h.x+t*h.y)*(sign(det)/max(abs(det),1e-6));\n"
+        "    float amount=ridgePoint.w*(1.-smoothstep(1.5,6.,footprint));\n"
+        "    n=normalize(n-grad*(amount/max(1.,length(grad)*1.5)));\n"
+        "    c1.rgb=clamp(c1.rgb*(1.+amount*mineral),0.,1.);\n"
+        "    vec2 e=n.xy/dot(abs(n),vec3(1));\n"
+        "    if(n.z<0.)e=(1.-abs(e.yx))*mix(vec2(-1),vec2(1),greaterThanEqual(e,vec2(0)));\n"
+        "    uvec2 u=uvec2(round(clamp(e*.5+.5,0.,1.)*4095.));\n"
+        "    c2.rgb=vec3(u.x>>4,((u.x&15u)<<4)|(u.y>>8),u.y&255u)/255.;\n"
+        "}\n";
+    return shell_wrap(source,tail);
+}
+
+// Each edge uses its two endpoints only. Neighbours may disagree on winding.
+static const char ridge_patch[] =
+    "vec3 ridgeOffset(vec3 a,vec3 b){\n"
+    "    float span=distance(a,b);\n"
+    "    vec3 q=(a+b)*.5;\n"
+    "    float amp=min(1.75,.045*span)*smoothstep(4.,18.,span)*(.01*float(enabled[0]-512u));\n"
+    "    vec3 phase=vec3(dot(q,vec3(.113,.041,.093)),dot(q,vec3(.074,-.052,-.132)),dot(q,vec3(.152,.028,-.071)));\n"
+    "    return amp*(sin(phase)+.35*sin(phase.yzx*2.15))*vec3(1.,.72,1.);\n"
+    "}\n"
+    "bool ridgePatch(){\n"
+    "    vec3 p[6];vec4 clip[6];vec3 weights[6];\n"
+    "    for(int i=0;i<3;i++){\n"
+    "        p[i]=world[i].xyz/world[i].w;\n"
+    "        if(!all(lessThan(abs(p[i]),vec3(100000.))))return false;\n"
+    "        clip[i]=gl_in[i].gl_Position;\n"
+    "        weights[i]=mat3(1.)[i];\n"
+    "    }\n"
+    "    bool moved=false;\n"
+    "    for(int i=0;i<3;i++){\n"
+    "        int j=(i+1)%3;\n"
+    "        vec3 d=ridgeOffset(p[i],p[j]);\n"
+    "        moved=moved||dot(d,d)>0.;\n"
+    "        p[i+3]=.5*(p[i]+p[j])+d;\n"
+    "        clip[i+3]=.5*(clip[i]+clip[j])+project[0]*d;\n"
+    "        weights[i+3]=.5*(weights[i]+weights[j]);\n"
+    "    }\n"
+    "    if(!moved)return false;\n"
+    "    for(int k=0;k<4;k++){\n"
+    "        ivec3 f=k==3?ivec3(3,4,5):ivec3(k,3+k,3+(k+2)%3);\n"
+    "        vec3 c=(weights[f.x]+weights[f.y]+weights[f.z])/3.;\n"
+    "        capture(p[f.x],p[f.y],p[f.z],a0[0].xy*c.x+a0[1].xy*c.y+a0[2].xy*c.z,uint(k+1));\n"
+    "        for(int i=0;i<3;i++){\n"
+    "            int t=f[i];vec3 w=weights[t];\n"
+    "            gl_Position=clip[t];ridgePoint=vec4(p[t],.01*float(enabled[0]-512u));\n"
+    "            v0=a0[0]*w.x+a0[1]*w.y+a0[2]*w.z;\n"
+    "            v2=a2[0]*w.x+a2[1]*w.y+a2[2]*w.z;\n"
+    "            v3=a3[0]*w.x+a3[1]*w.y+a3[2]*w.z;\n"
+    "            v4=a4[0]*w.x+a4[1]*w.y+a4[2]*w.z;\n"
+    "            v5=a5[0]*w.x+a5[1]*w.y+a5[2]*w.z;\n"
+    "            EmitVertex();\n"
+    "        }\n"
+    "        EndPrimitive();\n"
+    "    }\n"
+    "    return true;\n"
+    "}\n";
+
 char *world_geometry(uint32_t outputs, int kind, int cutout) {
+    bool ridge=cutout==WORLD_RIDGE;
+    if(ridge){
+        if(outputs!=0x3d || kind!=2)return NULL;
+        cutout=WORLD_SOLID|5;
+    }
     bool path=cutout==WORLD_PATH;
     if(path){
         if(outputs!=63 || kind!=2)return NULL;
@@ -467,6 +577,7 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
         "layout(set=0,binding=23,std430) buffer Mesh {uint count,cap,stats[14];uvec4 v[];} mesh;\n"
         "const int category=%d;\n", path ?
             "layout(triangles,invocations=31) in; layout(triangle_strip,max_vertices=31) out;" :
+            ridge ? "layout(triangles) in; layout(triangle_strip,max_vertices=12) out; layout(location=8) flat in mat3x4 project[]; layout(location=8) out vec4 ridgePoint;" :
             "layout(triangles) in; layout(triangle_strip,max_vertices=3) out;", kind);
     for (int i=0;i<13;i++) if (outputs & (1u<<i))
         pos+=snprintf(s+pos,16384-pos,"layout(location=%d) in vec4 a%d[]; layout(location=%d) out vec4 v%d;\n",i,i,i,i);
@@ -474,6 +585,7 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
         pos+=snprintf(s+pos,16384-pos,
             "layout(set=1,binding=%d) uniform sampler2D leaf;\n%s",
             32 + (cutout<0 ? -cutout : (cutout-1)%3), (cutout<0 || cutout>3) ? "layout(set=1,binding=8,std140) uniform Leaf {uvec4 cb8[2];};\n" : "");
+    if(ridge && (pos<0 || (size_t)pos+sizeof ridge_patch+6000>=16384)){free(s);return NULL;}
     if(path){
         if(pos<0 || (size_t)pos+sizeof path_capture+sizeof relief+5500>=16384){free(s);return NULL;}
         pos+=snprintf(s+pos,16384-pos,"%s%s",path_capture,relief);
@@ -482,12 +594,13 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
         pos+=snprintf(s+pos,16384-pos,
             "layout(set=1,binding=7,std140) uniform Coverage {uvec4 cb7[2];};\n");
     pos+=snprintf(s+pos,16384-pos,
-        "void capture(){\n"
+        "void capture(vec3 da,vec3 db,vec3 dc,vec2 center,uint face){\n"
         " if(enabled[0]==0u||mesh.stats[13]!=0u)return;\n"
         " vec3 p[3];for(int i=0;i<3;i++){\n"
         "  p[i]=world[i].xyz/world[i].w;\n"
         "  if(!all(lessThan(abs(p[i]),vec3(100000.))))return;\n"
         " }\n"
+        " if(face!=0u){p[0]=da;p[1]=db;p[2]=dc;}\n"
         " vec3 n=cross(p[1]-p[0],p[2]-p[0]); if(dot(n,n)<1e-18)return;\n"
         " uint rgb=packUnorm4x8(vec4(.27,.26,.23,1)); uvec2 opacity=uvec2(~0u);\n"
         );
@@ -497,7 +610,7 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
     if (cutout<0 || mode==WORLD_SOLID)
         pos+=snprintf(s+pos,16384-pos,
             " vec4 tr=%s;\n"
-            " vec2 uv=((a0[0].xy+a0[1].xy+a0[2].xy)/3.-tr.zw)*tr.xy;\n"
+            " vec2 uv=((face==0u?(a0[0].xy+a0[1].xy+a0[2].xy)/3.:center)-tr.zw)*tr.xy;\n"
             " rgb=packUnorm4x8(vec4(textureLod(leaf,vec2(uv.x,1.-uv.y),3.).rgb,1.));\n",transform);
     if (cutout>0 && mode!=WORLD_SOLID)
         pos+=snprintf(s+pos,16384-pos,
@@ -525,7 +638,7 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
         "  if(category!=3&&objectKey[0]!=0u&&mesh.stats[12]!=0u){\n"
         "   Index table=Index(uvec2(mesh.stats[8],mesh.stats[9]));\n"
         "   uvec3 cell=uvec3(ivec3(floor((p[0]+p[1]+p[2])/12.)));\n"
-        "   uint key=objectKey[0]^(uint(gl_PrimitiveIDIn)*0x9e3779b9u)^(cell.x*73856093u)^(cell.y*19349663u)^(cell.z*83492791u);\n"
+        "   uint key=objectKey[0]^(face*0x85ebca6bu)^(uint(gl_PrimitiveIDIn)*0x9e3779b9u)^(cell.x*73856093u)^(cell.y*19349663u)^(cell.z*83492791u);\n"
         "   key^=key>>16;key*=0x7feb352du;key^=key>>15;key*=0x846ca68bu;key^=key>>16;key=clamp(key,1u,0xfffffffeu);\n"
         "   if(!publishTriangle(table,mesh.stats[12],key,idx+1u))atomicAdd(mesh.stats[7],1u);\n"
         "  }\n"
@@ -550,10 +663,13 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
         " mesh.v[3*idx+1]=uvec4(floatBitsToUint(p[1]),opacity.x);\n"
         " mesh.v[3*idx+2]=uvec4(floatBitsToUint(p[2]),opacity.y);\n"
         "}\n"
-        "void main(){%scapture();if(enabled[0]==3u)return;for(int i=0;i<3;i++){gl_Position=gl_in[i].gl_Position;\n",
-        path ? "if(gl_InvocationID!=0){stonePatch();return;}" : "");
+        "%s\n"
+        "void main(){%scapture(vec3(0),vec3(0),vec3(0),vec2(0),0u);if(enabled[0]==3u)return;for(int i=0;i<3;i++){gl_Position=gl_in[i].gl_Position;\n",
+        ridge ? ridge_patch : "",
+        ridge ? "if(enabled[0]>512u && ridgePatch())return;" : path ? "if(gl_InvocationID!=0){stonePatch();return;}" : "");
     for (int i=0;i<13;i++) if (outputs & (1u<<i))
         pos+=snprintf(s+pos,16384-pos,"v%d=a%d[i];\n",i,i);
+    if(ridge)pos+=snprintf(s+pos,16384-pos,"ridgePoint=enabled[0]>512u && abs(world[i].w)>1e-6 ? vec4(world[i].xyz/world[i].w,.01*float(enabled[0]-512u)) : vec4(0);\n");
     if(path)pos+=snprintf(s+pos,16384-pos,"pathActive=rayRow.y-1.;\n");
     strcpy(s+pos,"EmitVertex();}EndPrimitive();}\n");
     return s;

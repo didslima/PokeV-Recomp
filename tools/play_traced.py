@@ -99,6 +99,8 @@ def main():
     parser.add_argument("--rain-wetness", type=float, help="wetness driven by observed rain draws (0 to 1)")
     parser.add_argument("--wetness", type=float, default=0., help="manual outdoor surface wetness (0 to 1)")
     parser.add_argument("--path-height", action="store_true", help="displace stepping stones with a compatible HD alpha height map")
+    parser.add_argument("--cliff-detail", type=int, help="experimental rock subdivision and relief on identified gray cliffs (0 to 100, default off)")
+    parser.add_argument("--actor-palette", type=float, help="luminance-preserving actor color shift (0 to 1, default off)")
     parser.add_argument("--actor-ramp", type=float, help="soft direct-light bands for actors (0 to 1)")
     parser.add_argument("--coat", action="store_true", help="enable rough diffuse shading on creature bodies")
     parser.add_argument("--skin-ior", type=float, help="skin refractive index for dielectric F0, 1.30 to 1.50")
@@ -150,6 +152,10 @@ def main():
         parser.error("--rain-wetness must be between 0 and 1")
     if not 0 <= options.wetness <= 1:
         parser.error("--wetness must be between 0 and 1")
+    if options.cliff_detail is not None and not 0 <= options.cliff_detail <= 100:
+        parser.error("--cliff-detail must be between 0 and 100")
+    if options.actor_palette is not None and not 0 <= options.actor_palette <= 1:
+        parser.error("--actor-palette must be between 0 and 1")
     if options.actor_ramp is not None and not 0 <= options.actor_ramp <= 1:
         parser.error("--actor-ramp must be between 0 and 1")
     if options.sky_palette is not None and not 0 <= options.sky_palette <= 1:
@@ -199,6 +205,10 @@ def main():
         env["LARECOMP_WORLD_ACTOR_SHADE"] = str(options.actor_shade)
     if options.actor_stops is not None:
         env["LARECOMP_WORLD_ACTOR_STOPS"] = str(options.actor_stops)
+    if options.cliff_detail is not None:
+        env["LARECOMP_WORLD_RIDGE"] = str(options.cliff_detail)
+    if options.actor_palette is not None:
+        env["LARECOMP_WORLD_ACTOR_PALETTE"] = str(options.actor_palette)
     if options.actor_ramp is not None:
         env["LARECOMP_WORLD_ACTOR_RAMP"] = str(options.actor_ramp)
     if options.coat:
