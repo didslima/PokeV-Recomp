@@ -28,26 +28,32 @@
             "        vec2 shift=vec2(cloudRand(vec3(id,9.)),cloudRand(vec3(id,17.)))-.5;\n" \
             "        float seed=cloudRand(vec3(id,31.));\n" \
             "        vec2 d=uv-corner-shift*.48;\n" \
-            "        float dy=(h-.32-.25*seed)*1.25;\n" \
-            "        float cap=max(0.,1.-(dot(d,d)+dy*dy)/.55);\n" \
+            "        float dy=(h-.30-.32*seed)*1.45;\n" \
+            "        float cap=max(0.,1.-(dot(d,d)+dy*dy)/(.32+.23*seed));\n" \
             "        field=max(field,cap);\n" \
             "    }\n" \
             "    return field;\n" \
             "}\n" \
-            "float cloudDensity(vec3 p,vec2 cfg){\n" \
+            "float cloudMass(vec3 p,vec2 cfg,float span){\n" \
             "    float h=(p.y-cloudBase)/cloudDepth;\n" \
             "    if(h<=0.||h>=1.)return 0.;\n" \
             "    vec3 q=vec3(p.x+cfg.y*6.,p.y,p.z+cfg.y*2.)/520.;\n" \
             "    vec3 r=vec3(.8*q.x+.6*q.z,q.y,.8*q.z-.6*q.x);\n" \
-            "    float broad=.32*cloudNoise(q*.42)+.45*cloudNoise(q);\n" \
+            "    // Two scales of organization leave clear lanes between cloud banks.\n" \
+            "    float bank=cloudNoise(q*.39);\n" \
+            "    float broad=.38*bank+.38*cloudNoise(q);\n" \
+            "    float resolved=1.-smoothstep(12.,64.,span);\n" \
             "    float puff=cloudNoise(r.zxy*6.8+17.);\n" \
-            "    float rim=cloudNoise((q.yzx+.042*puff)*19.4+3.);\n" \
-            "    float cap=cloudLobes(r.xz*2.35+.17*(puff-.5),h);\n" \
-            "    float shape=broad+.155*cap+.096*puff+.052*rim;\n" \
-            "    float edge=.13*pow(abs(2.*h-1.),2.)+.045*h;\n" \
-            "    float body=smoothstep(.542,.595,shape+.42*(cfg.x-.5)-.022-edge);\n" \
+            "    float rim=.5;\n" \
+            "    if(resolved>0.)rim=mix(.5,cloudNoise((q.yzx+.042*puff)*19.4+3.),resolved);\n" \
+            "    float cap=cloudLobes(r.xz*1.68+.12*(puff-.5),h);\n" \
+            "    float shape=broad+.204*cap+.094*puff+.045*rim;\n" \
+            "    float edge=.17*pow(abs(2.*h-1.),2.)+.024*h;\n" \
+            "    float width=.025+.03*(1.-resolved);\n" \
+            "    float body=smoothstep(-width,width,shape+.42*(cfg.x-.5)-.604-edge);\n" \
             "    return body*smoothstep(0.,.11,h)*(1.-smoothstep(.88,1.,h));\n" \
             "}\n" \
+            "float cloudDensity(vec3 p,vec2 cfg){return cloudMass(p,cfg,0.);}\n" \
             "float cloudLight(vec3 p,vec3 l,vec2 cfg,int taps){\n" \
             "    if(cfg.x<=0.||l.y<.015||p.y>=cloudBase+cloudDepth)return 1.;\n" \
             "    p+=l*max(0.,(cloudBase-p.y)/l.y);\n" \
@@ -75,7 +81,7 @@
             "    for(int j=0;j<int(ceil(intervals));j++){\n" \
             "        float span=min(1.,intervals-float(j));\n" \
             "        vec3 q=p+d*(start+(float(j)+.5*span)*stepLen);\n" \
-            "        float density=cloudDensity(q,cfg);\n" \
+            "        float density=cloudMass(q,cfg,stepLen*length(d.xz));\n" \
             "        if(density<.001)continue;\n" \
             "        float scatter=1.-exp(-density*stepLen*span*.009);\n" \
             "        float sun=cloudLight(q,l,cfg,3);\n" \
@@ -83,9 +89,9 @@
             "        float skyAccess=mix(1.,.58+.42*altitude,density);\n" \
             "        // Shape the direct lobe without introducing an unlit emission term.\n" \
             "        float lit=smoothstep(.12,.72,sun);\n" \
-            "        vec3 tint=mix(vec3(.81,.95,1.15),vec3(1.,.98,.96),lit);\n" \
+            "        vec3 tint=mix(vec3(.71,1.,1.24),vec3(1.,.99,.94),lit);\n" \
             "        vec3 lighting=ambient*tint*(1.55*skyAccess);\n" \
-            "        float key=mix(sun,lit,.38);\n" \
+            "        float key=mix(sun,lit,.49);\n" \
             "        lighting+=beam*vec3(1.,.98,.93)*(phase*key+.042*sqrt(sun));\n" \
             "        result+=visibility*scatter*lighting;\n" \
             "        visibility*=1.-scatter;\n" \

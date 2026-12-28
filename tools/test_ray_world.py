@@ -638,6 +638,13 @@ void main(){
     if(!(massAtPoint>=0.&&massAtPoint<=1.) || abs(massAtPoint-carried)>.0001 ||
        cloudDensity(vec3(at.x,cloudBase+.01,at.z),weatherTest)>.00001 ||
        cloudDensity(vec3(at.x,cloudBase+cloudDepth-.01,at.z),weatherTest)>.00001)residual+=1.;
+    for(int band=0;band<=4;band++){
+        float span=float(band)*16.;
+        float filtered=cloudMass(parcel,weatherTest,span);
+        if(!(filtered>=0.&&filtered<=1.) || (band==0 && filtered!=massAtPoint) ||
+           cloudMass(parcel,vec2(.4,13.),span)>filtered ||
+           abs(filtered-cloudMass(parcel-vec3(48,0,16),weatherTest+vec2(0,8),span))>.0001)residual+=1.;
+    }
     float trans=cloudShadow(at,up,weatherTest);
     vec3 seen=cloudSky(at,up,up,vec3(0),vec3(1),weatherTest,6);
     if(!(trans>0. && trans<=1.) || abs(seen.r-trans)>.004 ||

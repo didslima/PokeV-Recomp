@@ -1659,7 +1659,10 @@ In the traced outdoor preset, weather row zero keeps the native cloud
 shadow mask disabled. Its next two components carry coverage and wind
 time. The replacement sky integrates a 340 m thick noise field starting
 at 980 m world height. Offset ellipsoidal lobes on a rotated grid
-break up the larger regions. Two finer noise bands erode their edges.
+break up the larger regions. A shared seed varies their height and
+radius. Two finer noise bands erode their edges. Long horizontal
+march steps fade the finest band and soften the density threshold to
+reduce aliasing near the horizon.
 Dense lower regions receive less sky illumination. Cool scattered
 light and a soft direct-light ramp separate the shaded and sunlit
 volumes. The primary ray takes extra samples toward the horizon, with
