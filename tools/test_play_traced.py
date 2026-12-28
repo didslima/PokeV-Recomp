@@ -41,6 +41,12 @@ class TracedLaunch(unittest.TestCase):
         self.assertEqual(self.launch("--eyes", "--fabric"),
                          dict(default, LARECOMP_WORLD_EYES="1", LARECOMP_WORLD_FABRIC="1"))
 
+    def test_actor_ramp(self):
+        default = self.launch("--skin", "--coat")
+        self.assertNotIn("LARECOMP_WORLD_ACTOR_RAMP", default)
+        self.assertEqual(self.launch("--skin", "--coat", "--actor-ramp", "0.75"),
+                         dict(default, LARECOMP_WORLD_ACTOR_RAMP="0.75"))
+
     def test_skin_reflectance(self):
         default = self.launch("--skin")
         self.assertNotIn("LARECOMP_WORLD_SKIN_IOR", default)
@@ -75,6 +81,7 @@ class TracedLaunch(unittest.TestCase):
 
     def test_invalid(self):
         for option, values in (("--sun-rays", ("0", "33", "1.5")),
+                               ("--actor-ramp", ("-0.1", "1.1", "nan")),
                                ("--skin-ior", ("1.29", "1.501", "nan")),
                                ("--diffuse-paths", ("0", "25", "nan")),
                                ("--grass-transmission", ("0.01", "-1", "inf")),

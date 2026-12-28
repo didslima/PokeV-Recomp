@@ -91,6 +91,7 @@ def main():
     parser.add_argument("--rain-wetness", type=float, default=0., help="wetness driven by observed rain draws (0 to 1)")
     parser.add_argument("--wetness", type=float, default=0., help="manual outdoor surface wetness (0 to 1)")
     parser.add_argument("--path-height", action="store_true", help="displace stepping stones with a compatible HD alpha height map")
+    parser.add_argument("--actor-ramp", type=float, help="soft direct-light bands for actors (0 to 1)")
     parser.add_argument("--coat", action="store_true", help="enable rough diffuse shading on creature bodies")
     parser.add_argument("--skin-ior", type=float, help="skin refractive index for dielectric F0, 1.30 to 1.50")
     parser.add_argument("--skin", action="store_true", help="enable outdoor skin diffusion and thin-surface transmission")
@@ -124,6 +125,8 @@ def main():
         parser.error("--rain-wetness must be between 0 and 1")
     if not 0 <= options.wetness <= 1:
         parser.error("--wetness must be between 0 and 1")
+    if options.actor_ramp is not None and not 0 <= options.actor_ramp <= 1:
+        parser.error("--actor-ramp must be between 0 and 1")
     if not 0 <= options.clouds <= 1:
         parser.error("--clouds must be between 0 and 1")
     if not 0 <= options.day_key <= .18:
@@ -152,6 +155,8 @@ def main():
         env["LARECOMP_WORLD_PATH_BLEND"] = "1"
     if options.path_height or options.path_blend:
         env["LARECOMP_WORLD_PATH_HEIGHT"] = "1"
+    if options.actor_ramp is not None:
+        env["LARECOMP_WORLD_ACTOR_RAMP"] = str(options.actor_ramp)
     if options.coat:
         env["LARECOMP_WORLD_COAT"] = "1"
     if options.skin_ior is not None:

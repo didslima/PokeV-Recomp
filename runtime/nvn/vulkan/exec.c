@@ -8552,7 +8552,7 @@ static bool water_path_enabled(void) {
 }
 
 
-static TexBackend *receiver_dump[5], *dermal_pair[3];
+static TexBackend *receiver_dump[5], *dermal_pair[3], *plane_pair[2];
 static TexBackend *rr_depth, *sun_dump, *bounce_dump, *gloss_dump, *emission_dump, *fixture_dump[3], *rejected_dump[2], *live_dump, *blade_dump, *bias_dump, *filtered_sun_dump, *connection_dump, *balance_dump;
 static NvnTexEntry *gtao_tex_entry(ShaderInfo *si, int i);
 static struct {
@@ -11058,7 +11058,8 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[95]; // 93-94: raw lobes. 92: daylight meter. 91: wet ground.
+    static TexBackend img[97]; // 95-96: diffuse plane comparison.
+    // 93-94: raw lobes. 92: daylight meter. 91: wet ground.
     // 90: rough body comparison. 88-89: actor normals and audit. 86-87: dermal controls.
      // 84-85: outfit roughness and original. 83: pre-RR transmission. 80-82: receiver audit.
      // 78-79: glossy surface guides.
@@ -12506,6 +12507,11 @@ static TexBackend *rr_control;
 static TexBackend *skin_pair[2], *world_pair[2], *transmission_dump, *transmission_off, *transmission_on;
 static uint64_t skin_pair_frame;
 void vk_save_skin_pair(uint64_t frame) {
+    if (plane_pair[0]) {
+        renderer_save_texture_tex(plane_pair[0],"build/planes_off.png");
+        renderer_save_texture_tex(plane_pair[1],"build/planes_on.png");
+        plane_pair[0]=plane_pair[1]=NULL;
+    }
     if (dermal_pair[0]) {
         renderer_save_texture_tex(dermal_pair[0],"build/dermal_off.png");
         renderer_save_texture_tex(dermal_pair[1],"build/dermal_on.png");
@@ -13485,9 +13491,10 @@ static void ssgi_apply(TexBackend *tb) {
             post_pass(cb,"bounce_view.frag",&lit,1,gather_pair[1],NULL,false);
         }
         // Signed diffuse-only exchange in linear HDR, before slab transmission and RR.
+        float planes=fminf(1,fmaxf(0,gtao_env("LARECOMP_WORLD_ACTOR_RAMP",0)));
         float dermal=gtao_env("LARECOMP_WORLD_DERMAL",0);
         float coat=material && gtao_env("LARECOMP_WORLD_MATERIALS",1) ? gtao_env("LARECOMP_WORLD_COAT",0) : 0;
-        if (world_relight && !room_active && world_stencil && !pc[30] && (dermal>0 || coat>0) &&
+        if (world_relight && !room_active && world_stencil && !pc[30] && (dermal>0 || coat>0 || planes>0) &&
             (pc[31]==.25f || pc[31]>=1.f) && w==tb->width && h==tb->height) {
             if (pair && sun_dump) {
                 dermal_pair[0]=post_image(86,w,h);
@@ -13500,11 +13507,12 @@ static void ssgi_apply(TexBackend *tb) {
             float gain=fminf(1,fmaxf(0,coat))*fmaxf(1,pc[31]);
             // Only split the two stencil classes for same-frame diagnostics.
             di[29]=pair && sun_dump ? 0.f : gain;
+            di[30]=pair && sun_dump ? 0.f : planes*fmaxf(1,pc[31]);
             post_pc_big=di;
             VkImageView layers[]={gtao.depth,normal_view,base,world_stencil,a[6]};
             int count=post_nearest_count;
             post_nearest_count=4;
-            if (di[27]>0 || di[29]>0)
+            if (di[27]>0 || di[29]>0 || di[30]>0)
                 post_pass_ex(cb,"world_dermal.frag",layers,5,tb,NULL,false,NULL,4);
             if (pair && sun_dump) {
                 dermal_pair[1]=post_image(87,w,h);
@@ -13515,6 +13523,15 @@ static void ssgi_apply(TexBackend *tb) {
                     post_pass_ex(cb,"world_dermal.frag",layers,5,tb,NULL,false,NULL,4);
                     dermal_pair[2]=post_image(90,w,h);
                     post_pass(cb,"bounce_view.frag",&lit,1,dermal_pair[2],NULL,false);
+                }
+                if (planes>0) {
+                    plane_pair[0]=post_image(95,w,h);
+                    post_pass(cb,"bounce_view.frag",&lit,1,plane_pair[0],NULL,false);
+                    di[27]=di[29]=0;
+                    di[30]=planes*fmaxf(1,pc[31]);
+                    post_pass_ex(cb,"world_dermal.frag",layers,5,tb,NULL,false,NULL,4);
+                    plane_pair[1]=post_image(96,w,h);
+                    post_pass(cb,"bounce_view.frag",&lit,1,plane_pair[1],NULL,false);
                 }
             }
             post_nearest_count=count;

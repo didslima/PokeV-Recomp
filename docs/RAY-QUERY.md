@@ -477,6 +477,7 @@ frames. Other rendering paths may still use the base renderer.
 | `LARECOMP_WORLD_SHADE_EV` | 1 | Scale emitted radiance from those shades in stops, −8 to +12 |
 | `LARECOMP_WORLD_ACTOR_FACING` | 0 | Orient actor shading normals consistently for primary lighting, bounce rays and reconstruction |
 | `LARECOMP_WORLD_FABRIC` | 0 | Widen selected dielectric outfit highlights in the traced material inputs |
+| `LARECOMP_WORLD_ACTOR_RAMP` | 0 | Soft direct diffuse lighting bands on outdoor actors, 0 to 1 |
 | `LARECOMP_WORLD_COAT` | 0 | Directional diffuse response on rough creature body surfaces, 0 to 1 |
 | `LARECOMP_WORLD_DERMAL` | 0 | Outdoor direct diffuse exchange on visible skin, 0 to 1 |
 | `LARECOMP_WORLD_TRANSMISSION` | 0 | Strength of the outdoor backlighting approximation for skin and red creature body material, 0 to 1 |
@@ -1255,6 +1256,22 @@ With `LARECOMP_WORLD_RECEIVER_DUMP=1` and a paired sun capture, use
 `tools/test_ray_world.py --log game.log --eyes` to check the original
 and adjusted roughness. Inspect a frame with open eyes. The test
 checks material selection, not the appearance of later highlights.
+
+### Soft actor lighting
+
+Try `--actor-ramp 0.7` with `tools/play_traced.py`. This blends the
+outdoor key light's cosine with three smooth lighting bands. The ramp
+starts at zero and the same traced visibility multiplies both responses,
+so it cannot light the back of a face or erase a cast shadow. The change
+is confined to outfit (4), skin (21) and creature body (22) stencils.
+These classify surfaces, so some accessories can also be affected.
+There is no outline or color quantization. Indirect light, glossy
+reflections, diffusion, coat and transmission retain their own responses.
+
+With paired receiver diagnostics, compare `planes_off.png` and
+`planes_on.png` after the coat pass and before transmission. The normal
+render path folds this into the existing diffuse correction when active.
+The capture test checks continuity between passes and stencil isolation.
 
 ### Rough creature surfaces
 
