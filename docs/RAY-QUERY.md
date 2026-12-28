@@ -1736,3 +1736,9 @@ with rendered frames. This first version assumes an observer below
 the layer, excludes room portals, and fades the volume near the horizon.
 It adds shader cost, especially with several glossy samples. The native
 and hybrid presets retain their previous weather paths.
+
+### Paired roughness trials
+
+Use `python tools/bake_roughness.py inputs.csv path/to/hd new-overlay --texconv path/to/texconv.exe` with reviewed scalar maps. The CSV columns are `hash,albedo,normal,kind,name` with three lowercase 16-character texture hashes, a recipe key from the script and a descriptive name. Optional `source_sha256` checks the original roughness file. Use a fresh directory. Leave packed maps and unknown aliases out. Check results.jsonl for each completed map. Avoid stacking additional runtime roughness gains.
+
+For a diagnostic run, enable HD textures, world relighting and synchronous uploads (`LARECOMP_TEX_HD_ASYNC=0`). Set `LARECOMP_MATERIAL_OVERLAY` to the overlay directory and `LARECOMP_MATERIAL_PAIR` to a positive frame N after streaming settles. Request captures N and N+32 using `LARECOMP_SHOT_AT`. The renderer holds the directional key, swaps matching live HD images after N and saves the finish buffers to build/finish-before.png and build/finish-after.png. Inspect red for roughness. The swap applies only to resident images and lasts until reload. Confirm both key vectors in the pair log, then compare static surfaces. Animation, weather and temporal noise may vary. A binding alone cannot establish visible coverage.
