@@ -957,6 +957,36 @@ static void hd_frame(void) {
     }
 }
 
+// Single-run material comparison. Use the normal synchronous DDS loader so
+// descriptors and the old image follow their standard deferred retirement.
+static void hd_pair_swap(void) {
+    static long at = -2;
+    if (at == -2) {
+        const char *e = ENV("LARECOMP_MATERIAL_PAIR");
+        at = e && atoi(e)>0 ? atol(e)+1 : -1;
+    }
+    if (at < 0 || vk_frame_counter() < (uint64_t)at) return;
+    at = -1;
+    const char *dir = ENV("LARECOMP_MATERIAL_OVERLAY");
+    if (!dir || !*dir || hd_on <= 0 || hd_async_on()) return;
+    HdSet overlay = {0};
+    hd_scan(&overlay,dir);
+    int replaced=0;
+    for (int i=0;i<g_nlive;i++) {
+        TexBackend *b=g_live[i];
+        if (!b->hd || b->dynamic || b->layers!=1 || !hd_set_has(&overlay,b->data_hash)) continue;
+        char path[1024];
+        int n=snprintf(path,sizeof path,"%s/%016llx.dds",dir,(unsigned long long)b->data_hash);
+        if (n<0 || (size_t)n>=sizeof path) continue;
+        if (hd_load_dds(b->owner,b,b->data_hash,path)) {
+            LOG("[pair] installed %016llx\n",(unsigned long long)b->data_hash);
+            replaced++;
+        }
+    }
+    LOG("[pair] switched %d live images at %llu\n",replaced,(unsigned long long)vk_frame_counter());
+    free(overlay.h);
+}
+
 // F1 > Textures (setting tex_hd) changed: between frames, every live texture goes back to the game's image or is
 // looked up in the pack again (the next upload check rehashes it)
 static void hd_switch(void) {
@@ -1013,6 +1043,7 @@ void renderer_save_texture_tex(TexBackend *b, const char *path);
 void vk_texdump_process(void) {
     hd_switch();
     hd_frame();
+    hd_pair_swap();
     static uint64_t logged_n, logged_at;  // (every ~10 s that saw any: the render thread's time on the pack)
     uint64_t now = SDL_GetTicksNS();
     if (hd_rt_n != logged_n && now - logged_at > 10000000000ull) {

@@ -8612,6 +8612,8 @@ static bool water_path_enabled(void) {
 }
 
 
+static TexBackend *pair_finish;
+static bool pair_after;
 static TexBackend *receiver_dump[5], *dermal_pair[3], *plane_pair[2], *palette_pair[2];
 static TexBackend *rr_depth, *sun_dump, *bounce_dump, *gloss_dump, *emission_dump, *fixture_dump[3], *rejected_dump[2], *live_dump, *blade_dump, *bias_dump, *filtered_sun_dump, *connection_dump, *balance_dump;
 static NvnTexEntry *gtao_tex_entry(ShaderInfo *si, int i);
@@ -12226,6 +12228,20 @@ static void sun_visibility(Prog *pr, VkFormat depth_format, VkImageView depth, V
         if (world_relight) {
             // Share the same direction with the visibility pass, atmosphere,
             // transport and water. Leave the guest light buffer untouched.
+            // Diagnostic captures: sample the game's own light once and hold
+            // direction and radiance across the short history settling interval.
+            uint64_t start=(uint64_t)gtao_env("LARECOMP_MATERIAL_PAIR",0);
+            if (start && frame+4>=start && frame<=start+34) {
+                static uint64_t held;
+                static float key[6];
+                if (held!=start) {
+                    memcpy(key,pc+20,12);
+                    memcpy(key+3,world_pc+24,12);
+                    held=start;
+                }
+                memcpy(pc+20,key,12);
+                memcpy(world_pc+24,key+3,12);
+            }
             world_light_arc(pc+20,gtao_env("LARECOMP_WORLD_SOLAR_ARC",0));
             memcpy(world_pc+20,pc+20,3*sizeof(float));
             // The game keeps elevation close to 40 degrees even at night.
@@ -12690,6 +12706,10 @@ void vk_save_skin_pair(uint64_t frame) {
         renderer_save_texture_tex(terminal_pair[1],"build/terminal_after.png");
         terminal_pair[0]=terminal_pair[1]=NULL;
     }
+    if (pair_finish) {
+        renderer_save_texture_tex(pair_finish,pair_after?"build/finish-after.png":"build/finish-before.png");
+        pair_finish=NULL;
+    }
     if (receiver_dump[0]) {
         renderer_save_texture_tex(receiver_dump[0],"build/receiver_color.png");
         renderer_save_texture_tex(receiver_dump[1],"build/receiver_finish.png");
@@ -13146,6 +13166,26 @@ static void ssgi_apply(TexBackend *tb) {
             post_nearest_count=saved_count;
             base=post_view(ground);
             if (sun_dump) LOG("[world] ground wetness %.3f\n",wet);
+        }
+        uint64_t pair_start=(uint64_t)gtao_env("LARECOMP_MATERIAL_PAIR",0);
+        uint64_t pair_frame=vk_frame_counter();
+        if (pair_start && (pair_frame==pair_start || pair_frame==pair_start+32) &&
+            world_relight && material && world_stencil && !pair_finish) {
+            VkImageView inputs[]={gtao.depth,normal_view,base,material,world_stencil};
+            float audit[32];
+            memcpy(audit,world_pc,sizeof audit);
+            audit[28]=1.f;
+            const float *saved_pc=post_pc_big;
+            int saved_count=post_nearest_count;
+            post_nearest_count=5;
+            post_pc_big=audit;
+            pair_after=pair_frame!=pair_start;
+            pair_finish=post_image(81,w,h);
+            post_pass(cb,"world_receiver.frag",inputs,5,pair_finish,NULL,false);
+            post_pc_big=saved_pc;
+            post_nearest_count=saved_count;
+            LOG("[pair] %llu sun %.6f %.6f %.6f power %.5f %.5f %.5f\n",
+                (unsigned long long)pair_frame,world_pc[20],world_pc[21],world_pc[22],world_pc[24],world_pc[25],world_pc[26]);
         }
         if (sun_dump && world_relight && material && world_stencil && gtao_env("LARECOMP_WORLD_RECEIVER_DUMP",0)) {
             VkImageView inputs[]={gtao.depth,normal_view,base,material,world_stencil};
