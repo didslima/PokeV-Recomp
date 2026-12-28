@@ -106,7 +106,7 @@ def main():
     parser.add_argument("--clouds", type=float, default=float(PRESET["LARECOMP_WORLD_CLOUDS"]),
                         help="volumetric coverage from 0 (clear) to 1 (default %(default)s)")
     parser.add_argument("--day-key", type=float, help="outdoor daylight exposure target (0 to 0.18, default off)")
-    parser.add_argument("--actor-stops", type=float, help="extra night shadow exposure on actors (0 to 2 stops)")
+    parser.add_argument("--actor-stops", type=float, help="extra actor shadow exposure indoors and at night (0 to 2 stops)")
     parser.add_argument("--night-shadows", type=float,
                         help="additional night shadow exposure in stops, 0 to 2 (default off)")
     parser.add_argument("--moonlight", type=float, default=float(PRESET["LARECOMP_WORLD_MOONLIGHT"]),

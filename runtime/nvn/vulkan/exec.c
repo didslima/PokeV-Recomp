@@ -12897,6 +12897,42 @@ static void world_rr(VkCommandBuffer cb, TexBackend *tb, VkImageView lit, uint64
     width=w; height=h; next=frame+1; stamp=now; interior=room;
 }
 
+// Apply the same bounded camera curve to the resolved room or outdoor HDR.
+// Only the outdoor pass meters the whole scene here. Rooms already have a meter.
+static void world_shadow_curve(VkCommandBuffer cb, TexBackend *tb, VkImageView target, VkImageView depth,
+                               float key, float lift, float actor_lift, bool pair) {
+    bool actors=actor_lift>0 && world_stencil;
+    if (lift<=0 && !actors) return;
+    const float *saved=post_pc_big;
+    int nearest=post_nearest_count;
+    post_nearest_count=3;
+    float controls[32]={0};
+    post_pc_big=controls;
+    TexBackend *curve=post_image_f(73,tb->width,tb->height,VK_FORMAT_R16_SFLOAT);
+    VkImageView input[]={target,depth,world_stencil};
+    VkImageView adjustment=post_view(curve);
+    for (int actor=0; actor<=(int)actors; actor++) {
+        if (!actor && lift<=0.f) continue;
+        bool compare=pair && actor==(int)actors;
+        if (compare) {
+            night_pair[0]=post_image(74,tb->width,tb->height);
+            post_pass(cb,"bounce_view.frag",&target,1,night_pair[0],NULL,false);
+            if (actor) LOG("[world] actor meter comparison\n");
+        }
+        controls[0]=actor ? key*1.5f : key;
+        controls[3]=actor ? actor_lift : lift;
+        post_pass(cb,actor ? "world_actor_exposure.frag" : "world_night_curve.frag",
+                  input,actor ? 3 : 2,curve,NULL,false);
+        post_pass_ex(cb,"world_gain.frag",&adjustment,1,tb,NULL,false,NULL,3);
+        if (compare) {
+            night_pair[1]=post_image(75,tb->width,tb->height);
+            post_pass(cb,"bounce_view.frag",&target,1,night_pair[1],NULL,false);
+        }
+    }
+    post_pc_big=saved;
+    post_nearest_count=nearest;
+}
+
 static void ssgi_apply(TexBackend *tb) {
     float pc[32];
     memcpy(pc, gtao.pc, sizeof pc);  // (the camera: gtao_before_lighting)
@@ -13516,6 +13552,10 @@ static void ssgi_apply(TexBackend *tb) {
             gather_pair[1]=post_image(72,tb->width,tb->height);
             post_pass(cb,"bounce_view.frag",&lit,1,gather_pair[1],NULL,false);
         }
+        if (room_active && world_relight && !pc[30] && pc[31]==.5f && w==tb->width && h==tb->height) {
+            float lift=fminf(2.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_ACTOR_STOPS",0)));
+            world_shadow_curve(cb,tb,lit,gtao.depth,.065f,0.f,lift,pair && sun_dump);
+        }
         // Signed diffuse-only exchange in linear HDR, before slab transmission and RR.
         float planes=fminf(1,fmaxf(0,gtao_env("LARECOMP_WORLD_ACTOR_RAMP",0)));
         float dermal=gtao_env("LARECOMP_WORLD_DERMAL",0);
@@ -13996,31 +14036,7 @@ static void water_apply_pending(void) {
             }
             float actor_lift=fminf(2.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_ACTOR_STOPS",0)));
             bool actor_curve=night>0 && actor_lift>0 && world_stencil && !room_active;
-            if (night>0 && (lift>0 || actor_curve)) {
-                TexBackend *curve=post_image_f(73,tb->width,tb->height,VK_FORMAT_R16_SFLOAT);
-                VkImageView input[]={target,dnow,world_stencil};
-                VkImageView adjustment=post_view(curve);
-                // Global exposure first, then the optional actor curve. When
-                // comparing both, isolate just the final adjustment.
-                for (int actor=0; actor<=(int)actor_curve; actor++) {
-                    if (!actor && lift<=0.f) continue;
-                    bool compare=pair && actor==(int)actor_curve;
-                    if (compare) {
-                        night_pair[0]=post_image(74,tb->width,tb->height);
-                        post_pass(vk_cmd(),"bounce_view.frag",&target,1,night_pair[0],NULL,false);
-                        if (actor) LOG("[world] actor meter comparison\n");
-                    }
-                    controls[0]=actor ? key*1.5f : key;
-                    controls[3]=(actor ? actor_lift : lift)*night;
-                    post_pass(vk_cmd(),actor ? "world_actor_exposure.frag" : "world_night_curve.frag",
-                              input,actor ? 3 : 2,curve,NULL,false);
-                    post_pass_ex(vk_cmd(),"world_gain.frag",&adjustment,1,tb,NULL,false,NULL,3);
-                    if (compare) {
-                        night_pair[1]=post_image(75,tb->width,tb->height);
-                        post_pass(vk_cmd(),"bounce_view.frag",&target,1,night_pair[1],NULL,false);
-                    }
-                }
-            }
+            if (night>0) world_shadow_curve(vk_cmd(),tb,target,dnow,key,lift*night,actor_curve?actor_lift*night:0,pair);
             previous=f+1;
             if (pair) LOG("[world] %s meter key %.4f\n",day>0?"day":"night",key);
         }
