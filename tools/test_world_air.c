@@ -39,8 +39,21 @@ int main(void) {
             }
         }
     }
+    memcpy(reference,multi,sizeof multi);
+    world_sky_palette(reference,0);
+    assert(!memcmp(reference,multi,sizeof multi));
+    world_sky_palette(reference,1);
+    assert(reference[0][AIR_WIDTH-1][0]<multi[0][AIR_WIDTH-1][0]);
+    for (int m=0;m<3;m++) {
+        assert(!memcmp(reference[m][0],multi[m][0],sizeof multi[m][0]));
+        for (int i=0;i<AIR_WIDTH;i++) {
+            const float *a=multi[m][i], *b=reference[m][i];
+            assert(fabs(.2126*(a[0]-b[0])+.7152*(a[1]-b[1])+.0722*(a[2]-b[2]))<1e-7);
+        }
+    }
     air[0]=air[1]=air[2]=0;
     world_sky(multi,air,5);
+    world_sky_palette(multi,1);
     for (int c=0;c<3;c++) assert(!flux(multi,c));
     return 0;
 }

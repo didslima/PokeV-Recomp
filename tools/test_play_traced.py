@@ -41,6 +41,15 @@ class TracedLaunch(unittest.TestCase):
         self.assertEqual(self.launch("--eyes", "--fabric"),
                          dict(default, LARECOMP_WORLD_EYES="1", LARECOMP_WORLD_FABRIC="1"))
 
+    def test_sky_palette(self):
+        key = "LARECOMP_WORLD_SKY_PALETTE"
+        self.assertNotIn(key, self.launch())
+        self.assertEqual(self.launch("--stylized")[key], "0.85")
+        self.assertEqual(self.launch("--sky-palette", "0", "--stylized")[key], "0.0")
+        self.assertEqual(self.launch("--sky-palette", "1")[key], "1.0")
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.launch("--sky-palette", "1.1")
+
     def test_surf(self):
         default = self.launch()
         self.assertNotIn("LARECOMP_WORLD_SURF", default)

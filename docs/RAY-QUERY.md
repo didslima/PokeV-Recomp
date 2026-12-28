@@ -1659,6 +1659,14 @@ result is expected when the scene already meets the target.
 
 ### Volumetric sky
 
+The optional `--sky-palette` setting (`LARECOMP_WORLD_SKY_PALETTE`,
+0 to 1, 0.85 with `--stylized`) shifts daylight toward cyan at higher
+elevations. A linear transform redistributes red into green and blue
+across the three Rayleigh coefficients while preserving luminance.
+It fades out at the horizon and with the measured night weight. The
+sky, reflections and diffuse transport read the same lookup table.
+Direct solar radiance is unchanged.
+
 In the traced outdoor preset, weather row zero keeps the native cloud
 shadow mask disabled. Its next two components carry coverage and wind
 time. The replacement sky integrates a 340 m thick noise field starting

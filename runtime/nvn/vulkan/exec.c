@@ -12251,9 +12251,14 @@ static void sun_visibility(Prog *pr, VkFormat depth_format, VkImageView depth, V
             static WorldSky sky;
             static float previous[7];
             static int last_orders;
+            static float last_palette;
+            float palette=world_relight ? fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_SKY_PALETTE",0)))*
+                                          (1.f-world_night_weight) : 0.f;
             int orders=(int)fminf(12.f,fmaxf(1.f,gtao_env("LARECOMP_WORLD_AIR_ORDERS",5)));
-            if (orders!=last_orders || memcmp(previous,air,sizeof(air))) {
+            if (orders!=last_orders || palette!=last_palette || memcmp(previous,air,sizeof(air))) {
                 world_sky(sky,air,orders);
+                world_sky_palette(sky,palette);
+                last_palette=palette;
                 memcpy(previous,air,sizeof(air));
                 last_orders=orders;
             }

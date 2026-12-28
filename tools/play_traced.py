@@ -103,6 +103,7 @@ def main():
     parser.add_argument("--eyes", action="store_true", help="narrow the glossy reflection on smooth trainer eye surfaces")
     parser.add_argument("--fabric", action="store_true", help="broaden highlights on selected outfit materials")
     parser.add_argument("--native-rain", action="store_true", help="keep the original rain opacity")
+    parser.add_argument("--sky-palette", type=float, help="cool daylight scattering without changing luminance (0 to 1)")
     parser.add_argument("--clouds", type=float, default=float(PRESET["LARECOMP_WORLD_CLOUDS"]),
                         help="volumetric coverage from 0 (clear) to 1 (default %(default)s)")
     parser.add_argument("--day-key", type=float, help="outdoor daylight exposure target (0 to 0.18, default off)")
@@ -122,7 +123,7 @@ def main():
             setattr(options, key, value if options.stylized else 0.)
     if options.stylized:
         options.grass_clusters = options.skin = options.eyes = options.fabric = options.coat = True
-        for key, value in dict(actor_ramp=.72, actor_stops=1.5, skin_ior=1.4, leaf_transmission=.25).items():
+        for key, value in dict(sky_palette=.85, actor_ramp=.72, actor_stops=1.5, skin_ior=1.4, leaf_transmission=.25).items():
             if getattr(options, key) is None:
                 setattr(options, key, value)
     if options.skin_ior is not None and not 1.30 <= options.skin_ior <= 1.50:
@@ -144,6 +145,8 @@ def main():
         parser.error("--wetness must be between 0 and 1")
     if options.actor_ramp is not None and not 0 <= options.actor_ramp <= 1:
         parser.error("--actor-ramp must be between 0 and 1")
+    if options.sky_palette is not None and not 0 <= options.sky_palette <= 1:
+        parser.error("--sky-palette must be between 0 and 1")
     if not 0 <= options.clouds <= 1:
         parser.error("--clouds must be between 0 and 1")
     if not 0 <= options.day_key <= .18:
@@ -199,6 +202,8 @@ def main():
         env["LARECOMP_WORLD_FABRIC"] = "1"
     if options.native_rain:
         env["LARECOMP_WORLD_RAIN"] = "0"
+    if options.sky_palette is not None:
+        env["LARECOMP_WORLD_SKY_PALETTE"] = str(options.sky_palette)
     env["LARECOMP_WORLD_CLOUDS"] = str(options.clouds)
     env["LARECOMP_WORLD_MOONLIGHT"] = str(options.moonlight)
     env["LARECOMP_WORLD_DAY_KEY"] = str(options.day_key)

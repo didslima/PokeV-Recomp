@@ -8,6 +8,24 @@
 enum { AIR_LAYERS=32, AIR_HALF=12, AIR_WIDTH=257 };
 typedef float WorldSky[3][AIR_WIDTH][4];
 
+// Optional daylight palette. Apply the same linear transform to every
+// azimuthal coefficient at a given elevation. This preserves luminance
+// in each direction and leaves neutral haze along the horizon untouched.
+static inline void world_sky_palette(WorldSky sky, float strength) {
+    if (!(strength>0.f)) return;
+    for (int i=0;i<AIR_WIDTH;i++) {
+        float t=fminf(1.f,fmaxf(0.f,(i/(float)(AIR_WIDTH-1)-.04f)/.46f));
+        float shift=.60f*fminf(1.f,strength)*t*t*(3.f-2.f*t);
+        for (int m=0;m<3;m++) {
+            float *rgb=sky[m][i];
+            float red=rgb[0]*shift;
+            rgb[0]-=red;
+            rgb[1]+=red*(.2126f*.86f/.7152f);
+            rgb[2]+=red*(.2126f*.14f/.0722f);
+        }
+    }
+}
+
 static inline void air_source(float mu, const float j[4], float s[3]) {
     const float u=mu*mu, v=1.f-u;
     s[0]=.375f*(j[0]+u*j[1]+.5f*v*(j[0]-j[1]));
