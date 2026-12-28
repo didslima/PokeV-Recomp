@@ -2329,6 +2329,7 @@ typedef struct {
     VkShaderModule gs;       // layered drawing without shaderOutputLayer (layer_gs.h); or NULL
     bool capture_mixed;   // only allow known opaque materials on mixed passes
     int stone;             // albedo slot for optional stone displacement
+    bool surface_profile;
     bool world_point, world_inline, world_probe, world_window, world_rain;
     int world_kind, world_cutout;
     uint8_t grass_cluster;
@@ -2465,6 +2466,34 @@ static bool spirv_strip_early_tests(uint32_t *w, size_t *nwords) {
 
 static uint64_t hmix(uint64_t h, const void *p, size_t n);
 
+#include "surface_profile.h"
+static pthread_once_t surface_once=PTHREAD_ONCE_INIT;
+static void load_surface_profiles(void) {
+    const char *path=ENV("LARECOMP_WORLD_SURFACES");
+    FILE *f=path && *path ? fopen(path,"r") : NULL;
+    if (!f) return;
+    surface_read(f);
+    fclose(f);
+    LOG("[surface] loaded %u HD map profiles\n",surface_count);
+}
+
+static uint32_t *surface_compile(Prog *p,const char *src,const char *name,size_t *words) {
+    if (vk_ray_world) {
+        pthread_once(&surface_once,load_surface_profiles);
+        char *edited=surface_count ? surface_source(src,p->fi->ntex) : NULL;
+        if (edited) {
+            uint32_t *spv=vk_glsl_to_spirv(edited,STAGE_FRAGMENT,name,words);
+            free(edited);
+            if (spv) {
+                p->surface_profile=true;
+                return spv;
+            }
+            LOG("[surface] using original %s after compilation failure\n",name);
+        }
+    }
+    return vk_glsl_to_spirv(src,STAGE_FRAGMENT,name,words);
+}
+
 static void compile_program(void *arg) {
     Prog *p = arg;
     uint64_t t0 = SDL_GetTicksNS();
@@ -2520,17 +2549,17 @@ static void compile_program(void *arg) {
         if (p->gs) {
             if (p->world_cutout==WORLD_RIDGE) {
                 char *rock=world_ridge_fragment(p->fi->msl);
-                if (rock) sf=vk_glsl_to_spirv(rock,STAGE_FRAGMENT,"cliff detail",&nf);
+                if (rock) sf=surface_compile(p,rock,"cliff detail",&nf);
                 free(rock);
             }
             if (p->world_cutout==WORLD_PATH && p->fi->ntex>4 &&
                 ENV("LARECOMP_WORLD_PATH_BLEND") && atoi(ENV("LARECOMP_WORLD_PATH_BLEND"))) {
                 char *blend=world_path_blend(p->fi->msl);
-                if (blend) sf=vk_glsl_to_spirv(blend,STAGE_FRAGMENT,"path blend",&nf);
+                if (blend) sf=surface_compile(p,blend,"path blend",&nf);
                 free(blend);
                 p->path_blend=sf!=NULL;
             }
-            if (!sf) sf = vk_glsl_to_spirv(p->fi->msl, STAGE_FRAGMENT, "fs", &nf);
+            if (!sf) sf = surface_compile(p,p->fi->msl,"fs",&nf);
             if (!vk_ray_world) LOG("[ray] capture shader ready (%d varyings)\n", p->capture_slots);
         } else {
             if (vk_ray_world) LOG("[world] capture stage unavailable for mask %#x\n",p->vi->out_mask);
@@ -2586,7 +2615,7 @@ static void compile_program(void *arg) {
             p->world_point = sf != NULL;
             if (!sf) LOG("[world] local shadow shader unavailable\n");
         }
-        if (sv && !sf) sf = vk_glsl_to_spirv(p->fi->msl, STAGE_FRAGMENT, "fs", &nf);
+        if (sv && !sf) sf = surface_compile(p,p->fi->msl,"fs",&nf);
     }
     free(lvs);
     if (!sv || !sf) { free(sv); free(sf); atomic_store(&p->state, 2); build_end(bs); return; }
@@ -7666,7 +7695,7 @@ static void remember_emitters(Range matrices, Range colors, unsigned base, unsig
 static _Thread_local uint64_t point_scene[2];
 static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t set, int stage, ShaderInfo *si, const float *rscale_row0,
                                  const float tint[RECOLOUR_TINT_FLOATS], uint32_t gx, uint32_t gy, uint32_t gz, const VkDescriptorImageInfo *pre_ii,
-                                 uint32_t *dyn, uint32_t *ndyn) {
+                                 uint32_t *dyn, uint32_t *ndyn, const SurfaceProfile *const *profiles) {
     VkWriteDescriptorSet w[MAX_BIND];
     VkDescriptorBufferInfo bi[MAX_BIND];
     VkDescriptorImageInfo ii[MAX_BIND];
@@ -7785,6 +7814,13 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
                 memset(rs[4],0,sizeof rs[4]);
                 rs[4][0]=point_scene[0] && skip_native_light;
                 nt=4;
+            }
+            if (stage==1 && p->surface_profile && nt<=32) {
+                for (int i=0;i<nt;i++) {
+                    if (profiles && profiles[i]) memcpy(rs[nt+1+i],profiles[i]->value,16);
+                    else memset(rs[nt+1+i],0,16);
+                }
+                nt*=2;
             }
             if (lean && !xfb_rows) bi[n] = ubo_span(rscale_dedupe(sg, (const float (*)[4])rs, nt), 66 * 16);
             else bi[n] = ubo_span(copy_dedupe(sg ? DEDUPE_RSCALE_F : DEDUPE_RSCALE_V, rs, sizeof rs, 256), sizeof rs);
@@ -8320,7 +8356,7 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
     }
     gfast_stores = cp->si->uses_gmem_store;
     if (cp->si->uses_gmem_map) gfast_prepare(cb);
-    VkDescriptorSet ds = stage_set(&cp->p, cp->p.set_layout[0], 0, 5, cp->si, NULL, NULL, gx, gy, gz, NULL, NULL, NULL);
+    VkDescriptorSet ds = stage_set(&cp->p, cp->p.set_layout[0], 0, 5, cp->si, NULL, NULL, gx, gy, gz, NULL, NULL, NULL, NULL);
     rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->pipe);
     rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->p.layout, 0, 1, &ds, 0, NULL);
     if (gc_shift && cp->si->uses_gmem) gmem_chunk_bind(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->p.layout, GMEM_CHUNK_SET(STAGE_COMPUTE), 1u << STAGE_COMPUTE);
@@ -9769,9 +9805,10 @@ static void draw_(CmdRec *r, bool indexed) {
         }
     }
     const float *vertex_row = (coat || lawn) ? shell_row : pr->capture_slots ? capture_row : NULL;
-    VkDescriptorSet vset = stage_set(pr, pr->set_layout[0], 0, 0, pr->vi, vertex_row, NULL, 0, 0, 0, NULL, dyn, &ndyn);
+    VkDescriptorSet vset = stage_set(pr, pr->set_layout[0], 0, 0, pr->vi, vertex_row, NULL, 0, 0, 0, NULL, dyn, &ndyn, NULL);
     uint32_t nv_dyn = ndyn;  // (the vertex set's share of the offsets: objmv_capture and planar_capture swap that set)
     PROF_ADD(prof_sets);
+    const SurfaceProfile *profiles[32];
     VkDescriptorImageInfo fii[64];
     uint64_t prof_tx_ = prof ? SDL_GetTicksNS() : 0;
     for (int i = 0; i < pr->fi->ntex && i < 64; i++) {
@@ -9783,6 +9820,9 @@ static void draw_(CmdRec *r, bool indexed) {
         // (tp read after texture_info: its upload check may have identified the texture just now)
         NvnTexture *t = FTEX(i);
         const TexBackend *b = t ? (const TexBackend *)t->backend : NULL;
+        if (pr->surface_profile && i<32)
+            profiles[i]=b && b->hd && st.rt.ncolor>=3 && vk_frame_counter()>=vk_world_from &&
+                        vk_frame_counter()!=vk_world_pair ? surface_find(b->data_hash) : NULL;
         extern int texpatch_bottle_kind(int id);
         if (b && b->tp > 0 && texpatch_bottle_kind(b->tp - 1) == 1) {
             extern bool hint_sheet_icon_draw(const float *ui, uint32_t ui_size);
@@ -9897,7 +9937,7 @@ static void draw_(CmdRec *r, bool indexed) {
         if (i && b && starter_eye(i->data_hash, b->data_hash)) rs0[3] = -32768.f;
     }
     uint64_t prof_t1_ = prof ? SDL_GetTicksNS() : 0;
-    VkDescriptorSet fset = stage_set(pr, pr->set_layout[1], 1, 1, pr->fi, rs0, tint, 0, 0, 0, fii, dyn, &ndyn);
+    VkDescriptorSet fset = stage_set(pr, pr->set_layout[1], 1, 1, pr->fi, rs0, tint, 0, 0, 0, fii, dyn, &ndyn, profiles);
     if (prof) prof_sets += SDL_GetTicksNS() - prof_t1_;
     VkDescriptorSet sets[2] = {vset, fset};
     rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pr->layout, 0, 2, sets, ndyn, ndyn ? dyn : NULL);
@@ -10103,6 +10143,9 @@ static void draw_(CmdRec *r, bool indexed) {
             NvnTexture *tex = shader_texture_object(1, &pr->fi->tex[i]);
             const TexBackend *b = tex ? tex->backend : NULL;
             if (!b || !b->data_hash) continue;
+            if (pr->surface_profile && i<32 && profiles[i])
+                LOG("[surface] frame=%llu tex=%d hash=%016llx response=%.2f\n",
+                    (unsigned long long)vk_frame_counter(),i,(unsigned long long)b->data_hash,profiles[i]->value[0]);
             LOG("[material] frame=%llu vs=%llx fs=%llx shader=%016llx tex=%d hash=%016llx hd=%d rt=%d topo=%d stencil=%02x mask=%02x\n",
                 (unsigned long long)material_frame, (unsigned long long)st.program->stages[0].code_addr,
                 (unsigned long long)st.program->stages[1].code_addr, (unsigned long long)g_cur_fs_hash,
@@ -10123,7 +10166,7 @@ static void draw_(CmdRec *r, bool indexed) {
             if (run_gold[ri]) pot_gold_tint(rtint);
             else recolour_tint_draw(recol, rtint);
             uint32_t rdyn[MAX_BIND], nrdyn = 0;
-            VkDescriptorSet rset = stage_set(pr, pr->set_layout[1], 1, 1, pr->fi, rs0, rtint, 0, 0, 0, fii, rdyn, &nrdyn);
+            VkDescriptorSet rset = stage_set(pr, pr->set_layout[1], 1, 1, pr->fi, rs0, rtint, 0, 0, 0, fii, rdyn, &nrdyn, profiles);
             rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pr->layout, 1, 1, &rset, nrdyn, nrdyn ? rdyn : NULL);
         }
         if (raster_discard) {  // (rasterizer discard: the vertex stage runs - transform feedback - and nothing is drawn)
@@ -14367,7 +14410,7 @@ static void planar_capture_(Prog *pr, Pipe *pp, uint32_t streams, const VkDescri
     // the vertex set again, around the mirrored copy (its range as the original's: the copy is that long)
     st.ubuf[0][2].addr = (uint64_t)(uintptr_t)pl.cb[ci].data, st.ubuf[0][2].size = size;
     uint32_t mdyn[2 * MAX_BIND], mn = 0;
-    VkDescriptorSet mset = stage_set(pr, pr->set_layout[0], 0, 0, pr->vi, NULL, NULL, 0, 0, 0, NULL, mdyn, &mn);
+    VkDescriptorSet mset = stage_set(pr, pr->set_layout[0], 0, 0, pr->vi, NULL, NULL, 0, 0, 0, NULL, mdyn, &mn, NULL);
     st.ubuf[0][2] = c5;
     if (mn != nv_dyn || ndyn > 2 * MAX_BIND) return;
     if (pl.n == pl.cap) {
@@ -14721,7 +14764,7 @@ static void planar_light(Prog *pr, Pipe *pp, const VkDescriptorImageInfo *fii, V
     pl.lcb[19 * 4 + 1] = 2 * pl.y - pl.lcb[19 * 4 + 1];
     st.ubuf[1][2].addr = (uint64_t)(uintptr_t)pl.lcb, st.ubuf[1][2].size = size;
     uint32_t fdyn[2 * MAX_BIND], nf = 0;
-    VkDescriptorSet fset = stage_set(pr, pr->set_layout[1], 1, 1, pr->fi, rs0, tint, 0, 0, 0, alt, fdyn, &nf);
+    VkDescriptorSet fset = stage_set(pr, pr->set_layout[1], 1, 1, pr->fi, rs0, tint, 0, 0, 0, alt, fdyn, &nf, NULL);
     st.ubuf[1][2] = c2;
     if (nv_dyn + nf > 2 * MAX_BIND) return;
     PlDraw *d = &pl_l.d;
@@ -16876,7 +16919,7 @@ static void objmv_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescript
         st.ubuf[0][i - 3].addr = (uint64_t)(uintptr_t)e->data[prv][i], st.ubuf[0][i - 3].size = e->len[prv][i];
     }
     uint32_t pdyn[2 * MAX_BIND], pn = 0;
-    VkDescriptorSet pset = stage_set(pr, pr->set_layout[0], 0, 0, pr->vi, NULL, NULL, 0, 0, 0, NULL, pdyn, &pn);
+    VkDescriptorSet pset = stage_set(pr, pr->set_layout[0], 0, 0, pr->vi, NULL, NULL, 0, 0, 0, NULL, pdyn, &pn, NULL);
     memcpy(st.ubuf[0], keep, sizeof keep);
     if (!pset || pn != nv_dyn || nv_dyn + pn > 4 * MAX_BIND) goto out;
     if (mo.n == mo.cap) {

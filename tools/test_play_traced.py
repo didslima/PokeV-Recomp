@@ -25,6 +25,13 @@ class TracedLaunch(unittest.TestCase):
                              [self.game, *(extra or ("--play", "--game-slot", "scarlet"))])
             return run.call_args.kwargs["env"]
 
+    def test_surface_profiles(self):
+        self.assertNotIn("LARECOMP_WORLD_SURFACES", self.launch())
+        env = self.launch("--surface-profiles", self.game)
+        self.assertEqual(env["LARECOMP_WORLD_SURFACES"], self.game)
+        self.assertEqual(env["LARECOMP_TEX_HD"], "1")
+        self.assertEqual(env["LARECOMP_SHADER_PREP"], "0")
+
     def test_defaults(self):
         env = self.launch()
         self.assertEqual(env["LARECOMP_WORLD_RAYS"], "6")
