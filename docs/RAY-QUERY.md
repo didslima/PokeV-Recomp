@@ -8,9 +8,9 @@ preset applies to the child process only. Launching normally leaves
 path tracing off.
 
 Add `--stylized` before the executable to combine the soft outdoor
-actor ramp (0.72), skin, coat, eye and fabric responses, 1.5 stops
-of night character shadow recovery, extra native grass clusters and
-aerial perspective. This preset disables field distance blur, sets
+actor ramp (0.72), skin, coat, eye and fabric responses, extra native
+grass clusters and aerial perspective. Actors share scene exposure
+unless you explicitly opt into separate shadow recovery. This preset disables field distance blur, sets
 the day and night keys to 0.085 and 0.018, and follows observed rain
 for surface wetness and cloud cover. Numeric overrides such as
 `--actor-ramp 0` and `--beams 0` still work. Ray Reconstruction
@@ -1314,7 +1314,7 @@ With paired receiver diagnostics, compare `planes_off.png` and
 render path folds this into the existing diffuse correction when active.
 The capture test checks continuity between passes and stencil isolation.
 
-The stylized preset uses `--actor-shade 1.25` for daylight. It raises
+An optional `--actor-shade 1.25` for daylight raises
 existing shadow detail on trainers, NPCs and creatures under canopies,
 with less gain on bright pixels. The two actor controls blend through
 twilight. Use `--actor-shade 0` to leave daylight metering unchanged.

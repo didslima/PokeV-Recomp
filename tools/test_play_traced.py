@@ -71,9 +71,9 @@ class TracedLaunch(unittest.TestCase):
     def test_stylized(self):
         env = self.launch("--stylized")
         self.assertEqual(env["LARECOMP_WORLD_ACTOR_RAMP"], "0.72")
-        self.assertEqual(env["LARECOMP_WORLD_ACTOR_SHADE"], "1.25")
+        self.assertNotIn("LARECOMP_WORLD_ACTOR_SHADE", env)
         self.assertEqual(self.launch("--stylized", "--actor-shade", "0"), dict(env, LARECOMP_WORLD_ACTOR_SHADE="0.0"))
-        self.assertEqual(env["LARECOMP_WORLD_ACTOR_STOPS"], "1.5")
+        self.assertNotIn("LARECOMP_WORLD_ACTOR_STOPS", env)
         self.assertEqual(env["LARECOMP_FAR_BLUR"], "-1")
         self.assertEqual(env["LARECOMP_WORLD_GRASS_CLUSTERS"], "1")
         for layers in ("0", "2"):

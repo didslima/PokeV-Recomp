@@ -130,7 +130,7 @@ def main():
         if options.grass_clusters is None:
             options.grass_clusters = 1
         options.skin = options.eyes = options.fabric = options.coat = True
-        for key, value in dict(sky_palette=.85, actor_ramp=.72, actor_stops=1.5, actor_shade=1.25, skin_ior=1.4, leaf_transmission=.25).items():
+        for key, value in dict(sky_palette=.85, actor_ramp=.72, skin_ior=1.4, leaf_transmission=.25).items():
             if getattr(options, key) is None:
                 setattr(options, key, value)
     if options.skin_ior is not None and not 1.30 <= options.skin_ior <= 1.50:
