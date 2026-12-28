@@ -13890,18 +13890,24 @@ static void water_apply_pending(void) {
         memcpy(water,water_path_pc,sizeof water);
         bool focus=gtao_env("LARECOMP_WORLD_CAUSTICS",0)>0;
         if (focus) water[27]+=.25f;
+        bool surf=gtao_env("LARECOMP_WORLD_SURF",0)>0;
+        if (surf) water[27]+=.125f;
         post_pc_big=water;
         VkImageView layers[]={dnow,dpre,world_air,atmosphere.params,water_emitters?water_emitters:atmosphere.params};
         bool pair=sun_dump && gtao_env("LARECOMP_WORLD_WATER_PAIR",0);
         VkImageView target=post_view(tb);
         if (pair) {
             bool focus_pair=focus && gtao_env("LARECOMP_WORLD_CAUSTICS_PAIR",0);
-            if (focus_pair || gtao_env("LARECOMP_WORLD_WATER_SKY_PAIR",0)) {
-                // Capture the same surface without diffuse sky transport.
+            bool surf_pair=surf && gtao_env("LARECOMP_WORLD_SURF_PAIR",0);
+            if (surf_pair || focus_pair || gtao_env("LARECOMP_WORLD_WATER_SKY_PAIR",0)) {
+                // Fractional bits select sky suppression, focusing and surf.
                 // Keep the integer light count and feature bits unchanged.
                 float control[32];
                 memcpy(control,water,sizeof control);
-                if (focus_pair) {
+                if (surf_pair) {
+                    LOG("[world] shore foam control\n");
+                    control[27]-=.125f;
+                } else if (focus_pair) {
                     LOG("[world] water focusing control\n");
                     control[27]-=.25f;
                 } else {

@@ -35,6 +35,7 @@ parser.add_argument("--plaza", action="store_true", help="Check urban geometry a
 parser.add_argument("--room", action="store_true", help="Check a house capture with traced window lighting")
 parser.add_argument("--gpu", action="store_true", help="Run headless Vulkan retention tests")
 parser.add_argument("--log", type=Path)
+parser.add_argument("--surf", action="store_true", help="Require a shoreline foam comparison")
 parser.add_argument("--caustics", action="store_true", help="Require a sunlit shallow-water focusing comparison")
 parser.add_argument("--water", choices=("visible", "absent"), help="Require a paired water capture")
 parser.add_argument("--history", action="store_true", help="Require a paired offscreen-caster test after a camera turn")
@@ -105,8 +106,11 @@ if args.all_proposals and not args.log:
     parser.error("--all-proposals requires --log")
 if args.foam_sky and args.water != "visible":
     parser.error("--foam-sky requires --water visible")
-if args.caustics and (args.water != "visible" or args.room or args.plaza or args.dark or args.foam_sky):
-    parser.error("--caustics requires a separate --water visible capture")
+if args.surf and args.caustics:
+    parser.error("Use separate comparisons for --surf and --caustics")
+shore = args.surf or args.caustics
+if shore and (args.water != "visible" or args.room or args.plaza or args.dark or args.foam_sky):
+    parser.error("Shore tests require a separate --water visible capture")
 if args.water and not args.log:
     parser.error("--water requires --log")
 if args.dark and not args.log:
@@ -936,8 +940,8 @@ if args.log:
             f"[vk] saved build/fixture_{kind}.png" in log for kind in ("color", "material"))
         assert "[world] mesh lights " in log
         assert "[vk] saved build/emitters.png" in log
-    elif args.caustics:
-        assert "[world] water focusing control" in log
+    elif shore:
+        assert ("[world] water focusing control" if args.caustics else "[world] shore foam control") in log
         # A sand shelf can contain no blades or foliage. Require terrain,
         # solid geometry and cascade triangles in at least two samples.
         assert sum(min(int(row[2]), int(row[4]), int(row[5])) > 0 for row in counts) >= 2
@@ -1247,6 +1251,8 @@ if args.log:
                 gains = sum(gain.convert("L").histogram()[3:])
                 assert gains, "Missing skylight on waterfall foam"
                 print("Foam skylight samples", gains)
+            if args.surf:
+                assert 0 < pixels < after.width * after.height // 4, "Expected localized foam on beach route"
             if args.caustics:
                 before = original.convert("RGB")
                 for high, low in ((after, before), (before, after)):
@@ -1308,7 +1314,7 @@ if args.log:
         colors = re.findall(r"albedo refreshed (\d+) retained (\d+)", log)
         assert any(int(a) and int(b) for a,b in colors), "No offscreen albedo reused"
     stats = re.findall(r"grass (\d+) actors (\d+) water-next (\d+)/(\d+)", log)
-    if args.caustics:
+    if shore:
         assert sum(int(actor) > 0 and int(n) > 0 for _, actor, n, _ in stats) >= 2
     else:
         assert any((args.room or args.plaza or int(grass)) and int(actor) for grass, actor, _, _ in stats)
@@ -1561,7 +1567,7 @@ if args.log:
                     assert ratio >= .001, f"Insufficient offscreen illumination: {ratio:.3%}"
                     print(lit, "receivers with offscreen connections", f"{ratio:.3%}")
         print(len(counts), "plaza samples with fixtures", "offscreen" if args.offscreen_fixtures else "off" if args.unlit_fixtures else "on")
-    elif args.caustics:
+    elif shore:
         print("Shallow water with tracked geometry")
     else:
         print(outdoor, "outdoor samples with active geometry")

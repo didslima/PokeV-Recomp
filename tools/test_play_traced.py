@@ -41,6 +41,13 @@ class TracedLaunch(unittest.TestCase):
         self.assertEqual(self.launch("--eyes", "--fabric"),
                          dict(default, LARECOMP_WORLD_EYES="1", LARECOMP_WORLD_FABRIC="1"))
 
+    def test_surf(self):
+        default = self.launch()
+        self.assertNotIn("LARECOMP_WORLD_SURF", default)
+        self.assertEqual(self.launch("--surf"), dict(default, LARECOMP_WORLD_SURF="1"))
+        self.assertEqual(self.launch("--surf", "--caustics"),
+                         dict(default, LARECOMP_WORLD_SURF="1", LARECOMP_WORLD_CAUSTICS="1"))
+
     def test_caustics(self):
         default = self.launch()
         self.assertNotIn("LARECOMP_WORLD_CAUSTICS", default)

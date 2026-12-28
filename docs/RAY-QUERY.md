@@ -654,7 +654,7 @@ lookup and cloud field as the sky. A single direction can miss partial
 occlusion or a bright patch of sky. Mirror hits also use cached diffuse
 and emission, direct sun and shadowed point lights. With a nonzero local
 radius, reflection rays also see the projected disk of in-range lamps before the first blocker. No local
-light scattering underwater, multiple internal reflections, shoreline foam or
+light scattering underwater, multiple internal reflections or
 displacement yet. The depth
 test can miss shore pixels or accept other horizontal depth writes.
 Without a matching outdoor world pass the original surface stays.
@@ -675,6 +675,16 @@ diffuse sky comparison if both controls are requested. Validate this pair
 with `test_ray_world.py --log <game.log> --water visible --caustics`.
 The bottom query begins 12 mm before the interface to catch near-zero
 depths along the waterline. The lead is removed from optical distances.
+
+The optional `--surf` switch (`LARECOMP_WORLD_SURF=1`) uses the refracted
+hit plane to estimate depth at the water surface. Noise moves the foam
+band across gently sloping shelves in the first 16 cm of water. Its
+lighting uses the same visibility and sky queries as the waterfall.
+Flat mode, walls and horizontal floors are excluded. This is a visual
+approximation, so similarly sloped submerged objects can still qualify.
+Set `LARECOMP_WORLD_SURF_PAIR=1` during a water pair to compare just this
+band. This takes precedence over the other water comparisons. Use
+`test_ray_world.py --log <game.log> --water visible --surf` on the beach.
 
 To isolate diffuse sky transport, add
 `LARECOMP_WORLD_WATER_SKY_PAIR=1` to a water pair capture. This
