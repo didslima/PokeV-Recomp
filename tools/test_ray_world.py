@@ -35,6 +35,7 @@ parser.add_argument("--plaza", action="store_true", help="Check urban geometry a
 parser.add_argument("--room", action="store_true", help="Check a house capture with traced window lighting")
 parser.add_argument("--gpu", action="store_true", help="Run headless Vulkan retention tests")
 parser.add_argument("--log", type=Path)
+parser.add_argument("--caustics", action="store_true", help="Require a sunlit shallow-water focusing comparison")
 parser.add_argument("--water", choices=("visible", "absent"), help="Require a paired water capture")
 parser.add_argument("--history", action="store_true", help="Require a paired offscreen-caster test after a camera turn")
 parser.add_argument("--offscreen-light", action="store_true", help="Require visible diffuse connections to offscreen sources")
@@ -104,6 +105,8 @@ if args.all_proposals and not args.log:
     parser.error("--all-proposals requires --log")
 if args.foam_sky and args.water != "visible":
     parser.error("--foam-sky requires --water visible")
+if args.caustics and (args.water != "visible" or args.room or args.plaza or args.dark or args.foam_sky):
+    parser.error("--caustics requires a separate --water visible capture")
 if args.water and not args.log:
     parser.error("--water requires --log")
 if args.dark and not args.log:
@@ -933,6 +936,11 @@ if args.log:
             f"[vk] saved build/fixture_{kind}.png" in log for kind in ("color", "material"))
         assert "[world] mesh lights " in log
         assert "[vk] saved build/emitters.png" in log
+    elif args.caustics:
+        assert "[world] water focusing control" in log
+        # A sand shelf can contain no blades or foliage. Require terrain,
+        # solid geometry and cascade triangles in at least two samples.
+        assert sum(min(int(row[2]), int(row[4]), int(row[5])) > 0 for row in counts) >= 2
     else:
         assert outdoor >= 2, "Need multiple outdoor frames with all geometry classes"
     from PIL import Image
@@ -1239,6 +1247,11 @@ if args.log:
                 gains = sum(gain.convert("L").histogram()[3:])
                 assert gains, "Missing skylight on waterfall foam"
                 print("Foam skylight samples", gains)
+            if args.caustics:
+                before = original.convert("RGB")
+                for high, low in ((after, before), (before, after)):
+                    delta = ImageChops.subtract(high, low)
+                    assert max(hi for _, hi in delta.getextrema()) >= 2, "Need both concentrated and dispersed light"
             if "[world] diffuse sky water control" in log:
                 # The control disables an additive term and preserves all
                 # direct, emissive and specular paths. Allow a code of rounding.
@@ -1295,7 +1308,10 @@ if args.log:
         colors = re.findall(r"albedo refreshed (\d+) retained (\d+)", log)
         assert any(int(a) and int(b) for a,b in colors), "No offscreen albedo reused"
     stats = re.findall(r"grass (\d+) actors (\d+) water-next (\d+)/(\d+)", log)
-    assert any((args.room or args.plaza or int(grass)) and int(actor) for grass, actor, _, _ in stats)
+    if args.caustics:
+        assert sum(int(actor) > 0 and int(n) > 0 for _, actor, n, _ in stats) >= 2
+    else:
+        assert any((args.room or args.plaza or int(grass)) and int(actor) for grass, actor, _, _ in stats)
     assert all(int(n) <= int(cap) for _, _, n, cap in stats)
     with Image.open(args.log.parent / "build" / "bounce.png") as im:
         transport = im.size
@@ -1545,6 +1561,8 @@ if args.log:
                     assert ratio >= .001, f"Insufficient offscreen illumination: {ratio:.3%}"
                     print(lit, "receivers with offscreen connections", f"{ratio:.3%}")
         print(len(counts), "plaza samples with fixtures", "offscreen" if args.offscreen_fixtures else "off" if args.unlit_fixtures else "on")
+    elif args.caustics:
+        print("Shallow water with tracked geometry")
     else:
         print(outdoor, "outdoor samples with active geometry")
 print("World shaders validated")

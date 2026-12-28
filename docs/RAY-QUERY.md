@@ -660,7 +660,9 @@ test can miss shore pixels or accept other horizontal depth writes.
 Without a matching outdoor world pass the original surface stays.
 
 The experimental `--caustics` switch (`LARECOMP_WORLD_CAUSTICS=1`)
-uses the same gravity wave phases as the reflection normals. It estimates
+uses the same 24 gravity wave phases as the reflection normals. Short
+waves bend gradually in world space to break up regular interference.
+The surface normal and curvature include the derivatives of that bend. It estimates
 the underwater footprint of a refracted sunbeam from the wave height
 Hessian. Only direct light on the first traced bottom hit changes. The
 approximation assumes a nearly horizontal interface, corrects the entry
@@ -669,7 +671,10 @@ depth and low solar elevation. It does not resolve multiple overlapping
 beams. Deep water, missing bottom geometry, the sky and flat wave mode
 retain their original response. Add `LARECOMP_WORLD_CAUSTICS_PAIR=1`
 to a water pair to isolate focusing. This takes precedence over the
-diffuse sky comparison if both controls are requested.
+diffuse sky comparison if both controls are requested. Validate this pair
+with `test_ray_world.py --log <game.log> --water visible --caustics`.
+The bottom query begins 12 mm before the interface to catch near-zero
+depths along the waterline. The lead is removed from optical distances.
 
 To isolate diffuse sky transport, add
 `LARECOMP_WORLD_WATER_SKY_PAIR=1` to a water pair capture. This
