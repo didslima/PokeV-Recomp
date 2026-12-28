@@ -65,6 +65,8 @@ class TracedLaunch(unittest.TestCase):
     def test_stylized(self):
         env = self.launch("--stylized")
         self.assertEqual(env["LARECOMP_WORLD_ACTOR_RAMP"], "0.72")
+        self.assertEqual(env["LARECOMP_WORLD_ACTOR_SHADE"], "1.25")
+        self.assertEqual(self.launch("--stylized", "--actor-shade", "0"), dict(env, LARECOMP_WORLD_ACTOR_SHADE="0.0"))
         self.assertEqual(env["LARECOMP_WORLD_ACTOR_STOPS"], "1.5")
         self.assertEqual(env["LARECOMP_FAR_BLUR"], "-1")
         self.assertEqual(env["LARECOMP_WORLD_GRASS_CLUSTERS"], "1")
@@ -83,6 +85,7 @@ class TracedLaunch(unittest.TestCase):
 
     def test_actor_exposure(self):
         default = self.launch("--night-shadows", "0.8")
+        self.assertNotIn("LARECOMP_WORLD_ACTOR_SHADE", default)
         self.assertNotIn("LARECOMP_WORLD_ACTOR_STOPS", default)
         self.assertEqual(self.launch("--night-shadows", "0.8", "--actor-stops", "1.5"),
                          dict(default, LARECOMP_WORLD_ACTOR_STOPS="1.5"))
@@ -127,6 +130,7 @@ class TracedLaunch(unittest.TestCase):
 
     def test_invalid(self):
         for option, values in (("--sun-rays", ("0", "33", "1.5")),
+                               ("--actor-shade", ("-0.1", "2.1", "nan")),
                                ("--actor-stops", ("-0.1", "2.1", "nan")),
                                ("--actor-ramp", ("-0.1", "1.1", "nan")),
                                ("--skin-ior", ("1.29", "1.501", "nan")),

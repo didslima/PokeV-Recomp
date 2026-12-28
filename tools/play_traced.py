@@ -107,6 +107,7 @@ def main():
     parser.add_argument("--clouds", type=float, default=float(PRESET["LARECOMP_WORLD_CLOUDS"]),
                         help="volumetric coverage from 0 (clear) to 1 (default %(default)s)")
     parser.add_argument("--day-key", type=float, help="outdoor daylight exposure target (0 to 0.18, default off)")
+    parser.add_argument("--actor-shade", type=float, help="daylight shadow exposure for actors (0 to 2 stops)")
     parser.add_argument("--actor-stops", type=float, help="extra actor shadow exposure indoors and at night (0 to 2 stops)")
     parser.add_argument("--night-shadows", type=float,
                         help="additional night shadow exposure in stops, 0 to 2 (default off)")
@@ -123,7 +124,7 @@ def main():
             setattr(options, key, value if options.stylized else 0.)
     if options.stylized:
         options.grass_clusters = options.skin = options.eyes = options.fabric = options.coat = True
-        for key, value in dict(sky_palette=.85, actor_ramp=.72, actor_stops=1.5, skin_ior=1.4, leaf_transmission=.25).items():
+        for key, value in dict(sky_palette=.85, actor_ramp=.72, actor_stops=1.5, actor_shade=1.25, skin_ior=1.4, leaf_transmission=.25).items():
             if getattr(options, key) is None:
                 setattr(options, key, value)
     if options.skin_ior is not None and not 1.30 <= options.skin_ior <= 1.50:
@@ -151,6 +152,8 @@ def main():
         parser.error("--clouds must be between 0 and 1")
     if not 0 <= options.day_key <= .18:
         parser.error("--day-key must be between 0 and 0.18")
+    if options.actor_shade is not None and not 0 <= options.actor_shade <= 2:
+        parser.error("--actor-shade must be between 0 and 2")
     if options.actor_stops is not None and not 0 <= options.actor_stops <= 2:
         parser.error("--actor-stops must be between 0 and 2")
     if not 0 <= options.night_shadows <= 2:
@@ -186,6 +189,8 @@ def main():
         env["LARECOMP_WORLD_PATH_BLEND"] = "1"
     if options.path_height or options.path_blend:
         env["LARECOMP_WORLD_PATH_HEIGHT"] = "1"
+    if options.actor_shade is not None:
+        env["LARECOMP_WORLD_ACTOR_SHADE"] = str(options.actor_shade)
     if options.actor_stops is not None:
         env["LARECOMP_WORLD_ACTOR_STOPS"] = str(options.actor_stops)
     if options.actor_ramp is not None:

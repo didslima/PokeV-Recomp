@@ -14073,8 +14073,10 @@ static void water_apply_pending(void) {
                 post_pass(vk_cmd(),"bounce_view.frag",&target,1,day_meter_view,NULL,false);
             }
             float actor_lift=fminf(2.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_ACTOR_STOPS",0)));
-            bool actor_curve=night>0 && actor_lift>0 && world_stencil && !room_active;
-            if (night>0) world_shadow_curve(vk_cmd(),tb,target,dnow,key,lift*night,actor_curve?actor_lift*night:0,pair);
+            float shade=fminf(2.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_ACTOR_SHADE",0)));
+            // Blend in stops through dusk. The shoulder protects sunlit skin.
+            float actors=room_active ? 0.f : actor_lift*night+shade*day;
+            world_shadow_curve(vk_cmd(),tb,target,dnow,key,lift*night,actors,pair);
             previous=f+1;
             if (pair) LOG("[world] %s meter key %.4f\n",day>0?"day":"night",key);
         }

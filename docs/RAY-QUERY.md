@@ -565,6 +565,7 @@ or map is hard-coded. The diagnostic log prints the weight.
 | `LARECOMP_WORLD_RAIN` | 0 | Soften coverage on the observed straight-alpha rain particle shaders. The traced launcher enables this. Pass `--native-rain` before the executable to keep original opacity. Weather timing, movement and depth fade remain game-controlled. This does not trace refraction through particles. |
 | `LARECOMP_WORLD_CLOUDS` | 0 | Exterior cloud coverage from 0 (clear) to 1 with relighting, water and dome replacement active. The traced launcher uses 0.55. Pass `--clouds 0` before the executable to disable the volume. |
 | `LARECOMP_WORLD_MOONLIGHT` | 1 | Nighttime multiplier (0–8) on the existing cold directional beam after night EV. Fades with the night weight. The traced launcher uses 2. Pass `--moonlight 1` before the executable to restore the earlier intensity. This does not depend on a visible lunar disc or change lamp power. |
+| `LARECOMP_WORLD_ACTOR_SHADE` | 0 | Maximum extra exposure for actors in daylight shade with day metering, 0 to 2 stops |
 | `LARECOMP_WORLD_ACTOR_STOPS` | 0 | Maximum extra exposure for dark actors in auto-metered rooms and outdoors at night, 0 to 2 stops |
 | `LARECOMP_WORLD_NIGHT_SHADOWS` | 0 | Maximum extra exposure for deep shadows in stops (0 to 2). Requires the outdoor night meter. |
 | `LARECOMP_WORLD_NIGHT_EV` | 0 | Attenuate the cold beam by up to eight stops, before calculating the atmosphere, reflections and GI. |
@@ -1312,6 +1313,11 @@ With paired receiver diagnostics, compare `planes_off.png` and
 `planes_on.png` after the coat pass and before transmission. The normal
 render path folds this into the existing diffuse correction when active.
 The capture test checks continuity between passes and stencil isolation.
+
+The stylized preset uses `--actor-shade 1.25` for daylight. It raises
+existing shadow detail on trainers, NPCs and creatures under canopies,
+with less gain on bright pixels. The two actor controls blend through
+twilight. Use `--actor-shade 0` to leave daylight metering unchanged.
 
 For a night scene, try `--actor-stops 1.5`. This is a camera adjustment
 after scene metering, separate from the direct lighting ramp. It uses
