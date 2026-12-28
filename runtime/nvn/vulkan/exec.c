@@ -14023,7 +14023,7 @@ static void water_apply_pending(void) {
             post_pc_big=shafts;
             if (shafts[29]>0 && ((unsigned)shafts[27]&1u)) {
                 TexBackend *beams=post_image_f(66,(tb->width+3)/4,(tb->height+3)/4,VK_FORMAT_R16G16B16A16_SFLOAT);
-                TexBackend *mask=post_image_f(68,112,1,VK_FORMAT_R32G32B32A32_SFLOAT);
+                TexBackend *mask=post_image_f(68,224,1,VK_FORMAT_R32G32B32A32_SFLOAT);
                 post_pass(vk_cmd(),"world_air_sources.frag",&atmosphere.params,1,mask,NULL,false);
                 VkImageView volume[]={dnow,dpre,world_air,atmosphere.params,post_view(mask)};
                 post_pass(vk_cmd(),"world_beams.frag",volume,5,beams,NULL,false);

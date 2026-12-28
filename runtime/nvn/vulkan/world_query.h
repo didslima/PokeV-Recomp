@@ -37,20 +37,20 @@
     "uint hitGlow(Mesh mesh,uint i,uvec2 address){\n"\
     "    uint code=mesh.v[i+2].w;\n"\
     "    if((code&0x400000u)!=0u){\n"\
-    "        uint id=(code>>8)&8191u;\n"\
-    "        if(id==0u||id>7232u||all(equal(address,uvec2(0))))return 0u;\n"\
+    "        uint id=(code>>8)&16383u;\n"\
+    "        if(id==0u||id>14400u||all(equal(address,uvec2(0))))return 0u;\n"\
     "        vec2 st=16.*hitBary;\n"\
     "        ivec2 k=clamp(ivec2(st),ivec2(0),ivec2(15));\n"\
     "        if(fract(st.x)+fract(st.y)>1.)k=15-k;\n"\
     "        uint cell=uint(k.x+16*k.y);\n"\
     "        Mesh lights=Mesh(address);\n"\
-    "        uint mask=21506u+2u*(id-1u);\n"\
-    "        if(id>7168u){\n"\
+    "        uint mask=43010u+2u*(id-1u);\n"\
+    "        if(id>14336u){\n"\
     "            // Overflow hit, keyed by 22-bit history slot. Never read a\n"\
     "            // fine mask released or reassigned since the BVH was built.\n"\
     "            uint low=glowCells(mesh,i);\n"\
-    "            uint owner=low|((id-7169u)<<16);\n"\
-    "            uint bucket=35842u+3u*low;\n"\
+    "            uint owner=low|((id-14337u)<<16);\n"\
+    "            uint bucket=71682u+3u*low;\n"\
     "            if(lights.v[bucket].x!=owner+1u)return 0u;\n"\
     "            mask=bucket+1u;\n"\
     "        }\n"\

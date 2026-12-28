@@ -748,8 +748,8 @@ Geometry and cloud shadow boundaries still have sampling noise.
 The local approximation clips the view segment to a four-metre sphere
 around each bright triangle and checks visibility at two angular
 quadrature points. Sources fade between 56 and 64 metres. It skips
-screen-only sources. A 112-texel mask selects nearby bright triangles
-from all 7168 possible entries, independent of publication order. Upsampling uses a
+screen-only sources. A 224-texel mask selects nearby bright triangles
+from all 14336 possible entries, independent of publication order. Upsampling uses a
 quadratic B-spline with a compact depth gate. Distant background
 samples cannot contribute to an isolated foreground silhouette. It can still show
 noise or miss small lights. This is a camera effect and does not add
@@ -878,7 +878,7 @@ measured area and redirects the other triangles to its sampling density,
 emitting mask and radiance. A near match to a face that is itself
 being merged is left separate to avoid chains of uncertain matches.
 The geometry remains in the BVH. Adjacent bins, reordered faces and
-sources past the 7168 proposal limit are outside this check. It defaults
+sources past the 14336 proposal limit are outside this check. It defaults
 off. Compare the duplicate count and the two power columns in the audit.
 
 With LARECOMP_WORLD_LIGHT_GRID=1 and emission patches enabled, the
@@ -993,7 +993,7 @@ previously lit cell missing from the new samples is checked against
 scene depth. An exposed dark cell retires immediately. Cells behind
 occluders or outside the view keep their previous coverage. The face
 shares one radiance estimate weighted by retained and fresh cell counts.
-If all 7,168 sampling slots are occupied,
+If all 14,336 sampling slots are occupied,
 a retained fine face instead carries its 22-bit history key. Ordinary
 path hits and water reflections consult the original 16×16 mask only
 while the sparse bucket still belongs to that face. This avoids
@@ -1021,7 +1021,7 @@ shadow caster takes precedence. An isolated proxy still occludes the
 path. This tie break does not change shadow-ray visibility.
 
 With `LARECOMP_WORLD_MESH_LIGHTS=1`, a GPU scan builds a cumulative
-distribution over up to 7,168 cached emissive triangles. Weights are
+distribution over up to 14,336 cached emissive triangles. Weights are
 area times linear luminance. The scan sums each lane locally before
 adding its offset, so a group of dim lights after a bright panel
 does not transfer its combined probability to a disabled face.

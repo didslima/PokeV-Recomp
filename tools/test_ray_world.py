@@ -276,7 +276,7 @@ with tempfile.TemporaryDirectory() as folder:
             path.write_text("".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M)), encoding="utf-8")
             subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
             subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
-            for count in (0, 1, 127, 129, 1237, 4096, 5000, 7168, 8000, "hdr", "merge", "mergefull", "grid", "fine", "overflow"):
+            for count in (0, 1, 127, 129, 1237, 4096, 5000, 7168, 8000, 14336, 16000, "hdr", "merge", "mergefull", "grid", "fine", "overflow"):
                 subprocess.run([exe, spv, f"cdf{count}"], check=True)
             # Run the production reprojection function with deterministic
             # 4x4 receiver neighborhoods. Change one rejection cue per lane.
@@ -674,7 +674,7 @@ void main(){
     for(uint h=0u;h<2u;h++){
         uint bits=airHalf(uvec4(vec4(65535.)),h);
         for(uint b=0u;b<32u;b++){
-            if(bits==0u || airTake(bits,k%112u,h)!=64u*(k%112u)+32u*h+b)residual+=1.;
+            if(bits==0u || airTake(bits,k%224u,h)!=64u*(k%224u)+32u*h+b)residual+=1.;
         }
         if(bits!=0u)residual+=1.;
     }
@@ -1393,7 +1393,7 @@ if args.log:
         import csv, math
         with (args.log.parent / "build" / "mesh_sources.csv").open(newline="") as stream:
             records = list(csv.DictReader(stream))
-        assert len(records) <= 7168
+        assert len(records) <= 14336
         for row in records:
             assert all(math.isfinite(float(row[k])) for k in ("x", "y", "z", "area", "u", "v", "power"))
             assert float(row["area"]) >= 0 and float(row["power"]) >= 0
