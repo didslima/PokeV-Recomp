@@ -521,6 +521,17 @@ static const char *builtin_src(const char *name, int *stage) {
             "    ev=mix(previous,target,target>previous?.035:.09);\n"
             "}\n";
     }
+    if (!strcmp(name, "world_actor_tags.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 460\n"
+            "layout(binding=0) uniform usampler2D tags;\n"
+            "layout(location=0) out vec4 color;\n"
+            "void main(){\n"
+            "    float t=float(texelFetch(tags,ivec2(gl_FragCoord.xy),0).r);\n"
+            "    color=vec4(vec3(t/255.),1.);\n"
+            "}\n";
+    }
     if (!strcmp(name, "world_actor_exposure.frag")) {
         *stage = STAGE_FRAGMENT;
         return

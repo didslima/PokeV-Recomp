@@ -8561,7 +8561,7 @@ static void draw_(CmdRec *r, bool indexed);
 static uint64_t water_path_frame, rr_sky_frame;
 static VkImageView rr_sky_view;
 static TexBackend *terminal_pair[2], *filter_input[2];
-static TexBackend *water_pair[4], *gather_pair[2], *night_pair[2], *day_meter_view;
+static TexBackend *water_pair[4], *gather_pair[2], *night_pair[2], *actor_tags, *day_meter_view;
 static bool water_path_enabled(void) {
     return vk_ray_world && ENV("LARECOMP_WORLD_WATER") && atoi(ENV("LARECOMP_WORLD_WATER")) &&
            ENV("LARECOMP_WORLD_RELIGHT") && atoi(ENV("LARECOMP_WORLD_RELIGHT"));
@@ -11085,7 +11085,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[97]; // 95-96: diffuse plane comparison.
+    static TexBackend img[98]; // 97: exposure stencil. 95-96: diffuse plane comparison.
     // 93-94: raw lobes. 92: daylight meter. 91: wet ground.
     // 90: rough body comparison. 88-89: actor normals and audit. 86-87: dermal controls.
      // 84-85: outfit roughness and original. 83: pre-RR transmission. 80-82: receiver audit.
@@ -12573,6 +12573,10 @@ void vk_save_skin_pair(uint64_t frame) {
         renderer_save_texture_tex(night_pair[0],"build/night_before.png");
         renderer_save_texture_tex(night_pair[1],"build/night_after.png");
         night_pair[0]=night_pair[1]=NULL;
+        if (actor_tags) {
+            renderer_save_texture_tex(actor_tags,"build/actor_tags.png");
+            actor_tags=NULL;
+        }
     }
     if (gather_pair[0] && gather_pair[1]) {
         renderer_save_texture_tex(gather_pair[0],"build/gather_before.png");
@@ -12946,7 +12950,12 @@ static void world_shadow_curve(VkCommandBuffer cb, TexBackend *tb, VkImageView t
         if (compare) {
             night_pair[0]=post_image(74,tb->width,tb->height);
             post_pass(cb,"bounce_view.frag",&target,1,night_pair[0],NULL,false);
-            if (actor) LOG("[world] actor meter comparison\n");
+            if (actor) {
+                LOG("[world] actor meter comparison\n");
+                // Forward draws can replace the opaque receiver stencil.
+                actor_tags=post_image(97,tb->width,tb->height);
+                post_pass(cb,"world_actor_tags.frag",&world_stencil,1,actor_tags,NULL,false);
+            }
         }
         controls[0]=actor ? key*1.5f : key;
         controls[3]=actor ? actor_lift : lift;
