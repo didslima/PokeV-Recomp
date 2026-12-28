@@ -768,7 +768,7 @@ void main(){
     float cosine=float(k)/128.;
     float ramp=actorRamp(cosine);
     if(actorRamp(0.)!=0. || ramp<0. || ramp>1. || ramp>actorRamp(cosine+1./128.) ||
-       abs(ramp-cosine)>.17)residual+=1.;
+       abs(ramp-cosine)>.17 || abs(ramp+actorRamp(1.-cosine)-1.)>1e-5)residual+=1.;
     float centerFlux=skinFlux(cosine,cosine,1.,.72);
     residual+=abs(centerFlux-mix(cosine,ramp,.72));
     residual+=abs(centerFlux-(skinFlux(cosine,cosine,1.,0.)+skinFlux(cosine,cosine,0.,.72)));
