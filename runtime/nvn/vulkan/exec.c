@@ -8569,7 +8569,7 @@ static bool water_path_enabled(void) {
 }
 
 
-static TexBackend *receiver_dump[5], *dermal_pair[3], *plane_pair[2];
+static TexBackend *receiver_dump[5], *dermal_pair[3], *plane_pair[2], *palette_pair[2];
 static TexBackend *rr_depth, *sun_dump, *bounce_dump, *gloss_dump, *emission_dump, *fixture_dump[3], *rejected_dump[2], *live_dump, *blade_dump, *bias_dump, *filtered_sun_dump, *connection_dump, *balance_dump;
 static NvnTexEntry *gtao_tex_entry(ShaderInfo *si, int i);
 static struct {
@@ -11089,7 +11089,8 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[98]; // 97: exposure stencil. 95-96: diffuse plane comparison.
+    static TexBackend img[100]; // 98-99: actor palette.
+    // 97: exposure stencil. 95-96: diffuse plane comparison.
     // 93-94: raw lobes. 92: daylight meter. 91: wet ground.
     // 90: rough body comparison. 88-89: actor normals and audit. 86-87: dermal controls.
      // 84-85: outfit roughness and original. 83: pre-RR transmission. 80-82: receiver audit.
@@ -12552,6 +12553,11 @@ static TexBackend *rr_control;
 static TexBackend *skin_pair[2], *world_pair[2], *transmission_dump, *transmission_off, *transmission_on;
 static uint64_t skin_pair_frame;
 void vk_save_skin_pair(uint64_t frame) {
+    if (palette_pair[0]) {
+        renderer_save_texture_tex(palette_pair[0],"build/palette_off.png");
+        renderer_save_texture_tex(palette_pair[1],"build/palette_on.png");
+        palette_pair[0]=palette_pair[1]=NULL;
+    }
     if (plane_pair[0]) {
         renderer_save_texture_tex(plane_pair[0],"build/planes_off.png");
         renderer_save_texture_tex(plane_pair[1],"build/planes_on.png");
@@ -13678,6 +13684,26 @@ static void ssgi_apply(TexBackend *tb) {
                 post_pass(cb,"world_transmission.frag",layers,5,transmission_dump,NULL,false);
             }
             post_pc_big=pc;
+        }
+        float palette=fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_ACTOR_PALETTE",0)));
+        if (palette>0 && world_relight && !room_active && world_stencil && !pc[30] &&
+            (pc[31]==.25f || pc[31]>=1.f) && w==tb->width && h==tb->height) {
+            float tint[32]={world_pc[20],world_pc[21],world_pc[22],palette};
+            VkImageView layers[]={gtao.depth,normal_view,base,world_stencil,a[6]};
+            int count=post_nearest_count;
+            if (pair && sun_dump) {
+                palette_pair[0]=post_image(98,w,h);
+                post_pass(cb,"bounce_view.frag",&lit,1,palette_pair[0],NULL,false);
+            }
+            post_pc_big=tint;
+            post_nearest_count=4;
+            post_pass_ex(cb,"world_actor_palette.frag",layers,5,tb,NULL,false,NULL,3);
+            post_pc_big=pc;
+            post_nearest_count=count;
+            if (pair && sun_dump) {
+                palette_pair[1]=post_image(99,w,h);
+                post_pass(cb,"bounce_view.frag",&lit,1,palette_pair[1],NULL,false);
+            }
         }
         if (world_relight && !pc[30]) world_rr(cb,tb,lit,frame,pair,room_active,rr_hit,material,base,normal_view);
         if (pair) {

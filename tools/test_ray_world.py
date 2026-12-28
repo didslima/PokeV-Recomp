@@ -140,7 +140,7 @@ src = src.replace("            WORLD_FINISH_GLSL", finish_source)
 display = (root / "runtime/nvn/vulkan/world_display_glsl.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_DISPLAY_GLSL", display)
 with tempfile.TemporaryDirectory() as folder:
-    for name in ("world", "world_water", "world_dome", "world_air_sources", "world_beams", "world_beam_view", "world_adapt", "world_night_curve", "world_actor_exposure", "world_actor_tags", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_finish", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_dermal", "world_transmission", "world_gloss", "world_fixture", "world_facing", "world_fabric", "world_wet", "world_receiver", "world_rejected", "world_source_hits", "world_material", "world_emission"):
+    for name in ("world", "world_water", "world_dome", "world_air_sources", "world_beams", "world_beam_view", "world_adapt", "world_night_curve", "world_actor_exposure", "world_actor_tags", "world_actor_palette", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_finish", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_dermal", "world_transmission", "world_gloss", "world_fixture", "world_facing", "world_fabric", "world_wet", "world_receiver", "world_rejected", "world_source_hits", "world_material", "world_emission"):
         path = Path(folder) / (name + ".frag")
         body = src.split('if (!strcmp(name, "' + path.name + '")) {', 1)[1].split("\n    }", 1)[0]
         shader = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
@@ -1193,6 +1193,16 @@ if args.log:
                 if "[vk] saved build/transmission_off.png" in log:
                     with Image.open(folder / "transmission_off.png") as slab:
                         assert result.tobytes() == slab.convert("RGB").tobytes(), "Skin controls used different inputs"
+    if "[vk] saved build/palette_on.png" in log and "[vk] saved build/receiver_tags.png" in log:
+        from PIL import ImageChops
+        folder = args.log.parent / "build"
+        with Image.open(folder / "palette_off.png") as control, Image.open(folder / "palette_on.png") as fixed, \
+                Image.open(folder / "receiver_tags.png") as tags:
+            r, g, b = ImageChops.difference(control.convert("RGB"), fixed.convert("RGB")).split()
+            change = ImageChops.lighter(r, ImageChops.lighter(g, b))
+            allowed = tags.getchannel(0).point(lambda t: 255 if t in (4, 21, 22, 31) else 0)
+            assert not ImageChops.subtract(change, allowed).getbbox(), "Actor palette crossed the material mask"
+            print("Actor palette changes", sum(change.histogram()[1:]), "peak", change.getextrema()[1])
     if "[vk] saved build/gather_before.png" in log:
         from PIL import ImageChops
         folder = args.log.parent / "build"

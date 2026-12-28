@@ -521,6 +521,36 @@ static const char *builtin_src(const char *name, int *stage) {
             "    ev=mix(previous,target,target>previous?.035:.09);\n"
             "}\n";
     }
+    if (!strcmp(name, "world_actor_palette.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 460\n"
+            "layout(binding=0) uniform sampler2D dep;\n"
+            "layout(binding=1) uniform sampler2D norms;\n"
+            "layout(binding=2) uniform sampler2D base;\n"
+            "layout(binding=3) uniform usampler2D tags;\n"
+            "layout(binding=4) uniform sampler2D visibility;\n"
+            "layout(push_constant) uniform Params {vec4 key;} pc;\n"
+            "layout(location=0) out vec4 factor;\n"
+            WORLD_NORMAL_GLSL
+            "void main(){\n"
+            "    ivec2 p=ivec2(gl_FragCoord.xy),size=textureSize(dep,0);\n"
+            "    uint tag=texelFetch(tags,p,0).r;\n"
+            "    if((tag!=4u&&tag!=21u&&tag!=22u&&tag!=31u)||texelFetch(dep,p,0).r<=0.)discard;\n"
+            "    vec4 a=texelFetch(base,p,0);\n"
+            "    float matte=smoothstep(.35,.68,a.a);\n"
+            "    if(matte<=0.)discard;\n"
+            "    uvec3 b=uvec3(round(texelFetch(norms,p,0).rgb*255.));\n"
+            "    vec3 n=normalOf(vec2(b.x*16u+(b.y>>4),(b.y&15u)*256u+b.z)*(2./4095.)-1.);\n"
+            "    float v=all(equal(textureSize(visibility,0),size))?texelFetch(visibility,p,0).r:textureLod(visibility,(vec2(p)+.5)/vec2(size),0.).r;\n"
+            "    float key=smoothstep(.08,.38,v*max(0.,dot(n,pc.key.xyz)));\n"
+            "    vec3 shade=tag==21u?vec3(1.09,.94,1.08):vec3(.94,.99,1.14);\n"
+            "    vec3 gain=mix(shade,vec3(1.055,1.,.945),key);\n"
+            "    vec3 energy=max(vec3(.002),a.rgb)*vec3(.2126,.7152,.0722);\n"
+            "    gain*=dot(energy,vec3(1))/dot(energy,gain);\n"
+            "    factor=vec4(mix(vec3(1),gain,pc.key.w*matte),1.);\n"
+            "}\n";
+    }
     if (!strcmp(name, "world_actor_tags.frag")) {
         *stage = STAGE_FRAGMENT;
         return
