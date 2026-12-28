@@ -51,6 +51,10 @@ int main(void) {
     assert(strstr(clumps,"if (true)"));
     char *simple = grass_cluster_vertex(wind, false);
     assert(simple && strstr(simple,"if (false)"));
+    assert(strstr(simple,"root=vec2(as_f(r0),as_f(r1))"));
+    assert(strstr(simple,"float growth=") && strstr(simple,"growth+") && strstr(simple,"radius=.25-radius"));
+    assert(strstr(simple,"if (shortLayer) key^="));
+    save("simple.vert", simple);
     free(simple);
     save("clumps.vert", clumps);
     free(clumps);

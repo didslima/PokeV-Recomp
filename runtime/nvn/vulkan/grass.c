@@ -28,31 +28,45 @@ char *grass_cluster_vertex(const char *source, bool dense) {
     if (!strstr(source,"in vec4 a0;") || !strstr(end,"as_u(a0[0])") ||
         !strstr(end,"as_u(a0[1])") || !strstr(end,"as_u(a0[2])") ||
         strstr(source,"clusterBlade")) return NULL;
-    char extra[1536];
+    // Smooth two-metre patches vary the fill of neighbouring copies. Use the
+    // unshifted CB9 root for both layers, so neither the camera nor wind can
+    // swim through the pattern. Their offset radii stay inside the old bounds.
+    char extra[2560];
     int len = snprintf(extra, sizeof extra,
         "\n    vec4 clusterBlade=a0;\n"
         "    if ((uint(gl_InstanceIndex)&65536u)!=0u) {\n"
+        "        vec2 root=vec2(as_f(r%u),as_f(r%u));\n"
+        "        vec2 grid=root*.47;\n"
+        "        uvec2 cell=uvec2(ivec2(floor(grid)));\n"
+        "        uvec4 h=((cell.x+uvec4(0,1,0,1))*0x9e3779b9u)^((cell.y+uvec4(0,0,1,1))*0x85ebca6bu);\n"
+        "        h^=h>>16; h*=0x7feb352du; h^=h>>15;\n"
+        "        vec4 corners=vec4(h>>16)/65535.;\n"
+        "        vec2 t=smoothstep(vec2(0),vec2(1),fract(grid));\n"
+        "        vec2 rows=mix(corners.xz,corners.yw,t.x);\n"
+        "        float growth=smoothstep(.15,.85,mix(rows.x,rows.y,t.y));\n"
         "        uint key=r%u*0x9e3779b9u ^ r%u*0x85ebca6bu;\n"
         "        key^=key>>16; key*=0x7feb352du; key^=key>>15;\n"
         "        float angle=float(key&65535u)*.0000958738;\n"
         "        float radius=.10+.08*float(key>>16)/65535.;\n"
+        "        bool shortLayer=(uint(gl_InstanceIndex)&131072u)!=0u;\n"
+        "        if (shortLayer) key^=0x9e3779b9u;\n"
         "        key^=key>>16; key*=0x846ca68bu; key^=key>>16;\n"
-        "        clusterBlade.y*=.50+.44*float(key&65535u)/65535.;\n"
-        "        clusterBlade.xz*=.68+.26*float(key>>16)/65535.;\n"
-        "        if (%s) {\n"
-        "            clusterBlade.xz*=.73;\n"
-        "            clusterBlade.xz+=clusterBlade.y*.285*vec2(cos(angle),sin(angle));\n"
-        "        }\n"
-        "        if ((uint(gl_InstanceIndex)&131072u)!=0u) {\n"
-        "            angle+=2.399963;\n"
+        "        clusterBlade.y*=.44+.24*growth+.26*float(key&65535u)/65535.;\n"
+        "        clusterBlade.xz*=.60+.25*growth+.09*float(key>>16)/65535.;\n"
+        "        if (shortLayer) {\n"
+        "            angle+=2.05+.72*float((key>>8)&255u)/255.;\n"
         "            radius=.25-radius;\n"
         "            clusterBlade.y*=.63;\n"
         "            clusterBlade.xz*=.92;\n"
-        "            clusterBlade.xz+=clusterBlade.y*.49*vec2(cos(angle),sin(angle));\n"
         "        }\n"
-        "        r%u=as_u(as_f(r%u)+cos(angle)*radius);\n"
-        "        r%u=as_u(as_f(r%u)+sin(angle)*radius);\n"
-        "    }\n#define a0 clusterBlade\n", x, z, dense ? "true" : "false", x, x, z, z);
+        "        vec2 direction=vec2(cos(angle),sin(angle));\n"
+        "        if (%s) {\n"
+        "            clusterBlade.xz*=.73;\n"
+        "            clusterBlade.xz+=clusterBlade.y*(shortLayer?.40:.285)*direction;\n"
+        "        }\n"
+        "        r%u=as_u(root.x+direction.x*radius);\n"
+        "        r%u=as_u(root.y+direction.y*radius);\n"
+        "    }\n#define a0 clusterBlade\n", x, z, x, z, dense ? "true" : "false", x, z);
     if (len <= 0 || (size_t)len >= sizeof extra) return NULL;
     static const char undo[] = "\n#undef a0\n";
     char *result = malloc(strlen(source) + sizeof remap + sizeof extra + sizeof undo);
