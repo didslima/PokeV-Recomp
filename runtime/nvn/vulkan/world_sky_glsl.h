@@ -23,7 +23,9 @@
             "    return 1.-exp(-strength*.00032*base*column*path);\n"\
             "}\n"\
             "vec3 airHorizon(vec3 D,vec3 L){\n"\
-            "    return airLight(normalize(vec3(D.x,max(.032,D.y),D.z)),L);\n"\
+            "    // Use the same horizon row as the adjacent dome and water misses.\n"\
+            "    // airLight clamps negative elevations and keeps the original azimuth.\n"\
+            "    return airLight(D,L);\n"\
             "}\n"\
             "float reflectedHaze(vec3 offset,vec3 D,float dist){\n"\
             "    float strength=texelFetch(scattered,ivec2(0),0).a;\n"\
