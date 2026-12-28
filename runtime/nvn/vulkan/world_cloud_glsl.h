@@ -49,7 +49,14 @@
             "    float cap=cloudLobes(r.xz*1.68+.12*(puff-.5),h);\n" \
             "    float shape=broad+.204*cap+.094*puff+.045*rim;\n" \
             "    float edge=.17*pow(abs(2.*h-1.),2.)+.024*h;\n" \
-            "    float width=.025+.03*(1.-resolved);\n" \
+            "    // Stretch small scallops vertically to resolve overhead silhouettes.\n" \
+            "    float detail=1.-smoothstep(5.,29.,span);\n" \
+            "    if(detail>0. && abs(shape+.42*(cfg.x-.5)-.604-edge)<.08){\n" \
+            "        vec3 st=r*vec3(46.,12.,46.)+vec3(rim,-puff,rim)*.85;\n" \
+            "        float flake=cloudNoise(st);\n" \
+            "        shape+=detail*(.026*(flake-.5)+.021*(rim-.5));\n" \
+            "    }\n" \
+            "    float width=.016+.009*(1.-detail)+.03*(1.-resolved);\n" \
             "    float body=smoothstep(-width,width,shape+.42*(cfg.x-.5)-.604-edge);\n" \
             "    return body*smoothstep(0.,.11,h)*(1.-smoothstep(.88,1.,h));\n" \
             "}\n" \
@@ -70,7 +77,7 @@
             "    // Oblique primary rays traverse several kilometers of the slab.\n" \
             "    // Keep sample counts continuous across the horizon transition.\n" \
             "    float intervals=float(steps);\n" \
-            "    if(steps>=28)intervals*=1.+1.8*(1.-smoothstep(.06,.64,d.y));\n" \
+            "    if(steps>=28)intervals*=1.5+1.3*(1.-smoothstep(.06,.64,d.y));\n" \
             "    float start=max(0.,(cloudBase-p.y)/d.y);\n" \
             "    float stepLen=((cloudBase+cloudDepth-p.y)/d.y-start)/intervals;\n" \
             "    float mu=clamp(dot(d,l),-1.,1.);\n" \
