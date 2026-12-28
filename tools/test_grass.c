@@ -23,6 +23,27 @@ int main(void) {
         "layout(set=1, binding=36) uniform sampler2DArray t4;\n"
         "layout(location=1) out vec4 c1;\n"
         "void main(){c1=texture(t4,vec3(v0.xy,0.0));}\n";
+    const char *wind =
+        "#version 460\n"
+        "#define as_u floatBitsToUint\n#define as_f uintBitsToFloat\n"
+        "#define cbr(a,b) a[(b)/16u][((b)/4u)%4u]\n"
+        "layout(set=0,binding=9) uniform Blades {uvec4 cb9[4096];};\n"
+        "layout(set=0,binding=0) uniform Base {uvec4 cb0[128];};\n"
+        "layout(set=0,binding=8) uniform Field {uvec4 cb8[40];};\n"
+        "layout(set=0,binding=35) uniform sampler2D t3;\n"
+        "void main(){uint r0,r1,r2;\n"
+        " r2 = uint(gl_InstanceIndex);\n"
+        " r2 = (r2 + cb0[100][1]) << 4u;\n"
+        " r0 = cbr(cb9, (r2) + 0u);\n"
+        " r1 = cbr(cb9, (r2) + 4u);\n"
+        " gl_Position=vec4(as_f(r0)-as_f(cb8[34][0]),as_f(r1)-as_f(cb8[34][2]),0,1);}\n";
+    assert(!grass_cluster_vertex(NULL) && !grass_cluster_vertex(v));
+    char *clumps = grass_cluster_vertex(wind);
+    assert(clumps && strstr(clumps, "gl_InstanceIndex)&65535u") && strstr(clumps, "gl_InstanceIndex)&65536u"));
+    assert(strstr(clumps,"float radius") < strstr(clumps,"cb8[34][0]"));
+    assert(!grass_cluster_vertex(clumps));
+    save("clumps.vert", clumps);
+    free(clumps);
     char *a, *b;
     assert(grass_arrays(0xe3b9a7d8c0d56651ull, 0x846e2c9fe7f6e315ull));
     assert(!grass_arrays(0xe3b9a7d8c0d56651ull, 0));

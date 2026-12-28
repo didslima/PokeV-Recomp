@@ -2331,6 +2331,7 @@ typedef struct {
     int stone;             // albedo slot for optional stone displacement
     bool world_point, world_inline, world_probe, world_window, world_rain;
     int world_kind, world_cutout;
+    bool grass_cluster;
     bool path_blend, rain_particle;
     int capture_slots;    // diagnostic world triangle capture, zero on normal pipelines
     bool canopy;
@@ -2498,7 +2499,15 @@ static void compile_program(void *arg) {
         } else LOG("[%s] shells enabled on %016llx\n", coat ? "fur" : "grass", (unsigned long long)p->shell_hash);
     }
     if (p->capture_slots) {
-        char *vs = p->capture_slots == 9 ? world_vertex(p->vi->msl, p->world_kind == 0) : ray_capture_vertex(p->vi->msl, p->capture_slots);
+        char *cluster = NULL;
+        if (p->capture_slots == 9 && p->world_kind == 5 && p->vi->out_mask == 15 &&
+            (p->vi->cbuf_mask & 0x3f0u) == 0x3f0u && ENV("LARECOMP_WORLD_GRASS_CLUSTERS") &&
+            atoi(ENV("LARECOMP_WORLD_GRASS_CLUSTERS")))
+            cluster = grass_cluster_vertex(p->vi->msl);
+        char *vs = p->capture_slots == 9 ? world_vertex(cluster ? cluster : p->vi->msl, p->world_kind == 0)
+                                        : ray_capture_vertex(p->vi->msl, p->capture_slots);
+        p->grass_cluster = cluster != NULL;
+        free(cluster);
         char *gs = p->capture_slots == 9 ? world_geometry(p->vi->out_mask,p->world_kind,p->world_cutout) : ray_capture_geometry(p->capture_slots, p->canopy ? -1 : p->stone);
         if (vs && gs) {
             sv = vk_glsl_to_spirv(vs, STAGE_VERTEX, "capture vs", &nv);
@@ -9157,7 +9166,7 @@ static void draw(CmdRec *r, bool indexed) {
 static uint64_t prof_tp_;
 static bool fsr2_copy(Prog *pr);
 // (per-object motion vectors: objmv_*, after fsr2_copy) a draw call as it was made, to make it again
-typedef struct { int kind; bool indexed; VkBuffer buf; VkDeviceSize off; uint32_t a, b, c, e; int32_t d; } MvDrawCall;
+typedef struct { int kind; bool indexed, cluster; VkBuffer buf; VkDeviceSize off; uint32_t a, b, c, e; int32_t d; } MvDrawCall;
 static void objmv_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescriptorSet sets[2], const uint32_t *dyn,
                           uint32_t nv_dyn, bool gmem, const MvDrawCall *dc);
 static void objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h);
@@ -10017,8 +10026,18 @@ static void draw_(CmdRec *r, bool indexed) {
         }
     }
     if (!nruns) { run_at[0] = 0; run_n[0] = inst; nruns = 1; run_gold[0] = false; }
+    // CB9 has at most 4096 roots. Flag a second direct draw in a spare
+    // high bit, stripped by the vertex shader before any instance read.
+    bool cluster = pr->grass_cluster && pr->capture_slots == 9 && nruns == 1 && !raster_discard &&
+                   !(g_ind_gpu && ind_ok) && st.rt.ncolor >= 4 && (st.stencil_ref[0]&255) == 1 &&
+                   base_inst < 4096 && inst && inst <= 4096 - base_inst && use_index &&
+                   (icount == 18 || icount == 42);
+    if (cluster) {
+        for (int s=0; s<17; s++)
+            if ((vl.used_streams & (1u<<s)) && vl.divisor[s]) cluster = false;
+    }
     if (nruns == 1 && !raster_discard) {  // (the characters' draws, kept to be drawn again into the motion vectors)
-        MvDrawCall dc = {.kind = g_ind_gpu && ind_ok ? 2 : use_index ? 1 : 0, .indexed = indexed};
+        MvDrawCall dc = {.kind = g_ind_gpu && ind_ok ? 2 : use_index ? 1 : 0, .indexed = indexed, .cluster = cluster};
         if (dc.kind == 2) dc.buf = gmem_buf, dc.off = g_ind_off, dc.a = g_ind_stride;
         else if (dc.kind == 1) dc.a = icount, dc.b = run_n[0], dc.d = base_vertex, dc.e = base_inst + run_at[0];
         else dc.a = count, dc.b = run_n[0], dc.c = first, dc.e = base_inst + run_at[0];
@@ -10088,6 +10107,7 @@ static void draw_(CmdRec *r, bool indexed) {
             rec_CmdDrawIndirect(cb, gmem_buf, g_ind_off, 1, g_ind_stride, indexed);
         } else if (!use_index) rec_CmdDraw(cb, count, run_n[ri], first, base_inst + run_at[ri]);
         else rec_CmdDrawIndexed(cb, icount, run_n[ri], 0, base_vertex, base_inst + run_at[ri]);
+        if (cluster) rec_CmdDrawIndexed(cb, icount, inst, 0, base_vertex, base_inst | 65536u);
     }
     if (pr->rain_particle && !sw_cb && !raster_discard && nruns>0 && run_n[0] &&
         !(g_ind_gpu && ind_ok) && (use_index ? icount : count))
@@ -16840,7 +16860,10 @@ static void mo_layout_init(void) { pthread_once(&mo_layout_once, mo_layout_make)
 static void *mo_build_prog(void *arg) {
     MoProg *mp = arg;
     Prog *pr = mp->pr;
-    char *src = objmv_glsl(pr->vi->msl, pr->vi->cbuf_mask & 0x3FFF8u & ~mp->wkeep, mp->wkeep != 0);
+    char *cluster = pr->grass_cluster ? grass_cluster_vertex(pr->vi->msl) : NULL;
+    char *src = pr->grass_cluster && !cluster ? NULL :
+        objmv_glsl(cluster ? cluster : pr->vi->msl, pr->vi->cbuf_mask & 0x3FFF8u & ~mp->wkeep, mp->wkeep != 0);
+    free(cluster);
     if (!src) {
         LOG("[objmv] vertex shader %llx: not one the variant can be made of\n", (unsigned long long)pr->code[0]);
         atomic_store(&mp->state, 2);
@@ -17020,6 +17043,8 @@ static void mo_draw(VkCommandBuffer cb, TexBackend *mvb, VkImageView zv, uint32_
                 if (d->dc.kind == 2) rec_CmdDrawIndirect(cb, d->dc.buf, d->dc.off, 1, d->dc.a, d->dc.indexed);
                 else if (d->dc.kind == 1) rec_CmdDrawIndexed(cb, d->dc.a, d->dc.b, 0, d->dc.d, d->dc.e);
                 else rec_CmdDraw(cb, d->dc.a, d->dc.b, d->dc.c, d->dc.e);
+                // Both clumps share the same current and previous wind buffers.
+                if (d->dc.cluster) rec_CmdDrawIndexed(cb, d->dc.a, d->dc.b, 0, d->dc.d, d->dc.e | 65536u);
                 mo.replayed++;
             }
             rec_CmdEndRendering(cb);

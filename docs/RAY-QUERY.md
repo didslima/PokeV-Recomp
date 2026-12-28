@@ -1418,6 +1418,22 @@ small flowering plant passes use the first texture with the CB8 UV
 transform and CB7 threshold. This removes solid shadows from the
 transparent area around plumes even with leaf transmission disabled.
 
+Use `tools/play_traced.py --grass-clusters` or set
+`LARECOMP_WORLD_GRASS_CLUSTERS=1` to add one neighboring clump per
+recognized short or tall grass instance. The extra indexed draw shifts
+each root by 10 to 18 cm before the game's height and interaction lookups.
+The offset is stable under instance reordering. The translated wind
+program also runs during motion replay, and the extra triangles enter the
+live ray scene with the same cutout and transmission rules. Budget extra
+triangle capacity in dense areas. This does not extend the culling range.
+
+This option is independent of terrain shells. It requires the captured
+grass program, its XZ instance reads, the expected blade index counts,
+per-vertex streams and a direct scenery draw. Other surfaces get no
+new roots. Blades can still lean past a path edge or cross a discontinuity
+within the offset radius. Inspect narrow ledges and cliff edges when
+testing another biome.
+
 For the identified grass blade pass only, LARECOMP_WORLD_GRASS_TRANSMISSION
 accepts a normal-incidence fraction between 0.02 and 0.50. Other values
 keep blades opaque. Oblique rays travel through more tissue and transmit

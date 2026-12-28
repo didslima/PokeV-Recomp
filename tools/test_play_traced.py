@@ -41,6 +41,11 @@ class TracedLaunch(unittest.TestCase):
         self.assertEqual(self.launch("--eyes", "--fabric"),
                          dict(default, LARECOMP_WORLD_EYES="1", LARECOMP_WORLD_FABRIC="1"))
 
+    def test_native_grass(self):
+        default = self.launch()
+        self.assertNotIn("LARECOMP_WORLD_GRASS_CLUSTERS", default)
+        self.assertEqual(self.launch("--grass-clusters"), dict(default, LARECOMP_WORLD_GRASS_CLUSTERS="1"))
+
     def test_actor_ramp(self):
         default = self.launch("--skin", "--coat")
         self.assertNotIn("LARECOMP_WORLD_ACTOR_RAMP", default)

@@ -80,6 +80,7 @@ def main():
                         help="samples per sun visibility pixel, 1 to 32 (default %(default)s)")
     parser.add_argument("--diffuse-paths", type=int, default=int(PRESET["LARECOMP_WORLD_PATHS"]),
                         help="paths per indirect lighting pixel, 1 to 24 (default %(default)s)")
+    parser.add_argument("--grass-clusters", action="store_true", help="add a neighboring clump to recognized native grass draws")
     parser.add_argument("--grass-transmission", type=float, default=float(PRESET["LARECOMP_WORLD_GRASS_TRANSMISSION"]),
                         help="grass blade transmission, 0 or 0.02 to 0.5 (default %(default)s)")
     parser.add_argument("--leaf-transmission", type=float,
@@ -144,6 +145,8 @@ def main():
     env["LARECOMP_WORLD_RAYS"] = str(options.sun_rays)
     env["LARECOMP_WORLD_PATHS"] = str(options.diffuse_paths)
     env["LARECOMP_WORLD_GRASS_TRANSMISSION"] = str(options.grass_transmission)
+    if options.grass_clusters:
+        env["LARECOMP_WORLD_GRASS_CLUSTERS"] = "1"
     if options.leaf_transmission is not None:
         env["LARECOMP_WORLD_LEAF_TRANSMISSION"] = str(options.leaf_transmission)
     env["LARECOMP_WORLD_HAZE"] = str(options.haze)

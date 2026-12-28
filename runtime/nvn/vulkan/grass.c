@@ -1,6 +1,52 @@
 #include "grass.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+// The two wind programs fetch their XZ root before sampling terrain height
+// and player interaction. Move the root there, keeping all vertices of a
+// clump together even when the visible instance table is reordered.
+char *grass_cluster_vertex(const char *source) {
+    static const char id[] = "uint(gl_InstanceIndex)";
+    static const char remap[] = "(uint(gl_InstanceIndex)&65535u)";
+    const char *at, *first, *second, *end;
+    unsigned x, z, a, b;
+    int n = 0;
+    if (!source || !(at = strstr(source, id)) || strstr(at + sizeof id - 1, "gl_InstanceIndex") ||
+        !strstr(source, "uvec4 cb9[4096]") || !strstr(source, "uniform sampler2D t3;") ||
+        !strstr(at, "cb0[100][1]") || !strstr(at, "cb8[34][0]") || !strstr(at, "cb8[34][2]") ||
+        !(first = strstr(at, " = cbr(cb9,"))) return NULL;
+    while (first > at && first[-1] != '\n') --first;
+    if (sscanf(first, " r%u = cbr(cb9, (r%u) + 0u);%n", &x, &a, &n) != 2 || !n) return NULL;
+    second = first + n;
+    n = 0;
+    if (sscanf(second, " r%u = cbr(cb9, (r%u) + 4u);%n", &z, &b, &n) != 2 || !n ||
+        a != b || x == z || x == a || z == a) return NULL;
+    end = second + n;
+    char extra[768];
+    int len = snprintf(extra, sizeof extra,
+        "\n    if ((uint(gl_InstanceIndex)&65536u)!=0u) {\n"
+        "        uint key=r%u*0x9e3779b9u ^ r%u*0x85ebca6bu;\n"
+        "        key^=key>>16; key*=0x7feb352du; key^=key>>15;\n"
+        "        float angle=float(key&65535u)*.0000958738;\n"
+        "        float radius=.10+.08*float(key>>16)/65535.;\n"
+        "        r%u=as_u(as_f(r%u)+cos(angle)*radius);\n"
+        "        r%u=as_u(as_f(r%u)+sin(angle)*radius);\n"
+        "    }\n", x, z, x, x, z, z);
+    if (len <= 0 || (size_t)len >= sizeof extra) return NULL;
+    char *result = malloc(strlen(source) + sizeof remap + sizeof extra);
+    if (!result) return NULL;
+    size_t off = (size_t)(at - source);
+    memcpy(result, source, off);
+    memcpy(result + off, remap, sizeof remap - 1);
+    off += sizeof remap - 1;
+    at += sizeof id - 1;
+    memcpy(result + off, at, (size_t)(end - at));
+    off += (size_t)(end - at);
+    memcpy(result + off, extra, (size_t)len);
+    strcpy(result + off + len, end);
+    return result;
+}
 
 bool grass_arrays(uint64_t a, uint64_t b) {
     return a == 0xe3b9a7d8c0d56651ull && b == 0x846e2c9fe7f6e315ull;
