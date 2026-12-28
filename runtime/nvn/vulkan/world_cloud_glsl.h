@@ -30,7 +30,10 @@
             "        vec2 d=uv-corner-shift*.48;\n" \
             "        float dy=(h-.30-.32*seed)*1.45;\n" \
             "        float cap=max(0.,1.-(dot(d,d)+dy*dy)/(.32+.23*seed));\n" \
-            "        field=max(field,cap);\n" \
+            "        // Round the saddle where billows meet, without inflating the\n" \
+            "        // footprint at a cell boundary or lifting an empty parcel.\n" \
+            "        float hi=max(field,cap),lo=min(field,cap);\n" \
+            "        field=hi+.18*lo*(1.-hi)*(1.-smoothstep(0.,.34,hi-lo));\n" \
             "    }\n" \
             "    return field;\n" \
             "}\n" \
@@ -49,7 +52,7 @@
             "    float cap=cloudLobes(r.xz*1.46+.085*(puff-.5),h);\n" \
             "    // Large lobes share a bank. Smaller lobes interrupt the contour.\n" \
             "    float shoulder=cloudLobes(r.xz*3.65+vec2(.71,.34),h);\n" \
-            "    float shape=broad+.181*cap+.079*shoulder+.076*puff+.036*rim;\n" \
+            "    float shape=broad+.198*cap+.084*shoulder+.060*puff+.030*rim;\n" \
             "    float edge=.17*pow(abs(2.*h-1.),2.)+.024*h;\n" \
             "    // Stretch small scallops vertically to resolve overhead silhouettes.\n" \
             "    float detail=1.-smoothstep(5.,29.,span);\n" \
@@ -107,10 +110,17 @@
             "        float skyAccess=mix(1.,.58+.42*altitude,density);\n" \
             "        // Shape the direct lobe without introducing an unlit emission term.\n" \
             "        float lit=smoothstep(.18,.69,sun);\n" \
+            "        // Cool lower, sheltered parcels. Tint the transmitted beam at\n" \
+            "        // thin sunward edges using only quantities shared by all rays.\n" \
+            "        float shelter=(1.-lit)*(1.-smoothstep(.15,.72,altitude));\n" \
             "        vec3 tint=mix(vec3(.67,.98,1.31),vec3(1.,.99,.91),lit);\n" \
+            "        tint*=mix(vec3(1),vec3(.95,.94,1.03),shelter);\n" \
             "        vec3 lighting=ambient*tint*(1.55*skyAccess);\n" \
             "        float key=mix(sun,lit,.64);\n" \
-            "        lighting+=beam*vec3(1.,.975,.90)*(phase*key+.053*sqrt(sun));\n" \
+            "        float fringe=smoothstep(.42,.91,sun)*(1.-smoothstep(.16,.88,density));\n" \
+            "        float warmth=fringe*(.55+.45*smoothstep(-.4,.85,mu));\n" \
+            "        vec3 direct=mix(vec3(1.,.975,.90),vec3(1.13,.97,.72),warmth);\n" \
+            "        lighting+=beam*direct*(phase*key+.053*sqrt(sun));\n" \
             "        result+=visibility*scatter*lighting;\n" \
             "        visibility*=1.-scatter;\n" \
             "        if(visibility<.005)break;\n" \
