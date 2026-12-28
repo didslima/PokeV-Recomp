@@ -163,7 +163,7 @@ int main(void) {
     assert(stone_height(5,0xe8527beec660be1eull)>0);
     assert(stone_height(5,0xaccd52c92c1bfb3cull)==0);
     assert(!ray_capture_geometry(6,5));
-    assert(stone_height(3,0x8592a4810605abf8ull)>0);
+    assert(stone_height(3,0x8592a4810605abf8ull)==0.070f);
     assert(!ray_capture_geometry(4,4));
     assert(!world_vertex(NULL,false));
     assert(world_coverage("void main(){}",6)==(6|WORLD_SOLID));

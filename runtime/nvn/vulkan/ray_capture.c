@@ -110,7 +110,7 @@ int stone_slot(uint64_t hash) {
 }
 
 float stone_height(int slot, uint64_t albedo) {
-    if (slot == 3 && albedo == 0x8592a4810605abf8ull) return 0.035f;
+    if (slot == 3 && albedo == 0x8592a4810605abf8ull) return 0.070f;
     if (slot == 3 && albedo == 0xaccd52c92c1bfb3cull) return 0.016f;
     if (slot == 5 && albedo == 0xe8527beec660be1eull) return 0.012f;
     return 0;
@@ -134,7 +134,7 @@ char *world_path_blend(const char *source) {
     if (!result) return NULL;
     snprintf(result,size,"%.*slayout(location=6) flat in float pathActive;\n"
         PATH_EDGE
-        "%.*sif(pathActive>0.)t.rgb=min(vec3(1),t.rgb*vec3(1.75,1.43,1.22));\n"
+        "%.*sif(pathActive>0.)t.rgb=min(vec3(1),t.rgb*vec3(1.25,1.08,1.02));\n"
         "%.*s%s\n"
         "if(pathActive>0.)r6=as_u(max(as_f(r6),pathEdge((v0.y-as_f(cb8[1][3]))*as_f(cb8[1][1]))));\n%s",
         (int)(main-source),source,(int)(color-main),main,(int)(mix-color),color,weight,mix+strlen(weight));
