@@ -8558,7 +8558,8 @@ static void prep_check(const PipeKey *k, uint64_t vh, uint64_t fh, const ShaderR
 }
 
 static void draw_(CmdRec *r, bool indexed);
-static uint64_t water_path_frame;
+static uint64_t water_path_frame, rr_sky_frame;
+static VkImageView rr_sky_view;
 static TexBackend *terminal_pair[2], *filter_input[2];
 static TexBackend *water_pair[4], *gather_pair[2], *night_pair[2], *day_meter_view;
 static bool water_path_enabled(void) {
@@ -12879,6 +12880,22 @@ static void world_rr(VkCommandBuffer cb, TexBackend *tb, VkImageView lit, uint64
         rr_control=post_image(63,w,h);
         post_pass(cb,"bounce_view.frag",&lit,1,rr_control,NULL,false);
     }
+    rr_sky_frame=0;
+    bool resolve_sky=!room && water_path_frame==vk_frame_counter()+1 && world_air && atmosphere.params &&
+                     gtao_env("LARECOMP_WORLD_DOME",0) && gtao_env("LARECOMP_WORLD_RR_SKY",0);
+    if (resolve_sky) {
+        // Match the jittered visibility samples before reconstruction.
+        float dome[32];
+        memcpy(dome,water_path_pc,sizeof dome);
+        dome[19]=-1.f;
+        dome[29]=0.f;
+        dome[30]=fsr2_jx;
+        dome[31]=fsr2_jy;
+        post_pc_big=dome;
+        VkImageView sky[]={gtao.depth,world_air,atmosphere.params,world_air};
+        post_pass_ex(cb,"world_dome.frag",sky,4,tb,NULL,false,NULL,5);
+        post_pc_big=saved;
+    }
     // Replay the engine's deformed character and wind geometry over
     // camera motion. Only matching visible surfaces can replace vectors.
     if (g_settings.taa==TAA_DLAA && vk_dlaa_available()) objmv_replay(mv,gtao.depth,w,h);
@@ -12897,6 +12914,10 @@ static void world_rr(VkCommandBuffer cb, TexBackend *tb, VkImageView lit, uint64
     vk_full_barrier(cb);
     if (!ok) return;
     VkImageView resolved[]={post_view(out),gtao.depth};
+    if (resolve_sky) {
+        rr_sky_frame=vk_frame_counter()+1;
+        rr_sky_view=resolved[0];
+    }
     post_pass_ex(cb,"world_rr_copy.frag",resolved,2,tb,NULL,false,NULL,7);
     // The full-size opaque image was already resolved by RR. Leave the
     // ordinary DLAA/FSR path available on unsupported or failed frames.
@@ -13977,23 +13998,30 @@ static void water_apply_pending(void) {
             post_pass(vk_cmd(),"bounce_view.frag",&target,1,water_pair[1],NULL,false);
         }
         if (gtao_env("LARECOMP_WORLD_DOME",0)) {
-            VkImageView sky[]={dnow,world_air,atmosphere.params};
+            bool resolved=rr_sky_frame==vk_frame_counter()+1;
+            VkImageView sky[]={dnow,world_air,atmosphere.params,resolved?rr_sky_view:world_air};
             float dome[32];
             memcpy(dome,water_path_pc,sizeof dome);
+            dome[19]=resolved ? 1.f : 0.f;
             post_pc_big=dome;
             // For a same-frame comparison, draw the sky with no foreground
             // extinction first. The regular pass replaces the sky identically.
             if (pair && (gtao_env("LARECOMP_WORLD_HAZE",0)>0 || gtao_env("LARECOMP_WORLD_BEAMS",0)>0 ||
                          gtao_env("LARECOMP_WORLD_AIR_PAIR",0))) {
                 dome[29]=0.f;
-                post_pass_ex(vk_cmd(),"world_dome.frag",sky,3,tb,NULL,false,NULL,5);
+                post_pass_ex(vk_cmd(),"world_dome.frag",sky,4,tb,NULL,false,NULL,5);
                 water_pair[3]=post_image(67,tb->width,tb->height);
                 post_pass(vk_cmd(),"bounce_view.frag",&target,1,water_pair[3],NULL,false);
             }
             dome[29]=fminf(4.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_HAZE",0)));
-            post_pass_ex(vk_cmd(),"world_dome.frag",sky,3,tb,NULL,false,NULL,5);
-            dome[29]=fminf(4.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_BEAMS",0)));
-            if (dome[29]>0 && ((unsigned)dome[27]&1u)) {
+            post_pass_ex(vk_cmd(),"world_dome.frag",sky,4,tb,NULL,false,NULL,5);
+            // The dome uses eye.w for its mode. Beam queries require the
+            // original acceleration structure address in eye.w and sun.w.
+            float shafts[32];
+            memcpy(shafts,water_path_pc,sizeof shafts);
+            shafts[29]=fminf(4.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_BEAMS",0)));
+            post_pc_big=shafts;
+            if (shafts[29]>0 && ((unsigned)shafts[27]&1u)) {
                 TexBackend *beams=post_image_f(66,(tb->width+3)/4,(tb->height+3)/4,VK_FORMAT_R16G16B16A16_SFLOAT);
                 TexBackend *mask=post_image_f(68,112,1,VK_FORMAT_R32G32B32A32_SFLOAT);
                 post_pass(vk_cmd(),"world_air_sources.frag",&atmosphere.params,1,mask,NULL,false);

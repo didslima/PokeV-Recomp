@@ -785,12 +785,15 @@ static const char *builtin_src(const char *name, int *stage) {
             "layout(push_constant) uniform Params {mat4 invVP;vec4 eye;vec4 sun;vec4 dims;vec4 opts;} pc;\n"
             "layout(location=0) out vec4 color;\n"
             "layout(binding=2) uniform sampler2D weather;\n"
+            "layout(binding=3) uniform sampler2D resolvedSky;\n"
             WORLD_SKY_GLSL
             WORLD_CLOUD_VIEW
             "void main(){\n"
             "    ivec2 p=ivec2(gl_FragCoord.xy);\n"
             "    float z=texelFetch(surface,p,0).r;\n"
-            "    vec2 uv=gl_FragCoord.xy/vec2(textureSize(surface,0));\n"
+            "    if(z<=0.&&pc.eye.w>0.){color=vec4(texelFetch(resolvedSky,p,0).rgb,1.);return;}\n"
+            "    vec2 jitter=pc.eye.w<0.?pc.opts.zw:vec2(0);\n"
+            "    vec2 uv=(gl_FragCoord.xy-jitter)/vec2(textureSize(surface,0));\n"
             "    vec4 h=pc.invVP*vec4((uv*2.-1.)*vec2(1,-1),0.,1.);\n"
             "    vec3 D=normalize(h.xyz-h.w*pc.eye.xyz);\n"
             "    vec3 L=normalize(pc.sun.xyz);\n"

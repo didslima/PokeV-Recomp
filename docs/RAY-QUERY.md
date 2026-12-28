@@ -1577,6 +1577,10 @@ Camera motion covers the frame. Per-object vectors are available only
 for compatible draws with a previous sample and a compiled variant.
 Transparent objects and later effects have no motion guide here.
 
+* Experimental `LARECOMP_WORLD_RR_SKY=1` includes the outdoor traced dome
+  in RR before compositing sky pixels. This can reduce silhouette shimmer
+  against bright clouds. Foliage motion and thin horizon streaks can remain.
+  Requires both the dome and successful ray reconstruction.
 * `LARECOMP_WORLD_RR_RAW=1` bypasses prefiltering the stochastic
   diffuse and glossy lobes before reconstruction. Direct sun filtering
   remains independent. Leave this off to compare with prefiltered input.
