@@ -2816,9 +2816,13 @@ static bool translate_program_now(Prog *p) {
             if ((foliage || cascade) && hash!=0xc79ca6d14538aa7eull && (p->vi->out_mask & 1) &&
                 strstr(p->fi->msl,binding) && (!transform || strstr(p->fi->msl,"cb8[1]")))
                 p->world_cutout = world_coverage(p->fi->msl,slot+1+(transform?3:0));
-            // Solid paving and exposed stone carry albedo in t3/t5.
-            // Sample it even if the ray later leaves camera space.
-            int rock = hash == 0x3d29d0c7102a6831ull ? 3 : stone_slot(hash);
+            // The sparse cliff variant reads two normal channels from t3.
+            // Its first color layer uses t1 and the cb8[1] UV transform.
+            if (hash == 0x3d29d0c7102a6831ull && p->vi->out_mask == 61 &&
+                strstr(p->fi->msl,"cb8[1]") && strstr(p->fi->msl,"binding = 33) uniform sampler2D t1;"))
+                p->world_cutout = WORLD_SOLID | 5;
+            // Solid paving and other stone carry albedo in t3/t5.
+            int rock = stone_slot(hash);
             if (rock && (p->vi->out_mask & 1) && strstr(p->fi->msl,"cb8[1]") &&
                 strstr(p->fi->msl,rock==3 ? "binding = 35) uniform sampler2D t3;" :
                                             "binding = 37) uniform sampler2D t5;"))

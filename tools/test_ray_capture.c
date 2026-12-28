@@ -254,6 +254,11 @@ int main(void) {
            strstr(plume,"vec4 tr=uintBitsToFloat(cb8[1])") &&
            strstr(plume,"float threshold=uintBitsToFloat(cb7[1].z)") &&
            strstr(plume,"category=1;"));
+    char *cliff=world_geometry(0x3d,2,WORLD_SOLID|5);
+    assert(cliff && strstr(cliff,"binding=33) uniform sampler2D leaf") &&
+           strstr(cliff,"vec4 tr=uintBitsToFloat(cb8[1])") &&
+           strstr(cliff,"textureLod(leaf,vec2(uv.x,1.-uv.y),3.).rgb") &&
+           !strstr(cliff,"float threshold="));
     char *sources[] = {ray_capture_vertex(vert,4), ray_capture_geometry(4,0), ray_capture_geometry(6,0),
                        ray_capture_geometry(4,3), ray_capture_geometry(4,5),
                        ray_capture_vertex(ground,2), ray_capture_geometry(2,0), ray_capture_geometry(6,3),
@@ -261,11 +266,11 @@ int main(void) {
                        world_vertex(vert,false), world_vertex(ground,true),
                        world_geometry(0x3d,2,0), world_geometry(0xff,1,1),
                        world_geometry(3,3,1|WORLD_THRESHOLD), world_geometry(15,1,6|WORLD_THRESHOLD), world_geometry(15,1,5|WORLD_SOLID),
-                       world_geometry(0x3d,2,-3), world_geometry(63,4,0), world_geometry(15,5,1), world_point(light), world_inline_sun(variant),probe,glass,drops,world_geometry(0x1ef6,2,0),world_geometry(63,2,WORLD_PATH),blend,plume};
+                       world_geometry(0x3d,2,-3), world_geometry(63,4,0), world_geometry(15,5,1), world_point(light), world_inline_sun(variant),probe,glass,drops,world_geometry(0x1ef6,2,0),world_geometry(63,2,WORLD_PATH),blend,plume,cliff};
     const char *paths[] = {"test.vert","four.geom","six.geom","paving.geom","wall.geom","ground.vert","ground.geom","path.geom","branch.geom","canopy.geom",
                           "world.vert","world_ground.vert","world_sparse.geom","world_grass.geom",
                           "world_cascade.geom","world_canopy.geom","world_solid.geom",
-                          "world_stone.geom","world_water.geom","world_blades.geom","world_local.frag","world_inline.frag","world_diffuse.frag","world_glass.frag","world_rain.frag","world_large.geom","world_path.geom","world_path.frag","world_plume.geom"};
+                          "world_stone.geom","world_water.geom","world_blades.geom","world_local.frag","world_inline.frag","world_diffuse.frag","world_glass.frag","world_rain.frag","world_large.geom","world_path.geom","world_path.frag","world_plume.geom","world_cliff.geom"};
     for (size_t i=0;i<sizeof paths/sizeof paths[0];i++) {
         FILE *f=fopen(paths[i],"wb");
         assert(sources[i] && f && fputs(sources[i],f)>=0);
