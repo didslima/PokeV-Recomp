@@ -7,6 +7,16 @@ your normal data directory and an existing Scarlet installation. The
 preset applies to the child process only. Launching normally leaves
 path tracing off.
 
+Add `--stylized` before the executable to combine the soft outdoor
+actor ramp (0.72), skin, coat, eye and fabric responses, 1.5 stops
+of night character shadow recovery, extra native grass clusters and
+aerial perspective. This preset disables field distance blur, sets
+the day and night keys to 0.085 and 0.018, and follows observed rain
+for surface wetness and cloud cover. Numeric overrides such as
+`--actor-ramp 0` and `--beams 0` still work. Ray Reconstruction
+(`--rr`), focused water lighting (`--caustics`) and HD path relief
+remain separate options.
+
 ```sh
 python tools/play_traced.py path/to/PokeV-Recomp.exe
 ```

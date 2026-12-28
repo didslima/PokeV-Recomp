@@ -46,6 +46,20 @@ class TracedLaunch(unittest.TestCase):
         self.assertNotIn("LARECOMP_WORLD_CAUSTICS", default)
         self.assertEqual(self.launch("--caustics"), dict(default, LARECOMP_WORLD_CAUSTICS="1"))
 
+    def test_stylized(self):
+        env = self.launch("--stylized")
+        self.assertEqual(env["LARECOMP_WORLD_ACTOR_RAMP"], "0.72")
+        self.assertEqual(env["LARECOMP_WORLD_ACTOR_STOPS"], "1.5")
+        self.assertEqual(env["LARECOMP_FAR_BLUR"], "-1")
+        self.assertEqual(env["LARECOMP_WORLD_GRASS_CLUSTERS"], "1")
+        self.assertNotIn("LARECOMP_GRASS_SHELLS", env)
+        self.assertNotIn("LARECOMP_WORLD_PATH_HEIGHT", env)
+        self.assertEqual(env["LARECOMP_WORLD_RR"], "0")
+        for args in (("--stylized", "--haze", "0"), ("--haze", "0", "--stylized")):
+            self.assertEqual(self.launch(*args), dict(env, LARECOMP_WORLD_HAZE="0.0"))
+        self.assertEqual(self.launch("--stylized", "--actor-ramp", "0", "--actor-stops", "0"),
+                         dict(env, LARECOMP_WORLD_ACTOR_RAMP="0.0", LARECOMP_WORLD_ACTOR_STOPS="0.0"))
+
     def test_native_grass(self):
         default = self.launch()
         self.assertNotIn("LARECOMP_WORLD_GRASS_CLUSTERS", default)

@@ -75,6 +75,8 @@ PRESET = {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--stylized", action="store_true",
+                        help="soft actor lighting, fuller native grass, atmospheric perspective and night exposure")
     parser.add_argument("--rr", action="store_true", help="request NVIDIA Ray Reconstruction")
     parser.add_argument("--sun-rays", type=int, default=int(PRESET["LARECOMP_WORLD_RAYS"]),
                         help="samples per sun visibility pixel, 1 to 32 (default %(default)s)")
@@ -86,11 +88,11 @@ def main():
                         help="grass blade transmission, 0 or 0.02 to 0.5 (default %(default)s)")
     parser.add_argument("--leaf-transmission", type=float,
                         help="cutout leaf transmission, 0 or 0.02 to 0.5 (default inherits the environment)")
-    parser.add_argument("--haze", type=float, default=0., help="aerial perspective strength (0 to 4)")
-    parser.add_argument("--beams", type=float, default=0., help="experimental volumetric lighting (0 to 4)")
+    parser.add_argument("--haze", type=float, help="aerial perspective strength (0 to 4)")
+    parser.add_argument("--beams", type=float, help="experimental volumetric lighting (0 to 4)")
     parser.add_argument("--path-blend", action="store_true", help="include height and blend the calibrated HD sand shoulder")
-    parser.add_argument("--rain-clouds", type=float, default=0., help="cloud coverage target during rain (0 to 1)")
-    parser.add_argument("--rain-wetness", type=float, default=0., help="wetness driven by observed rain draws (0 to 1)")
+    parser.add_argument("--rain-clouds", type=float, help="cloud coverage target during rain (0 to 1)")
+    parser.add_argument("--rain-wetness", type=float, help="wetness driven by observed rain draws (0 to 1)")
     parser.add_argument("--wetness", type=float, default=0., help="manual outdoor surface wetness (0 to 1)")
     parser.add_argument("--path-height", action="store_true", help="displace stepping stones with a compatible HD alpha height map")
     parser.add_argument("--actor-ramp", type=float, help="soft direct-light bands for actors (0 to 1)")
@@ -102,15 +104,26 @@ def main():
     parser.add_argument("--native-rain", action="store_true", help="keep the original rain opacity")
     parser.add_argument("--clouds", type=float, default=float(PRESET["LARECOMP_WORLD_CLOUDS"]),
                         help="volumetric coverage from 0 (clear) to 1 (default %(default)s)")
-    parser.add_argument("--day-key", type=float, default=0., help="outdoor daylight exposure target (0 to 0.18, default off)")
+    parser.add_argument("--day-key", type=float, help="outdoor daylight exposure target (0 to 0.18, default off)")
     parser.add_argument("--actor-stops", type=float, help="extra night shadow exposure on actors (0 to 2 stops)")
-    parser.add_argument("--night-shadows", type=float, default=0.,
+    parser.add_argument("--night-shadows", type=float,
                         help="additional night shadow exposure in stops, 0 to 2 (default off)")
     parser.add_argument("--moonlight", type=float, default=float(PRESET["LARECOMP_WORLD_MOONLIGHT"]),
                         help="night beam multiplier from 0 to 8 (default %(default)s)")
     parser.add_argument("executable", type=Path, help="path to the built game executable")
     parser.add_argument("args", nargs=argparse.REMAINDER, help="game arguments")
     options = parser.parse_args()
+    # Resolve preset-dependent defaults after parsing so an explicit zero wins
+    # regardless of whether it appears before or after --stylized.
+    for key, value in dict(haze=.75, beams=1., rain_clouds=.85, rain_wetness=.65,
+                           day_key=.085, night_shadows=.8).items():
+        if getattr(options, key) is None:
+            setattr(options, key, value if options.stylized else 0.)
+    if options.stylized:
+        options.grass_clusters = options.skin = options.eyes = options.fabric = options.coat = True
+        for key, value in dict(actor_ramp=.72, actor_stops=1.5, skin_ior=1.4, leaf_transmission=.25).items():
+            if getattr(options, key) is None:
+                setattr(options, key, value)
     if options.skin_ior is not None and not 1.30 <= options.skin_ior <= 1.50:
         parser.error("--skin-ior must be between 1.30 and 1.50")
     if not 1 <= options.sun_rays <= 32:
@@ -146,6 +159,9 @@ def main():
 
     env = os.environ.copy()
     env.update(PRESET)
+    if options.stylized:
+        env.update(LARECOMP_FAR_BLUR="-1", LARECOMP_WORLD_NIGHT_KEY="0.018",
+                   LARECOMP_WORLD_ACTOR_FACING="1")
     env["LARECOMP_WORLD_RAYS"] = str(options.sun_rays)
     env["LARECOMP_WORLD_PATHS"] = str(options.diffuse_paths)
     env["LARECOMP_WORLD_GRASS_TRANSMISSION"] = str(options.grass_transmission)
