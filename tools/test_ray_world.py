@@ -133,7 +133,7 @@ src = src.replace("            WORLD_FINISH_GLSL", finish_source)
 display = (root / "runtime/nvn/vulkan/world_display_glsl.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_DISPLAY_GLSL", display)
 with tempfile.TemporaryDirectory() as folder:
-    for name in ("world", "world_water", "world_dome", "world_air_sources", "world_beams", "world_beam_view", "world_adapt", "world_night_curve", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_finish", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_dermal", "world_transmission", "world_gloss", "world_fixture", "world_facing", "world_fabric", "world_wet", "world_receiver", "world_rejected", "world_source_hits", "world_material", "world_emission"):
+    for name in ("world", "world_water", "world_dome", "world_air_sources", "world_beams", "world_beam_view", "world_adapt", "world_night_curve", "world_actor_exposure", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_finish", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_dermal", "world_transmission", "world_gloss", "world_fixture", "world_facing", "world_fabric", "world_wet", "world_receiver", "world_rejected", "world_source_hits", "world_material", "world_emission"):
         path = Path(folder) / (name + ".frag")
         body = src.split('if (!strcmp(name, "' + path.name + '")) {', 1)[1].split("\n    }", 1)[0]
         shader = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
@@ -992,6 +992,13 @@ if args.log:
             assert not ImageChops.subtract(old, new, offset=-1).getbbox(), "Night curve lost light"
             if args.dark:
                 assert not new.getbbox(), "Night curve added light in darkness"
+            if "[world] actor meter comparison" in log and "[vk] saved build/receiver_tags.png" in log:
+                with Image.open(folder / "receiver_tags.png") as tags:
+                    keep = tags.getchannel(0).point(lambda t: 255 if t in (4, 5, 6, 7, 21, 22, 31) else 0)
+                    r, g, b = ImageChops.difference(old, new).split()
+                    delta = ImageChops.lighter(r, ImageChops.lighter(g, b))
+                    assert not ImageChops.subtract(delta, keep).getbbox(), "Night exposure crossed actor boundary"
+                    print("Actor exposure changed", sum(delta.histogram()[1:]))
             print("Night curve bounds", ImageChops.difference(old, new).getbbox())
     if args.rain_state:
         samples = re.findall(r"\[world\] rain surface frame (\d+) last (\d+) streak (\d+) amount ([\d.]+)", log)

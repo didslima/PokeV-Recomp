@@ -13984,20 +13984,31 @@ static void water_apply_pending(void) {
                 day_meter_view=post_image(92,tb->width,tb->height);
                 post_pass(vk_cmd(),"bounce_view.frag",&target,1,day_meter_view,NULL,false);
             }
-            if (lift>0.f && night>0.f) {
-                if (pair) {
-                    night_pair[0]=post_image(74,tb->width,tb->height);
-                    post_pass(vk_cmd(),"bounce_view.frag",&target,1,night_pair[0],NULL,false);
-                }
-                controls[3]=lift*world_night_weight;
+            float actor_lift=fminf(2.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_ACTOR_STOPS",0)));
+            bool actor_curve=night>0 && actor_lift>0 && world_stencil && !room_active;
+            if (night>0 && (lift>0 || actor_curve)) {
                 TexBackend *curve=post_image_f(73,tb->width,tb->height,VK_FORMAT_R16_SFLOAT);
-                VkImageView input[]={target,dnow};
-                post_pass(vk_cmd(),"world_night_curve.frag",input,2,curve,NULL,false);
+                VkImageView input[]={target,dnow,world_stencil};
                 VkImageView adjustment=post_view(curve);
-                post_pass_ex(vk_cmd(),"world_gain.frag",&adjustment,1,tb,NULL,false,NULL,3);
-                if (pair) {
-                    night_pair[1]=post_image(75,tb->width,tb->height);
-                    post_pass(vk_cmd(),"bounce_view.frag",&target,1,night_pair[1],NULL,false);
+                // Global exposure first, then the optional actor curve. When
+                // comparing both, isolate just the final adjustment.
+                for (int actor=0; actor<=(int)actor_curve; actor++) {
+                    if (!actor && lift<=0.f) continue;
+                    bool compare=pair && actor==(int)actor_curve;
+                    if (compare) {
+                        night_pair[0]=post_image(74,tb->width,tb->height);
+                        post_pass(vk_cmd(),"bounce_view.frag",&target,1,night_pair[0],NULL,false);
+                        if (actor) LOG("[world] actor meter comparison\n");
+                    }
+                    controls[0]=actor ? key*1.5f : key;
+                    controls[3]=(actor ? actor_lift : lift)*night;
+                    post_pass(vk_cmd(),actor ? "world_actor_exposure.frag" : "world_night_curve.frag",
+                              input,actor ? 3 : 2,curve,NULL,false);
+                    post_pass_ex(vk_cmd(),"world_gain.frag",&adjustment,1,tb,NULL,false,NULL,3);
+                    if (compare) {
+                        night_pair[1]=post_image(75,tb->width,tb->height);
+                        post_pass(vk_cmd(),"bounce_view.frag",&target,1,night_pair[1],NULL,false);
+                    }
                 }
             }
             previous=f+1;

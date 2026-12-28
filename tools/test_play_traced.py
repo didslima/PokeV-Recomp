@@ -51,6 +51,12 @@ class TracedLaunch(unittest.TestCase):
         self.assertNotIn("LARECOMP_WORLD_GRASS_CLUSTERS", default)
         self.assertEqual(self.launch("--grass-clusters"), dict(default, LARECOMP_WORLD_GRASS_CLUSTERS="1"))
 
+    def test_actor_exposure(self):
+        default = self.launch("--night-shadows", "0.8")
+        self.assertNotIn("LARECOMP_WORLD_ACTOR_STOPS", default)
+        self.assertEqual(self.launch("--night-shadows", "0.8", "--actor-stops", "1.5"),
+                         dict(default, LARECOMP_WORLD_ACTOR_STOPS="1.5"))
+
     def test_actor_ramp(self):
         default = self.launch("--skin", "--coat")
         self.assertNotIn("LARECOMP_WORLD_ACTOR_RAMP", default)
@@ -91,6 +97,7 @@ class TracedLaunch(unittest.TestCase):
 
     def test_invalid(self):
         for option, values in (("--sun-rays", ("0", "33", "1.5")),
+                               ("--actor-stops", ("-0.1", "2.1", "nan")),
                                ("--actor-ramp", ("-0.1", "1.1", "nan")),
                                ("--skin-ior", ("1.29", "1.501", "nan")),
                                ("--diffuse-paths", ("0", "25", "nan")),

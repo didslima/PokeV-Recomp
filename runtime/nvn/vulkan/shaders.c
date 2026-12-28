@@ -514,6 +514,29 @@ static const char *builtin_src(const char *name, int *stage) {
             "    ev=mix(previous,target,target>previous?.035:.09);\n"
             "}\n";
     }
+    if (!strcmp(name, "world_actor_exposure.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 460\n"
+            "layout(binding=0) uniform sampler2D hdr;\n"
+            "layout(binding=1) uniform sampler2D depth;\n"
+            "layout(binding=2) uniform usampler2D tags;\n"
+            "layout(push_constant) uniform Params {vec4 controls;} pc;\n"
+            "layout(location=0) out float stops;\n"
+            "bool actorSurface(uint t){return (t>=4u&&t<=7u)||t==21u||t==22u||t==31u;}\n"
+            "float actorStops(float y,float key,float lift){\n"
+            "    float t=key/(key+max(0.,y));\n"
+            "    return log2(1.+(exp2(lift)-1.)*t*t);\n"
+            "}\n"
+            "void main(){\n"
+            "    ivec2 p=ivec2(gl_FragCoord.xy);\n"
+            "    stops=0.;\n"
+            "    if(any(notEqual(textureSize(tags,0),textureSize(hdr,0))))return;\n"
+            "    if(!actorSurface(texelFetch(tags,p,0).r)||texelFetch(depth,p,0).r<=0.)return;\n"
+            "    float y=dot(texelFetch(hdr,p,0).rgb,vec3(.2126,.7152,.0722));\n"
+            "    stops=actorStops(y,pc.controls.x,pc.controls.w);\n"
+            "}\n";
+    }
     if (!strcmp(name, "world_night_curve.frag")) {
         *stage = STAGE_FRAGMENT;
         return

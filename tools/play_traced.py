@@ -103,6 +103,7 @@ def main():
     parser.add_argument("--clouds", type=float, default=float(PRESET["LARECOMP_WORLD_CLOUDS"]),
                         help="volumetric coverage from 0 (clear) to 1 (default %(default)s)")
     parser.add_argument("--day-key", type=float, default=0., help="outdoor daylight exposure target (0 to 0.18, default off)")
+    parser.add_argument("--actor-stops", type=float, help="extra night shadow exposure on actors (0 to 2 stops)")
     parser.add_argument("--night-shadows", type=float, default=0.,
                         help="additional night shadow exposure in stops, 0 to 2 (default off)")
     parser.add_argument("--moonlight", type=float, default=float(PRESET["LARECOMP_WORLD_MOONLIGHT"]),
@@ -133,6 +134,8 @@ def main():
         parser.error("--clouds must be between 0 and 1")
     if not 0 <= options.day_key <= .18:
         parser.error("--day-key must be between 0 and 0.18")
+    if options.actor_stops is not None and not 0 <= options.actor_stops <= 2:
+        parser.error("--actor-stops must be between 0 and 2")
     if not 0 <= options.night_shadows <= 2:
         parser.error("--night-shadows must be between 0 and 2")
     if not 0 <= options.moonlight <= 8:
@@ -161,6 +164,8 @@ def main():
         env["LARECOMP_WORLD_PATH_BLEND"] = "1"
     if options.path_height or options.path_blend:
         env["LARECOMP_WORLD_PATH_HEIGHT"] = "1"
+    if options.actor_stops is not None:
+        env["LARECOMP_WORLD_ACTOR_STOPS"] = str(options.actor_stops)
     if options.actor_ramp is not None:
         env["LARECOMP_WORLD_ACTOR_RAMP"] = str(options.actor_ramp)
     if options.coat:
