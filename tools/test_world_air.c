@@ -10,6 +10,30 @@ static double flux(WorldSky sky, int c) {
 }
 
 int main(void) {
+    float last=0;
+    for (int i=0;i<=720;i++) {
+        float a=i*.00872664626f;
+        float beam[3]={.8f*sinf(a),.6f,.8f*cosf(a)};
+        float dir[3];
+        memcpy(dir,beam,sizeof dir);
+        world_light_arc(dir,0);
+        assert(!memcmp(dir,beam,sizeof dir));
+        world_light_arc(dir,1);
+        assert(fabsf(dir[0]*beam[2]-dir[2]*beam[0])<1e-6f);
+        assert(dir[0]*beam[0]+dir[2]*beam[2]>0.f);
+        assert(fabsf(dir[0]*dir[0]+dir[1]*dir[1]+dir[2]*dir[2]-1.f)<1e-6f);
+        assert(dir[1]>=.0849f && dir[1]<=.8401f);
+        if (i) assert(fabsf(dir[1]-last)<.008f);
+        last=dir[1];
+        float rgb[3]={1.f,1.f,1.f};
+        world_twilight(rgb,dir[1],1.f);
+        assert(fabsf(.2126f*rgb[0]+.7152f*rgb[1]+.0722f*rgb[2]-1.f)<1e-6f);
+        if (dir[1]>=.39f) assert(rgb[0]==1.f && rgb[1]==1.f && rgb[2]==1.f);
+        if (dir[1]<.12f) assert(rgb[0]>1.f && rgb[1]<1.f && rgb[2]>1.f);
+        if (i%720==0) assert(fabsf(dir[1]-.84f)<1e-5f);
+        if (i%720==360) assert(fabsf(dir[1]-.64f)<1e-5f);
+        if (i%360==180) assert(fabsf(dir[1]-.085f)<1e-5f);
+    }
     WorldSky first, multi, reference;
     float air[7]={1,1,1,0,.043f,.1f,.244f};
     world_sky(multi,air,5);

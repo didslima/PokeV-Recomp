@@ -12158,6 +12158,10 @@ static void sun_visibility(Prog *pr, VkFormat depth_format, VkImageView depth, V
             }
         }
         if (world_relight) {
+            // Share the same direction with the visibility pass, atmosphere,
+            // transport and water. Leave the guest light buffer untouched.
+            world_light_arc(pc+20,gtao_env("LARECOMP_WORLD_SOLAR_ARC",0));
+            memcpy(world_pc+20,pc+20,3*sizeof(float));
             // The game keeps elevation close to 40 degrees even at night.
             // Classify the incoming beam before atmospheric extinction,
             // never from pixel colour, wall clock or a particular map.
@@ -12166,6 +12170,8 @@ static void sun_visibility(Prog *pr, VkFormat depth_format, VkImageView depth, V
             float cold=(source[2]-source[0])/fmaxf(y,.001f);
             float k=fminf(1.f,fmaxf(0.f,(cold-.35f)/.65f));
             float night=k*k*(3.f-2.f*k);
+            float warmth=gtao_env("LARECOMP_WORLD_SOLAR_ARC",0)>0.f ? gtao_env("LARECOMP_WORLD_SKY_PALETTE",0) : 0.f;
+            world_twilight(source,world_pc[21],warmth*(1.f-night));
             float ev=fminf(0.f,fmaxf(-8.f,gtao_env("LARECOMP_WORLD_NIGHT_EV",0)));
             float saturation=fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_NIGHT_CHROMA",1)));
             world_night_frame=vk_frame_counter()+1;

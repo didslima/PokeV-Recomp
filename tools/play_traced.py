@@ -106,6 +106,7 @@ def main():
     parser.add_argument("--eyes", action="store_true", help="narrow the glossy reflection on smooth trainer eye surfaces")
     parser.add_argument("--fabric", action="store_true", help="broaden highlights on selected outfit materials")
     parser.add_argument("--native-rain", action="store_true", help="keep the original rain opacity")
+    parser.add_argument("--solar-arc", action="store_true", help="vary sun and moon elevation with the game's light direction")
     parser.add_argument("--sky-palette", type=float, help="cool daylight scattering without changing luminance (0 to 1)")
     parser.add_argument("--clouds", type=float, default=float(PRESET["LARECOMP_WORLD_CLOUDS"]),
                         help="volumetric coverage from 0 (clear) to 1 (default %(default)s)")
@@ -212,6 +213,8 @@ def main():
         env["LARECOMP_WORLD_FABRIC"] = "1"
     if options.native_rain:
         env["LARECOMP_WORLD_RAIN"] = "0"
+    if options.solar_arc:
+        env["LARECOMP_WORLD_SOLAR_ARC"] = "1"
     if options.sky_palette is not None:
         env["LARECOMP_WORLD_SKY_PALETTE"] = str(options.sky_palette)
     env["LARECOMP_WORLD_CLOUDS"] = str(options.clouds)

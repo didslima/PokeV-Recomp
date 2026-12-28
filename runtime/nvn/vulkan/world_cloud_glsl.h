@@ -66,10 +66,19 @@
             "float cloudLight(vec3 p,vec3 l,vec2 cfg,int taps){\n" \
             "    if(cfg.x<=0.||l.y<.015||p.y>=cloudBase+cloudDepth)return 1.;\n" \
             "    p+=l*max(0.,(cloudBase-p.y)/l.y);\n" \
-            "    float stepLen=max(0.,cloudBase+cloudDepth-p.y)/(float(taps)*l.y);\n" \
-            "    float depth=0.;\n" \
-            "    for(int j=0;j<taps;j++)depth+=cloudDensity(p+l*((float(j)+.5)*stepLen),cfg);\n" \
-            "    return exp(-depth*stepLen*.009);\n" \
+            "    // At low elevations three fixed taps produce stripes on cloud walls.\n" \
+            "    // Add fractional intervals so the last sample enters continuously.\n" \
+            "    float path=max(0.,cloudBase+cloudDepth-p.y)/l.y;\n" \
+            "    float intervals=float(taps)+min(15.,max(0.,path-860.)/130.);\n" \
+            "    float stepLen=path/intervals;\n" \
+            "    float optical=0.;\n" \
+            "    for(int j=0;j<int(ceil(intervals));j++){\n" \
+            "        float span=min(1.,intervals-float(j));\n" \
+            "        vec3 q=p+l*((float(j)+.5*span)*stepLen);\n" \
+            "        optical+=cloudDensity(q,cfg)*stepLen*span*.009;\n" \
+            "        if(optical>8.)break;\n" \
+            "    }\n" \
+            "    return exp(-optical);\n" \
             "}\n" \
             "float cloudShadow(vec3 p,vec3 l,vec2 cfg){return cloudLight(p,l,cfg,6);}\n"
 

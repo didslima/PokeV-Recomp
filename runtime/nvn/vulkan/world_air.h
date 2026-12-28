@@ -8,6 +8,34 @@
 enum { AIR_LAYERS=32, AIR_HALF=12, AIR_WIDTH=257 };
 typedef float WorldSky[3][AIR_WIDTH][4];
 
+// Paldea's beam rotates in azimuth at almost constant elevation.
+// Keep that bearing and fit two smooth arcs to the east/west crossings.
+// The low positive minimum avoids a singular air column at twilight.
+static inline void world_light_arc(float beam[3], float strength) {
+    if (!(strength>0.f && beam[1]>.025f)) return;
+    float horizontal=hypotf(beam[0],beam[2]);
+    if (!(horizontal>.001f)) return;
+    float phase=beam[2]/horizontal;
+    float peak=phase>0.f ? .84f : .64f;
+    float low=.085f;
+    float height=sqrtf(low*low+(peak*peak-low*low)*phase*phase);
+    float y=beam[1]+(height-beam[1])*fminf(strength,1.f);
+    float scale=sqrtf(fmaxf(0.f,1.f-y*y))/horizontal;
+    beam[0]*=scale;
+    beam[1]=y;
+    beam[2]*=scale;
+}
+
+// Warm the low daylight source before direct extinction and scattering.
+// Transfer a fraction of green luminance to red and blue, preserving Y.
+static inline void world_twilight(float source[3], float height, float palette) {
+    float x=fminf(1.f,fmaxf(0.f,(.39f-height)/.27f));
+    float shift=source[1]*.19f*x*x*(3.f-2.f*x)*fminf(1.f,fmaxf(0.f,palette));
+    source[0]+=shift*(.7152f*.83f/.2126f);
+    source[1]-=shift;
+    source[2]+=shift*(.7152f*.17f/.0722f);
+}
+
 // Optional daylight palette. Apply the same linear transform to every
 // azimuthal coefficient at a given elevation. This preserves luminance
 // in each direction and leaves neutral haze along the horizon untouched.

@@ -41,6 +41,12 @@ class TracedLaunch(unittest.TestCase):
         self.assertEqual(self.launch("--eyes", "--fabric"),
                          dict(default, LARECOMP_WORLD_EYES="1", LARECOMP_WORLD_FABRIC="1"))
 
+    def test_solar_arc(self):
+        for opts in ((), ("--stylized",)):
+            baseline = self.launch(*opts)
+            self.assertNotIn("LARECOMP_WORLD_SOLAR_ARC", baseline)
+            self.assertEqual(self.launch(*opts, "--solar-arc"), dict(baseline, LARECOMP_WORLD_SOLAR_ARC="1"))
+
     def test_sky_palette(self):
         key = "LARECOMP_WORLD_SKY_PALETTE"
         self.assertNotIn(key, self.launch())

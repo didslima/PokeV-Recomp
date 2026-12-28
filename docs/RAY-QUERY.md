@@ -1690,12 +1690,22 @@ elevations. A linear transform redistributes red into green and blue
 across the three Rayleigh coefficients while preserving luminance.
 It fades out at the horizon and with the measured night weight. The
 sky, reflections and diffuse transport read the same lookup table.
-Direct solar radiance is unchanged.
+On its own this leaves direct solar radiance unchanged.
+
+Use `--solar-arc` (`LARECOMP_WORLD_SOLAR_ARC=1`) to vary elevation with
+the in-game light bearing. The game normally keeps the beam near 40
+degrees. The two arcs run from about 5 degrees above the horizon to
+57 degrees at noon or 40 degrees at midnight. This assumes the typical
+outdoor east and west crossings. Scripted lighting may differ. The
+direction feeds traced shadows, atmospheric extinction, cloud lighting
+and secondary rays together. With the sky palette enabled, a low
+daylight beam also shifts toward peach before scattering, preserving
+its luminance. The arc is opt-in even with `--stylized`.
 
 In the traced outdoor preset, weather row zero keeps the native cloud
 shadow mask disabled. Its next two components carry coverage and wind
-time. The replacement sky integrates a 340 m thick noise field starting
-at 980 m world height. Offset ellipsoidal lobes on a rotated grid
+time. The replacement sky integrates a 420 m thick noise field starting
+at 980 m world height. Offset ellipsoidal lobes on two rotated grid scales
 break up the larger regions. A shared seed varies their height and
 radius. Two finer noise bands erode their edges. Long horizontal
 march steps fade the finest band and soften the density threshold to
@@ -1706,6 +1716,7 @@ volumes. The primary ray takes extra samples toward the horizon, with
 a fractional last interval to avoid sudden changes as the camera tilts.
 Turning off Distance blur also disables the far-field blur weight for
 sky pixels. Short focus ramps and lens-driven passes are unchanged.
+At low elevations, longer cloud shadow paths gain extra intervals.
 Extinction along the light direction affects
 surface shadows, secondary lighting and transmission. The same field
 is sampled on sky misses in water, glossy transport and the recognized
