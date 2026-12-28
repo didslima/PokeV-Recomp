@@ -105,7 +105,10 @@ class TracedLaunch(unittest.TestCase):
         self.assertNotIn("LARECOMP_WORLD_ACTOR_PALETTE", default)
         self.assertEqual(self.launch("--stylized", "--cliff-detail", "80", "--actor-palette", ".5"),
                          dict(default, LARECOMP_WORLD_RIDGE="80", LARECOMP_WORLD_ACTOR_PALETTE="0.5"))
-        for key, value in (("--cliff-detail", "101"), ("--actor-palette", "-0.1")):
+        self.assertNotIn("LARECOMP_WORLD_RIDGE_SHAPE", default)
+        self.assertEqual(self.launch("--cliff-detail", "70", "--cliff-shape", "50"),
+                         dict(self.launch("--cliff-detail", "70"), LARECOMP_WORLD_RIDGE_SHAPE="50"))
+        for key, value in (("--cliff-shape", "50"), ("--cliff-shape", "101"), ("--cliff-detail", "101"), ("--actor-palette", "-0.1")):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 self.launch(key, value)
 

@@ -480,11 +480,12 @@ static const char ridge_patch[] =
     "vec3 ridgeOffset(vec3 a,vec3 b){\n"
     "    float span=distance(a,b);\n"
     "    vec3 q=(a+b)*.5;\n"
-    "    float amp=min(1.75,.045*span)*smoothstep(4.,18.,span)*(.01*float(enabled[0]-512u));\n"
+    "    float amp=min(1.15,.027*span)*smoothstep(8.,28.,span)*(.01*float((enabled[0]-512u)>>7));\n"
     "    vec3 phase=vec3(dot(q,vec3(.113,.041,.093)),dot(q,vec3(.074,-.052,-.132)),dot(q,vec3(.152,.028,-.071)));\n"
     "    return amp*(sin(phase)+.35*sin(phase.yzx*2.15))*vec3(1.,.72,1.);\n"
     "}\n"
     "bool ridgePatch(){\n"
+    "    if(enabled[0]<640u)return false;\n"
     "    vec3 p[6];vec4 clip[6];vec3 weights[6];\n"
     "    for(int i=0;i<3;i++){\n"
     "        p[i]=world[i].xyz/world[i].w;\n"
@@ -508,7 +509,7 @@ static const char ridge_patch[] =
     "        capture(p[f.x],p[f.y],p[f.z],a0[0].xy*c.x+a0[1].xy*c.y+a0[2].xy*c.z,uint(k+1));\n"
     "        for(int i=0;i<3;i++){\n"
     "            int t=f[i];vec3 w=weights[t];\n"
-    "            gl_Position=clip[t];ridgePoint=vec4(p[t],.01*float(enabled[0]-512u));\n"
+    "            gl_Position=clip[t];ridgePoint=vec4(p[t],.01*float(enabled[0]&127u));\n"
     "            v0=a0[0]*w.x+a0[1]*w.y+a0[2]*w.z;\n"
     "            v2=a2[0]*w.x+a2[1]*w.y+a2[2]*w.z;\n"
     "            v3=a3[0]*w.x+a3[1]*w.y+a3[2]*w.z;\n"
@@ -669,7 +670,7 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
         ridge ? "if(enabled[0]>512u && ridgePatch())return;" : path ? "if(gl_InvocationID!=0){stonePatch();return;}" : "");
     for (int i=0;i<13;i++) if (outputs & (1u<<i))
         pos+=snprintf(s+pos,16384-pos,"v%d=a%d[i];\n",i,i);
-    if(ridge)pos+=snprintf(s+pos,16384-pos,"ridgePoint=enabled[0]>512u && abs(world[i].w)>1e-6 ? vec4(world[i].xyz/world[i].w,.01*float(enabled[0]-512u)) : vec4(0);\n");
+    if(ridge)pos+=snprintf(s+pos,16384-pos,"ridgePoint=enabled[0]>512u && abs(world[i].w)>1e-6 ? vec4(world[i].xyz/world[i].w,.01*float(enabled[0]&127u)) : vec4(0);\n");
     if(path)pos+=snprintf(s+pos,16384-pos,"pathActive=rayRow.y-1.;\n");
     strcpy(s+pos,"EmitVertex();}EndPrimitive();}\n");
     return s;

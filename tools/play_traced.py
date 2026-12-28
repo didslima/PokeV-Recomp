@@ -99,7 +99,8 @@ def main():
     parser.add_argument("--rain-wetness", type=float, help="wetness driven by observed rain draws (0 to 1)")
     parser.add_argument("--wetness", type=float, default=0., help="manual outdoor surface wetness (0 to 1)")
     parser.add_argument("--path-height", action="store_true", help="displace stepping stones with a compatible HD alpha height map")
-    parser.add_argument("--cliff-detail", type=int, help="experimental rock subdivision and relief on identified gray cliffs (0 to 100, default off)")
+    parser.add_argument("--cliff-detail", type=int, help="layered rock color and normal relief on identified gray cliffs (0 to 100, default off)")
+    parser.add_argument("--cliff-shape", type=int, help="experimental subdivision and displacement with --cliff-detail (0 to 100, default off)")
     parser.add_argument("--actor-palette", type=float, help="luminance-preserving actor color shift (0 to 1, default off)")
     parser.add_argument("--actor-ramp", type=float, help="soft direct-light bands for actors (0 to 1)")
     parser.add_argument("--coat", action="store_true", help="enable rough diffuse shading on creature bodies")
@@ -154,6 +155,10 @@ def main():
         parser.error("--wetness must be between 0 and 1")
     if options.cliff_detail is not None and not 0 <= options.cliff_detail <= 100:
         parser.error("--cliff-detail must be between 0 and 100")
+    if options.cliff_shape is not None and not 0 <= options.cliff_shape <= 100:
+        parser.error("--cliff-shape must be between 0 and 100")
+    if options.cliff_shape and not options.cliff_detail:
+        parser.error("--cliff-shape requires a positive --cliff-detail")
     if options.actor_palette is not None and not 0 <= options.actor_palette <= 1:
         parser.error("--actor-palette must be between 0 and 1")
     if options.actor_ramp is not None and not 0 <= options.actor_ramp <= 1:
@@ -207,6 +212,8 @@ def main():
         env["LARECOMP_WORLD_ACTOR_STOPS"] = str(options.actor_stops)
     if options.cliff_detail is not None:
         env["LARECOMP_WORLD_RIDGE"] = str(options.cliff_detail)
+    if options.cliff_shape is not None:
+        env["LARECOMP_WORLD_RIDGE_SHAPE"] = str(options.cliff_shape)
     if options.actor_palette is not None:
         env["LARECOMP_WORLD_ACTOR_PALETTE"] = str(options.actor_palette)
     if options.actor_ramp is not None:

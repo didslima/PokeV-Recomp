@@ -9728,7 +9728,11 @@ static void draw_(CmdRec *r, bool indexed) {
                     int strength=opt ? atoi(opt) : 0;
                     // 256..506 are leaf transmission tags. Keep rock control
                     // outside that range and preserve the ordinary opaque fallback.
-                    if (strength>0) capture_row[2]=512+(strength>100 ? 100 : strength);
+                    if (strength>0) {
+                        const char *shape=ENV("LARECOMP_WORLD_RIDGE_SHAPE");
+                        int depth=shape ? atoi(shape) : 0;
+                        capture_row[2]=512+(strength>100 ? 100 : strength)+128*(depth<0 ? 0 : depth>100 ? 100 : depth);
+                    }
                 }
             }
             bool blade=pr->world_kind==5;
