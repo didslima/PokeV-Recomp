@@ -719,6 +719,8 @@ char *world_glass(const char *source) {
             "                if(any(greaterThan(bounce,vec3(0))))audit=vec3(0,1,0);\n"
             "            }\n"
             "        }\n"
+            "        float fog=reflectedHaze(localPos,D,dist);\n"
+            "        if(fog>0.)radiance=mix(radiance,airHorizon(D,L),fog);\n"
             "    }\n"
             "    if(rscale[22].z>0.)return vec4(audit,1);\n"
             "    return glassLayer(radiance*gain,F,coverage,rscale[22].x);\n"

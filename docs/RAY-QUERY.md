@@ -1659,6 +1659,14 @@ result is expected when the scene already meets the target.
 
 ### Volumetric sky
 
+Aerial perspective also applies between a reflective surface and a
+traced geometry hit in water, supported forward glass and the first
+glossy path segment. It skips the first 18 m once along the combined
+path. Rays missing the scene keep their existing sky radiance. The
+density model uses a 160 m scale height relative to the camera and
+limits extreme elevation differences. This approximation excludes
+interiors and does not model volumetric shafts in reflections.
+
 The optional `--sky-palette` setting (`LARECOMP_WORLD_SKY_PALETTE`,
 0 to 1, 0.85 with `--stylized`) shifts daylight toward cyan at higher
 elevations. A linear transform redistributes red into green and blue

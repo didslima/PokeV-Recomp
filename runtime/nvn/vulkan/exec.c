@@ -12263,6 +12263,9 @@ static void sun_visibility(Prog *pr, VkFormat depth_format, VkImageView depth, V
                 last_orders=orders;
             }
             TexBackend *scatter=post_image_f(29,AIR_WIDTH,3,VK_FORMAT_R32G32B32A32_SFLOAT);
+            // RGB stores the angular expansion. The first unused alpha
+            // supplies the same aerial perspective strength to secondary rays.
+            sky[0][0][3]=room_active ? 0.f : fminf(4.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_HAZE",0)));
             VkSpan data=vk_transient_copy(sky,sizeof(sky),16);
             VkBufferImageCopy copy={.bufferOffset=data.off,.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},
                                     .imageExtent={AIR_WIDTH,3,1}};

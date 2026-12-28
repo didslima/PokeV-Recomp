@@ -169,6 +169,7 @@ with tempfile.TemporaryDirectory() as folder:
             curve = shader[shader.index("float shadowStops("):shader.index("void main(")]
         if name == "world_dome":
             volume = shader[shader.index("float cloudRand("):shader.index("layout(binding=0)")]
+            volume += shader[shader.index("float airOpacity("):shader.index("vec3 airHorizon(")]
             volume += shader[shader.index("vec3 cloudSky("):shader.index("void main(")]
         if name == "world_emission":
             downlight = shader[shader.index("bool recessedLight("):shader.index("void main(")]
@@ -645,6 +646,14 @@ void main(){
            cloudMass(parcel,vec2(.4,13.),span)>filtered ||
            abs(filtered-cloudMass(parcel-vec3(48,0,16),weatherTest+vec2(0,8),span))>.0001)residual+=1.;
     }
+    float slope=float(k)/64.-1.;
+    float splitAt=1.+float(k);
+    float segmentA=airOpacity(.75,0.,slope,splitAt,0.);
+    float segmentB=airOpacity(.75,slope*splitAt,slope,180.-splitAt,splitAt);
+    float entire=airOpacity(.75,0.,slope,180.,0.);
+    if(abs(entire-(segmentA+(1.-segmentA)*segmentB))>.00001 ||
+       airOpacity(.75,0.,slope,18.,0.)!=0. || airOpacity(0.,0.,slope,400.,0.)!=0. ||
+       !(entire>0. && entire<1.))residual+=1.;
     float trans=cloudShadow(at,up,weatherTest);
     vec3 seen=cloudSky(at,up,up,vec3(0),vec3(1),weatherTest,6);
     if(!(trans>0. && trans<=1.) || abs(seen.r-trans)>.004 ||
