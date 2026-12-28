@@ -43,17 +43,17 @@
             "    vec3 q=vec3(p.x+cfg.y*6.,p.y,p.z+cfg.y*2.)/vec3(710.,580.,710.);\n" \
             "    vec3 r=vec3(.8*q.x+.6*q.z,q.y,.8*q.z-.6*q.x);\n" \
             "    // Two scales of organization leave clear lanes between cloud banks.\n" \
-            "    float bank=cloudNoise(q*.39);\n" \
-            "    float broad=.44*bank+.32*cloudNoise(q);\n" \
+            "    float bank=cloudNoise(q*.33);\n" \
+            "    float broad=.49*bank+.27*cloudNoise(q*.91);\n" \
             "    float resolved=1.-smoothstep(12.,64.,span);\n" \
             "    float puff=cloudNoise(r.zxy*6.8+17.);\n" \
             "    float rim=.5;\n" \
             "    if(resolved>0.)rim=mix(.5,cloudNoise((q.yzx+.042*puff)*19.4+3.),resolved);\n" \
-            "    float cap=cloudLobes(r.xz*1.46+.085*(puff-.5),h);\n" \
+            "    float cap=cloudLobes(r.xz*1.03+.072*(puff-.5),h);\n" \
             "    // Large lobes share a bank. Smaller lobes interrupt the contour.\n" \
-            "    float shoulder=cloudLobes(r.xz*3.65+vec2(.71,.34),h);\n" \
-            "    float shape=broad+.198*cap+.084*shoulder+.060*puff+.030*rim;\n" \
-            "    float edge=.17*pow(abs(2.*h-1.),2.)+.024*h;\n" \
+            "    float shoulder=cloudLobes(r.xz*2.85+vec2(.71,.34),h);\n" \
+            "    float shape=broad+.205*cap+.099*shoulder+.054*puff+.024*rim;\n" \
+            "    float edge=.15*pow(abs(2.*h-1.),2.)+.018*h;\n" \
             "    // Stretch small scallops vertically to resolve overhead silhouettes.\n" \
             "    float detail=1.-smoothstep(5.,29.,span);\n" \
             "    if(detail>0. && abs(shape+.42*(cfg.x-.5)-.604-edge)<.08){\n" \
