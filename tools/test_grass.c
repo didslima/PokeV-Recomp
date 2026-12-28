@@ -27,6 +27,7 @@ int main(void) {
         "#version 460\n"
         "#define as_u floatBitsToUint\n#define as_f uintBitsToFloat\n"
         "#define cbr(a,b) a[(b)/16u][((b)/4u)%4u]\n"
+        "layout(location=0) in vec4 a0;\n"
         "layout(set=0,binding=9) uniform Blades {uvec4 cb9[4096];};\n"
         "layout(set=0,binding=0) uniform Base {uvec4 cb0[128];};\n"
         "layout(set=0,binding=8) uniform Field {uvec4 cb8[40];};\n"
@@ -36,11 +37,15 @@ int main(void) {
         " r2 = (r2 + cb0[100][1]) << 4u;\n"
         " r0 = cbr(cb9, (r2) + 0u);\n"
         " r1 = cbr(cb9, (r2) + 4u);\n"
+        " r2 = as_u(a0[0]) ^ as_u(a0[1]) ^ as_u(a0[2]);\n"
         " gl_Position=vec4(as_f(r0)-as_f(cb8[34][0]),as_f(r1)-as_f(cb8[34][2]),0,1);}\n";
     assert(!grass_cluster_vertex(NULL) && !grass_cluster_vertex(v));
     char *clumps = grass_cluster_vertex(wind);
     assert(clumps && strstr(clumps, "gl_InstanceIndex)&65535u") && strstr(clumps, "gl_InstanceIndex)&65536u"));
     assert(strstr(clumps,"float radius") < strstr(clumps,"cb8[34][0]"));
+    assert(strstr(clumps,"clusterBlade.y*=") && strstr(clumps,"clusterBlade.xz*="));
+    assert(strstr(clumps,"#define a0 clusterBlade") < strstr(clumps,"as_u(a0[0])"));
+    assert(strstr(clumps,"#undef a0"));
     assert(!grass_cluster_vertex(clumps));
     save("clumps.vert", clumps);
     free(clumps);

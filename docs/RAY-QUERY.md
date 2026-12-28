@@ -1472,7 +1472,9 @@ Use `tools/play_traced.py --grass-clusters` or set
 `LARECOMP_WORLD_GRASS_CLUSTERS=1` to add one neighboring clump per
 recognized short or tall grass instance. The extra indexed draw shifts
 each root by 10 to 18 cm before the game's height and interaction lookups.
-The offset is stable under instance reordering. The translated wind
+The extra layer varies from 50 to 94 percent of original blade height
+and 68 to 94 percent of width. Both scale and offset use the original
+root as a seed, so reordering instances does not change them. The translated wind
 program also runs during motion replay, and the extra triangles enter the
 live ray scene with the same cutout and transmission rules. Budget extra
 triangle capacity in dense areas. This does not extend the culling range.

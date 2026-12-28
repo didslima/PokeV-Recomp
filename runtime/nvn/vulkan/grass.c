@@ -23,18 +23,28 @@ char *grass_cluster_vertex(const char *source) {
     if (sscanf(second, " r%u = cbr(cb9, (r%u) + 4u);%n", &z, &b, &n) != 2 || !n ||
         a != b || x == z || x == a || z == a) return NULL;
     end = second + n;
-    char extra[768];
+    // The local blade position arrives after the root fetch. Vary only the
+    // extra layer, before guest wind bending, in both color and motion passes.
+    if (!strstr(source,"in vec4 a0;") || !strstr(end,"as_u(a0[0])") ||
+        !strstr(end,"as_u(a0[1])") || !strstr(end,"as_u(a0[2])") ||
+        strstr(source,"clusterBlade")) return NULL;
+    char extra[1024];
     int len = snprintf(extra, sizeof extra,
-        "\n    if ((uint(gl_InstanceIndex)&65536u)!=0u) {\n"
+        "\n    vec4 clusterBlade=a0;\n"
+        "    if ((uint(gl_InstanceIndex)&65536u)!=0u) {\n"
         "        uint key=r%u*0x9e3779b9u ^ r%u*0x85ebca6bu;\n"
         "        key^=key>>16; key*=0x7feb352du; key^=key>>15;\n"
         "        float angle=float(key&65535u)*.0000958738;\n"
         "        float radius=.10+.08*float(key>>16)/65535.;\n"
+        "        key^=key>>16; key*=0x846ca68bu; key^=key>>16;\n"
+        "        clusterBlade.y*=.50+.44*float(key&65535u)/65535.;\n"
+        "        clusterBlade.xz*=.68+.26*float(key>>16)/65535.;\n"
         "        r%u=as_u(as_f(r%u)+cos(angle)*radius);\n"
         "        r%u=as_u(as_f(r%u)+sin(angle)*radius);\n"
-        "    }\n", x, z, x, x, z, z);
+        "    }\n#define a0 clusterBlade\n", x, z, x, x, z, z);
     if (len <= 0 || (size_t)len >= sizeof extra) return NULL;
-    char *result = malloc(strlen(source) + sizeof remap + sizeof extra);
+    static const char undo[] = "\n#undef a0\n";
+    char *result = malloc(strlen(source) + sizeof remap + sizeof extra + sizeof undo);
     if (!result) return NULL;
     size_t off = (size_t)(at - source);
     memcpy(result, source, off);
@@ -44,7 +54,8 @@ char *grass_cluster_vertex(const char *source) {
     memcpy(result + off, at, (size_t)(end - at));
     off += (size_t)(end - at);
     memcpy(result + off, extra, (size_t)len);
-    strcpy(result + off + len, end);
+    memcpy(result + off + len, end, strlen(end));
+    memcpy(result + off + len + strlen(end), undo, sizeof undo);
     return result;
 }
 
