@@ -169,6 +169,8 @@ cp tools/za/za-default.ini "$D/za-default.ini"  # (not larecomp.ini: the first r
 # (every DLL but Windows' own and the Vulkan loader: also when copies sit next to the exe in $B, a dev setup)
 PATH="$PWD/build/deps-win/bin:$PATH" ldd $B/PokeV-Recomp.exe | awk 'tolower($3) !~ /^\/c\/windows\// && !/vulkan-1/ {print $3}' | sort -u |
     while read -r f; do cp "$f" "$D/"; done
+# An old SDL beside a developer build takes precedence over PATH for ldd.
+cp build/deps-win/bin/SDL3.dll build/deps-win/bin/libusb-1.0.dll build/deps-win/SDL3-LICENSE.txt build/deps-win/libusb-COPYING.txt "$D/"
 ! ls "$D" | grep -iE 'x264|x265|xvid|postproc'  # (no GPL codec libraries in the release)
 du -sh "$D"
 if [ "${ZIP:-0}" = 1 ]; then
