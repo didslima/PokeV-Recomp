@@ -18,6 +18,13 @@ static int command(int argc, char **argv) {
     if (argc < 6 || strcmp(argv[1], "-t") || strcmp(argv[2], "3240") ||
         strcmp(argv[4], "-r") || strcmp(argv[5], "127.0.0.1")) return 2;
     if (argc == 6 && !strcmp(argv[3], "list")) {
+        if (getenv("TEST_FLOOD")) {
+            char line[128];
+            memset(line, 'x', sizeof line - 1);
+            line[sizeof line - 1] = 0;
+            for (int i = 0; i < 200; i++) puts(line);
+            return 0;
+        }
         puts("Exportable USB devices");
         puts(getenv("TEST_OTHER") ? "  1-1 : Other (1234:5678)" : "  1-1  : Nintendo Co., Ltd : unknown product (057e:2069)");
         return 0;
@@ -47,14 +54,14 @@ int main(int argc, char **argv) {
     DWORD size = GetModuleFileNameW(NULL, exe, SDL_arraysize(exe));
     assert(size && size < SDL_arraysize(exe));
     assert(switch2_restore(exe, idle) == 1 && checks == 2);
-    const char *cases[] = {"TEST_IMPORTED", "TEST_OTHER", "TEST_OWNER_CHANGED", "TEST_FAIL"};
-    for (int i = 0; i < 4; i++) {
+    const char *cases[] = {"TEST_IMPORTED", "TEST_OTHER", "TEST_OWNER_CHANGED", "TEST_FAIL", "TEST_FLOOD"};
+    for (int i = 0; i < 5; i++) {
         checks = 0;
         SetEnvironmentVariableA(cases[i], "1");
         assert(switch2_restore(exe, idle) == (i == 3 ? -1 : 0));
-        assert(checks == (i < 2 ? 1 : 2));
+        assert(checks == (i == 2 || i == 3 ? 2 : 1));
         SetEnvironmentVariableA(cases[i], NULL);
     }
-    puts("Switch 2 Connect: attach, existing import, other device, changed owner and failure passed");
+    puts("Switch 2 Connect: attach, existing import, other device, changed owner, flood and failure passed");
     return 0;
 }

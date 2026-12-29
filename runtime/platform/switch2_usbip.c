@@ -76,6 +76,7 @@ static unsigned switch2_idle(DWORD *owner) {
 
 // Pipe only the helper's stdout. No shell, PATH lookup, console, elevation or persistent imports.
 static bool usbip_run(const wchar_t *exe, const wchar_t *args, char *out, DWORD capacity) {
+    if (!capacity) return false;
     wchar_t cmd[2 * MAX_PATH];
     if (swprintf(cmd, SDL_arraysize(cmd), L"\"%ls\" %ls", exe, args) < 0) return false;
     HANDLE read_end, write_end;
@@ -101,13 +102,54 @@ static bool usbip_run(const wchar_t *exe, const wchar_t *args, char *out, DWORD 
     bool ok = false;
     if (started) {
         CloseHandle(pi.hThread);
-        DWORD code, got = 0;
-        DWORD wait = WaitForSingleObject(pi.hProcess, 2500);
-        if (wait == WAIT_TIMEOUT) {
+        DWORD code = 1, got = 0;
+        bool overflow = false, eof = false, timed_out = false;
+        ULONGLONG deadline = GetTickCount64() + 2500;
+        // Drain stdout while waiting so a verbose child cannot block on a full pipe before exiting.
+        for (;;) {
+            DWORD avail = 0;
+            if (!eof) {
+                if (PeekNamedPipe(read_end, NULL, 0, NULL, &avail, NULL)) {
+                    while (avail > 0) {
+                        char discard[512];
+                        DWORD space = got + 1 < capacity ? capacity - 1 - got : 0;
+                        DWORD want = avail < (space ? space : sizeof discard) ? avail : (space ? space : sizeof discard);
+                        DWORD n = 0;
+                        if (!ReadFile(read_end, space ? out + got : discard, want, &n, NULL)) {
+                            if (GetLastError() == ERROR_BROKEN_PIPE) eof = true;
+                            else eof = true, overflow = true;
+                            break;
+                        }
+                        if (!n) { eof = true; break; }
+                        if (space) got += n;
+                        else overflow = true;
+                        avail -= n;
+                    }
+                } else {
+                    eof = true;
+                }
+            }
+            if (eof) break;
+            ULONGLONG now = GetTickCount64();
+            if (now >= deadline) { timed_out = true; break; }
+            DWORD slice = (DWORD)((deadline - now) < 10 ? (deadline - now) : 10);
+            if (WaitForSingleObject(pi.hProcess, slice) == WAIT_OBJECT_0) {
+                // One last check to pick up bytes written right as the child exited.
+                if (!PeekNamedPipe(read_end, NULL, 0, NULL, &avail, NULL) || !avail) eof = true;
+            }
+        }
+        if (timed_out) {
             TerminateProcess(pi.hProcess, 1);
-        } else if (wait == WAIT_OBJECT_0 && GetExitCodeProcess(pi.hProcess, &code) && code == 0) {
-            if (ReadFile(read_end, out, capacity, &got, NULL) || GetLastError() == ERROR_BROKEN_PIPE) {
-                if (got < capacity) out[got] = 0, ok = true;
+            WaitForSingleObject(pi.hProcess, 100);
+        } else {
+            ULONGLONG now = GetTickCount64();
+            DWORD left = now < deadline ? (DWORD)(deadline - now) : 0;
+            DWORD wait = WaitForSingleObject(pi.hProcess, left);
+            if (wait == WAIT_TIMEOUT) {
+                TerminateProcess(pi.hProcess, 1);
+            } else if (wait == WAIT_OBJECT_0 && !overflow && GetExitCodeProcess(pi.hProcess, &code) && code == 0) {
+                out[got] = 0;
+                ok = true;
             }
         }
         CloseHandle(pi.hProcess);
