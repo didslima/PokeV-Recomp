@@ -1,0 +1,110 @@
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -9104,6 +9104,7 @@
+ 
+ static void draw_(CmdRec *r, bool indexed);
+ static uint64_t water_path_frame, rr_sky_frame;
++static _Atomic uint64_t swash_ready;
+ static VkImageView rr_sky_view;
+ static TexBackend *terminal_pair[2], *filter_input[2];
+ static TexBackend *water_pair[4], *gather_pair[2], *night_pair[2], *actor_tags, *day_meter_view;
+@@ -13865,12 +13866,17 @@
+         // The coverage marker is also needed on dry lawn. This flag only
+         // arms the exact draw match. It never schedules a wetness pass.
+         atomic_store(&lawn_marker_requested,(wet_capture && pools>.05f) || lawn_requested);
+-        if (wet_capture) {
++        // The AS contains the preceding frame's submitted water tail.
++        bool swash=vk_frame_counter()>0 && atomic_load(&swash_ready)==vk_frame_counter() && !room_active && world_relight &&
++            base && material && world_stencil && water_path_frame==vk_frame_counter()+1 &&
++            gtao_env("LARECOMP_WORLD_SWASH",0)>0;
++        if (wet_capture || swash) {
+             TexBackend *ground=post_image_f(91,w,h,VK_FORMAT_R16G16B16A16_SFLOAT);
+             VkImageView inputs[]={gtao.depth,normal_view,base,ssgi.material,world_stencil};
+             float rain_pc[32];
+             memcpy(rain_pc,world_pc,sizeof rain_pc);
+-            rain_pc[28]=wet;
++            rain_pc[24]=swash?water_path_pc[29]:0.f;
++            rain_pc[28]=wet+(swash?2.f:0.f);
+             rain_pc[29]=pools;
+             // Reuse the resolved emitter depth buffer. The low bit distinguishes
+             // grass from a lamp. Depth zero and unmarked pixels fall through.
+@@ -14873,6 +14879,7 @@
+         // Only the matched world pass supplies scene addresses for this frame.
+         // Fall back to the original surface if the scene was never submitted.
+         if (!dnow || !dpre || !world_air || !atmosphere.params || water_path_frame!=vk_frame_counter()+1) return;
++        atomic_store(&swash_ready,vk_frame_counter()+1);
+         const float *saved=post_pc_big;
+         int nearest=post_nearest_count;
+         post_nearest_count=4;
+--- a/runtime/nvn/vulkan/shaders.c
++++ b/runtime/nvn/vulkan/shaders.c
+@@ -2666,6 +2666,52 @@
+             "    return mix(mix(filmHash(i),filmHash(i+vec2(1,0)),w.x),\n"
+             "               mix(filmHash(i+vec2(0,1)),filmHash(i+1.),w.x),w.y);\n"
+             "}\n"
++            "// Only confirmed horizontal water immediately under exposed terrain.\n"
++            "// Integer lattice addressing makes adjacent cells share exact corners,\n"
++            "// even far from the origin. Keep the 24 most significant bits.\n"
++            "vec4 shoreCorners(uint cell){\n"
++            "    const uint X=0x9e3779b9u,Y=0x68bc21ebu;\n"
++            "    uvec4 h=cell+uvec4(0u,X,Y,X+Y);\n"
++            "    h=(h^(h>>16))*0x7feb352du;\n"
++            "    h=(h^(h>>15))*0x846ca68bu;\n"
++            "    return vec4((h^(h>>16))>>8)*(1./16777216.);\n"
++            "}\n"
++            "float shoreNoise(vec3 p){\n"
++            "    uvec3 i=uvec3(ivec3(floor(p)));\n"
++            "    const uint Z=0x02e5be93u;\n"
++            "    uint cell=i.x*0x9e3779b9u+i.y*0x68bc21ebu+i.z*Z;\n"
++            "    vec3 u=fract(p);u=u*u*(3.-2.*u);\n"
++            "    vec4 h=mix(shoreCorners(cell),shoreCorners(cell+Z),u.z);\n"
++            "    return mix(mix(h.r,h.g,u.x),mix(h.b,h.a,u.x),u.y);\n"
++            "}\n"
++            "vec2 shoreWind(vec2 xz){return mat2(.8,.6,-.6,.8)*xz;}\n"
++            "float shoreSet(vec2 q,float t){return shoreNoise(vec3(q*.68,.095*t));}\n"
++            "float shorePhase(float wash,float t){return fract(t*.245+.62*wash);}\n"
++            "float beachContact(vec3 P,float range){\n"
++            "    vec3 up=vec3(0,1,0);\n"
++            "    rayQueryEXT query;\n"
++            "    rayQueryInitializeEXT(query,accelerationStructureEXT(WORLD_SCENE),\n"
++            "        gl_RayFlagsNoOpaqueEXT,255,P+.004*up,.001,-up,.54);\n"
++            "    Mesh mesh=Mesh(WORLD_MESH);\n"
++            "    while(rayQueryProceedEXT(query)){\n"
++            "        if(rayQueryGetIntersectionTypeEXT(query,false)!=gl_RayQueryCandidateIntersectionTriangleEXT)continue;\n"
++            "        uint i=3u*uint(rayQueryGetIntersectionPrimitiveIndexEXT(query,false));\n"
++            "        if((mesh.v[i].w>>24)==18u)rayQueryConfirmIntersectionEXT(query);\n"
++            "    }\n"
++            "    if(rayQueryGetIntersectionTypeEXT(query,true)!=gl_RayQueryCommittedIntersectionTriangleEXT)return 0.;\n"
++            "    uint i=3u*uint(rayQueryGetIntersectionPrimitiveIndexEXT(query,true));\n"
++            "    vec3 a=uintBitsToFloat(mesh.v[i].xyz);\n"
++            "    vec3 face=cross(uintBitsToFloat(mesh.v[i+1].xyz)-a,uintBitsToFloat(mesh.v[i+2].xyz)-a);\n"
++            "    if(!(face.y*face.y>.985*dot(face,face)))return 0.;\n"
++            "    float level=max(0.,rayQueryGetIntersectionTEXT(query,true)-.004);\n"
++            "    float time=pc.dims.x;\n"
++            "    float wash=shoreSet(shoreWind(P.xz),time);\n"
++            "    float phase=shorePhase(wash,time);\n"
++            "    // Wet sand lags the incoming crest. The upper damp band persists.\n"
++            "    float uprush=1.-smoothstep(0.,.42,abs(fract(phase+.49)-.5));\n"
++            "    float band=.162+.18*wash+.078*shoreNoise(vec3(P.xz*4.6,.18))+.168*uprush;\n"
++            "    return (1.-smoothstep(.041,band,level))*(1.-smoothstep(24.,38.,range));\n"
++            "}\n"
+             "float exposureEligibility(float tag,float dryR,float normalLevel,float rawRGB,float rawA,\n"
+             "                          float green,float flatness,float metal){\n"
+             "    if(tag!=0. && tag!=1.)return 0.;\n"
+@@ -2706,7 +2752,15 @@
+             "    vec2 e=vec2(b.x*16u+(b.y>>4),(b.y&15u)*256u+b.z)*(2./4095.)-1.;\n"
+             "    vec3 n=normalOf(e);\n"
+             "    float d=distance(P,pc.eye.xyz);\n"
+-            "    float wet=pc.opts.x*smoothstep(.62,.96,n.y)*(1.-smoothstep(24.,38.,d));\n"
++            "    bool beach=pc.opts.x>=2.;\n"
++            "    if(beach && tag==0u && d<38. && n.y>.55 && flatness>.55){\n"
++            "        float saturation=beachContact(P,d)*mineral*smoothstep(.55,.78,n.y);\n"
++            "        float contactR=.185+.19*(1.-saturation);\n"
++            "        surface.rgb*=1.-saturation*.62;\n"
++            "        surface.a=mix(surface.a,min(surface.a,contactR),saturation);\n"
++            "    }\n"
++            "    float rain=beach?pc.opts.x-2.:pc.opts.x;\n"
++            "    float wet=rain*smoothstep(.62,.96,n.y)*(1.-smoothstep(24.,38.,d));\n"
+             "    if(wet<=0.)return;\n"
+             "    uint id;float dist,visibility;\n"
+             "    if(trace(P+n*(.012+.0004*d),vec3(0,1,0),100.,true,id,dist,visibility))return;\n"

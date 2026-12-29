@@ -1,0 +1,108 @@
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -14543,7 +14543,8 @@
+             float ti[32];
+             memcpy(ti,world_pc,sizeof ti);
+             ti[27]=fminf(1,transmission);
+-            ti[28]=0;
++            ti[29]=fminf(1.f,fmaxf(0.f,gtao_env("SCARLET_LEAF_LIGHT",0.f)));
++            ti[28]=gtao_env("SCARLET_BLADE_LIGHT",0.f)>0.f?2.f:0.f;
+             post_pc_big=ti;
+             VkImageView layers[]={gtao.depth,normal_view,base,world_stencil,atmosphere.params};
+             post_pass_ex(cb,"world_transmission.frag",layers,5,tb,NULL,false,NULL,4);
+@@ -14554,7 +14555,7 @@
+                     post_pass(cb,"bounce_view.frag",&lit,1,transmission_on,NULL,false);
+                 }
+                 transmission_dump=post_image(42,tb->width,tb->height);
+-                ti[28]=1;
++                ti[28]+=1.f;
+                 post_pass(cb,"world_transmission.frag",layers,5,transmission_dump,NULL,false);
+             }
+             post_pc_big=pc;
+--- a/runtime/nvn/vulkan/shaders.c
++++ b/runtime/nvn/vulkan/shaders.c
+@@ -455,15 +455,50 @@
+             "    vec3 outward=farN*sign(dot(farN,l));\n"
+             "    return smoothstep(-.25,.65,-dot(n,outward));\n"
+             "}\n"
++            "// Thin foliage only. Confirm a masked sheet in the actual depth\n"
++            "// footprint. Only category 5 can be a tagged full mask.\n"
++            "bool leafSheet(vec3 P, vec3 V, float radius, out vec3 face, out float tau,out bool blade){\n"
++            "    Mesh mesh=Mesh(WORLD_MESH);\n"
++            "    rayQueryEXT q;\n"
++            "    rayQueryInitializeEXT(q,accelerationStructureEXT(WORLD_SCENE),\n"
++            "        gl_RayFlagsNoOpaqueEXT,255,P+V*radius,.001,-V,2.*radius);\n"
++            "    while(rayQueryProceedEXT(q)){\n"
++            "        if(rayQueryGetIntersectionTypeEXT(q,false)!=gl_RayQueryCandidateIntersectionTriangleEXT)continue;\n"
++            "        uint i=3u*uint(rayQueryGetIntersectionPrimitiveIndexEXT(q,false));\n"
++            "        uint tag=mesh.v[i].w>>24;\n"
++            "        if(tag<128u || tag>250u)continue;\n"
++            "        uvec2 mask=uvec2(mesh.v[i+1].w,mesh.v[i+2].w);\n"
++            "        if(all(equal(mask,uvec2(~0u))) ? pc.opts.x<2. : pc.opts.y<=0.)continue;\n"
++            "        vec2 st=rayQueryGetIntersectionBarycentricsEXT(q,false)*8.;\n"
++            "        ivec2 uv=clamp(ivec2(st),ivec2(0),ivec2(7));\n"
++            "        if(fract(st.x)+fract(st.y)>1.)uv=7-uv;\n"
++            "        int j=uv.x+8*uv.y;\n"
++            "        if((mask[j>>5]&(1u<<(j&31)))==0u)continue;\n"
++            "        rayQueryConfirmIntersectionEXT(q);\n"
++            "    }\n"
++            "    if(rayQueryGetIntersectionTypeEXT(q,true)!=gl_RayQueryCommittedIntersectionTriangleEXT)return false;\n"
++            "    uint i=3u*uint(rayQueryGetIntersectionPrimitiveIndexEXT(q,true));\n"
++            "    vec3 a=uintBitsToFloat(mesh.v[i].xyz);\n"
++            "    vec3 c=cross(uintBitsToFloat(mesh.v[i+1].xyz)-a,uintBitsToFloat(mesh.v[i+2].xyz)-a);\n"
++            "    if(!(dot(c,c)>1.e-14))return false;\n"
++            "    blade=mesh.v[i+1].w==~0u&&mesh.v[i+2].w==~0u;\n"
++            "    face=normalize(c);\n"
++            "    if(dot(face,V)<0.)face=-face;\n"
++            "    float error=abs(rayQueryGetIntersectionTEXT(q,true)-radius);\n"
++            "    tau=(1.-unpackUnorm4x8(mesh.v[i].w).a)*(1.-smoothstep(.45,1.,error/radius));\n"
++            "    return tau>0.;\n"
++            "}\n"
+             "void main(){\n"
+             "    color=vec4(0);\n"
+             "    ivec2 size=textureSize(dep,0);\n"
+             "    ivec2 p=ivec2(gl_FragCoord.xy);\n"
+             "    uint tag=texelFetch(stencilTex,p,0).r;\n"
+-            "    if(tag!=21u&&tag!=22u)return;\n"
++            "    bool leaf=tag==1u && (pc.opts.y>0.||pc.opts.x>=2.);\n"
++            "    if(tag!=21u&&tag!=22u&&!leaf)return;\n"
+             "    vec3 rho=texelFetch(base,p,0).rgb;\n"
++            "    if(leaf && (rho.g<.012 || rho.g<=1.05*max(rho.r,rho.b)))return;\n"
+             "    if(tag==22u&&(rho.r<.035||rho.g>.18*rho.r||rho.b>.065*rho.r))return;\n"
+-            "    bool debug=pc.opts.x>0.;\n"
++            "    bool debug=mod(pc.opts.x,2.)>0.;\n"
+             "    if(debug)color.r=1.;\n"
+             "    vec2 uv=(vec2(p)+.5)/vec2(size);\n"
+             "    float z=texelFetch(dep,p,0).r;\n"
+@@ -478,9 +513,30 @@
+             "    if(dot(n,pc.eye.xyz-P)<0.)n=-n;\n"
+             "    vec3 L=normalize(pc.sun.xyz);\n"
+             "    float back=-dot(n,L);\n"
+-            "    if(back<=0.)return;\n"
++            "    if(!leaf && back<=0.)return;\n"
+             "    proxyVP=mat4(texelFetch(weather,ivec2(4,0),0),texelFetch(weather,ivec2(5,0),0),\n"
+             "                 texelFetch(weather,ivec2(6,0),0),texelFetch(weather,ivec2(7,0),0));\n"
++            "    if(leaf){\n"
++            "        vec3 V=pc.eye.xyz-P;\n"
++            "        float zLeaf=length(V);\n"
++            "        if(!(zLeaf>.08 && zLeaf<38.)) return;\n"
++            "        V/=zLeaf;\n"
++            "        vec3 face;float tau;bool blade;\n"
++            "        if(!leafSheet(P,V,.006+.00015*zLeaf,face,tau,blade))return;\n"
++            "        if(debug){color.g=1.;color.r=blade?1.:0.;}\n"
++            "        float incidence=-dot(face,L);\n"
++            "        if(incidence<=.045)return;\n"
++            "        float cover=smoothstep(.04,.31,dot(face,V))*(1.-smoothstep(20.,38.,zLeaf));\n"
++            "        if(blade)cover*=1.-smoothstep(8.,15.,zLeaf);\n"
++            "        float scatter=mix(.66,1.,smoothstep(.16,.88,dot(-V,L)));\n"
++            "        float response=smoothstep(.045,.65,incidence)*incidence*tau*scatter*cover;\n"
++            "        if(response<=.001)return;\n"
++            "        float reached=sunlit(P+.005*L-.002*face,L);\n"
++            "        float energy=reached*response*cloudShadow(P,L,texelFetch(weather,ivec2(0),0).yz);\n"
++            "        if(debug){ color.b=clamp(energy*4.,0.,1.);return; }\n"
++            "        color.rgb=pc.dims.rgb*rho*(energy*pc.dims.w*(blade?.92:pc.opts.y)/3.14159265);\n"
++            "        return;\n"
++            "    }\n"
+             "    uint i;float d,vis;\n"
+             "    if(!trace(P,L,.075,false,i,d,vis))return;\n"
+             "    Mesh mesh=Mesh(WORLD_MESH);\n"

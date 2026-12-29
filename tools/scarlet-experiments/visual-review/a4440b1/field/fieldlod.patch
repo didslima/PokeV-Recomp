@@ -1,0 +1,86 @@
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -2407,7 +2407,7 @@
+     VkShaderModule gs;       // layered drawing without shaderOutputLayer (layer_gs.h); or NULL
+     bool capture_mixed;   // only allow known opaque materials on mixed passes
+     int stone;             // albedo slot for optional stone displacement
+-    bool surface_profile, hedge_program, inlay_program, mineral, lamp_program, lawn_program;
++    bool surface_profile, hedge_program, inlay_program, mineral, lamp_program, lawn_program, field_program;
+     bool world_point, world_inline, world_probe, world_window, world_rain;
+     int world_kind, world_cutout;
+     uint8_t grass_cluster;
+@@ -2544,6 +2544,36 @@
+ 
+ static uint64_t hmix(uint64_t h, const void *p, size_t n);
+ 
++
++// Fragment terrain only. The physical distance also feeds the reciprocal
++// normalizer separately via r11/r6, so do not edit the squared length.
++// These two registers feed the native material fades and 16 threshold
++// comparisons. Both are overwritten before packing the G-buffer.
++static char *field_source(const char *src){
++    const char *keyA="r61 = as_u(sqrt(as_f(r11)));";
++    const char *keyB="r28 = as_u(sqrt(as_f(r6)));";
++    const char *a=strstr(src,keyA),*b=strstr(src,keyB);
++    if((!a)==(!b) || !strstr(src,"uniform sampler2DArray t0;") ||
++       !strstr(src,"layout(location = 1) in vec4 v1;") || !strstr(src,"vec4 rscale[65]"))return NULL;
++    const char *p=a?a+strlen(keyA):b+strlen(keyB);
++    const char *reg=a?"r61":"r28";
++    const char *q=p,*cmp=a?"{ bool cmp = (as_f(r61) > ":"{ bool cmp = (as_f(r28) > ";
++    int count=0;
++    while((q=strstr(q,cmp))!=NULL){count++;q++;}
++    if(count!=16)return NULL;
++    size_t cap=strlen(src)+512;
++    char *result=malloc(cap);
++    if(!result)return NULL;
++    int w=snprintf(result,cap,
++        "%.*s\n"
++        "    if(rscale[8].x==7968.){\n"
++        "        float d=as_f(%s);\n"
++        "        float mid=smoothstep(5.,18.,d)*(1.-smoothstep(120.,210.,d));\n"
++        "        %s=as_u(d*(1.-.26*mid));\n"
++        "    }\n%s",(int)(p-src),src,reg,reg,p);
++    if(w<0 || (size_t)w>=cap){free(result);return NULL;}
++    return result;
++}
+ #include "surface_profile.h"
+ static pthread_once_t surface_once=PTHREAD_ONCE_INIT;
+ static void load_surface_profiles(void) {
+@@ -2858,6 +2888,17 @@
+                     uint32_t *spv=vk_glsl_to_spirv(text,STAGE_FRAGMENT,name,words);
+                     free(text);
+                     if(spv){ p->lawn_program=true; p->surface_profile=true; return spv; }
++                }
++            }
++        }
++        if(ENV("SCARLET_FIELD_LOD") && atoi(ENV("SCARLET_FIELD_LOD"))==1 &&
++           p->fi->ntex==5 && p->code[1] && p->cmax[1]>=0x230){
++            uint64_t hash=hmix(1469598103934665603ull,(const void *)(uintptr_t)(p->code[1]+0x30),0x200);
++            if(hash==0x36be4e67b917a52eull || hash==0x950f4f0e19af878eull){
++                char *text=field_source(src);
++                if(text){
++                    uint32_t *spv=vk_glsl_to_spirv(text,STAGE_FRAGMENT,name,words);free(text);
++                    if(spv){ p->field_program=true; p->surface_profile=true; return spv; }
+                 }
+             }
+         }
+@@ -10396,6 +10437,19 @@
+             }
+         }
+     }
++    static const SurfaceProfile field_flag={.value={7968.f}};
++    if(pr->field_program && pr->surface_profile && pr->fi->ntex==5 && st.rt.ncolor==8 &&
++       (st.stencil_ref[0]&255)==0 && !raster_discard && pr->world_kind==0 &&
++       (g_cur_fs_hash==0x36be4e67b917a52eull || g_cur_fs_hash==0x950f4f0e19af878eull)){
++        const uint64_t keys[]={0x6170ef76861a9914ull,0xe3b9a7d8c0d56651ull,0x846e2c9fe7f6e315ull};
++        bool valid=!profiles[2];
++        for(int i=2;i<5 && valid;i++){
++            NvnTexture *t=FTEX(i);
++            const TexBackend *b=t?t->backend:NULL;
++            if(!b || b->data_hash!=keys[i-2]) valid=false;
++        }
++        if(valid)profiles[2]=&field_flag;
++    }
+     // The hedge and several props share a program. Soften only the original
+     // hedge BC5 slopes and keep the native opacity, UVs and mip selection.
+     if (pr->hedge_program && pr->surface_profile && pr->fi->ntex==3 && st.rt.ncolor==8 &&

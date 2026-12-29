@@ -1,0 +1,23 @@
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -14017,6 +14017,10 @@
+                 TexBackend *coat=post_image(100,w,h);
+                 VkImageView layers[]={normal_view,base,post_view(ground),gtao.depth};
+                 post_nearest_count=4;
++                // Wet shoreline roughness may already meet the pool threshold
++                // before rain activates this pass. Fade in its normal override.
++                float ramp=fminf(1.f,(pools-.05f)*10.f);
++                rain_pc[30]=swash?ramp*ramp*(3.f-2.f*ramp):1.f;
+                 rain_pc[29]=fminf(1.f,rain_scale*wet_weather.amount);
+                 rain_pc[28]=(float)(vk_frame_counter()%216000u)/60.f;
+                 post_pass(cb,"world_film.frag",layers,4,coat,NULL,false);
+--- a/runtime/nvn/vulkan/shaders.c
++++ b/runtime/nvn/vulkan/shaders.c
+@@ -2981,6 +2981,7 @@
+             "    float r=texelFetch(wet,p,0).a,orig=texelFetch(dry,p,0).a;\n"
+             "    // The dry material can itself be glossy. Require an actual wet response.\n"
+             "    float film=(1.-smoothstep(.155,.255,r))*smoothstep(.13,.25,orig-r)*smoothstep(.36,.58,orig);\n"
++            "    film*=pc.opts.z;\n"
+             "    if(film<=0.)return;\n"
+             "    uvec3 b=uvec3(round(coated.rgb*255.));\n"
+             "    vec3 n=normalOf(vec2(b.x*16u+(b.y>>4),(b.y&15u)*256u+b.z)*(2./4095.)-1.);\n"

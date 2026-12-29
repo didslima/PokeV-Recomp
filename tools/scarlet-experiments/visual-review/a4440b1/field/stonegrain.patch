@@ -1,0 +1,146 @@
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -2669,6 +2669,64 @@
+         "    vec2 rockNormalUV=uvs(vec2(as_f(r23),as_f(r24)),rscale[1]);\n";
+     static const char body[]=
+     "\n"
++    "\n"
++    "    if(rscale[19].x==7971.){\n"
++    "        mat3 basis=mat3(uintBitsToFloat(cb5[0].xyw),uintBitsToFloat(cb5[1].xyw),uintBitsToFloat(cb5[2].xyw));\n"
++    "        if(abs(determinant(basis))>.00001){\n"
++    "            mat3 inv=inverse(basis);\n"
++    "            vec3 rel=inv*v4.xyw;\n"
++    "            vec3 P=inv*(v4.xyw-uintBitsToFloat(cb5[3].xyw));\n"
++    "            vec3 dx=inv*dFdx(v4.xyw),dy=inv*dFdy(v4.xyw);\n"
++    "            vec3 N=vec3(as_f(r23),as_f(r24),as_f(r25));\n"
++    "            vec3 T=vec3(as_f(r27),as_f(r26),as_f(r29));\n"
++    "            vec3 B=vec3(as_f(r28),as_f(r30),as_f(r31));\n"
++    "            float turf=as_f(r9); // resolved native blend, after authoring bias and threshold\n"
++    "            float fade=(1.-smoothstep(.005,.055,turf))*(1.-smoothstep(.67,.89,abs(N.y)))*\n"
++    "                       (1.-smoothstep(8.,22.,length(rel)))*smoothstep(.18,.46,as_f(r15));\n"
++    "            if(fade>.002 && gl_FrontFacing && dot(N,N)>.9){\n"
++    "                vec3 weights=abs(N);weights*=weights;weights*=weights;\n"
++    "                weights/=max(dot(weights,vec3(1)),1.e-6);\n"
++    "                vec3 slope=vec3(0);float tint=0.;\n"
++    "                vec3 Y=vec3(.2126,.7152,.0722);\n"
++    "                for(int axis=0;axis<3;axis++){\n"
++    "                    if(weights[axis]<.012)continue;\n"
++    "                    int u=(axis+1)%3,v=(axis+2)%3;\n"
++    "                    vec2 uv=vec2(P[u],P[v])*.57+vec2(.107,.313)*float(axis);\n"
++    "                    vec2 gx=vec2(dx[u],dx[v])*.57,gy=vec2(dy[u],dy[v])*.57;\n"
++    "                    float fp=max(length(gx),length(gy))*256.;\n"
++    "                    float amt=weights[axis]*(1.-smoothstep(4.,15.,fp));\n"
++    "                    if(amt<.002)continue;\n"
++    "                    vec2 r=vec2(max(.92,.56*fp)/256.,0.);\n"
++    "                    float l=dot(textureGrad(t1,uv-r.xy,gx,gy).rgb,Y);\n"
++    "                    float h=dot(textureGrad(t1,uv+r.xy,gx,gy).rgb,Y);\n"
++    "                    float d=dot(textureGrad(t1,uv-r.yx,gx,gy).rgb,Y);\n"
++    "                    float b=dot(textureGrad(t1,uv+r.yx,gx,gy).rgb,Y);\n"
++    "                    float sampleY=dot(textureGrad(t1,uv,gx,gy).rgb,Y);\n"
++    "                    // The stretched near wall can cover more than five\n"
++    "                    // fragments per texel. Keep a minimum smoothing radius.\n"
++    "                    float meanY=dot(textureLod(t1,uv,log2(max(fp*3.,5.75))).rgb,Y);\n"
++    "                    float denom=.05+meanY;\n"
++    "                    tint+=amt*(sampleY-meanY)/denom;\n"
++    "                    slope[u]+=amt*(l-h)/denom;\n"
++    "                    slope[v]+=amt*(d-b)/denom;\n"
++    "                }\n"
++    "                float gain=1.+fade*.25*tanh(tint*4.);\n"
++    "                r4=as_u(as_f(r4)*gain);\n"
++    "                r5=as_u(as_f(r5)*gain);\n"
++    "                r6=as_u(as_f(r6)*gain);\n"
++    "                vec2 basisXY=vec2(as_f(r32),as_f(r34));\n"
++    "                vec2 vecSlope=vec2(dot(T,slope),dot(B,slope))*.43;\n"
++    "                // Keep the grazing correction intact and do not tip a\n"
++    "                // previously positive sample through its viewing horizon.\n"
++    "                vec3 oldN=T*basisXY.x+B*basisXY.y+N*sqrt(max(0.,1.-dot(basisXY,basisXY)));\n"
++    "                float facing=dot(oldN,-normalize(rel));\n"
++    "                float guard=smoothstep(.01,.17,facing)*(1.-smoothstep(.46,.79,length(basisXY)));\n"
++    "                vecSlope*=fade*guard*.115/sqrt(.013225+dot(vecSlope,vecSlope));\n"
++    "                vec2 result=basisXY+vecSlope;\n"
++    "                r32=as_u(result.x);r34=as_u(result.y);\n"
++    "            }\n"
++    "        }\n"
++    "    }\n"
+     "    // Executed immediately after the game's final grass blend factor (r9).\n"
+     "    // r32/r34 contain first-layer tangent slopes before Z reconstruction.\n"
+     "    if(rscale[20].w==17.){\n"
+@@ -2839,7 +2897,7 @@
+             const char *start=strchr(src,'\n'),*tail=strstr(src,key);
+             const char *preamble="#extension GL_EXT_buffer_reference2 : require\n#extension GL_EXT_buffer_reference_uvec2 : require\nlayout(buffer_reference,std430,buffer_reference_align=4) buffer LawnHit {uint z[];};\n";
+             const char *marker=
+-                "\n    if(rscale[11].x==7954. && !gl_HelperInvocation && as_f(r9)>.12){\n"
++                "\n    if(rscale[11].x==7954. && !gl_HelperInvocation && ((rscale[11].w!=7970. && as_f(r9)>.12) || ((rscale[11].w==7969. || rscale[11].w==7970.) && gl_FrontFacing && as_f(r9)>=0. && as_f(r9)<.025))){\n"
+                 "        uvec4 bits=uvec4(rscale[12]);\n"
+                 "        uvec2 addr=bits.xz|(bits.yw<<16u);\n"
+                 "        uvec2 p=uvec2(gl_FragCoord.xy),sz=uvec2(rscale[11].yz);\n"
+@@ -10469,11 +10527,33 @@
+         NvnTexture *t0=FTEX(0),*t2=FTEX(2);
+         const TexBackend *b0=t0?t0->backend:NULL,*b2=t2?t2->backend:NULL,*depth=st.rt.depth->backend;
+         if(b0 && b2 && depth && depth->samples==1 &&
+-           b0->data_hash==0x805e1322365faa89ull && b2->data_hash==0x1e9e07c83d19775full){
++           b0->data_hash==0x805e1322365faa89ull && (b2->data_hash==0x1e9e07c83d19775full ||
++           (b2->data_hash==0x7291f0757d85eab9ull && ENV("SCARLET_ROCK_FACE") && atoi(ENV("SCARLET_ROCK_FACE"))==1))){
+             atomic_store(&lawn_seen,vk_frame_counter()+1);
+             uint64_t address=pass_cur()->lamp_address;
+             if(address && pass_w==depth->width && pass_h==depth->height){
+-                lampExtent.value[0]=7954.f;
++                // Zero-grass side of the Porto rock, with the original
++                // normal, color, grass and both base material lookups.
++                if(ENV("SCARLET_ROCK_FACE") && atoi(ENV("SCARLET_ROCK_FACE"))==1){
++                    bool alt=b2->data_hash==0x7291f0757d85eab9ull;
++                    const uint64_t ids[]={0x7890216ab9fa457full,alt?0x6b790c8ad313b8c2ull:0x091c603c3f6f5990ull,
++                        0x71107ba80d0c38f8ull,0xe04e40f8318e253dull,alt?0x4f67db81cedb7484ull:0x9bebae8bd77e3935ull};
++                    const int slots[]={1,3,4,6,7};
++                    bool valid=true;
++                    for(int j=0;j<5 && valid;j++){
++                        NvnTexture *map=FTEX(slots[j]);
++                        const TexBackend *be=map?map->backend:NULL;
++                        valid=be && be->data_hash==ids[j];
++                    }
++                    if(valid && pr->mineral && !profiles[8] && ENV("SCARLET_STONEGRAIN") &&
++                       !strcmp(ENV("SCARLET_STONEGRAIN"),"1")){
++                        static const SurfaceProfile grain={.value={7971.f}};
++                        bool enabled=true;
++                        if(enabled)profiles[8]=&grain;
++                    }
++                    if(valid)lampExtent.value[3]=alt?7970.f:7969.f;
++                }
++                lampExtent.value[0]=b2->data_hash==0x1e9e07c83d19775full || lampExtent.value[3]==7970.f ? 7954.f : 0.f;
+                 lampExtent.value[1]=(float)depth->width;
+                 lampExtent.value[2]=(float)depth->height;
+                 for(int j=0;j<4;j++)lampAddress.value[j]=(float)((address>>(16*j))&65535u);
+--- a/runtime/nvn/vulkan/shaders.c
++++ b/runtime/nvn/vulkan/shaders.c
+@@ -2595,7 +2595,7 @@
+             "    return abs(h.w)>1e-6 ? h.xyz/h.w-point : invalid;\n"
+             "}\n"
+             "bool faceGround(ivec2 p,uint tag,vec3 point,vec3 V,vec3 normal,float z){\n"
+-            "    if(normal.y<.32||dot(normal,V)>=0.||dot(normal,V)<-.6)return false;\n"
++            "    bool rock=false; if(dot(normal,V)>=0.||dot(normal,V)<-.6)return false;\n"
+             "    if(texelFetch(faceFinish,p,0).g>.04||texelFetch(faceBase,p,0).a<.60)return false;\n"
+             "    if(tag==1u){\n"
+             "        uvec2 addr=floatBitsToUint(pc.dims.zw);\n"
+@@ -2603,8 +2603,12 @@
+             "        TerrainHit hit=TerrainHit(addr);\n"
+             "        uint code=hit.z[p.y*textureSize(dep,0).x+p.x];\n"
+             "        float mark=uintBitsToFloat((code>>1u)&~7u);\n"
+-            "        if((code&1u)==0u || ((code>>1u)&7u)<4u || abs(mark-z)>max(1.e-8,z*2.e-6))return false;\n"
+-            "    }\n"
++            "        if((code&1u)==0u || abs(mark-z)>max(1.e-8,z*2.e-6))return false;\n"
++            "        uint weight=(code>>1u)&7u; rock=weight==0u;\n"
++            "        if(!rock && weight<4u)return false;\n"
++            "        if(rock && (dot(normal,V)<-.36 || abs(normal.y)>.96 || distance(point,pc.eye.xyz)>35.))return false;\n"
++            "    }\n"
++            "    if(!rock && normal.y<.32)return false;\n"
+             "    vec3 ax=faceEdge(p,ivec2(2,0),point,tag),bx=-faceEdge(p,ivec2(-2,0),point,tag);\n"
+             "    vec3 ay=faceEdge(p,ivec2(0,2),point,tag),by=-faceEdge(p,ivec2(0,-2),point,tag);\n"
+             "    vec3 dx=dot(ax,ax)<dot(bx,bx)?ax:bx;\n"
+@@ -2614,6 +2618,7 @@
+             "    if(dot(face,face)<1.e-16)return false;\n"
+             "    face=normalize(face);\n"
+             "    if(dot(face,V)<0.)face=-face;\n"
++            "    if(rock)return abs(face.y)<.94 && dot(face,V)>.004 && dot(face,normal)>.45;\n"
+             "    return face.y>.48 && dot(face,V)>.01 && dot(normal,face)>.42;\n"
+             "}\n"
+             "void main(){\n"

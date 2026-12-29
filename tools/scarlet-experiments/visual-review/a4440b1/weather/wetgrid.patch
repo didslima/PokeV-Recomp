@@ -1,0 +1,29 @@
+--- a/runtime/nvn/vulkan/shaders.c
++++ b/runtime/nvn/vulkan/shaders.c
+@@ -2655,16 +2655,17 @@
+             WORLD_QUERY
+             WORLD_NORMAL_GLSL
+             "layout(buffer_reference,std430,buffer_reference_align=4) readonly buffer LawnHit {uint z[];};\n"
+-            "float filmHash(vec2 c){\n"
+-            "    vec3 p=fract(c.xyx*vec3(.1031,.1030,.0973));\n"
+-            "    p+=dot(p,p.yzx+33.33);\n"
+-            "    return fract((p.x+p.y)*p.z);\n"
+-            "}\n"
++            "// Use one unambiguous lattice address per corner, independent of\n"
++            "// which side of a cell the fragment samples. Keep 24 representable bits.\n"
+             "float filmNoise(vec2 q){\n"
+-            "    vec2 i=floor(q),w=fract(q);\n"
+-            "    w=w*w*(3.-2.*w);\n"
+-            "    return mix(mix(filmHash(i),filmHash(i+vec2(1,0)),w.x),\n"
+-            "               mix(filmHash(i+vec2(0,1)),filmHash(i+1.),w.x),w.y);\n"
++            "    uvec2 i=uvec2(ivec2(floor(q)));\n"
++            "    const uint X=0x9e3779b9u,Y=0x68bc21ebu;\n"
++            "    uvec4 h=(i.x*X+i.y*Y)+uvec4(0u,X,Y,X+Y);\n"
++            "    h=(h^(h>>16))*0x7feb352du;\n"
++            "    h=(h^(h>>15))*0x846ca68bu;\n"
++            "    vec4 t=vec4((h^(h>>16))>>8)*(1./16777216.);\n"
++            "    vec2 w=fract(q);w=w*w*(3.-2.*w);\n"
++            "    return mix(mix(t.r,t.g,w.x),mix(t.b,t.a,w.x),w.y);\n"
+             "}\n"
+             "float exposureEligibility(float tag,float dryR,float normalLevel,float rawRGB,float rawA,\n"
+             "                          float green,float flatness,float metal){\n"

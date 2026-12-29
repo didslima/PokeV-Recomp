@@ -1,0 +1,125 @@
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -2407,7 +2407,7 @@
+     VkShaderModule gs;       // layered drawing without shaderOutputLayer (layer_gs.h); or NULL
+     bool capture_mixed;   // only allow known opaque materials on mixed passes
+     int stone;             // albedo slot for optional stone displacement
+-    bool surface_profile, hedge_program, inlay_program, mineral, lamp_program, lawn_program;
++    bool surface_profile, hedge_program, inlay_program, mineral, lamp_program, lawn_program, strata_program;
+     bool world_point, world_inline, world_probe, world_window, world_rain;
+     int world_kind, world_cutout;
+     uint8_t grass_cluster;
+@@ -2544,6 +2544,77 @@
+ 
+ static uint64_t hmix(uint64_t h, const void *p, size_t n);
+ 
++
++static char *strata_source(const char *src){
++    const char *entry="void main() {", *start=strstr(src,entry);
++    if(!start || !strstr(src,"uniform sampler2DArray t0;") ||
++       !strstr(src,"layout(location = 1) in vec4 v1;") || !strstr(src,"vec4 rscale[65]"))return NULL;
++    static const char funcs[]=
++    "\n"
++    "float turfWeight(vec4 t) {\n"
++    "    if(min(t.z,t.w)<0. || abs(t.z+t.w-1.)>.0001)return 0.;\n"
++    "    ivec2 id=ivec2(round(t.xy*255.));\n"
++    "    return (id.x==0?t.z:0.)+(id.y==0?t.w:0.);\n"
++    "}\n"
++    "vec2 turfFraction(vec2 f, vec4 w, float rough, float fade) {\n"
++    "    // Gradient of the game's four-corner ST0 mask. At shared cell\n"
++    "    // boundaries normal displacement is zero and tangent slope agrees.\n"
++    "    vec2 g=vec2(mix(w.y-w.x,w.w-w.z,f.y),mix(w.z-w.x,w.w-w.y,f.x));\n"
++    "    float tooth=clamp((rough-.908)*13.,-1.,1.);\n"
++    "    return f+f*(1.-f)*g*(.58*tooth*fade);\n"
++    "}\n";
++    static const char init[]=
++    "\n"
++    "    vec4 tuft=vec4(0);\n"
++    "    float turfB=.908;\n"
++    "    vec2 turfFoot=fwidth(v1.xz);\n"
++    "    vec2 turfMix=vec2(0);\n";
++    static const char warp[]=
++    "\n"
++    "    if(rscale[8].x==7967.){\n"
++    "        float dist=length(v1.xz-uintBitsToFloat(cb5[19].xz));\n"
++    "        float fade=(1.-smoothstep(8.,18.,dist))*(1.-smoothstep(.012,.036,max(turfFoot.x,turfFoot.y)));\n"
++    "        float edge=min(min(v1.x-2000.,2500.-v1.x),min(v1.z+1000.,-500.-v1.z));\n"
++    "        turfMix=turfFraction(fract(vec2(as_f(r55),as_f(r54))),tuft,turfB,fade*smoothstep(2.,5.,edge));\n"
++    "        r2=as_u(turfMix.x);\n"
++    "    }\n";
++    const char *p=start+strlen(entry);
++    size_t cap=strlen(src)+sizeof funcs+sizeof init+sizeof warp+2048;
++    char *result=malloc(cap);
++    if(!result)return NULL;
++    size_t w=snprintf(result,cap,"%.*s%s%s%s",(int)(start-src),src,funcs,entry,init);
++    int masks=0,norms=0;
++    while(1){
++        const char *at=strstr(p,"vec4 t = tex");
++        if(!at)break;
++        const char *e=strchr(at,';');if(!e || w>=cap)goto fail;
++        w+=snprintf(result+w,cap-w,"%.*s",(int)(e+1-p),p);
++        if(w>=cap)goto fail;
++        if(!strncmp(at,"vec4 t = texelFetch(t0,",strlen("vec4 t = texelFetch(t0,"))){
++            if(masks>=4)goto fail;
++            w+=snprintf(result+w,cap-w," tuft[%d]=turfWeight(t);",masks++);
++        }
++        if(!strncmp(at,"vec4 t = texture(t3,",strlen("vec4 t = texture(t3,"))){
++            const char *sel=strstr(at,"float(min(r");
++            if(!sel||sel>=e)goto fail;
++            unsigned reg;
++            if(sscanf(sel,"float(min(r%u,",&reg)!=1 || reg>89u)goto fail;
++            w+=snprintf(result+w,cap-w," if(r%u==0u)turfB=t.b;",reg);
++            norms++;
++        }
++        p=e+1;
++    }
++    const char *x="r2 = as_u((as_f(r55) + (-as_f(r2))));";
++    const char *y="r0 = as_u((as_f(r54) + (-as_f(r16))));";
++    const char *u=strstr(p,x),*v=strstr(p,y);
++    if(!u||!v||u>=v||masks!=4||norms!=8||w>=cap)goto fail;
++    u+=strlen(x);v+=strlen(y);
++    w+=snprintf(result+w,cap-w,"%.*s%s%.*s if(rscale[8].x==7967.)r0=as_u(turfMix.y);%s",
++        (int)(u-p),p,warp,(int)(v-u),u,v);
++    if(w>=cap)goto fail;
++    return result;
++fail:free(result);return NULL;
++}
+ #include "surface_profile.h"
+ static pthread_once_t surface_once=PTHREAD_ONCE_INIT;
+ static void load_surface_profiles(void) {
+@@ -2859,6 +2930,15 @@
+                     free(text);
+                     if(spv){ p->lawn_program=true; p->surface_profile=true; return spv; }
+                 }
++            }
++        }
++        if(ENV("SCARLET_TURF") && atoi(ENV("SCARLET_TURF"))==1 &&
++           p->fi->ntex==5 && p->code[1] && p->cmax[1]>=0x230 &&
++           hmix(1469598103934665603ull,(const void *)(uintptr_t)(p->code[1]+0x30),0x200)==0x36be4e67b917a52eull){
++            char *text=strata_source(src);
++            if(text){
++                uint32_t *spv=vk_glsl_to_spirv(text,STAGE_FRAGMENT,name,words);free(text);
++                if(spv){ p->strata_program=true; p->surface_profile=true; return spv; }
+             }
+         }
+         bool hedge=p->fi->ntex==3 && p->code[1] && p->cmax[1]>=0x230 &&
+@@ -10396,6 +10476,19 @@
+             }
+         }
+     }
++    static const SurfaceProfile strata_flag={.value={7967.f}};
++    if(pr->strata_program && pr->surface_profile && pr->fi->ntex==5 && st.rt.ncolor==8 &&
++       (st.stencil_ref[0]&255)==0 && g_cur_fs_hash==0x36be4e67b917a52eull && !raster_discard){
++        const uint64_t keys[]={0x7fa4237ebebfa02eull,0x1d5f242f7b137c5cull,
++             0x6170ef76861a9914ull,0xe3b9a7d8c0d56651ull,0x846e2c9fe7f6e315ull};
++        bool valid=!profiles[2];
++        for(int i=0;i<5 && valid;i++){
++            NvnTexture *t=FTEX(i);
++            const TexBackend *b=t?t->backend:NULL;
++            if(!b || b->data_hash!=keys[i]) valid=false;
++        }
++        if(valid)profiles[2]=&strata_flag;
++    }
+     // The hedge and several props share a program. Soften only the original
+     // hedge BC5 slopes and keep the native opacity, UVs and mip selection.
+     if (pr->hedge_program && pr->surface_profile && pr->fi->ntex==3 && st.rt.ncolor==8 &&
