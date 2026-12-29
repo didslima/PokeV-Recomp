@@ -792,6 +792,8 @@ static void rom_index(void) {
     // Layered files (mods, a randomizer seed): replacements are served from their folders. The file-meta table is patched
     // (in a copy) to point them at data appended past the end of the image; reads there go to host files.
     trpfd_unlist(fmeta, foff, fsz);
+    const char *ov_names[20];
+    int ov_named = 0;
     for (int i = 0; i < rom_nfiles; i++) {
         char host[1200];
         if (!layer_file(rom_files[i].path, host, sizeof host)) continue;
@@ -813,10 +815,15 @@ static void rom_index(void) {
         ov[ov_n].path = strdup(host);
         ov[ov_n].warned = false;
         ov[ov_n].mem = NULL;
+        if (ov_named < 20) ov_names[ov_named++] = rom_files[i].path;
         ov_n++;
         ov_end = (ov_end + size + 0xF) & ~0xFull;
     }
-    if (ov_n) LOG("[fs] %d romfs files replaced (mods / randomizer)\n", ov_n);
+    if (ov_n) {
+        LOG("[fs] %d romfs files replaced (mods / randomizer)\n", ov_n);
+        for (int i = 0; i < ov_named; i++) LOG("[fs]   replaced: %s\n", ov_names[i]);
+        if (ov_n > ov_named) LOG("[fs]   ... (+%d more)\n", ov_n - ov_named);
+    }
     prompt_patch();
     if (ov_meta) { patches[npatches++] = (Patch){ov_meta_off, ov_meta_size, ov_meta}; }
     rt_romfs_files = rom_nfiles;  // (the game's own: before a seed's added files; the crash dialog checks it)

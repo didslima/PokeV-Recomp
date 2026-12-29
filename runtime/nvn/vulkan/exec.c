@@ -1627,8 +1627,50 @@ static void st_defaults(void) {
     for (int i = 0; i < 8; i++) { st.blend[i][1] = 2; st.blend[i][2] = 1; st.blend[i][3] = 2; st.blend[i][4] = 1; st.blend[i][5] = 1; st.blend[i][6] = 1; }
 }
 
+static void vk_maxwell_diag_log(const char *line) { LOG("%s", line); }
+
+static bool diag_env_is_private(const char *name, size_t len) {
+    static const char *const keys[] = {"INPUT", "LOG_READS", "DIR", "PATH", "ROOT", "SAVE", "SETTINGS", "TOKEN", "KEY", "SECRET", "HOST", "MOD"};
+    for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++) {
+        size_t kl = strlen(keys[i]);
+        for (size_t j = 0; j + kl <= len; j++)
+            if (!memcmp(name + j, keys[i], kl)) return true;
+    }
+    return false;
+}
+
+static void vk_log_diag(int fcs) {
+    const char *flat_src = getenv("LARECOMP_SHADER_FLAT") ? "env" : fcs != GPU_AUTO ? "compat" : "default";
+    const char *flat_e = getenv("LARECOMP_SHADER_FLAT");
+    int flat_on = flat_e ? atoi(flat_e) != 0 : maxwell_flat_default;
+    int exact_h2f = getenv("LARECOMP_VK_EXACT_H2F") && atoi(getenv("LARECOMP_VK_EXACT_H2F")) != 0;
+    int warp_emu = !getenv("LARECOMP_WARP_EMU") || atoi(getenv("LARECOMP_WARP_EMU")) != 0;
+    char envbuf[512] = "";
+    size_t el = 0;
+#ifdef _WIN32
+    char **envp = _environ;
+#else
+    extern char **environ;
+    char **envp = environ;
+#endif
+    for (int i = 0; envp && envp[i] && el + 24 < sizeof envbuf; i++) {
+        if (strncmp(envp[i], "LARECOMP_", 9) != 0) continue;
+        const char *eq = strchr(envp[i], '=');
+        if (!eq) continue;
+        size_t nl = (size_t)(eq - envp[i]);
+        const char *val = eq + 1;
+        if (diag_env_is_private(envp[i], nl))
+            el += (size_t)snprintf(envbuf + el, sizeof envbuf - el, "%s%.*s=<set>", el ? " " : "", (int)nl, envp[i]);
+        else
+            el += (size_t)snprintf(envbuf + el, sizeof envbuf - el, "%s%.*s=%.24s", el ? " " : "", (int)nl, envp[i], val);
+    }
+    LOG("[vk] diag: translator=%s flat=%d(%s) exact_h2f=%d warp_emu=%d gather_bias=%u env=[%s]\n",
+        maxwell_translator_id(), flat_on, flat_src, exact_h2f, warp_emu, maxwell_gather_bias_bits, envbuf[0] ? envbuf : "none");
+}
+
 static VkPipeline pipe_resolve(void *obj, bool wait);
 void vk_exec_init(void) {
+    maxwell_diag_log = vk_maxwell_diag_log;
     maxwell_disk_cache = true;  // (translate.c: the game's translations kept in cache/maxwell)
     // The straight-line shader form (translate.c glsl_flatten, v0.1.10) off on AMD GPUs: an RX 7600 and an RX 9070 XT
     // (AMD 26.10.1) both lost the device on v0.1.10 at the first frames in the world, "read invalid 0xbeefdeadc000"
@@ -1659,6 +1701,7 @@ void vk_exec_init(void) {
                       e ? "LARECOMP_GATHER_BIAS" : "this AMD / Intel GPU; LARECOMP_GATHER_BIAS=0: off");
         else LOG("[vk] gather coordinates as written%s\n", e ? " (LARECOMP_GATHER_BIAS=0)" : "");
     }
+    vk_log_diag(fcs);
     prof = getenv("LARECOMP_VK_PROF") != NULL;
     if (prof) prof_up_ns = 0;
     // the GPU timer (LARECOMP_VK_GPU_TIMER=0: off - dynamic resolution then goes by the frame times)
@@ -11757,11 +11800,12 @@ static int gtao_depth_i = 1;  // (the last lighting variant matched: its depth t
 static bool gtao_is_lighting_(Prog *pr);
 static bool gtao_is_lighting(Prog *pr) {
     if (g_cur_fs_hash == GTAO_LIGHTING) return gtao_depth_i = 1, true;
-    if (!(gtao_on() || ssgi_on() || water_on()) || !pr || !pr->fi || pr->fi->ntex < 10 || !st.program) return false;
+    if (!pr || !pr->fi || pr->fi->ntex < 10 || !st.program) return false;
+    bool want = gtao_on() || ssgi_on() || water_on();
     SWL_AT(9186);
     bool r = gtao_is_lighting_(pr);
     SWU();
-    return r;
+    return want && r;
 }
 static bool gtao_is_lighting_(Prog *pr) {
     static uint64_t known[64]; static int8_t verdict[64]; static int nk;  // (verdict: the depth's index, -1 = not lighting)
@@ -11769,6 +11813,7 @@ static bool gtao_is_lighting_(Prog *pr) {
     for (int i = 0; i < nk; i++)
         if (known[i] == fs) return verdict[i] >= 0 ? (gtao_depth_i = verdict[i], true) : false;
     int d = -1;
+    uint32_t dfmt = 0, t1fmt = 0, rt0fmt = 0;
     if (st.ubuf[1][2].addr && st.ubuf[1][2].size >= 22 * 16) {
         NvnTexEntry *e[4];
         for (int i = 0; i < 4; i++) e[i] = gtao_tex_entry(pr->fi, i);
@@ -11782,10 +11827,15 @@ static bool gtao_is_lighting_(Prog *pr) {
             // stencil's, an unsigned sampler)
             if (twice && !pr->fi->tex[i].stencil) d = i;
         }
+        if (d >= 0) {
+            dfmt = e[d] && e[d]->tex ? e[d]->tex->format : 0;
+            t1fmt = e[1] && e[1]->tex ? e[1]->tex->format : 0;
+            rt0fmt = st.rt.ncolor && st.rt.color[0] ? st.rt.color[0]->format : 0;
+        }
     }
     if (nk < 64) { known[nk] = fs; verdict[nk++] = (int8_t)d; }
-    if (d >= 0) LOG("[gtao] lighting variant fs %016llx (%d textures, the depth as texture %d)\n", (unsigned long long)g_cur_fs_hash,
-                    pr->fi->ntex, d);
+    if (d >= 0) LOG("[gtao] lighting variant fs %016llx (%d textures, the depth as texture %d fmt %#x, tex1 fmt %#x, rt0 fmt %#x)\n",
+                    (unsigned long long)g_cur_fs_hash, pr->fi->ntex, d, dfmt, t1fmt, rt0fmt);
     if (d >= 0) gtao_depth_i = d;
     return d >= 0;
 }

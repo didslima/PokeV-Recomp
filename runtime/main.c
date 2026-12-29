@@ -290,7 +290,7 @@ static void boot(const char *root) {
     }
     loader_load(exefs);
     rando_boot();  // the chosen seed's data patches go into the freshly loaded module
-    { extern void settings_load(void); settings_load(); }
+    { extern void settings_load(void); extern void settings_log_active(void); settings_load(); settings_log_active(); }
     {
         extern const char *fs_game_slot(void);
         extern void rt_sv_shiny_rate_set_slot(const char *slot);

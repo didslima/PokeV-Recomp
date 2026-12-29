@@ -224,6 +224,7 @@ static inline bool settings_mod_enabled_for(const Settings *s, const char *name,
 extern Settings g_settings;
 
 void settings_load(void);
+void settings_log_active(void);  // one-line summary of active video / compat settings for play.log
 void settings_world_sync(void);  // (World detail's parts changed: world_detail, their highest, follows)
 void settings_save(void);
 bool settings_save_checked(void);
