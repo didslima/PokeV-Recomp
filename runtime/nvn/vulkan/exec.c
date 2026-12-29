@@ -7218,6 +7218,35 @@ static void shadow_slot_check(int stage, const ShaderTexture *st_, int i, uint64
     *view = vk_dummy_depth_view(st_->type);
 }
 
+// Non-shadow slot where a bound texture fell back to the 1x1 black dummy (type mismatch, multisample, etc.).
+// Deduplicated by (fs_hash, stage, slot, texture address, want type) so future reports identify the exact shader
+// and binding without repeating the same line every frame. LARECOMP_TEX_DUMMY_LOG=1 logs up to 200 distinct pairs.
+static void tex_dummy_log(uint64_t fs_hash, uint64_t frame, int stage, const ShaderTexture *st_, int i, uint64_t h,
+                          uint32_t tic, const NvnTexEntry *e, NvnTexture *t) {
+    static int verbose = -1;
+    if (verbose < 0) verbose = getenv("LARECOMP_TEX_DUMMY_LOG") != NULL;
+    static struct { uint64_t fs, addr; uint8_t stage, slot, want; } seen[200];
+    static _Atomic int nseen;
+    int cap = verbose ? 200 : 32;
+    int cur = atomic_load_explicit(&nseen, memory_order_relaxed);
+    int n = cur < cap ? cur : cap;
+    for (int k = 0; k < n; k++)
+        if (seen[k].fs == fs_hash && seen[k].addr == t->addr && seen[k].stage == (uint8_t)stage &&
+            seen[k].slot == (uint8_t)i && seen[k].want == st_->type)
+            return;
+    int idx = atomic_fetch_add_explicit(&nseen, 1, memory_order_relaxed);
+    if (idx >= cap) return;
+    seen[idx] = (__typeof__(seen[0])){fs_hash, t->addr, (uint8_t)stage, (uint8_t)i, st_->type};
+    TexBackend *b = (TexBackend *)t->backend;
+    LOG("[tex] dummy slot t%d (stage %d, c[%#x], want %d) f%llu fs %016llx: handle %#llx tic %u, tex %#llx %ux%ux%u "
+        "target %u nvn fmt %#x vk fmt %d lv %u ly %u samples %u view %d(mask %#x target %u fmt %#x) - 1x1 black dummy%s\n",
+        i, stage, st_->handle_offset, st_->type, (unsigned long long)frame, (unsigned long long)fs_hash,
+        (unsigned long long)h, tic, (unsigned long long)t->addr, t->width, t->height, t->depth, t->target, t->format,
+        b ? b->format : 0, b ? b->levels : 0, b ? b->layers : 0, b ? b->samples : 0,
+        e && e->has_view, e && e->has_view ? e->view.setmask : 0, e && e->has_view ? e->view.target : 0,
+        e && e->has_view ? e->view.format : 0, verbose ? "" : " (deduped)");
+}
+
 static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo *out, float sc[2], uint32_t wh[2], float fr[2]) {
     TLS_LOCALS();
 #define st_cur() st_l_
@@ -7371,6 +7400,11 @@ static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo
     }
     if (st_->shadow)
         shadow_slot_check(stage, st_, i, h, tic, ent, ent && ent->tex ? (naliases ? alias_read(ent->tex) : ent->tex) : NULL, &view);
+    else if (ent && ent->tex && view && view == vk_dummy_view(st_->type)) {
+        extern uint64_t vk_frame_counter(void);
+        tex_dummy_log(g_cur_fs_hash, vk_frame_counter(), stage, st_, i, h, tic, ent,
+                      naliases ? alias_read(ent->tex) : ent->tex);
+    }
     if (!view) view = vk_dummy_view(st_->type);
     if (!smp) smp = vk_default_sampler(!st_->stencil && !st_->sint);
     *out = (VkDescriptorImageInfo){smp, view, VK_IMAGE_LAYOUT_GENERAL};
@@ -8901,10 +8935,28 @@ static void draw_(CmdRec *r, bool indexed) {
             st.stream[0][0] = 12;
         }
         if (on && st.nattrib <= 1 && (pr->vi->attr_mask & ~1u)) {
-            static uint64_t nskip;
-            if (nskip++ < 20) LOG("[vtxstate] skipped draw: vs %llx reads attribs %#x, %d bound (vb0 %llx)\n",
-                                  (unsigned long long)st.program->stages[0].code_addr, pr->vi->attr_mask, st.nattrib,
-                                  (unsigned long long)st.vbuf[0].addr);
+            static struct { uint64_t vs, fs; uint32_t mask; uint8_t nattrib; } seen[20];
+            static _Atomic int nseen;
+            uint64_t vs_addr = st.program->stages[0].code_addr;
+            uint64_t fs_hash = g_cur_fs_hash;
+            int cur = atomic_load_explicit(&nseen, memory_order_relaxed);
+            int n = cur < 20 ? cur : 20;
+            bool dup = false;
+            for (int k = 0; k < n; k++)
+                if (seen[k].vs == vs_addr && seen[k].fs == fs_hash && seen[k].mask == pr->vi->attr_mask &&
+                    seen[k].nattrib == (uint8_t)st.nattrib) { dup = true; break; }
+            if (!dup) {
+                int idx = atomic_fetch_add_explicit(&nseen, 1, memory_order_relaxed);
+                if (idx < 20) {
+                    extern uint64_t vk_frame_counter(void);
+                    seen[idx] = (__typeof__(seen[0])){vs_addr, fs_hash, pr->vi->attr_mask, (uint8_t)st.nattrib};
+                    LOG("[vtxstate] skipped draw f%llu: vs %llx fs %016llx reads attribs %#x, %d bound "
+                        "(vb0 %llx stride %u attr0 %#x)\n",
+                        (unsigned long long)vk_frame_counter(), (unsigned long long)vs_addr, (unsigned long long)fs_hash,
+                        pr->vi->attr_mask, st.nattrib, (unsigned long long)st.vbuf[0].addr,
+                        st.nstream ? st.stream[0][0] : 0, st.nattrib ? st.attrib[0] : 0);
+                }
+            }
             SKIP(SK_HIDDEN);
             return;
         }
