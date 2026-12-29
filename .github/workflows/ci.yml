@@ -89,7 +89,10 @@ jobs:
             mingw-w64-ucrt-x86_64-lld
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-binutils
-            mingw-w64-ucrt-x86_64-sdl3
+            patch
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-libusb
             mingw-w64-ucrt-x86_64-vulkan-devel
             mingw-w64-ucrt-x86_64-shaderc
             mingw-w64-ucrt-x86_64-spirv-tools
@@ -137,7 +140,7 @@ jobs:
           path: |
             build/deps-win
             !build/deps-win/src
-          key: win-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/build_deps_windows.sh') }}
+          key: win-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/build_deps_windows.sh', 'tools/sdl3-8bitdo-2c.patch') }}
 
       # ---- macOS (Apple Silicon) Dependencies ----
       - name: Configure Homebrew Cache
@@ -244,6 +247,9 @@ jobs:
           bash tools/build_deps_windows.sh
           make -j"$(nproc)" B=build/win DEPS="$PWD/build/deps-win" RELEASE=1 build/win/PokeV-Recomp.exe build/win/PokeV-Recomp-updater.exe
           ! nm build/win/PokeV-Recomp.exe | grep -q ' f_70'
+          clang -std=gnu11 -DWIN32_LEAN_AND_MEAN -D_CRT_RAND_S -Ibuild/deps-win/include tools/test_switch2_usbip.c \
+            -Lbuild/deps-win/lib -lSDL3 -liphlpapi -lws2_32 -lshell32 -o build/win/test_switch2_usbip.exe
+          PATH="$PWD/build/deps-win/bin:$PATH" build/win/test_switch2_usbip.exe
 
       - name: Build macOS Executable
         if: matrix.platform == 'macos'

@@ -2648,6 +2648,9 @@ void ui_window_init(void) {
         bool scripted = v ? atoi(v) != 0 : (ENV("LARECOMP_INPUT") || ENV("LARECOMP_DOORJUMP_TEST") || ENV("LARECOMP_PLACE") ||
                                             ENV("LARECOMP_HOST_INPUT") || ENV("LARECOMP_BIND_TEST"));
         if (scripted) SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
+#ifdef _WIN32
+        if (!scripted && !ENV("LARECOMP_HIDDEN")) plat_switch2_connect();
+#endif
     }
     window = SDL_CreateWindow("PokeV-Recomp - Pokémon Violet & Scarlet", win_w, win_h, wflags);
     if (!window) FATAL("SDL_CreateWindow: %s\n", SDL_GetError());
