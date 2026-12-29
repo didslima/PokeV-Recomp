@@ -118,7 +118,11 @@ __attribute__((constructor(101))) static void reserve_guest_space(void) {
     const char *tries = getenv("LARECOMP_REEXEC");
     int n = tries ? atoi(tries) : 0;
     if (n >= 20) {
-        fprintf(stderr, "FATAL: guest address range %llx-%llx is not free\n", GUEST_LO, GUEST_HI);
+        plat_init();  // (sets up the session log when started without a terminal, so the failure isn't silent)
+        const char *why = getenv("LARECOMP_REEXEC_WHY");
+        rt_fatal_msg("guest address range %llx-%llx is not free%s%s\n", GUEST_LO, GUEST_HI,
+                     why && *why ? ": " : "", why && *why ? why : "");
+        plat_fatal_notice();
         exit(1);
     }
     char buf[16];
