@@ -247,13 +247,30 @@ static const char *builtin_src(const char *name, int *stage) {
     }
     if (!strcmp(name, "present.frag")) {
         *stage = STAGE_FRAGMENT;
+        // pf.x: screen filter (screen_filter.h). pf.y > 0.5: boot splash dark mode (invert pure-white,
+        // monochrome-bordered frames during initial boot so the Game Freak logo renders white-on-black).
         return "#version 450\n"
                "layout(set = 0, binding = 0) uniform sampler2D t;\n"
-               "layout(push_constant) uniform F { layout(offset = 32) vec4 pf; };\n"  // (the screen filter)
+               "layout(push_constant) uniform F { layout(offset = 16) vec4 crop; layout(offset = 32) vec4 pf; };\n"
                "layout(location = 0) in vec2 uv;\n"
                "layout(location = 0) out vec4 o;\n"
                "void main() {\n"
                "  vec3 c = texture(t, uv).rgb;\n"
+               "  if (pf.y > 0.5) {\n"
+               "    float lo = 1.0, hi = 0.0;\n"
+               "    bool ok = true;\n"
+               "    const vec2 pts[8] = vec2[8](\n"
+               "      vec2(0.04, 0.04), vec2(0.96, 0.04), vec2(0.04, 0.96), vec2(0.96, 0.96),\n"
+               "      vec2(0.50, 0.04), vec2(0.50, 0.96), vec2(0.04, 0.50), vec2(0.96, 0.50));\n"
+               "    for (int i = 0; i < 8; i++) {\n"
+               "      vec3 s = texture(t, crop.xy + pts[i] * crop.zw).rgb;\n"
+               "      float mn = min(s.r, min(s.g, s.b));\n"
+               "      float mx = max(s.r, max(s.g, s.b));\n"
+               "      if (mn < 0.85 || (mx - mn) > 0.05) { ok = false; break; }\n"
+               "      lo = min(lo, mn); hi = max(hi, mx);\n"
+               "    }\n"
+               "    if (ok && (hi - lo) <= 0.06) c = vec3(1.0) - c;\n"
+               "  }\n"
                SCREEN_FILTER_SRC("vec3")
                "  o = vec4(c, 1.0);\n"
                "}\n";

@@ -13132,6 +13132,10 @@ void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, floa
     float pc[12];
     memcpy(pc, pv, 32);
     screen_filter_params(pc + 8);
+    {   // Boot splash dark mode (device.c): invert the Game Freak white-on-black splash on SV.
+        extern bool vk_boot_splash_invert_active(void);
+        if (!g_game_is_la && vk_boot_splash_invert_active()) pc[9] = 1.0f;
+    }
     rec_CmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48, pc);
     VkRect2D movie_sc;
     bool has_movie_sc = movie_boxed_present_scissor(b, vx, vy, vw, vh, g_vk.sc_extent.width, g_vk.sc_extent.height, &movie_sc);
