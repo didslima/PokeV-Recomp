@@ -1,0 +1,149 @@
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -2919,6 +2919,7 @@
+         char *cluster = NULL;
+         const char *clumps = ENV("LARECOMP_WORLD_GRASS_CLUSTERS");
+         int layers = clumps ? atoi(clumps) : 0;
++        if (!layers && ENV("SCARLET_MEADOW") && atoi(ENV("SCARLET_MEADOW"))==1) layers=1;
+         if (p->capture_slots == 9 && p->world_kind == 5 && p->vi->out_mask == 15 &&
+             (p->vi->cbuf_mask & 0x3f0u) == 0x3f0u && layers > 0)
+             cluster = grass_cluster_vertex(p->vi->msl, layers >= 2);
+@@ -10772,6 +10773,24 @@
+     if (cluster) {
+         for (int s=0; s<17; s++)
+             if ((vl.used_streams & (1u<<s)) && vl.divisor[s]) cluster = false;
++        // Preserve the named layers, and limit the alternate understory to
++        // live Starter grass roots. Unidentified wind draws never get copies.
++        if (cluster && meadow_enabled()) {
++            NvnTexture *tex=pr->fi->ntex ? shader_texture_object(1,&pr->fi->tex[0]) : NULL;
++            const TexBackend *b=tex?tex->backend:NULL;
++            uint64_t key=b?b->data_hash:0;
++            cluster=st.rt.ncolor==8 && g_cur_fs_hash==0x3f511ba3c85ab509ull &&
++                ((icount==42 && (key==0x5f6f8e7cfd5e06f3ull || key==0xf969ce440ab6ed1dull)) ||
++                 (icount==18 && key==0xe6503d4369b993afull));
++            uint64_t f=vk_frame_counter();
++            static uint64_t start=~0ull;
++            if (start==~0ull) start=ENV("LARECOMP_MATERIAL_PAIR") ? strtoull(ENV("LARECOMP_MATERIAL_PAIR"),NULL,10) : 0;
++            if (start && f<=start) cluster=false;
++            if (f==start || f==start+32 || f==start+1)
++                LOG("[meadow] f=%llu key=%016llx fs=%016llx n=%u roots=%u active=%d tag=%.0f\n",
++                    (unsigned long long)f,(unsigned long long)key,(unsigned long long)g_cur_fs_hash,
++                    (unsigned)icount,(unsigned)inst,(int)cluster,(double)capture_row[2]);
++        }
+     }
+     if (nruns == 1 && !raster_discard) {  // (the characters' draws, kept to be drawn again into the motion vectors)
+         MvDrawCall dc = {.kind = g_ind_gpu && ind_ok ? 2 : use_index ? 1 : 0, .indexed = indexed, .cluster = cluster ? pr->grass_cluster : 0};
+@@ -12751,6 +12770,23 @@
+     return v ? (float)atof(v) : def;
+ }
+ 
++
++// Optional material-pair diagnostic only. Keep the guest clock, light paths,
++// ray sampling phase, motion vectors and temporal accumulation running.
++static uint64_t light_pair_window(uint64_t f) {
++    if (gtao_env("SCARLET_PAIR_LOCK",0)!=1.f) return 0;
++    float n=gtao_env("LARECOMP_MATERIAL_PAIR",0);
++    if (!(n>=1.f && n<=16777215.f) || n!=(float)(uint64_t)n) return 0;
++    uint64_t a=(uint64_t)n;
++    return f+4>=a && f<=a+34 ? a : 0;
++}
++static float light_cloud_time(uint64_t frame,uint64_t a) {
++    return (float)((a ? (a>4?a-4:0) : frame)%2592000u)/60.f;
++}
++static bool light_hold_ev(uint64_t f,uint64_t a,bool valid) {
++    return a && f>a && valid;
++}
++
+ // F1 > Ambient occlusion (ambient_occlusion: 0 off, 1 low, 2 medium, 3 high; LARECOMP_GTAO=<0-3> overrides it)
+ static int gtao_level(void) {
+     static int env = -2;  // (read once: it is asked on every draw, and getenv is slow on Windows)
+@@ -12987,7 +13023,18 @@
+                 if (!portals && water_path_enabled() && gtao_env("LARECOMP_WORLD_DOME",0))
+                     world_cloud[0]=rain_coverage(world_cloud[0],rain_target,amount);
+             }
+-            world_cloud[1]=(float)(frame%2592000u)/60.f;
++            uint64_t lock=light_pair_window(vk_frame_counter());
++            world_cloud[1]=light_cloud_time(frame,lock);
++            if (lock) {
++                static uint64_t held;
++                static float coverage;
++                if (held!=lock) { held=lock; coverage=world_cloud[0]; }
++                world_cloud[0]=coverage;
++                uint64_t f=vk_frame_counter();
++                if (f==lock || f==lock+32)
++                    LOG("[pair-light] cloud frame=%llu time=%.6f coverage=%.5f\n",
++                        (unsigned long long)f,world_cloud[1],world_cloud[0]);
++            }
+             memcpy(params_pc+1,world_cloud,sizeof world_cloud);
+             for (int i=0;i<4;i++) params_pc[4+i]=(float)((address>>(16*i))&65535u);
+         }
+@@ -14980,7 +15027,12 @@
+             TexBackend *meter=post_image_f(48+k,1,1,VK_FORMAT_R32_SFLOAT);
+             VkImageView old=valid?post_view(post_image_f(49-k,1,1,VK_FORMAT_R32_SFLOAT)):target;
+             VkImageView samples[]={target,dnow,old};
+-            float controls[32]={key,3.f*night+1.5f*day,valid};
++            uint64_t lock=room_active ? 0 : light_pair_window(f);
++            bool hold=light_hold_ev(f,lock,valid);
++            if (lock && (f==lock || f==lock+32 || (f>lock && !valid)))
++                LOG("[pair-light] meter frame=%llu valid=%d hold=%d key=%.6f\n",
++                    (unsigned long long)f,(int)valid,(int)hold,key);
++            float controls[32]={key,3.f*night+1.5f*day,valid,hold};
+             post_pc_big=controls;
+             post_pass(vk_cmd(),"world_adapt.frag",samples,3,meter,NULL,false);
+             VkImageView gain=post_view(meter);
+--- a/runtime/nvn/vulkan/shaders.c
++++ b/runtime/nvn/vulkan/shaders.c
+@@ -509,6 +509,7 @@
+             "layout(push_constant) uniform Params {vec4 controls;} pc;\n"
+             "layout(location=0) out float ev;\n"
+             "void main(){\n"
++            "    if(pc.controls.w>.5){ev=texelFetch(prior,ivec2(0),0).r;return;}\n"
+             "    ivec2 size=textureSize(hdr,0);\n"
+             "    float sum=0.,count=0.;\n"
+             "    for(int y=0;y<18;y++)for(int x=0;x<32;x++){\n"
+--- a/runtime/nvn/vulkan/grass.c
++++ b/runtime/nvn/vulkan/grass.c
+@@ -31,7 +31,18 @@
+     // Smooth two-metre patches vary the fill of neighbouring copies. Use the
+     // unshifted CB9 root for both layers, so neither the camera nor wind can
+     // swim through the pattern. Their offset radii stay inside the old bounds.
+-    char extra[2560];
++    char extra[4096];
++    // CB5[4:8] is the guest's rigid world-to-view transform. Recover
++    // eye XZ from its columns once per root. Every vertex of a culled
++    // copy collapses to the same point, including in the motion replay.
++    const char *meadow=meadow_enabled() ?
++        "        vec3 tr=uintBitsToFloat(cb5[7].xyz);\n"
++        "        vec2 eye=-vec2(dot(tr,uintBitsToFloat(cb5[4].xyz)),dot(tr,uintBitsToFloat(cb5[6].xyz)));\n"
++        "        float cover=1.-smoothstep(7.,14.,distance(root,eye));\n"
++        "        radius=(radius-.04)*cover;\n"
++        "        clusterBlade.xz*=.91;\n"
++        "        clusterBlade.xz+=clusterBlade.y*(.085+.12*growth)*direction;\n"
++        "        clusterBlade.xyz*=cover;\n" : "";
+     int len = snprintf(extra, sizeof extra,
+         "\n    vec4 clusterBlade=a0;\n"
+         "    if ((uint(gl_InstanceIndex)&65536u)!=0u) {\n"
+@@ -64,9 +75,10 @@
+         "            clusterBlade.xz*=.73;\n"
+         "            clusterBlade.xz+=clusterBlade.y*(shortLayer?.40:.285)*direction;\n"
+         "        }\n"
++        "%s"
+         "        r%u=as_u(root.x+direction.x*radius);\n"
+         "        r%u=as_u(root.y+direction.y*radius);\n"
+-        "    }\n#define a0 clusterBlade\n", x, z, x, z, dense ? "true" : "false", x, z);
++        "    }\n#define a0 clusterBlade\n", x, z, x, z, dense ? "true" : "false", meadow, x, z);
+     if (len <= 0 || (size_t)len >= sizeof extra) return NULL;
+     static const char undo[] = "\n#undef a0\n";
+     char *result = malloc(strlen(source) + sizeof remap + sizeof extra + sizeof undo);
+--- a/runtime/nvn/vulkan/grass.h
++++ b/runtime/nvn/vulkan/grass.h
+@@ -12,3 +12,9 @@
+                    char **out_vert, char **out_frag);
+ const char *grass_geometry(void);
+ char *shell_wrap(const char *source, const char *tail);
++
++#include <stdlib.h>
++static inline bool meadow_enabled(void) {
++    const char *v=getenv("SCARLET_MEADOW"), *legacy=getenv("LARECOMP_WORLD_GRASS_CLUSTERS");
++    return v && atoi(v)==1 && (!legacy || atoi(legacy)==0);
++}

@@ -1,0 +1,251 @@
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -12751,6 +12751,23 @@
+     return v ? (float)atof(v) : def;
+ }
+ 
++
++// Optional material-pair diagnostic only. Keep the guest clock, light paths,
++// ray sampling phase, motion vectors and temporal accumulation running.
++static uint64_t light_pair_window(uint64_t f) {
++    if (gtao_env("SCARLET_PAIR_LOCK",0)!=1.f) return 0;
++    float n=gtao_env("LARECOMP_MATERIAL_PAIR",0);
++    if (!(n>=1.f && n<=16777215.f) || n!=(float)(uint64_t)n) return 0;
++    uint64_t a=(uint64_t)n;
++    return f+4>=a && f<=a+34 ? a : 0;
++}
++static float light_cloud_time(uint64_t frame,uint64_t a) {
++    return (float)((a ? (a>4?a-4:0) : frame)%2592000u)/60.f;
++}
++static bool light_hold_ev(uint64_t f,uint64_t a,bool valid) {
++    return a && f>a && valid;
++}
++
+ // F1 > Ambient occlusion (ambient_occlusion: 0 off, 1 low, 2 medium, 3 high; LARECOMP_GTAO=<0-3> overrides it)
+ static int gtao_level(void) {
+     static int env = -2;  // (read once: it is asked on every draw, and getenv is slow on Windows)
+@@ -12987,7 +13004,18 @@
+                 if (!portals && water_path_enabled() && gtao_env("LARECOMP_WORLD_DOME",0))
+                     world_cloud[0]=rain_coverage(world_cloud[0],rain_target,amount);
+             }
+-            world_cloud[1]=(float)(frame%2592000u)/60.f;
++            uint64_t lock=light_pair_window(vk_frame_counter());
++            world_cloud[1]=light_cloud_time(frame,lock);
++            if (lock) {
++                static uint64_t held;
++                static float coverage;
++                if (held!=lock) { held=lock; coverage=world_cloud[0]; }
++                world_cloud[0]=coverage;
++                uint64_t f=vk_frame_counter();
++                if (f==lock || f==lock+32)
++                    LOG("[pair-light] cloud frame=%llu time=%.6f coverage=%.5f\n",
++                        (unsigned long long)f,world_cloud[1],world_cloud[0]);
++            }
+             memcpy(params_pc+1,world_cloud,sizeof world_cloud);
+             for (int i=0;i<4;i++) params_pc[4+i]=(float)((address>>(16*i))&65535u);
+         }
+@@ -13079,19 +13107,28 @@
+     }
+     post_pc_big=pc;
+     bool contact=vk_ray_world && gtao_env("LARECOMP_WORLD_CONTACT",0);
++    uint64_t approach=light_pair_window(frame);
++    bool groundTest=vk_ray_world && world_relight && world_full_sun && world_stencil && 
++                    !contact && gtao_env("SCARLET_GROUND_BIAS",0)==1.f && approach;
++    bool groundBias=groundTest && frame>approach && frame<=approach+32;
++    if(groundTest && (frame==approach||frame==approach+1||frame==approach+32))
++        LOG("[ground-bias] frame=%llu enabled=%d size=%ux%u\n",(unsigned long long)frame,groundBias,mw,mh);
++    contact=contact||groundBias;
++    if(groundBias)in[2]=world_stencil;
+     bool denoise=world_relight && world_full_sun && gtao_env("LARECOMP_WORLD_DENOISE",0);
+     if (denoise) pc[29]=floorf(fminf(32,fmaxf(1,pc[29])))+((frame*2531u)&4095u)/4096.f;
+     bool depth24=vk_ray_world && world_relight && depth_format==VK_FORMAT_D24_UNORM_S8_UINT &&
+                  gtao_env("LARECOMP_WORLD_DEPTH_BIAS",0);
+     if (depth24) pc[29]+=128.f;
+     if (contact) pc[29]+=64.f;
+-    post_pass(vk_cmd(),vk_ray_world ? "world.frag" : "sun.frag",in,vk_ray_world ? 5 : 3,dst,NULL,false);
++    const char *raySun=groundBias?"world_ground.frag":"world.frag";
++    post_pass(vk_cmd(),vk_ray_world ? raySun : "sun.frag",in,vk_ray_world ? 5 : 3,dst,NULL,false);
+     if (vk_ray_world && frame == (uint64_t)gtao_env("LARECOMP_SUN_DUMP",0) &&
+         gtao_env("LARECOMP_HISTORY_COMPARE",0)) {
+         // Trace the same rays again with retained candidates excluded.
+         live_dump=post_image(27,mw,mh);
+         pc[29]=-pc[29];
+-        post_pass(vk_cmd(),"world.frag",in,5,live_dump,NULL,false);
++        post_pass(vk_cmd(),raySun,in,5,live_dump,NULL,false);
+         pc[29]=-pc[29];
+     }
+     if (vk_ray_world && frame==(uint64_t)gtao_env("LARECOMP_SUN_DUMP",0) &&
+@@ -13100,20 +13137,20 @@
+         // otherwise unused sign of the angular radius for the control.
+         blade_dump=post_image(53,mw,mh);
+         pc[28]=-pc[28];
+-        post_pass(vk_cmd(),"world.frag",in,5,blade_dump,NULL,false);
++        post_pass(vk_cmd(),raySun,in,5,blade_dump,NULL,false);
+         pc[28]=-pc[28];
+     } else if (depth24 && frame==(uint64_t)gtao_env("LARECOMP_SUN_DUMP",0) &&
+                gtao_env("LARECOMP_WORLD_DEPTH_COMPARE",0)) {
+         bias_dump=post_image(53,mw,mh);
+         pc[29]-=128.f;
+-        post_pass(vk_cmd(),"world.frag",in,5,bias_dump,NULL,false);
++        post_pass(vk_cmd(),raySun,in,5,bias_dump,NULL,false);
+         pc[29]+=128.f;
+     } else if (contact && frame==(uint64_t)gtao_env("LARECOMP_SUN_DUMP",0) &&
+                gtao_env("LARECOMP_WORLD_CONTACT_COMPARE",0)) {
+         // Reuse the optional grass control target. Only change the origin.
+         bias_dump=post_image(53,mw,mh);
+         pc[29]-=64.f;
+-        post_pass(vk_cmd(),"world.frag",in,5,bias_dump,NULL,false);
++        post_pass(vk_cmd(),raySun,in,5,bias_dump,NULL,false);
+         pc[29]+=64.f;
+     }
+     if (contact) pc[29]-=64.f;
+@@ -14980,7 +15017,12 @@
+             TexBackend *meter=post_image_f(48+k,1,1,VK_FORMAT_R32_SFLOAT);
+             VkImageView old=valid?post_view(post_image_f(49-k,1,1,VK_FORMAT_R32_SFLOAT)):target;
+             VkImageView samples[]={target,dnow,old};
+-            float controls[32]={key,3.f*night+1.5f*day,valid};
++            uint64_t lock=room_active ? 0 : light_pair_window(f);
++            bool hold=light_hold_ev(f,lock,valid);
++            if (lock && (f==lock || f==lock+32 || (f>lock && !valid)))
++                LOG("[pair-light] meter frame=%llu valid=%d hold=%d key=%.6f\n",
++                    (unsigned long long)f,(int)valid,(int)hold,key);
++            float controls[32]={key,3.f*night+1.5f*day,valid,hold};
+             post_pc_big=controls;
+             post_pass(vk_cmd(),"world_adapt.frag",samples,3,meter,NULL,false);
+             VkImageView gain=post_view(meter);
+--- a/runtime/nvn/vulkan/shaders.c
++++ b/runtime/nvn/vulkan/shaders.c
+@@ -509,6 +509,7 @@
+             "layout(push_constant) uniform Params {vec4 controls;} pc;\n"
+             "layout(location=0) out float ev;\n"
+             "void main(){\n"
++            "    if(pc.controls.w>.5){ev=texelFetch(prior,ivec2(0),0).r;return;}\n"
+             "    ivec2 size=textureSize(hdr,0);\n"
+             "    float sum=0.,count=0.;\n"
+             "    for(int y=0;y<18;y++)for(int x=0;x<32;x++){\n"
+@@ -1402,6 +1403,125 @@
+             "        if(cover>0.)combined=mix(combined,foamLight(P,N,L),cover);\n"
+             "    }\n"
+             "    color=vec4(combined,1.);\n"
++            "}\n";
++    }
++    if (!strcmp(name, "world_ground.frag")) {
++        *stage = STAGE_FRAGMENT;
++        return
++            "#version 460\n"
++            "#extension GL_EXT_ray_query : require\n"
++            "#extension GL_EXT_buffer_reference2 : require\n"
++            "#extension GL_EXT_buffer_reference_uvec2 : require\n"
++            WORLD_CLOUD_DENSITY
++            "layout(binding=0) uniform sampler2D dep;\n"
++            "layout(binding=1) uniform sampler2D norms;\n"
++            "layout(binding=2) uniform usampler2D groundTag;\n"
++            "\n"
++            "layout(push_constant) uniform Params {mat4 invVP;vec4 eye;vec4 sun;vec4 dims;vec4 opts;} pc;\n"
++            "layout(location=0) out vec4 color;\n"
++            "#define WORLD_MESH floatBitsToUint(pc.opts.zw)\n"
++            "#define WORLD_SCENE floatBitsToUint(vec2(pc.eye.w,pc.sun.w))\n"
++            "#define WORLD_LIVE_ONLY\n"
++            "uint lastTriangle=0xffffffffu;\n"
++            "#define WORLD_PROXY_DEPTH\n"
++            "#define WORLD_RETAINED_BANKS\n"
++            WORLD_QUERY
++            "layout(binding=3) uniform sampler2D clouds;\n"
++            "layout(binding=4) uniform sampler2D weather;\n"
++            "int apertures(){\n"
++            "    return texelFetch(weather,ivec2(3,0),0).z>0.?int(texelFetch(weather,ivec2(2,0),0).w):0;\n"
++            "}\n"
++            "bool outside(vec3 P, vec3 D, int count){\n"
++            "    for(int i=0;i<count;i++){\n"
++            "        vec4 c=texelFetch(clouds,ivec2(0,i),0);\n"
++            "        int a=int(c.w);\n"
++            "        if(abs(D[a])<1e-6)continue;\n"
++            "        float t=(c[a]-P[a])/D[a];\n"
++            "        vec3 q=abs(P+D*t-c.xyz);\n"
++            "        vec3 h=texelFetch(clouds,ivec2(1,i),0).xyz;\n"
++            "        if(t>0.&&q.y<h.y&&q[2-a]<h[2-a])return true;\n"
++            "    }\n"
++            "    return count==0;\n"
++            "}\n"
++            "float transmittance(vec3 P){\n"
++            "    vec4 tr=texelFetch(weather,ivec2(0),0);\n"
++            "    if(tr.x==0.)return cloudShadow(P,normalize(pc.sun.xyz),tr.yz);\n"
++            "    vec2 fade=texelFetch(weather,ivec2(1,0),0).xy;\n"
++            "    float amount=texelFetch(weather,ivec2(2,0),0).x;\n"
++            "    vec2 uv=fract(P.xz*tr.xy+tr.zw);\n"
++            "    float t=textureLod(clouds,uv,0.).r;\n"
++            "    float d=distance(P,pc.eye.xyz);\n"
++            "    float a=clamp((fade.y-d)/max(.001,fade.y-fade.x),0.,1.);\n"
++            "    return mix(1.,t,clamp(amount*a,0.,1.));\n"
++            "}\n"
++            "void main(){\n"
++            "    ivec2 pixel=ivec2(gl_FragCoord.xy);\n"
++            "    color=vec4(1.);\n"
++            "    ivec2 p=clamp(ivec2(gl_FragCoord.xy*pc.dims.zw/pc.dims.xy),ivec2(0),textureSize(dep,0)-1);\n"
++            "    vec2 uv=(vec2(p)+.5)/pc.dims.zw;\n"
++            "    float z=texelFetch(dep,p,0).r;\n"
++            "    vec4 h=pc.invVP*vec4((uv*2.-1.)*vec2(1.,-1.),z,1.);\n"
++            "    bool contact=(int(abs(pc.opts.y))&64)!=0;\n"
++            "    vec3 P=h.xyz/(abs(h.w)<1e-6?1.:h.w);\n"
++            "    vec3 dx=vec3(0),dy=vec3(0);\n"
++            "    // Evaluate the derivatives before any lanes leave on sky pixels.\n"
++            "    if(contact){dx=dFdxFine(P);dy=dFdyFine(P);}\n"
++            "    if(z<=0.||abs(h.w)<1e-6)return;\n"
++            "    float dist=length(P-pc.eye.xyz);\n"
++            "    \n"
++            "    uvec3 b=uvec3(round(texelFetch(norms,p,0).rgb*255.));\n"
++            "    vec2 e=vec2(b.x*16u+(b.y>>4),(b.y&15u)*256u+b.z)*(2./4095.)-1.;\n"
++            "    vec3 n=vec3(e,1.-abs(e.x)-abs(e.y));\n"
++            "    if(n.z<0.) n.xy=(1.-abs(e.yx))*sign(e.xy);\n"
++            "    n=normalize(n);\n"
++            "    vec3 L=normalize(pc.sun.xyz);\n"
++            "    float signedLight=dot(n,L);\n"
++            "    if(dot(n,L)<0.)n=-n;\n"
++            "    vec3 origin=P+n*(.008+.00035*dist)+L*.005;\n"
++            "    if(contact){\n"
++            "        // Use the geometric plane only for a continuous patch. The\n"
++            "        // shading normal can be tilted substantially by normal maps.\n"
++            "        float span=.006+.0025*dist;\n"
++            "        uint tag=texelFetch(groundTag,p,0).r;\n"
++            "        vec3 face=cross(dx,dy);\n"
++            "        if(dot(face,face)>1e-18&&max(dot(dx,dx),dot(dy,dy))<span*span){\n"
++            "            face=normalize(face);\n"
++            "            if(dot(face,L)<0.)face=-face;\n"
++            "            if(tag<=1u&&dist<16.&&signedLight>.16&&face.y>.78&&dot(face,n)>.80&&dot(face,L)>.16){\n"
++            "                float scale=max(max(abs(P.x),abs(P.y)),abs(P.z));\n"
++            "                float bias=max(.002+.00012*dist,scale*8.e-7);\n"
++            "                float support=(1.-smoothstep(9.,16.,dist))*smoothstep(.78,.93,face.y)\n"
++            "                             *smoothstep(.80,.94,dot(face,n))*smoothstep(.16,.38,min(signedLight,dot(face,L)));\n"
++            "                origin=mix(origin,P+face*bias+L*.0015,support);\n"
++            "            }\n"
++            "        }\n"
++            "    }\n"
++            "    // Move to the near side of the reversed D24 quantization interval.\n"
++            "    // The projected depth step grows quadratically with view distance.\n"
++            "    if((int(abs(pc.opts.y))&128)!=0&&dist>70.){\n"
++            "        vec4 nearH=h+pc.invVP[2]*(.5/16777215.);\n"
++            "        if(abs(nearH.w)>1e-6){\n"
++            "            vec3 delta=nearH.xyz/nearH.w-P;\n"
++            "            origin+=delta*(smoothstep(70.,130.,dist)*min(1.,.003*dist/max(length(delta),1e-7)));\n"
++            "        }\n"
++            "    }\n"
++            "    vec3 T=normalize(cross(L,abs(L.y)<.98?vec3(0,1,0):vec3(1,0,0)));\n"
++            "    vec3 B=cross(L,T);\n"
++            "    float phase=6.283185*fract(fract(abs(pc.opts.y))+52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));\n"
++            "    float hits=0.;\n"
++            "    float bankFirst=texelFetch(weather,ivec2(3,0),0).x;\n"
++            "    if(bankFirst>0.)retainedStart=3u*uint(bankFirst);\n"
++            "    proxyVP=mat4(texelFetch(weather,ivec2(4,0),0),texelFetch(weather,ivec2(5,0),0),\n"
++            "                 texelFetch(weather,ivec2(6,0),0),texelFetch(weather,ivec2(7,0),0));\n"
++            "    if(pc.opts.y<0.)lastTriangle=retainedStart;\n"
++            "    int taps=clamp(int(abs(pc.opts.y))&63,1,32);\n"
++            "    for(int i=0;i<taps;i++){\n"
++            "        float theta=phase+float(i)*2.39996323;\n"
++            "        vec3 dir=L+abs(pc.opts.x)*sqrt((float(i)+.5)/float(taps))*(cos(theta)*T+sin(theta)*B);\n"
++            "        hits+=outside(origin,dir,apertures())?1.-sunlit(origin,dir):1.;\n"
++            "    }\n"
++            "    float visibility=(1.-hits/float(taps))*transmittance(P);\n"
++            "    color=vec4(vec3(visibility),1.);\n"
+             "}\n";
+     }
+     if (!strcmp(name, "world.frag")) {
