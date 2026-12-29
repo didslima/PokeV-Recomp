@@ -12,3 +12,9 @@ bool grass_sources(uint64_t hash, uint32_t outputs, const char *vert, const char
                    char **out_vert, char **out_frag);
 const char *grass_geometry(void);
 char *shell_wrap(const char *source, const char *tail);
+
+#include <stdlib.h>
+static inline bool meadow_enabled(void) {
+    const char *v=getenv("SCARLET_UNDERSTORY"), *legacy=getenv("LARECOMP_WORLD_GRASS_CLUSTERS");
+    return v && atoi(v)==1 && (!legacy || atoi(legacy)==0);
+}

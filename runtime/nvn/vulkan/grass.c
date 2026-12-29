@@ -31,11 +31,35 @@ char *grass_cluster_vertex(const char *source, bool dense) {
     // Smooth two-metre patches vary the fill of neighbouring copies. Use the
     // unshifted CB9 root for both layers, so neither the camera nor wind can
     // swim through the pattern. Their offset radii stay inside the old bounds.
-    char extra[2560];
+    bool understory=meadow_enabled();
+    char extra[4096];
+    // CB5[4:8] is the guest's rigid world-to-view transform. Recover
+    // eye XZ from its columns once per root. Every vertex of a culled
+    // copy collapses to the same point, including in the motion replay.
+    // The added rings are represented as clipped, degenerate primitives
+    // outside the near range. Negative w also rejects crossing frames in
+    // the motion pass. This leaves the original root completely unchanged.
+    const char *near_gate=understory ?
+        "        vec3 tr=uintBitsToFloat(cb5[7].xyz);\n"
+        "        vec2 eye=-vec2(dot(tr,uintBitsToFloat(cb5[4].xyz)),dot(tr,uintBitsToFloat(cb5[6].xyz)));\n"
+        "        float cover=1.-smoothstep(9.,19.,distance(root,eye));\n"
+        "        if(!(cover>0.)){\n"
+        "            gl_Position=vec4(0.,0.,0.,-1.);v0=v1=v2=v3=v5=vec4(0.);return;\n"
+        "        }\n" : "";
+    const char *meadow=understory ?
+        "        float summer=(.69*growth+.31*float(key&65535u)/65535.);\n"
+        "        meadowFlex=.84+.35*float(key>>16)/65535.;\n"
+        "        meadowDye=mix(vec3(1.09,.98,.90),vec3(.92,1.04,1.02),summer);\n"
+        "        radius=(radius+.067)*cover;\n"
+        "        clusterBlade.xz*=1.02;\n"
+        "        clusterBlade.xz+=clusterBlade.y*(.018+.056*growth)*direction;\n"
+        "        clusterBlade.y*=.89;clusterBlade.xyz*=cover;\n" : "";
     int len = snprintf(extra, sizeof extra,
         "\n    vec4 clusterBlade=a0;\n"
+        "%s"
         "    if ((uint(gl_InstanceIndex)&65536u)!=0u) {\n"
         "        vec2 root=vec2(as_f(r%u),as_f(r%u));\n"
+        "%s"
         "        vec2 grid=root*.47;\n"
         "        uvec2 cell=uvec2(ivec2(floor(grid)));\n"
         "        uvec4 h=((cell.x+uvec4(0,1,0,1))*0x9e3779b9u)^((cell.y+uvec4(0,0,1,1))*0x85ebca6bu);\n"
@@ -51,22 +75,35 @@ char *grass_cluster_vertex(const char *source, bool dense) {
         "        bool shortLayer=(uint(gl_InstanceIndex)&131072u)!=0u;\n"
         "        if (shortLayer) key^=0x9e3779b9u;\n"
         "        key^=key>>16; key*=0x846ca68bu; key^=key>>16;\n"
-        "        clusterBlade.y*=.44+.24*growth+.26*float(key&65535u)/65535.;\n"
-        "        clusterBlade.xz*=.60+.25*growth+.09*float(key>>16)/65535.;\n"
+        "%s"
+        "%s"
         "        if (shortLayer) {\n"
         "            angle+=2.05+.72*float((key>>8)&255u)/255.;\n"
         "            radius=.25-radius;\n"
-        "            clusterBlade.y*=.63;\n"
+        "%s"
         "            clusterBlade.xz*=.92;\n"
         "        }\n"
         "        vec2 direction=vec2(cos(angle),sin(angle));\n"
         "        if (%s) {\n"
-        "            clusterBlade.xz*=.73;\n"
-        "            clusterBlade.xz+=clusterBlade.y*(shortLayer?.40:.285)*direction;\n"
+        "%s"
+        "%s"
         "        }\n"
+        "%s"
         "        r%u=as_u(root.x+direction.x*radius);\n"
         "        r%u=as_u(root.y+direction.y*radius);\n"
-        "    }\n#define a0 clusterBlade\n", x, z, x, z, dense ? "true" : "false", x, z);
+        "    }\n#define a0 clusterBlade\n",
+        understory ? "    float meadowFlex=1.;vec3 meadowDye=vec3(1);\n" : "",
+        x, z,
+        near_gate,
+        x, z,
+        understory ? "        clusterBlade.y*=.61+.19*growth+.21*float(key&65535u)/65535.;\n" : "        clusterBlade.y*=.44+.24*growth+.26*float(key&65535u)/65535.;\n",
+        understory ? "        clusterBlade.xz*=.73+.16*growth+.09*float(key>>16)/65535.;\n" : "        clusterBlade.xz*=.60+.25*growth+.09*float(key>>16)/65535.;\n",
+        understory ? "            clusterBlade.y*=.81;\n" : "            clusterBlade.y*=.63;\n",
+        dense ? "true" : "false",
+        understory ? "            clusterBlade.xz*=.98;\n" : "            clusterBlade.xz*=.73;\n",
+        understory ? "            clusterBlade.xz+=clusterBlade.y*(shortLayer?.235:.125)*direction;\n" : "            clusterBlade.xz+=clusterBlade.y*(shortLayer?.40:.285)*direction;\n",
+        meadow,
+        x, z);
     if (len <= 0 || (size_t)len >= sizeof extra) return NULL;
     static const char undo[] = "\n#undef a0\n";
     char *result = malloc(strlen(source) + sizeof remap + sizeof extra + sizeof undo);
@@ -81,6 +118,25 @@ char *grass_cluster_vertex(const char *source, bool dense) {
     memcpy(result + off, extra, (size_t)len);
     memcpy(result + off + len, end, strlen(end));
     memcpy(result + off + len + strlen(end), undo, sizeof undo);
+    if(understory){
+        // Adjust the native gust gain before the guest normalizes the
+        // complete bend. Preserve the movement of each parent and use the
+        // same coefficient in the previous-frame replay.
+        const char *gain="as_f(cb7[12][1])";
+        const char *insert="(as_f(cb7[12][1])*meadowFlex)";
+        const char *dye="    if((uint(gl_InstanceIndex)&65536u)!=0u)v5.xyz*=meadowDye;\n";
+        char *atGain=strstr(result,gain),*tail=strstr(result,"    break;\n  } while (false);");
+        if(!atGain || !tail || atGain>tail || strstr(atGain+strlen(gain),gain) ||
+           !strstr(result,"v5[2] = ") || !strstr(result,"v5[0] = ")){free(result);return NULL;}
+        size_t cap=strlen(result)+strlen(insert)+strlen(dye)+4;
+        char *s=malloc(cap);
+        if(!s){free(result);return NULL;}
+        const char *rest=atGain+strlen(gain);
+        int n=snprintf(s,cap,"%.*s%s%.*s%s%s",(int)(atGain-result),result,insert,(int)(tail-rest),rest,dye,tail);
+        free(result);
+        if(n<0 || (size_t)n>=cap){free(s);return NULL;}
+        return s;
+    }
     return result;
 }
 

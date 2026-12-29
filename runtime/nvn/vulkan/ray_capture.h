@@ -16,7 +16,7 @@ char *world_ridge_fragment(const char *source);
 char *world_ridge_vertex(const char *source);
 char *world_vertex(const char *source, bool terrain);
 // Positive selectors carry slot+1 (+3 for transformed UVs) and one coverage mode.
-enum { WORLD_THRESHOLD=8, WORLD_SOLID=16, WORLD_PATH=-6, WORLD_RIDGE=-7, WORLD_PAVING=-8, WORLD_COURSE=-9 };
+enum { WORLD_THRESHOLD=8, WORLD_SOLID=16, WORLD_PATH=-6, WORLD_RIDGE=-7, WORLD_PAVING=-8, WORLD_COURSE=-9, WORLD_HARBOR=-10 };
 int world_coverage(const char *source, int selector);
 char *world_geometry(uint32_t outputs, int kind, int cutout, bool hasCB7);
 char *world_point(const char *source);

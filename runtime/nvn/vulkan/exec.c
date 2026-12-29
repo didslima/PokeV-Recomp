@@ -1698,7 +1698,7 @@ enum { COURSE_MAX_TRIANGLES=128 };
 typedef struct { uint32_t first,count; } CourseSpan;
 static int course_near_ranges(const VtxLayout *vl,Range v,Range camera,Range model,
                               const void *indices,uint32_t indexType,uint32_t count,
-                              int32_t base,CourseSpan *runs,int *selected) {
+                              int32_t base,CourseSpan *runs,int *selected,bool pier) {
     *selected=0;
     uint32_t s=vl->attr_bind[0];
     if (!(vl->attr_mask&1u)||s>=16||!v.addr||!v.size||!vl->stride[s]||
@@ -1719,7 +1719,7 @@ static int course_near_ranges(const VtxLayout *vl,Range v,Range camera,Range mod
     const unsigned char *src=indices;
     int n=0;
     for(uint32_t first=0;first<count;first+=3){
-        float lo[3]={1e30f,1e30f,1e30f},hi[3]={-1e30f,-1e30f,-1e30f};
+        float lo[3]={1e30f,1e30f,1e30f},hi[3]={-1e30f,-1e30f,-1e30f},world[3][3];
         for(int j=0;j<3;j++){
             uint32_t idx=0;
             uint32_t bytes=1u<<indexType;
@@ -1735,6 +1735,7 @@ static int course_near_ranges(const VtxLayout *vl,Range v,Range camera,Range mod
                 for(int k=0;k<3;k++)p[k]=(float)small[k];
             }else memcpy(p,(const void *)(uintptr_t)(v.addr+off),sizeof p);
             for(int r=0;r<3;r++){
+                if(pier)world[j][r]=obj[r]*p[0]+obj[4+r]*p[1]+obj[8+r]*p[2]+obj[12+r];
                 float h=m[r][0]*p[0]+m[r][1]*p[1]+m[r][2]*p[2]+m[r][3];
                 if(!isfinite(h))return -6;
                 if(h<lo[r])lo[r]=h;
@@ -1746,7 +1747,17 @@ static int course_near_ranges(const VtxLayout *vl,Range v,Range camera,Range mod
             float a=lo[r]>0?lo[r]:hi[r]<0?hi[r]:0.f;
             lower+=a*a;
         }
-        if(lower>144.f||hi[2]<-1.f)continue;
+        if(lower>(pier?289.f:144.f)||hi[2]<-1.f)continue;
+        if(pier){
+            // The GS rejects slopes steeper than cos(theta)=.995. Leave a
+            // wide guard band and let it decide all ambiguous or tiny faces.
+            float *a=world[0],*b=world[1],*c=world[2];
+            float u=b[0]-a[0],v=b[1]-a[1],w=b[2]-a[2];
+            float x=c[0]-a[0],y=c[1]-a[1],z=c[2]-a[2];
+            float nx=v*z-w*y,ny=w*x-u*z,nz=u*y-v*x;
+            float sq=nx*nx+ny*ny+nz*nz;
+            if(sq>.0001f && ny*ny<.90f*sq)continue;
+        }
         if(++*selected>COURSE_MAX_TRIANGLES)return -7;
         if(n&&runs[n-1].first+runs[n-1].count==first)runs[n-1].count+=3;
         else runs[n++]=(CourseSpan){first,3};
@@ -2407,9 +2418,10 @@ typedef struct {
     VkShaderModule gs;       // layered drawing without shaderOutputLayer (layer_gs.h); or NULL
     bool capture_mixed;   // only allow known opaque materials on mixed passes
     int stone;             // albedo slot for optional stone displacement
-    bool surface_profile, hedge_program, inlay_program, mineral, lamp_program, lawn_program;
+    bool surface_profile, hedge_program, inlay_program, mineral, lamp_program, lawn_program, road_program, plant_motion;
     bool world_point, world_inline, world_probe, world_window, world_rain;
     int world_kind, world_cutout;
+    bool harbor;
     uint8_t grass_cluster;
     bool path_blend, rain_particle;
     int capture_slots;    // diagnostic world triangle capture, zero on normal pipelines
@@ -2830,6 +2842,37 @@ static uint32_t *surface_compile(Prog *p,const char *src,const char *name,size_t
                 }
             }
         }
+        // Remap the path depth below the lamp, lawn and rock marker range. Existing markers win ties.
+        if(g_vk.ray_query && g_vk.ssbo_chunks && !surface_count && p->fi->ntex>=5 && p->fi->ntex<=32 && ENV("LARECOMP_WORLD_PATH_FACE") && atoi(ENV("LARECOMP_WORLD_PATH_FACE"))==1 &&
+           p->code[1] && p->cmax[1]>=0x230 && strstr(src,"vec4 rscale[65]") &&
+           hmix(1469598103934665603ull,(const void *)(uintptr_t)(p->code[1]+0x30),0x200)==0x8417f840e720289cull){
+            const char *key="r6 = as_u((as_f(r23) * as_f(cb7[9][3])));";
+            const char *start=strchr(src,'\n'),*tail=strstr(src,key);
+            const char *preamble="#extension GL_EXT_buffer_reference2 : require\n#extension GL_EXT_buffer_reference_uvec2 : require\nlayout(buffer_reference,std430,buffer_reference_align=4) buffer LawnHit {uint z[];};\n";
+            char marker[2048];
+            snprintf(marker,sizeof marker,
+                "\n    if(rscale[%d].x==7955. && !gl_HelperInvocation){\n"
+                "        uvec4 bits=uvec4(rscale[%d]);\n"
+                "        uvec2 addr=bits.xz|(bits.yw<<16u);\n"
+                "        uvec2 p=uvec2(gl_FragCoord.xy),sz=uvec2(rscale[%d].yz);\n"
+                "        if(any(notEqual(addr,uvec2(0))) && all(lessThan(p,sz))){\n"
+                "            \n"
+                "            uint depth=floatBitsToUint(gl_FragCoord.z)&~7u;\n"
+                "            LawnHit hit=LawnHit(addr); if(gl_FragCoord.z>=1.e-6 && gl_FragCoord.z<=1.)atomicMax(hit.z[p.y*sz.x+p.x],((depth-0x30000000u)<<1u)|1u);\n"
+                "        }\n"
+                "    }\n",p->fi->ntex+1,p->fi->ntex+2,p->fi->ntex+1);
+            if(start && tail && ++start<tail && !strstr(tail+1,key)){
+                tail+=strlen(key);
+                size_t len=strlen(src)+strlen(preamble)+strlen(marker)+1;
+                char *text=malloc(len);
+                if(text){
+                    snprintf(text,len,"%.*s%s%.*s%s%s",(int)(start-src),src,preamble,(int)(tail-start),start,marker,tail);
+                    uint32_t *spv=vk_glsl_to_spirv(text,STAGE_FRAGMENT,name,words);
+                    free(text);
+                    if(spv){ p->road_program=true; p->surface_profile=true; return spv; }
+                }
+            }
+        }
         // A single cliff shader blends a native grass layer into rock.
         // Mark only the grass fraction. Leave every guest attachment unchanged.
         if(g_vk.ray_query && g_vk.ssbo_chunks && !surface_count && p->fi->ntex==10 &&
@@ -2839,7 +2882,7 @@ static uint32_t *surface_compile(Prog *p,const char *src,const char *name,size_t
             const char *start=strchr(src,'\n'),*tail=strstr(src,key);
             const char *preamble="#extension GL_EXT_buffer_reference2 : require\n#extension GL_EXT_buffer_reference_uvec2 : require\nlayout(buffer_reference,std430,buffer_reference_align=4) buffer LawnHit {uint z[];};\n";
             const char *marker=
-                "\n    if(rscale[11].x==7954. && !gl_HelperInvocation && as_f(r9)>.12){\n"
+                "\n    if(rscale[11].x==7954. && !gl_HelperInvocation && ((rscale[11].w!=7970. && as_f(r9)>.12) || ((rscale[11].w==7969. || rscale[11].w==7970.) && gl_FrontFacing && as_f(r9)>=0. && as_f(r9)<.025))){\n"
                 "        uvec4 bits=uvec4(rscale[12]);\n"
                 "        uvec2 addr=bits.xz|(bits.yw<<16u);\n"
                 "        uvec2 p=uvec2(gl_FragCoord.xy),sz=uvec2(rscale[11].yz);\n"
@@ -2919,7 +2962,8 @@ static void compile_program(void *arg) {
         char *cluster = NULL;
         const char *clumps = ENV("LARECOMP_WORLD_GRASS_CLUSTERS");
         int layers = clumps ? atoi(clumps) : 0;
-        if (p->capture_slots == 9 && p->world_kind == 5 && p->vi->out_mask == 15 &&
+        if (p->plant_motion)layers=2;
+        if (p->capture_slots == 9 && ((p->world_kind == 5 && p->vi->out_mask == 15) || p->plant_motion) &&
             (p->vi->cbuf_mask & 0x3f0u) == 0x3f0u && layers > 0)
             cluster = grass_cluster_vertex(p->vi->msl, layers >= 2);
         char *vs = p->world_cutout==WORLD_RIDGE ? world_ridge_vertex(p->vi->msl) :
@@ -2928,10 +2972,10 @@ static void compile_program(void *arg) {
 
         // The guest vertex program never consumes instance IDs. The second
         // indexed pass selects one registered block per synthetic instance.
-        if(vs && p->world_cutout==WORLD_COURSE){
+        if(vs && (p->harbor || p->world_cutout==WORLD_COURSE)){
             const char *key="enabled=uint(row.z);";
             char *m=strstr(vs,key);
-            const char *add="if(row.w>0. && gl_InstanceIndex>=65536 && gl_InstanceIndex<66026)enabled|=uint(gl_InstanceIndex)<<8u;";
+            const char *add=p->harbor ? "if(row.w>0. && gl_InstanceIndex>=65536 && gl_InstanceIndex<67072)enabled|=uint(gl_InstanceIndex)<<8u;" : "if(row.w>0. && gl_InstanceIndex>=65536 && gl_InstanceIndex<66026)enabled|=uint(gl_InstanceIndex)<<8u;";
             char *next=m?malloc(strlen(vs)+strlen(add)+1):NULL;
             if(next){
                 m+=strlen(key);
@@ -2942,7 +2986,7 @@ static void compile_program(void *arg) {
         }
         p->grass_cluster = !cluster ? 0 : layers >= 2 ? 2 : 1;
         free(cluster);
-        char *gs = p->capture_slots == 9 ? world_geometry(p->vi->out_mask,p->world_kind,p->world_cutout,
+        char *gs = p->capture_slots == 9 ? world_geometry(p->vi->out_mask,p->world_kind,p->harbor?WORLD_HARBOR:p->world_cutout,
                 (p->fi->cbuf_mask&(1u<<7)) && p->fi->cbuf_size[7]>=32) : ray_capture_geometry(p->capture_slots, p->canopy ? -1 : p->stone);
         if (vs && gs) {
             sv = vk_glsl_to_spirv(vs, STAGE_VERTEX, "capture vs", &nv);
@@ -3270,6 +3314,14 @@ static bool translate_program_now(Prog *p) {
             if ((foliage || cascade) && hash!=0xc79ca6d14538aa7eull && (p->vi->out_mask & 1) &&
                 strstr(p->fi->msl,binding) && (!transform || strstr(p->fi->msl,"cb8[1]")))
                 p->world_cutout = world_coverage(p->fi->msl,slot+1+(transform?3:0));
+            // Match the exact wind scroll, interaction and instancing
+            // layout. No skinned meshes or indirect compute culling.
+            p->plant_motion=(hash==0x43c5602763354e94ull || hash==0x5aac009b4db97cc1ull) &&
+                p->world_kind==1 && !p->vi->uses_gmem && p->vi->out_mask==47 &&
+                (p->vi->cbuf_mask&0x3f0u)==0x3f0u && (p->vi->cbuf_mask&0x3fc00u)==0u &&
+                strstr(p->vi->msl,"cb4[55][3]") && strstr(p->vi->msl,"cb4[54][0]") &&
+                strstr(p->vi->msl,"cb4[56][0]") && strstr(p->vi->msl,"gl_InstanceIndex") &&
+                meadow_enabled();
             // The sparse cliff variant reads two normal channels from t3.
             // Its first color layer uses t1 and the cb8[1] UV transform.
             if (hash == 0x3d29d0c7102a6831ull && p->vi->out_mask == 61 &&
@@ -3280,6 +3332,13 @@ static bool translate_program_now(Prog *p) {
                 p->world_kind==2 && p->world_cutout==(WORLD_SOLID|5) &&
                 p->fi->ntex==10;
             // Solid paving and other stone carry albedo in t3/t5.
+            if (hash==0x730dd5d8c2c19466ull && p->world_kind==1 &&
+                p->world_cutout==(WORLD_SOLID|6) && p->fi->ntex==3 && p->vi->out_mask==15 &&
+                !strstr(p->vi->msl,"gl_InstanceIndex") && !strstr(p->vi->msl,"gl_BaseInstance") &&
+                strstr(p->vi->msl,"cb10[3][3]") && strstr(p->vi->msl,"v1[2]") &&
+                ENV("SCARLET_HARBOR_MM") && !strcmp(ENV("SCARLET_HARBOR_MM"),"8")){
+                p->harbor=true; p->stone=2;
+            }
             int rock = stone_slot(hash);
             if (rock && (p->vi->out_mask & 1) && strstr(p->fi->msl,"cb8[1]") &&
                 strstr(p->fi->msl,rock==3 ? "binding = 35) uniform sampler2D t3;" :
@@ -9104,6 +9163,7 @@ static void prep_check(const PipeKey *k, uint64_t vh, uint64_t fh, const ShaderR
 
 static void draw_(CmdRec *r, bool indexed);
 static uint64_t water_path_frame, rr_sky_frame;
+static _Atomic uint64_t swash_ready;
 static VkImageView rr_sky_view;
 static TexBackend *terminal_pair[2], *filter_input[2];
 static TexBackend *water_pair[4], *gather_pair[2], *night_pair[2], *actor_tags, *day_meter_view;
@@ -9905,7 +9965,20 @@ static void draw_(CmdRec *r, bool indexed) {
         NvnTexture *tex = shader_texture_object(1, &pr->fi->tex[pr->stone]);
         const TexBackend *b = tex ? tex->backend : NULL;
         bool path = pr->capture_slots == 6 || pr->world_cutout==WORLD_PATH;
-        if (pr->world_cutout==WORLD_COURSE) {
+        if (pr->harbor) {
+            if(b && b->hd && b->data_hash==0x8b6e476c4d446ddcull && st.rt.ncolor==8 &&
+                (st.stencil_ref[0]&255)==1 && indexed && !g_ind_gpu &&
+                !(uint32_t)r->x[5] && (uint32_t)r->x[6]<=1 && (uint32_t)r->x[2]==408){
+                const uint64_t ids[]={0xc1f52dc92535933eull,0x98626e3e0885deb5ull};
+                bool match=true;
+                for(int j=0;j<2;j++){
+                    NvnTexture *texj=shader_texture_object(1,&pr->fi->tex[j]);
+                    const TexBackend *m=texj?texj->backend:NULL;
+                    if(!m||!m->hd||m->data_hash!=ids[j])match=false;
+                }
+                if(match)capture_row[3]=.008f;
+            }
+        } else if (pr->world_cutout==WORLD_COURSE) {
             if (indexed && !g_ind_gpu && !(uint32_t)r->x[5] && (uint32_t)r->x[6]<=1 && b && b->hd &&
                 b->data_hash==0xe55a5ed32d58fcddull && st.rt.ncolor==8 && (st.stencil_ref[0]&255)==1){
                 const uint64_t ids[]={0x8096019e9abe67a8ull,0x820c1d6185e714e8ull,0x2d71f9c185eeacd2ull};
@@ -10463,17 +10536,57 @@ static void draw_(CmdRec *r, bool indexed) {
         }
     }
     SurfaceProfile lampExtent={0},lampAddress={0};
+    if(pr->road_program && pr->surface_profile && !raster_discard && st.rt.ncolor==8 &&
+       (st.stencil_ref[0]&255)==1 && st.rt.depth && pr->fi->ntex>=5 &&
+       g_cur_fs_hash==0x8417f840e720289cull && atomic_load(&lawn_marker_requested)){
+        static const int roadSlots[]={0,1,3,4};
+        static const uint64_t roadIDs[]={0x5ff244a5f437da1dull,0x716b9e8fbc047cd8ull,0x8592a4810605abf8ull,0xaa2371c5caa69fbbull};
+        bool verified=true;
+        for(int r=0;r<4;++r){
+            NvnTexture *tex=FTEX(roadSlots[r]);
+            const TexBackend *be=tex?tex->backend:NULL;
+            if(!be || be->data_hash!=roadIDs[r])verified=false;
+        }
+        const TexBackend *depth=st.rt.depth->backend;
+        if(verified && depth && depth->samples==1){
+            atomic_store(&lawn_seen,vk_frame_counter()+1);
+            uint64_t address=pass_cur()->lamp_address;
+            if(address && pass_w==depth->width && pass_h==depth->height){
+                lampExtent.value[0]=7955.f;
+                lampExtent.value[1]=(float)depth->width;
+                lampExtent.value[2]=(float)depth->height;
+                for(int j=0;j<4;j++)lampAddress.value[j]=(float)((address>>(16*j))&65535u);
+                profiles[0]=&lampExtent;profiles[1]=&lampAddress;
+            }
+        }
+    }
     if(pr->lawn_program && pr->surface_profile && !raster_discard && st.rt.ncolor==8 &&
        (st.stencil_ref[0]&255)==1 && st.rt.depth && pr->fi->ntex==10 &&
        g_cur_fs_hash==0x3d29d0c7102a6831ull && atomic_load(&lawn_marker_requested)){
         NvnTexture *t0=FTEX(0),*t2=FTEX(2);
         const TexBackend *b0=t0?t0->backend:NULL,*b2=t2?t2->backend:NULL,*depth=st.rt.depth->backend;
         if(b0 && b2 && depth && depth->samples==1 &&
-           b0->data_hash==0x805e1322365faa89ull && b2->data_hash==0x1e9e07c83d19775full){
+           b0->data_hash==0x805e1322365faa89ull && (b2->data_hash==0x1e9e07c83d19775full ||
+           (b2->data_hash==0x7291f0757d85eab9ull && ENV("SCARLET_ROCK_FACE") && atoi(ENV("SCARLET_ROCK_FACE"))==1))){
             atomic_store(&lawn_seen,vk_frame_counter()+1);
             uint64_t address=pass_cur()->lamp_address;
             if(address && pass_w==depth->width && pass_h==depth->height){
-                lampExtent.value[0]=7954.f;
+                // Zero-grass side of the Porto rock, with the original
+                // normal, color, grass and both base material lookups.
+                if(ENV("SCARLET_ROCK_FACE") && atoi(ENV("SCARLET_ROCK_FACE"))==1){
+                    bool alt=b2->data_hash==0x7291f0757d85eab9ull;
+                    const uint64_t ids[]={0x7890216ab9fa457full,alt?0x6b790c8ad313b8c2ull:0x091c603c3f6f5990ull,
+                        0x71107ba80d0c38f8ull,0xe04e40f8318e253dull,alt?0x4f67db81cedb7484ull:0x9bebae8bd77e3935ull};
+                    const int slots[]={1,3,4,6,7};
+                    bool valid=true;
+                    for(int j=0;j<5 && valid;j++){
+                        NvnTexture *map=FTEX(slots[j]);
+                        const TexBackend *be=map?map->backend:NULL;
+                        valid=be && be->data_hash==ids[j];
+                    }
+                    if(valid)lampExtent.value[3]=alt?7970.f:7969.f;
+                }
+                lampExtent.value[0]=b2->data_hash==0x1e9e07c83d19775full || lampExtent.value[3]==7970.f ? 7954.f : 0.f;
                 lampExtent.value[1]=(float)depth->width;
                 lampExtent.value[2]=(float)depth->height;
                 for(int j=0;j<4;j++)lampAddress.value[j]=(float)((address>>(16*j))&65535u);
@@ -10768,10 +10881,30 @@ static void draw_(CmdRec *r, bool indexed) {
     bool cluster = pr->grass_cluster && pr->capture_slots == 9 && nruns == 1 && !raster_discard &&
                    !(g_ind_gpu && ind_ok) && st.rt.ncolor >= 4 && (st.stencil_ref[0]&255) == 1 &&
                    base_inst < 4096 && inst && inst <= 4096 - base_inst && use_index &&
-                   (icount == 18 || icount == 42);
+                   (pr->plant_motion ? ((icount==36 || icount==582) && inst*icount<=16384u) : (icount == 18 || icount == 42));
     if (cluster) {
         for (int s=0; s<17; s++)
             if ((vl.used_streams & (1u<<s)) && vl.divisor[s]) cluster = false;
+        // Preserve the named layers, and limit the alternate understory to
+        // live Starter grass roots. Unidentified wind draws never get copies.
+        if (cluster && meadow_enabled()) {
+            NvnTexture *tex=pr->fi->ntex ? shader_texture_object(1,&pr->fi->tex[0]) : NULL;
+            const TexBackend *b=tex?tex->backend:NULL;
+            uint64_t key=b?b->data_hash:0;
+            const TexBackend *be[3]={b,NULL,NULL};
+            for(int j=1;j<3 && j<(int)pr->fi->ntex;j++){
+                NvnTexture *map=shader_texture_object(1,&pr->fi->tex[j]);
+                if(map)be[j]=map->backend;
+            }
+            // Exact alpha-card pairs only. The same program also draws flowers and bushes.
+            bool grass=icount==36 && pr->fi->ntex==2 && key==0xf2ce55313e848d5aull &&
+                g_cur_fs_hash==0x43c5602763354e94ull && be[1] && be[1]->data_hash==0xbef99167f5692d0bull;
+            bool plume=icount==582 && pr->fi->ntex==3 && key==0x17d93f5fce86b37aull &&
+                g_cur_fs_hash==0x5aac009b4db97cc1ull && be[1] && be[1]->data_hash==0x52a64c83a30ce907ull &&
+                be[2] && be[2]->data_hash==0x086d54d51263180full;
+            cluster=st.rt.ncolor==8 && pr->plant_motion && capture_row[2]==447.f && topo==3 &&
+                    (grass||plume);
+        }
     }
     if (nruns == 1 && !raster_discard) {  // (the characters' draws, kept to be drawn again into the motion vectors)
         MvDrawCall dc = {.kind = g_ind_gpu && ind_ok ? 2 : use_index ? 1 : 0, .indexed = indexed, .cluster = cluster ? pr->grass_cluster : 0};
@@ -10848,6 +10981,24 @@ static void draw_(CmdRec *r, bool indexed) {
         } else if (!use_index) rec_CmdDraw(cb, count, run_n[ri], first, base_inst + run_at[ri]);
         else rec_CmdDrawIndexed(cb, icount, run_n[ri], 0, base_vertex, base_inst + run_at[ri]);
 
+        if(pr->harbor && capture_row[3]>0. && ri==0){
+            bool extra=nruns==1 && !raster_discard && !g_ind_gpu && use_index && indexed &&
+                base_inst==0 && inst==1 && run_n[0]==1 && run_at[0]==0 && icount==408 &&
+                capture_row[2]==1.f && topo==3;
+            for(int j=0;j<17;j++)if((vl.used_streams&(1u<<j))&&vl.divisor[j])extra=false;
+            if(extra && native && (vl.attr_mask&1u) && vl.attr_bind[0]<16 &&
+               (pr->vi->cbuf_mask&(1u<<10)) && (pr->vi->cbuf_mask&(1u<<5)) &&
+               strstr(pr->vi->msl,"a0[2]") && strstr(pr->vi->msl,"cb10[3][3]")){
+                uint32_t stream=vl.attr_bind[0];
+                CourseSpan spans[COURSE_MAX_TRIANGLES];
+                int kept=0;
+                int num=course_near_ranges(&vl,st.vbuf[stream],st.ubuf[0][2],st.ubuf[0][7],
+                          (const void *)(uintptr_t)r->x[3],(uint32_t)r->x[1],icount,base_vertex,spans,&kept,true);
+                if(kept>48)num=0;
+                for(int j=0;j<num;j++)
+                    rec_CmdDrawIndexed(cb,spans[j].count,32u*48u,spans[j].first,base_vertex,65536u);
+            }
+        }
         if(pr->world_cutout==WORLD_COURSE && capture_row[3]>0. && ri==0){
             bool extra=nruns==1 && !raster_discard && !(g_ind_gpu&&ind_ok) && use_index &&
                 base_inst==0 && inst==1 && run_n[0]==1 && run_at[0]==0 && icount<=6144 &&
@@ -10862,7 +11013,7 @@ static void draw_(CmdRec *r, bool indexed) {
                 CourseSpan ranges[COURSE_MAX_TRIANGLES];
                 int kept=0;
                 int num=course_near_ranges(&vl,st.vbuf[stream],st.ubuf[0][2],st.ubuf[0][7],
-                          (const void *)(uintptr_t)r->x[3],(uint32_t)r->x[1],icount,base_vertex,ranges,&kept);
+                          (const void *)(uintptr_t)r->x[3],(uint32_t)r->x[1],icount,base_vertex,ranges,&kept,false);
                 for(int j=0;j<num;j++)
                     rec_CmdDrawIndexed(cb,ranges[j].count,14u*35u,ranges[j].first,base_vertex,65536u);
             }
@@ -13825,11 +13976,14 @@ static void ssgi_apply(TexBackend *tb) {
         // bit 1 requires an existing marked lawn with matching raster depth.
         int face_active=world_relight && !room_active && world_stencil && base && material ?
             (int)fminf(3.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_TERRAIN_FACE",0))) : 0;
-        bool lawn_requested=(face_active&2)!=0;
+        // Bit 2 selects the four matching path inputs. Retain the original material otherwise.
+        if(world_relight && !room_active && world_stencil && base && material && gtao_env("LARECOMP_WORLD_PATH_FACE",0)==1.f)
+            face_active|=4;
+        bool lawn_requested=(face_active&6)!=0;
         uint64_t ff=vk_frame_counter();
-        uint64_t lawn_addr=((face_active&2) && atomic_load(&lawn_seen)==ff+1 &&
+        uint64_t lawn_addr=((face_active&6) && atomic_load(&lawn_seen)==ff+1 &&
             lamp_hits.frame==ff+1 && lamp_hits.w==w && lamp_hits.h==h) ? lamp_hits.address : 0;
-        if(!lawn_addr)face_active&=~2;
+        if(!lawn_addr)face_active&=~6;
         if (actor_facing || skin_ior>0 || face_active) {
             TexBackend *facing=post_image(88,w,h);
             VkImageView inputs[]={gtao.depth,sss_normals,world_stencil,
@@ -13865,12 +14019,17 @@ static void ssgi_apply(TexBackend *tb) {
         // The coverage marker is also needed on dry lawn. This flag only
         // arms the exact draw match. It never schedules a wetness pass.
         atomic_store(&lawn_marker_requested,(wet_capture && pools>.05f) || lawn_requested);
-        if (wet_capture) {
+        // The AS contains the preceding frame's submitted water tail.
+        bool swash=vk_frame_counter()>0 && atomic_load(&swash_ready)==vk_frame_counter() && !room_active && world_relight &&
+            base && material && world_stencil && water_path_frame==vk_frame_counter()+1 &&
+            gtao_env("LARECOMP_WORLD_SWASH",0)>0;
+        if (wet_capture || swash) {
             TexBackend *ground=post_image_f(91,w,h,VK_FORMAT_R16G16B16A16_SFLOAT);
             VkImageView inputs[]={gtao.depth,normal_view,base,ssgi.material,world_stencil};
             float rain_pc[32];
             memcpy(rain_pc,world_pc,sizeof rain_pc);
-            rain_pc[28]=wet;
+            rain_pc[24]=swash?water_path_pc[29]:0.f;
+            rain_pc[28]=wet+(swash?2.f:0.f);
             rain_pc[29]=pools;
             // Reuse the resolved emitter depth buffer. The low bit distinguishes
             // grass from a lamp. Depth zero and unmarked pixels fall through.
@@ -14192,7 +14351,13 @@ static void ssgi_apply(TexBackend *tb) {
             post_pass(cb,"bounce_view.frag",&raw_view,1,terminal_pair[0],NULL,false);
         }
         if (terminal) world_pc[29]+=8388608.f;
+        // Reorder only the single-sample primary diffuse azimuth. Preserve the
+        // 16-bit phase in the fractional part for all independent RNG streams.
+        float savedPhase=world_pc[27];
+        if(temporal && paths==1.f && world_relight && !room_active &&
+           gtao_env("LARECOMP_WORLD_DIFFUSE_PHASE",0)==1.f)world_pc[27]+=1.f;
         post_pass(cb, "bounce.frag", src, 8, raw, NULL, false);
+        world_pc[27]=savedPhase;
         if (terminal_compare) {
             terminal_pair[1]=post_image(77,hw,hh);
             post_pass(cb,"bounce_view.frag",&raw_view,1,terminal_pair[1],NULL,false);
@@ -14543,6 +14708,7 @@ static void ssgi_apply(TexBackend *tb) {
             float ti[32];
             memcpy(ti,world_pc,sizeof ti);
             ti[27]=fminf(1,transmission);
+            ti[29]=fminf(1.f,fmaxf(0.f,gtao_env("SCARLET_WARM_LEAF",0.f)));
             ti[28]=0;
             post_pc_big=ti;
             VkImageView layers[]={gtao.depth,normal_view,base,world_stencil,atmosphere.params};
@@ -14873,6 +15039,7 @@ static void water_apply_pending(void) {
         // Only the matched world pass supplies scene addresses for this frame.
         // Fall back to the original surface if the scene was never submitted.
         if (!dnow || !dpre || !world_air || !atmosphere.params || water_path_frame!=vk_frame_counter()+1) return;
+        atomic_store(&swash_ready,vk_frame_counter()+1);
         const float *saved=post_pc_big;
         int nearest=post_nearest_count;
         post_nearest_count=4;
@@ -17652,6 +17819,11 @@ static uint32_t mo_wind_keep(const Prog *pr) {
     // Scarlet's tall and short grass use different vertex addresses.
     // Identify the captured grass material and its wind/instance layout.
     // An explicit LARECOMP_OBJMV_WIND list still overrides discovery.
+    // Reuse the current instance lists and their matching per-batch
+    // constants. Only the camera (5) and wind (4) belong to the previous
+    // frame. Instance order and the visible batch can change each frame.
+    if (mo_wind_auto && pr->capture_slots==9 && pr->plant_motion)
+        return (1u<<31) | 0x3c0u;
     if (mo_wind_auto && pr->capture_slots==9 && pr->world_kind==5 &&
         pr->vi && (pr->vi->cbuf_mask&0x3f0u)==0x3f0u)
         return (1u<<31) | (1u<<9) | (1u<<6);
@@ -17696,6 +17868,8 @@ static void objmv_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescript
     bool pvd = mo_pv_draw;  // (a menu's character / Pokémon image, pv_*: its own motion image, objmv_replay_pv)
     if (gmem || !objmv_on() || !(pvd || fsr2_scene_pass())) return;
     uint32_t wkeep = mo_wind_keep(pr);
+    if(pr->plant_motion && mo_wind_auto &&
+       (!dc->cluster || (st.stencil_ref[0]&255)!=1 || st.rt.ncolor!=8 || dc->kind==2))return;
     bool wind = wkeep != 0;
     if (!wind) {
         if (!xm_buf || !st.nstream || ss.vb[0] != xm_buf || !(ss.vb_known & 1) || st.stream[0][0] != 12 || st.stream[0][1]) return;
@@ -17741,6 +17915,21 @@ static void objmv_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescript
         uint64_t key = v0.addr ^ ((uint64_t)(uintptr_t)pr * 0x9E3779B97F4A7C15ull) ^ (k * 0xC2B2AE3D27D4EB4Full);
         MvCbuf *c = mo_cbuf(key ? key : 1, f);
         if (!c) break;
+        // A swath of flowers can reuse one mesh over many draws. Our
+        // only previous state is camera and weather. If their data is
+        // identical, avoid using another slot in the actor draw table.
+        if(pr->plant_motion && mo_wind_auto && c->frame[cur]==f &&
+           c->mask==mask && c->size==v0.size && (mask & ~wkeep)==0x30u){
+            bool same=true;
+            for(int j=4;j<=5;j++){
+                Range u=st.ubuf[0][j-3];
+                if(!u.addr||!u.size||u.size>65536||c->len[cur][j]!=u.size||
+                   memcmp((const void *)(uintptr_t)u.addr,c->data[cur][j],u.size)){
+                    same=false;break;
+                }
+            }
+            if(same){e=c;break;}
+        }
         if (c->frame[cur] != f) { e = c; break; }  // (the first of the pair's entries not taken yet this frame)
     }
     if (!e) {
