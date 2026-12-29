@@ -124,7 +124,12 @@ with tempfile.TemporaryDirectory() as temporary:
     subprocess.run(cxx+['-shared','-fPIC','-pthread','-std=c++17','-Iruntime']+sdl_cflags+['-x','c++',str(bridge),
                         'runtime/build_cache.cpp','-x','none',*objects,'-o',str(libfile)]+sdl_ldflags+
                    (['-Wl,--export-all-symbols'] if os.name=='nt' else []),cwd=ROOT,check=True)
-    dll_search = os.add_dll_directory(str(Path(compiler).parent)) if os.name == 'nt' else None
+    dll_dirs = []
+    if os.name == 'nt':
+        dll_dirs.append(os.add_dll_directory(str(Path(compiler).parent)))
+        deps_bin = ROOT / 'build/deps-win/bin'
+        if deps_bin.is_dir():
+            dll_dirs.append(os.add_dll_directory(str(deps_bin)))
     library=ct.CDLL(str(libfile))
     SPAWN=ct.CFUNCTYPE(ct.c_ssize_t,ct.POINTER(ct.c_char_p),ct.c_char_p,ct.c_bool)
     WAIT=ct.CFUNCTYPE(ct.c_int,ct.c_ssize_t,ct.c_bool)
@@ -253,4 +258,4 @@ with tempfile.TemporaryDirectory() as temporary:
         if os.name=='nt':
             import _ctypes
             _ctypes.FreeLibrary(library._handle)
-            dll_search.close()
+            for d in dll_dirs: d.close()

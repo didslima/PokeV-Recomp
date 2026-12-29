@@ -183,7 +183,7 @@ jobs:
           if [ "${{ matrix.platform }}" = "windows" ]; then
             unset INCLUDE LIB LIBPATH
             CLEAN_PATH=$(echo "$PATH" | tr ':' '\n' | grep -v -i "Program Files/LLVM" | grep -v -i "Windows Kits" | tr '\n' ':')
-            export PATH="$CLEAN_PATH"
+            export PATH="$PWD/build/deps-win/bin:$CLEAN_PATH"  # (SDL3.dll + libusb-1.0.dll built by build_deps_windows.sh, PR #271)
             CCACHE_DIR="$(cygpath -m "$PWD/build/ccache")"
             CCACHE_BASEDIR="$(cygpath -m "$PWD")"
           else
@@ -283,7 +283,7 @@ jobs:
           if [ "${{ matrix.platform }}" = "windows" ]; then
             unset INCLUDE LIB LIBPATH
             CLEAN_PATH=$(echo "$PATH" | tr ':' '\n' | grep -v -i "Program Files/LLVM" | grep -v -i "Windows Kits" | tr '\n' ':')
-            export PATH="$CLEAN_PATH"
+            export PATH="$PWD/build/deps-win/bin:$CLEAN_PATH"  # (SDL3.dll + libusb-1.0.dll built by build_deps_windows.sh, PR #271)
             which clang
             clang --version
           fi

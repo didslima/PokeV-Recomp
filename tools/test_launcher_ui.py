@@ -88,6 +88,10 @@ int settings_sv_shiny_rate_for(const Settings *s, const char *slot) {
     return (slot && std::strcmp(slot, "scarlet") == 0) ? s->sv_shiny_rate_scarlet : s->sv_shiny_rate_violet;
 }
 void bind_capture_cancel(void) {}
+#include "ui/online_presence.h"
+void online_presence_set_state(const char *, const char *) {}
+void online_presence_set_enabled(bool) {}
+void online_presence_snapshot(OnlinePresenceSnapshot *out) { if (out) *out = {}; }
 }
 
 int g_tab_request_ext = -1;

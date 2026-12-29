@@ -2118,6 +2118,14 @@ static const struct { const char *en, *zh, *es; } T[] = {
     {"With 60 fps: when this PC doesn't hold 60, paces frames at an even divisor of the display refresh (e.g. 40 or 30 fps on 120 Hz, 30 fps on 60 Hz) to avoid micro-stutter.",
      "开启 60 fps 时：若此电脑无法稳定保持 60 fps，会按显示器刷新率的整数分频保持均匀帧率（例如 120 Hz 下 40 或 30 fps，60 Hz 下 30 fps），以避免微卡顿。",
      "Con 60 fps: cuando este PC no mantiene 60, acompasa los fotogramas a un divisor exacto del refresco de la pantalla (p. ej., 40 o 30 fps en 120 Hz, 30 fps en 60 Hz) para evitar microtirones."},
+    {"Online: off", "在线：关", "En línea: no"},
+    {"Online counter is off.", "在线人数统计已关闭。", "El contador en línea está desactivado."},
+    {"Click to turn on", "点击开启", "Haz clic para activar"},
+    {"Online now: %d (in game: %d · launcher: %d)\nViolet: %d · Scarlet: %d\nClick to turn off",
+     "当前在线：%d（游戏中：%d · 启动器：%d）\n紫：%d · 朱：%d\n点击关闭",
+     "En línea ahora: %d (en juego: %d · lanzador: %d)\nPúrpura: %d · Escarlata: %d\nHaz clic para desactivar"},
+    {"Connecting to online counter...", "正在连接在线人数统计……", "Conectando al contador en línea..."},
+    {"Click to turn off", "点击关闭", "Haz clic para desactivar"},
 };
 enum { N_T = sizeof T / sizeof T[0], N_SLOTS = 4096 };  // (a power of two, well over N_T)
 _Static_assert(N_T * 2 <= N_SLOTS, "ui_text: grow N_SLOTS");
