@@ -30,6 +30,7 @@
 #include "option_rows.h"
 #include "osk.h"
 #include "pad_nav.h"
+#include "online_presence.h"
 #include "updater.h"
 #include "../services/net_common.h"
 #ifdef RT_METAL
@@ -3821,6 +3822,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     g_start_screen = 1;
     settings_load();
     lang_update();
+    online_presence_start(rt_data_root(), g_settings.online_presence);
+    online_presence_set_state("launcher", active_slot_name());
     static bool update_checked;  // (once per launch, not again after a "Title screen" reboot)
     if (!update_checked) {
         update_checked = true;
