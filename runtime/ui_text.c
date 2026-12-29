@@ -2112,6 +2112,12 @@ static const struct { const char *en, *zh, *es; } T[] = {
     {"\n\nWarning: 2x-4x can hang or crash the graphics driver on integrated GPUs. Use 50%%, 25%% or Dynamic instead.",
      "\n\n警告：在核显上使用 2x-4x 可能导致显卡驱动卡死或崩溃。请改用 50%%、25%% 或动态分辨率。",
      "\n\nAviso: 2x-4x puede colgar o bloquear el controlador gráfico en GPUs integradas. Usa 50%%, 25%% o Dinámica en su lugar."},
+    {"30 fps: as on the Switch. 60 fps: smoother, and Scarlet / Violet step by real frame time below 60 fps (so 45-50 fps still runs at normal speed, without slow motion).",
+     "30 fps：与 Switch 相同。60 fps：更流畅，且朱/紫在低于 60 fps 时按真实帧时间推进（因此 45-50 fps 仍以正常速度运行，不会慢动作）。",
+     "30 fps: como en Switch. 60 fps: más fluido, y Escarlata / Púrpura avanzan según el tiempo real por debajo de 60 fps (así 45-50 fps siguen yendo a velocidad normal, sin cámara lenta)."},
+    {"With 60 fps: when this PC doesn't hold 60, paces frames at an even divisor of the display refresh (e.g. 40 or 30 fps on 120 Hz, 30 fps on 60 Hz) to avoid micro-stutter.",
+     "开启 60 fps 时：若此电脑无法稳定保持 60 fps，会按显示器刷新率的整数分频保持均匀帧率（例如 120 Hz 下 40 或 30 fps，60 Hz 下 30 fps），以避免微卡顿。",
+     "Con 60 fps: cuando este PC no mantiene 60, acompasa los fotogramas a un divisor exacto del refresco de la pantalla (p. ej., 40 o 30 fps en 120 Hz, 30 fps en 60 Hz) para evitar microtirones."},
 };
 enum { N_T = sizeof T / sizeof T[0], N_SLOTS = 4096 };  // (a power of two, well over N_T)
 _Static_assert(N_T * 2 <= N_SLOTS, "ui_text: grow N_SLOTS");

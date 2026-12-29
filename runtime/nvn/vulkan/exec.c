@@ -1119,6 +1119,7 @@ static pthread_cond_t jobs_cond = PTHREAD_COND_INITIALIZER;
 #define MAX_WORKERS 16
 static _Atomic uint64_t worker_t0[MAX_WORKERS], translator_t0;
 static _Atomic int nworkers;
+static _Atomic bool shaders_quitting;  // (vk_shader_workers_quit: stop accepting/running queued shader builds on shutdown)
 static _Atomic uint64_t builds_done;  // (shaders / pipelines built, all session: renderer_shader_builds)
 // Shader work for runtime/hle/framepace.c (seconds spent building shaders don't count against 60 fps): the builds
 // done so far, top bit set while one is being built
@@ -1134,12 +1135,13 @@ static void *worker(void *a) {
     int me = (int)(intptr_t)a;
     for (;;) {
         pthread_mutex_lock(&jobs_lock);
-        while (!jobs_head) pthread_cond_wait(&jobs_cond, &jobs_lock);
+        while (!jobs_head && !atomic_load(&shaders_quitting)) pthread_cond_wait(&jobs_cond, &jobs_lock);
+        if (atomic_load(&shaders_quitting)) { pthread_mutex_unlock(&jobs_lock); break; }
         Job *j = jobs_head;
         jobs_head = j->next;
         if (!jobs_head) jobs_tail = NULL;
+        atomic_store(&worker_t0[me], SDL_GetTicksNS());  // (set under lock so vk_shader_workers_quit can't miss it)
         pthread_mutex_unlock(&jobs_lock);
-        atomic_store(&worker_t0[me], SDL_GetTicksNS());
         j->fn(j->arg);
         atomic_store(&worker_t0[me], 0);
         free(j);
@@ -1164,12 +1166,13 @@ static void *translator(void *a) {
     (void)a;
     for (;;) {
         pthread_mutex_lock(&tjobs_lock);
-        while (!tjobs_head) pthread_cond_wait(&tjobs_cond, &tjobs_lock);
+        while (!tjobs_head && !atomic_load(&shaders_quitting)) pthread_cond_wait(&tjobs_cond, &tjobs_lock);
+        if (atomic_load(&shaders_quitting)) { pthread_mutex_unlock(&tjobs_lock); break; }
         Job *j = tjobs_head;
         tjobs_head = j->next;
         if (!tjobs_head) tjobs_tail = NULL;
+        atomic_store(&translator_t0, SDL_GetTicksNS());  // (set under lock so vk_shader_workers_quit can't miss it)
         pthread_mutex_unlock(&tjobs_lock);
-        atomic_store(&translator_t0, SDL_GetTicksNS());
         j->fn(j->arg);
         atomic_store(&translator_t0, 0);
         free(j);
@@ -1178,12 +1181,14 @@ static void *translator(void *a) {
 }
 static bool sync_shaders(void);
 static void run_translate(void (*fn)(void *), void *arg, _Atomic int *state) {
+    if (atomic_load(&shaders_quitting)) return;
     if (sync_shaders()) { fn(arg); return; }
     static bool started;
     if (!started) { started = true; pthread_t t; pthread_create(&t, NULL, translator, NULL); }
     Job *j = malloc(sizeof *j);
     j->fn = fn; j->arg = arg; j->state = state; j->next = NULL;
     pthread_mutex_lock(&tjobs_lock);
+    if (atomic_load(&shaders_quitting)) { pthread_mutex_unlock(&tjobs_lock); free(j); return; }
     if (tjobs_tail) tjobs_tail->next = j; else tjobs_head = j;
     tjobs_tail = j;
     pthread_cond_signal(&tjobs_cond);
@@ -1191,6 +1196,7 @@ static void run_translate(void (*fn)(void *), void *arg, _Atomic int *state) {
 }
 
 static void run_job(void (*fn)(void *), void *arg, _Atomic int *state) {
+    if (atomic_load(&shaders_quitting)) return;
     if (sync_shaders()) { fn(arg); return; }
     static bool started;
     if (!started) {
@@ -1207,6 +1213,7 @@ static void run_job(void (*fn)(void *), void *arg, _Atomic int *state) {
     Job *j = malloc(sizeof *j);
     j->fn = fn; j->arg = arg; j->state = state; j->next = NULL;
     pthread_mutex_lock(&jobs_lock);
+    if (atomic_load(&shaders_quitting)) { pthread_mutex_unlock(&jobs_lock); free(j); return; }
     if (jobs_tail) jobs_tail->next = j; else jobs_head = j;
     jobs_tail = j;
     pthread_cond_signal(&jobs_cond);
@@ -1415,6 +1422,49 @@ static void builds_check(void) {
             builds[s].what, (unsigned long long)builds[s].c0, (unsigned long long)builds[s].c1);
     }
     pthread_mutex_unlock(&builds_lock);
+}
+
+// Quitting (device.c backend_quit): stop accepting or starting new shader/pipeline jobs, drop queued ones, wake
+// idle threads to exit, and wait up to timeout_ms for in-flight builds to finish. Returns false if any build is
+// still stuck inside the driver (so backend_quit can skip vk_pipeline_cache_save instead of racing it).
+bool vk_shader_workers_quit(uint64_t timeout_ms) {
+    atomic_store(&shaders_quitting, true);
+    pthread_mutex_lock(&tjobs_lock);
+    for (Job *j = tjobs_head, *next; j; j = next) { next = j->next; free(j); }
+    tjobs_head = tjobs_tail = NULL;
+    pthread_cond_broadcast(&tjobs_cond);
+    pthread_mutex_unlock(&tjobs_lock);
+
+    pthread_mutex_lock(&jobs_lock);
+    for (Job *j = jobs_head, *next; j; j = next) { next = j->next; free(j); }
+    jobs_head = jobs_tail = NULL;
+    pthread_cond_broadcast(&jobs_cond);
+    pthread_mutex_unlock(&jobs_lock);
+
+    uint64_t start = SDL_GetTicksNS(), limit = timeout_ms * 1000000ull;
+    for (;;) {
+        bool busy = atomic_load(&translator_t0) != 0;
+        int nw = atomic_load(&nworkers);
+        for (int i = 0; i < nw && !busy; i++)
+            if (atomic_load(&worker_t0[i]) != 0) busy = true;
+        if (!busy) {
+            pthread_mutex_lock(&builds_lock);
+            for (int s = 0; s < BUILDS_MAX; s++)
+                if (builds[s].what) { busy = true; break; }
+            pthread_mutex_unlock(&builds_lock);
+        }
+        if (!busy) return true;
+        if (SDL_GetTicksNS() - start >= limit) {
+            pthread_mutex_lock(&builds_lock);
+            for (int s = 0; s < BUILDS_MAX; s++)
+                if (builds[s].what)
+                    LOG("[shader] quit: still building %s %llx %llx\n", builds[s].what,
+                        (unsigned long long)builds[s].c0, (unsigned long long)builds[s].c1);
+            pthread_mutex_unlock(&builds_lock);
+            return false;
+        }
+        SDL_Delay(10);
+    }
 }
 
 const char *renderer_stats(void) {
