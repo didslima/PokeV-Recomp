@@ -1039,6 +1039,8 @@ static VkPresentModeKHR present_mode(void) {
     return VK_PRESENT_MODE_FIFO_KHR;
 }
 
+static bool sl_retire_begin(void);
+static void sl_retire_end(bool locked);
 static void create_swapchain(void) {
     VkSurfaceCapabilitiesKHR caps;
     VK_CHECK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_vk.phys, g_vk.surface, &caps));
@@ -1084,13 +1086,20 @@ static void create_swapchain(void) {
     static bool pw_made;
     if (!pw_made) pw_init(&pw, &pw_ops), pw_made = true;  // (before any present: they come after a swapchain)
     pw_retire_begin(&pw);
+    bool sl_locked = sl_retire_begin();
+#ifdef __APPLE__
+    { extern void steady_macos_init(void); steady_macos_init(); }
+#endif
     VkResult cr = vkCreateSwapchainKHR(g_vk.dev, &ci, NULL, &g_vk.swapchain);
+    sl_retire_end(sl_locked);
     pw_retire_end(&pw);
     VK_CHECK(cr);
     {   // (the 30 fps display lock starts over: a new display, mode or present mode)
         SDL_DisplayID d = SDL_GetDisplayForWindow(window);
         const SDL_DisplayMode *dm = d ? SDL_GetCurrentDisplayMode(d) : NULL;
         atomic_store(&sc_refresh_mhz, dm && dm->refresh_rate > 0 ? (uint32_t)(dm->refresh_rate * 1000) : 0);
+        extern _Atomic uint32_t g_display_mhz;  // (objects.c steady_pace)
+        atomic_store(&g_display_mhz, atomic_load(&sc_refresh_mhz));
         atomic_store(&sc_immediate, ci.presentMode == VK_PRESENT_MODE_IMMEDIATE_KHR);
         plock_unlock();
         atomic_fetch_add(&sc_gen, 1);
@@ -1487,6 +1496,59 @@ static void lat_push(int k, uint64_t a, uint64_t b) {
     if (!a || !b || b < a || b - a > 2000000000ull) return;
     if (lat_n[k] < LAT_N) lat_v[k][lat_n[k]++] = (float)((b - a) / 1e6);
 }
+extern _Atomic uint64_t g_steady_vsync;  // (objects.c steady_pace)
+extern _Atomic int64_t g_steady_move;
+// The images' phase at an even frame rate (steady.c): ready about half a vsync before the one that shows them, so a few
+// ms more or less move none to another vsync - the pacer's timer steered by at most 0.25 ms an image, as present_lock.c
+// does at 30 fps on 60 Hz. A display that shows an image as it comes (VRR) has no phase to find: two vsyncs steered one
+// way in 4 s ends it until the next swapchain.
+static void steady_shown(uint64_t ready, uint64_t shown, bool fresh) {
+    static double sum;
+    static int n;
+    static bool off;
+    if (fresh) sum = n = 0, off = false;
+    uint64_t v = atomic_load_explicit(&g_steady_vsync, memory_order_relaxed);
+    if (!v || off || shown <= ready) return;
+#ifdef __APPLE__
+    extern _Atomic bool g_steady_min_on;  // (steady_macos.c)
+    if (atomic_load_explicit(&g_steady_min_on, memory_order_relaxed)) {
+        // The images wait for their turn, so evenness needs only that each is there in time: the shortest waits of the
+        // last images are kept at 1.25 vsyncs, the room for a frame that takes longer - no more, it is latency.
+        // (at 5 ms on 120 Hz a frame in 14 still missed its turn, at 10 none)
+        static double w[24];
+        static int at, have;
+        if (fresh) have = 0;
+        w[at] = (double)(shown - ready), at = (at + 1) % 24, have += have < 24;
+        if (have < 24) return;
+        double a = 1e12, b = 1e12;
+        for (int i = 0; i < 24; i++) { if (w[i] < a) b = a, a = w[i]; else if (w[i] < b) b = w[i]; }
+        double mv = (b - 1.25 * v) / 40;
+        atomic_fetch_add_explicit(&g_steady_move, (int64_t)(mv > 200000 ? 200000 : mv < -100000 ? -100000 : mv), memory_order_relaxed);
+        return;
+    }
+#endif
+    double err = fmod((double)(shown - ready), (double)v) - v / 2.0, adj = err / 10;
+    adj = adj > 250000 ? 250000 : adj < -250000 ? -250000 : adj;
+    sum += adj;
+    if (fabs(sum) > 2.0 * v) { off = true; LOG("[pace] even frame rate: this display shows images as they come: phase left alone\n"); return; }
+    if (++n >= 240) n = 0, sum = 0;
+    atomic_fetch_add_explicit(&g_steady_move, (int64_t)adj, memory_order_relaxed);
+}
+// LARECOMP_SHOWN_LOG=1: every 300 images, how many vsyncs each was on the display and how many differ from the one before
+static void shown_log(uint64_t d) {
+    static int on = -1, n, hist[13], uneven, last;
+    if (on < 0) on = ENV("LARECOMP_SHOWN_LOG") != NULL;
+    uint32_t mhz = atomic_load(&sc_refresh_mhz);
+    if (!on || !mhz) return;
+    int k = (int)(d * (double)mhz / 1e12 + 0.5);
+    k = k > 12 ? 12 : k;
+    hist[k]++, uneven += n && k != last, last = k;
+    if (++n < 300) return;
+    char b[200]; int o = 0;
+    for (int i = 0; i < 13; i++) if (hist[i]) o += snprintf(b + o, sizeof b - (size_t)o, " %dx%d", i, hist[i]);
+    LOG("[shown] vsyncs an image was up:%s | %d of 300 unlike the one before\n", b, uneven);
+    memset(hist, 0, sizeof hist), n = uneven = 0;
+}
 static void vk_lat_add(uint64_t id, const uint64_t lat[4], uint64_t queued, uint64_t gpu_done, uint64_t shown) {
     pthread_mutex_lock(&lat_mu);
     static uint64_t prev_id, prev_shown;
@@ -1576,7 +1638,7 @@ static void pwv_begin(void *u, uint64_t id, uint64_t ns, uint64_t data[4]) {
     (void)u, (void)id, (void)ns;
     static uint32_t gen;
     uint32_t g = atomic_load(&sc_gen);
-    if (g != gen) queue60_reset();
+    if (g != gen) queue60_reset(), steady_shown(0, 0, true);
     if (g != gen) gen = g, plock_reset(atomic_load(&sc_refresh_mhz) / 1000.0, atomic_load(&sc_immediate));
     // The phase steered is from the GPU finishing the frame's last submission (its timeline value, waited for
     // first) to the vsync: the image goes out before the render thread has made its commands (objects.c
@@ -1593,7 +1655,10 @@ static void pwv_shown(void *u, uint64_t id, uint64_t ns, uint64_t shown, const u
     (void)u;
     extern int g_out_present_interval;
     if (g_out_present_interval == 2) plock_shown(id, data[3] > ns ? data[3] : ns, shown);
-    else queue60_image(id, data[3] > ns ? data[3] : ns, shown);
+    else if (atomic_load_explicit(&g_steady_vsync, memory_order_relaxed)) {
+        if (atomic_load(&g_q60_on)) queue60_reset();
+        steady_shown(data[3] > ns ? data[3] : ns, shown, false);
+    } else queue60_image(id, data[3] > ns ? data[3] : ns, shown);
     vk_lat_add(id, data, ns, data[3], shown);
 }
 static void pwv_missed(void *u, uint64_t id, uint64_t ns, bool timed_out, const uint64_t data[4]) {
@@ -1609,7 +1674,55 @@ static void pwv_dropped(void *u, uint64_t id, uint64_t ns, const uint64_t data[4
 static void pwv_thread_start(void *u) { (void)u; SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH); }  // (its wake-up is the measure)
 static const PwOps pw_ops = {pwv_wait, pwv_current, pwv_now, pwv_yield, pwv_begin, pwv_shown, pwv_missed,
                              pwv_thread_start, pwv_dropped, NULL};
+// LARECOMP_SHOWN_LOG=1: every image's own wait (the one-slot waiter leaves out those that overlap)
+static _Atomic uint64_t sl_newest;
+static _Atomic bool sl_active;
+static uint64_t sl_time[64];
+static pthread_mutex_t sl_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_rwlock_t sl_sc_lock = PTHREAD_RWLOCK_INITIALIZER;
+static bool sl_retire_begin(void) {
+    if (!atomic_load_explicit(&sl_active, memory_order_acquire)) return false;
+    pthread_rwlock_wrlock(&sl_sc_lock);
+    return true;
+}
+static void sl_retire_end(bool locked) { if (locked) pthread_rwlock_unlock(&sl_sc_lock); }
+static int sl_thread(void *arg) {
+    uint64_t me = (uint64_t)(uintptr_t)arg, id = 0;
+    static uint64_t done, last;  // (sl_mu)
+    SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH);
+    for (;;) {
+        uint64_t nw = atomic_load(&sl_newest);
+        if (!id || id + 32 < nw) { id = nw - nw % 6 + me; if (id < nw) id += 6; }
+        if (nw < id || !nw) { SDL_DelayNS(300000); continue; }
+        pthread_rwlock_rdlock(&sl_sc_lock);
+        VkSwapchainKHR sc = g_vk.swapchain;
+        VkResult r = sc ? g_present_wait(g_vk.dev, sc, id, 200000000ull) : VK_ERROR_OUT_OF_DATE_KHR;
+        pthread_rwlock_unlock(&sl_sc_lock);
+        uint64_t t = plat_now_ns();
+        pthread_mutex_lock(&sl_mu);
+        sl_time[id % 64] = r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR ? t : 1;
+        if (!done || done + 40 < id) done = id, last = 0;
+        while (done <= id && sl_time[done % 64]) {
+            t = sl_time[done % 64], sl_time[done % 64] = 0, done++;
+            if (t > 1 && last > 1 && t > last) shown_log(t - last);
+            last = t;
+        }
+        pthread_mutex_unlock(&sl_mu);
+        id += 6;
+    }
+    return 0;
+}
+static void sl_note(uint64_t id) {
+    static int on = -1;
+    if (on < 0) {
+        on = ENV("LARECOMP_SHOWN_LOG") != NULL && g_present_wait;
+        if (on) atomic_store_explicit(&sl_active, true, memory_order_release);
+        for (int i = 0; on && i < 6; i++) SDL_DetachThread(SDL_CreateThread(sl_thread, "shown log", (void *)(uintptr_t)i));
+    }
+    if (on) atomic_store(&sl_newest, id);
+}
 void vk_present_shown(uint64_t id, VkSwapchainKHR sc, const uint64_t lat[4]) {
+    sl_note(id);
     static int on = -1;
     if (on < 0) on = !ENV("LARECOMP_PRESENT_LOCK") || atoi(ENV("LARECOMP_PRESENT_LOCK")) != 0;
     extern int g_out_present_interval;

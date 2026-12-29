@@ -512,9 +512,17 @@ with tempfile.TemporaryDirectory(prefix='vulkan-overlap-') as temporary:
         cfile.write_text(harness)
         exe = temporary / (f'{name}.exe' if os.name == 'nt' else name)
         subprocess.run(shlex.split(os.environ.get('CC', 'clang')) + ['-std=gnu11', '-O1', '-Wall', '-Wno-unused-function', '-Wno-unused-variable',
-                        str(cfile), '-o', str(exe)], check=True)
+                        '-DVK_OVERLAP_UNTRACKED=0', str(cfile), '-o', str(exe)], check=True)
         env = dict(os.environ)
         env.pop('LARECOMP_OVERLAP_WATCH', None)
+        if name == 'decide':  # (macOS: on without tracking too, but not with the watch turned off by hand)
+            mac = temporary / ('decide_mac.exe' if os.name == 'nt' else 'decide_mac')
+            subprocess.run(shlex.split(os.environ.get('CC', 'clang')) + ['-std=gnu11', '-O1', '-DVK_OVERLAP_UNTRACKED=1', str(cfile), '-o', str(mac)], check=True)
+            clean = {k: v for k, v in env.items() if k != 'LARECOMP_GPU_OVERLAP'}
+            subprocess.run([str(mac), 'untracked', 'on'], check=True, timeout=10, env=clean)
+            subprocess.run([str(mac), 'untracked', 'off'], check=True, timeout=10, env=dict(clean, LARECOMP_GPU_OVERLAP='0'))
+            subprocess.run([str(mac), 'untracked', 'off'], check=True, timeout=10, env=dict(clean, LARECOMP_OVERLAP_WATCH='0'))
+            subprocess.run([str(mac), 'untracked', 'off', 'nv', 'compat-off'], check=True, timeout=10, env=clean)
         if name == 'decide':  # default on with tracking, off without (unless forced), =0 off, AMD default off, F1 Compatibility
             env.pop('LARECOMP_GPU_OVERLAP', None)
             subprocess.run([str(exe), 'tracked', 'on'], check=True, timeout=10, env=env)
