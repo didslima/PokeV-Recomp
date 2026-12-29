@@ -1371,9 +1371,9 @@ static bool copy_save_tree(const std::string &src, const std::string &dst) {
         if (is_dir(a)) { ok &= copy_save_tree(a, b); continue; }
         FILE *in = fopen(a.c_str(), "rb"), *out = in ? fopen(b.c_str(), "wb") : NULL;
         if (in && out) {
-            char buf[65536];
+            std::vector<char> buf(65536);  // (not on the stack: this recurses on a thread with a 512 KB stack on macOS)
             size_t k;
-            while ((k = fread(buf, 1, sizeof buf, in)) > 0) ok &= fwrite(buf, 1, k, out) == k;
+            while ((k = fread(buf.data(), 1, buf.size(), in)) > 0) ok &= fwrite(buf.data(), 1, k, out) == k;
         } else {
             ok = false;
         }
