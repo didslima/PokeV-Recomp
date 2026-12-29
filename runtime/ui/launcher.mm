@@ -2732,7 +2732,7 @@ static bool video_prompt(float s) {
                                             : TR("60 fps (drops to 30 when needed)", "60 fps (cai para 30 quando preciso)");
         };
         ImGui::Text("%s  %s %s, %s", TR("Recommended:", "Recomendado:"), TR("resolution", "resolução"), res_label(r->res_mode),
-                    fps_text(r->fps60, r->fps60));
+                    fps_text(r->fps60, r->fps60_lock));
         ImGui::TextDisabled("%s  %s %s, %s", TR("Now:", "Agora:"), TR("resolution", "resolução"), res_label(g_settings.res_mode),
                             fps_text(g_settings.fps60, g_settings.fps60_lock));
         ImGui::Spacing();
