@@ -234,17 +234,28 @@ bool settings_save_checked(void);
 // treat the GPU as dedicated / integrated.
 void settings_resolve_defaults(bool integrated);
 
+// Graphics quality presets (settings.c k_gpresets): sets resolution, operation mode, DRS, upscaler, sharpening, AA,
+// frame rate, filtering, shadows, GTAO, SSGI, water effects, NPC/Pokémon detail, animation distances, far blur and
+// world detail at once. Steam Deck is always listed so players on similar APUs/handhelds can pick it too.
+// graphics_preset_current() returns -1 when g_settings matches none of them ("Custom").
+enum { GPRESET_LOW = 0, GPRESET_MEDIUM, GPRESET_HIGH, GPRESET_ULTRA, GPRESET_STEAMDECK, GPRESET_N };
+const char *graphics_preset_name(int preset, bool pt);
+int graphics_preset_current(void);
+void graphics_preset_apply(int preset);  // writes into g_settings (not saved)
+int settings_on_steam_deck(void);        // Steam Deck (DMI "Valve", SteamDeck=1, or LARECOMP_HANDHELD)
+
 // Recommended video settings for this PC (settings.c settings_video_recommend, from the GPU device setup): a profile
-// from the GPU (type, video memory, model), the CPU's threads and the RAM, setting the internal resolution, 60 fps and
-// texture filtering. larecomp.ini "video_recommended": auto (the release's file: applied at the first start), done
-// (applied or declined), none / the key missing (a settings file from before: the start screen offers it once).
+// from the GPU (type, video memory, model), the CPU's threads and the RAM (or Steam Deck when detected), applied via
+// graphics_preset_apply(). larecomp.ini "video_recommended": auto (the release's file: applied at the first start),
+// done (applied or declined), none / the key missing (a settings file from before: the start screen offers it once).
 enum { VREC_AUTO = 0, VREC_ASK = 1, VREC_DONE = 2 };
-enum { VPROF_LIGHT = 0, VPROF_MEDIUM, VPROF_HIGH, VPROF_ULTRA, VPROF_N };
+enum { VPROF_LIGHT = 0, VPROF_MEDIUM, VPROF_HIGH, VPROF_ULTRA, VPROF_STEAMDECK, VPROF_N };
 typedef struct {
     bool known;          // computed (the GPU device is set up)
     int profile;         // VPROF_*
+    int preset;          // GPRESET_*
     int res_mode;        // RES_*
-    bool fps60, aniso16;
+    bool fps60, fps60_lock, aniso16;
     char gpu[96];        // the GPU's name, for the start screen's question
 } VideoRec;
 extern VideoRec g_video_rec;

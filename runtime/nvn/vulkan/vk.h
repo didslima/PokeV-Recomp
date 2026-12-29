@@ -264,6 +264,7 @@ TexBackend *vk_tex(NvnTexture *t, bool for_render);  // backend image (uploads C
 VkFormat vk_format(uint32_t nvn_format);
 VkFormat vk_image_format(uint32_t nvn_format, VkImageAspectFlags *aspect);  // (shader preparation)
 void vk_pipeline_cache_save(void);
+bool vk_shader_workers_quit(uint64_t timeout_ms);  // drop queued shader jobs and wait for in-flight builds (device.c backend_quit)
 bool vk_format_alpha_one(uint32_t nvn_format);
 // View of t (optionally through an NVN texture view) for rendering or sampling.
 VkImageView vk_view(NvnTexture *t, const NvnTextureView *v, bool has_view, bool render, int want_textype);

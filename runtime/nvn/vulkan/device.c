@@ -2546,12 +2546,21 @@ void backend_quit(void) {
     if (trace) LOG("[vk] quit: stopping the recorder\n");
     rec_quit();  // (what it still had is dropped, not run: no submission or present after this; the queue idle for the wait)
     if (!g_vk.dev) return;
+    if (trace) LOG("[vk] quit: stopping shader workers\n");
+    // Stop queued shader/pipeline jobs and wait briefly for in-flight driver compiles before touching g_vk.pcache:
+    // on Intel UHD Graphics (#254, igvk64.dll+14d102), saving the cache while a compute pipeline was still compiling
+    // crashed on window close.
+    bool shaders_idle = vk_shader_workers_quit(3000);
     if (trace) LOG("[vk] quit: waiting for the GPU\n");
     vkDeviceWaitIdle(g_vk.dev);
     fg_destroy();
 #ifdef _WIN32
     vk_dlssg_drop();
 #endif
+    if (!shaders_idle) {
+        LOG("[vk] quit: shader build still active in driver; skipping pipeline cache save\n");
+        return;
+    }
     if (trace) LOG("[vk] quit: saving the pipeline cache\n");
     vk_pipeline_cache_save();
 }
