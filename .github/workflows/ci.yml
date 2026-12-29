@@ -247,6 +247,9 @@ jobs:
           bash tools/build_deps_windows.sh
           make -j"$(nproc)" B=build/win DEPS="$PWD/build/deps-win" RELEASE=1 build/win/PokeV-Recomp.exe build/win/PokeV-Recomp-updater.exe
           ! nm build/win/PokeV-Recomp.exe | grep -q ' f_70'
+          clang -std=gnu11 -DWIN32_LEAN_AND_MEAN -D_CRT_RAND_S -Ibuild/deps-win/include tools/test_switch2_usbip.c \
+            -Lbuild/deps-win/lib -lSDL3 -liphlpapi -lws2_32 -lshell32 -o build/win/test_switch2_usbip.exe
+          PATH="$PWD/build/deps-win/bin:$PATH" build/win/test_switch2_usbip.exe
 
       - name: Build macOS Executable
         if: matrix.platform == 'macos'

@@ -40,6 +40,12 @@ Connect the Pro Controller over USB or use Switch 2 Connect in **USBIP → Switc
 should show `product 057e:2069` when the gamepad opens. The name may omit the 2. This path expects a USB
 device, including virtual USB, and does not add direct Bluetooth support.
 
+If Switch 2 Connect is still exporting a controller after Windows loses its USBIP connection, an
+interactive launch checks once in the background. It uses the installed USBip client under Program Files
+to reattach a local Switch 2 Pro (057e:2069) in the current Windows session. It skips busy endpoints,
+never detaches a device and does not install a driver or request elevation. Set `LARECOMP_SWITCH2_USBIP=0`
+to disable this check. Hidden and scripted runs skip it.
+
 For the printed Nintendo letters, select **F1 → Controls → A / B / X / Y layout → Nintendo (A on the right)**.
 Button icons are a separate option. Existing bindings are preserved.
 
