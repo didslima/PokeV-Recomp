@@ -49,6 +49,7 @@ Settings g_settings = {
     .menu_confirm = MENU_CONFIRM_CONTROLLER,
     .show_fps = false,
     .nuzlocke_watermark = true,
+    .exp_share = true,
     .fps60_lock = true,  // ("Drop to 30 fps when needed" off unless the player turns it on)
     .ff_speed = 2,
     .ff_toggle = {true, false},  // (a controller switches it, the keyboard holds it)
@@ -341,6 +342,7 @@ void settings_load(void) {
         else if (!strcmp(key, "sv_trade_evo_level")) g_settings.sv_trade_evo_level = atoi(val) != 0;
         else if (!strcmp(key, "battle_tower")) g_settings.battle_tower = atoi(val) != 0;
         else if (!strcmp(key, "nuzlocke_watermark")) g_settings.nuzlocke_watermark = atoi(val) != 0;
+        else if (!strcmp(key, "exp_share")) g_settings.exp_share = atoi(val) != 0;
         else if (!strcmp(key, "sv_iv_judge")) g_settings.sv_iv_judge = atoi(val) != 0;
         else if (!strcmp(key, "battle_tower_mode")) { int n = atoi(val); g_settings.battle_tower_mode = n < 0 || n > 4 ? 0 : n; }
         else if (!strcmp(key, "sv_shiny_rate")) { int n = atoi(val); g_settings.sv_shiny_rate = n < 1 ? 1 : n > 4096 ? 4096 : n; }
@@ -518,6 +520,7 @@ static bool write_settings(FILE *f) {
     fprintf(f, "sv_shiny_rate_scarlet = %d\n", g_settings.sv_shiny_rate_scarlet);
     fprintf(f, "battle_tower = %d\n", g_settings.battle_tower);
     fprintf(f, "nuzlocke_watermark = %d\n", g_settings.nuzlocke_watermark);
+    fprintf(f, "exp_share = %d\n", g_settings.exp_share);
     fprintf(f, "sv_iv_judge = %d\n", g_settings.sv_iv_judge);
     fprintf(f, "battle_tower_mode = %d\n", g_settings.battle_tower_mode);
     fprintf(f, "sv_tera_raid_shiny = %d\n", g_settings.sv_tera_raid_shiny);

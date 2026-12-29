@@ -26,7 +26,10 @@ C = r'''
 #include "settings.h"
 #include "sv_plugin.h"
 
-Settings g_settings;
+Settings g_settings = {.exp_share = true};
+static bool g_nuz_strict;
+bool rt_sv_nuzlocke_strict(void) { return g_nuz_strict; }
+bool rt_sv_exp_share_enabled(void);
 void settings_load(void) {}
 bool settings_list_has(const char *list, const char *name) {
     size_t n = strlen(name);
@@ -165,6 +168,54 @@ int main(void) {
 
     sv_plugin_boot("violet");  // (a reboot: no hook left)
     assert(!rt_sv_plugin_inline(c, INL) && !rt_sv_plugin_entry(c, SITE));
+
+    // Exp. Share gate at CalcExp (main+0x1781ce8): +0x18 == participated, out at x1 (+0: u32 exp, +4: u16 flags)
+    unsigned char exp_in[0x30] = {0}, exp_out[8] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+    c->x[0] = (uint64_t)(uintptr_t)exp_in;
+    c->x[1] = (uint64_t)(uintptr_t)exp_out;
+    exp_in[0x19] = 1;  // exp_share_active hardcoded by the game
+
+    // Non-Nuzlocke, setting ON: both reserve (+0x18 == 0) and participant (+0x18 == 1) run CalcExp
+    unsetenv("LARECOMP_SV_EXP_SHARE");
+    g_nuz_strict = false;
+    g_settings.exp_share = true;
+    exp_in[0x18] = 0;
+    assert(rt_sv_exp_share_enabled() && !rt_sv_plugin_entry(c, SITE));
+    exp_in[0x18] = 1;
+    assert(!rt_sv_plugin_entry(c, SITE));
+
+    // Non-Nuzlocke, setting OFF: reserve gets 0 exp and skips CalcExp; participant still runs CalcExp
+    g_settings.exp_share = false;
+    exp_in[0x18] = 0;
+    memset(exp_out, 0xaa, sizeof exp_out);
+    assert(!rt_sv_exp_share_enabled() && rt_sv_plugin_entry(c, SITE));
+    assert(LD32(c->x[1]) == 0 && LD16(c->x[1] + 4) == 0);
+    exp_in[0x18] = 1;
+    assert(!rt_sv_plugin_entry(c, SITE));
+
+    // Env override in non-Nuzlocke
+    setenv("LARECOMP_SV_EXP_SHARE", "1", 1);
+    exp_in[0x18] = 0;
+    assert(rt_sv_exp_share_enabled() && !rt_sv_plugin_entry(c, SITE));
+    setenv("LARECOMP_SV_EXP_SHARE", "0", 1);
+    g_settings.exp_share = true;
+    memset(exp_out, 0xaa, sizeof exp_out);
+    assert(!rt_sv_exp_share_enabled() && rt_sv_plugin_entry(c, SITE));
+    assert(LD32(c->x[1]) == 0 && LD16(c->x[1] + 4) == 0);
+
+    // Nuzlocke active: forced OFF even when setting and env var are both ON
+    g_nuz_strict = true;
+    g_settings.exp_share = true;
+    setenv("LARECOMP_SV_EXP_SHARE", "1", 1);
+    exp_in[0x18] = 0;
+    memset(exp_out, 0xaa, sizeof exp_out);
+    assert(!rt_sv_exp_share_enabled() && rt_sv_plugin_entry(c, SITE));
+    assert(LD32(c->x[1]) == 0 && LD16(c->x[1] + 4) == 0);
+    exp_in[0x18] = 1;
+    assert(!rt_sv_plugin_entry(c, SITE));
+    unsetenv("LARECOMP_SV_EXP_SHARE");
+    g_nuz_strict = false;
+
     puts("sv_plugin.c: OK");
     return 0;
 }
