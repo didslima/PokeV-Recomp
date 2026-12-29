@@ -475,6 +475,52 @@ static void tab_display(bool in_game) {
     float scale = ImGui::GetFontSize() / 34;
     bool la = g_game_is_la && menu_la_tabs;  // (Link's Awakening's own rows)
     opt_begin("##video", scale);
+    if (!la) {  // Quality preset (settings.c k_gpresets): always lists all 5; "Custom" appears only when none matches
+        const char *names[GPRESET_N + 1];
+        for (int i = 0; i < GPRESET_N; i++)
+            names[i] = ui_tr(graphics_preset_name(i, false), graphics_preset_name(i, true));
+        names[GPRESET_N] = TR("Custom", "Personalizado");
+        int cur = graphics_preset_current();
+        int idx = cur >= 0 ? cur : GPRESET_N;
+        int n = cur >= 0 ? GPRESET_N : GPRESET_N + 1;
+        static int s_boot_shadow = 0, s_boot_opmode = -1;
+        static bool s_restart_note = false;
+        if (in_game && s_boot_shadow == 0) {
+            s_boot_shadow = g_settings.shadow_res;
+            s_boot_opmode = g_settings.opmode;
+        }
+        if (opt_choice(TR("Quality preset", "Predefinição de qualidade"), &idx, names, n, GPRESET_MEDIUM,
+                       TR("Sets resolution, operation mode, frame rate, shadows, lighting, water and world detail at once. "
+                          "Custom appears when any of them differs from the presets.\n"
+                          "Low: weak PCs / integrated GPUs (50%, 30 fps, DRS).\n"
+                          "Medium: 1x, 30 fps with low-cost extras (shadows 2x, GTAO Low, SSGI Low, water depth/caustics, sharper distance).\n"
+                          "High: 1x, 60 fps balanced (SMAA, water reflections, world detail 2x / trees 3x).\n"
+                          "Ultra: 1.5x, 60 fps (shadows 4x, GTAO/SSGI High, world detail 3x / trees 4x).\n"
+                          "Steam Deck: 60 fps with dynamic resolution for handhelds and similar PCs.",
+                          "Ajusta resolução, modo de operação, taxa de quadros, sombras, iluminação, água e detalhe do mundo de uma vez. "
+                          "Personalizado aparece quando algum ajuste difere das predefinições.\n"
+                          "Baixo: PCs fracos / GPUs integradas (50%, 30 fps, DRS).\n"
+                          "Médio: 1x, 30 fps com extras leves (sombras 2x, GTAO baixo, SSGI baixo, profundidade/cáusticas na água, distância nítida).\n"
+                          "Alto: 1x, 60 fps equilibrado (SMAA, reflexos na água, detalhe do mundo 2x / árvores 3x).\n"
+                          "Ultra: 1,5x, 60 fps (sombras 4x, GTAO/SSGI altos, detalhe do mundo 3x / árvores 4x).\n"
+                          "Steam Deck: 60 fps com resolução dinâmica para portáteis e PCs similares."))) {
+            if (idx >= 0 && idx < GPRESET_N) {
+                graphics_preset_apply(idx);
+                if (in_game) {
+                    bool world_raised = false;
+                    for (int i = 0; i < 5; i++)
+                        if (g_settings.world_parts[i] > rt_sv_world_detail_boot()) world_raised = true;
+                    s_restart_note = g_settings.shadow_res != s_boot_shadow || g_settings.opmode != s_boot_opmode || world_raised;
+                }
+            }
+        }
+        if (in_game && s_restart_note) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.71f, 0.27f, 1));
+            ImGui::TextWrapped("%s", TR("Restart the game to fully apply shadow resolution, operation mode, or higher world detail.",
+                                        "Reinicie o jogo para aplicar totalmente a resolução das sombras, o modo de operação ou o detalhe do mundo mais alto."));
+            ImGui::PopStyleColor();
+        }
+    }
     opt_section(TR("Display", "Tela"));
     const char *aspects[] = {TR("Unlocked", "Livre"), TR("Original 16:9", "16:9 original")};
     opt_choice(TR("Aspect ratio", "Proporção"), &g_settings.aspect, aspects, 2, ASPECT_UNLOCKED,
@@ -657,7 +703,7 @@ static void tab_display(bool in_game) {
         }
         float sx, sy;
         renderer_get_scale(&sx, &sy);
-        char d[700];
+        char d[1024];
         int n = snprintf(d, sizeof d, TR("How sharp the 3D image is. Match display: your screen's own resolution. Dynamic: "
                                          "as sharp as your GPU keeps at full speed. 1x-4x: the Switch's 1080p times that%s. "
                                          "75%% / 50%% / 25%%: a share of the display, for slower machines. Only 1x-4x are "
@@ -670,9 +716,14 @@ static void tab_display(bool in_game) {
                                          "as partes) alguns objetos podem sumir por um instante - sendo corrigido.\n\n"
                                          "Renderizando em %.0f x %.0f."),
                          g_gpu_integrated ? TR(" (1x: 720p on this GPU)", " (1x: 720p nesta GPU)") : "", 1920.0 * sx, 1080.0 * sy);
-        if (g_settings.res_mode == RES_DYNAMIC)
-            snprintf(d + n, sizeof d - n, TR(" Dynamic: %.0f%% of the display right now.", " Dinâmica: %.0f%% da tela agora."),
-                     output_scale_dynamic_factor() * 100);
+        if (g_settings.res_mode == RES_DYNAMIC && n >= 0 && n < (int)sizeof d)
+            n += snprintf(d + n, sizeof d - n, TR(" Dynamic: %.0f%% of the display right now.", " Dinâmica: %.0f%% da tela agora."),
+                          output_scale_dynamic_factor() * 100);
+        if (g_gpu_integrated && g_settings.res_mode >= 2 && g_settings.res_mode <= 8 && n >= 0 && n < (int)sizeof d)
+            snprintf(d + n, sizeof d - n, TR("\n\nWarning: 2x-4x can hang or crash the graphics driver on integrated GPUs. "
+                                             "Use 50%%, 25%% or Dynamic instead.",
+                                             "\n\nAviso: 2x-4x pode travar ou derrubar o driver de vídeo em GPUs integradas. "
+                                             "Prefira 50%%, 25%% ou Dinâmica."));
         if (opt_choice(TR("Internal resolution", "Resolução interna"), &ri, res, NRES, rdef, d, false))
             g_settings.res_mode = res_mode[ri], g_settings.res_auto = false;
     }
