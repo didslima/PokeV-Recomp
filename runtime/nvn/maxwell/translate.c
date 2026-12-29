@@ -135,6 +135,10 @@ typedef struct {
     bool brx_unknown;
     uint64_t diag_hash;
     uint32_t cc_warn_mask;  // bits of unmodelled CC diagnostics already emitted for this shader
+    bool reads_zs_cc;       // shader reads ccz/ccs via BRA CC, CSETP, or P2R.CC
+    uint32_t zs_warn_mask;  // deferred carry-only .CC warnings (emitted only when reads_zs_cc)
+    uint32_t zs_warn_pc[2];
+    const char *zs_warn_what[2];
 } Ctx;
 
 static uint64_t fnv(uint64_t h, const void *p, size_t n);
@@ -155,25 +159,36 @@ static void diag_log(const char *fmt, ...) {
 
 enum { CC_WARN_BRA_TEST = 1u << 0, CC_WARN_IADD_ZS = 1u << 1, CC_WARN_XMAD_ZS = 1u << 2 };
 
-// Deduplicated warning when a shader hits a partially modelled CC branch test or .CC flag write (up to 32 shaders).
-static void cc_warn(Ctx *c, uint32_t bit, const char *what, uint32_t detail, uint32_t pc) {
-    static struct { uint64_t hash; uint32_t mask; } seen[32];
-    static int nseen;
+// Deduplicated warning when a shader hits a partially modelled CC branch test or .CC flag write.
+// Separate tables prevent carry-only arithmetic warnings from starving BRA CC test warnings.
+static void cc_warn_emit(Ctx *c, uint32_t bit, const char *what, uint32_t detail, uint32_t pc) {
+    static struct { uint64_t hash; uint32_t mask; } seen[3][64];
+    static int nseen[3];
+    int tidx = bit == CC_WARN_BRA_TEST ? 0 : bit == CC_WARN_IADD_ZS ? 1 : 2;
     if (c->cc_warn_mask & bit) return;
     c->cc_warn_mask |= bit;
     int slot = -1;
-    for (int i = 0; i < nseen; i++)
-        if (seen[i].hash == c->diag_hash) { slot = i; break; }
+    for (int i = 0; i < nseen[tidx]; i++)
+        if (seen[tidx][i].hash == c->diag_hash) { slot = i; break; }
     if (slot < 0) {
-        if (nseen >= 32) return;
-        slot = nseen++;
-        seen[slot].hash = c->diag_hash;
-        seen[slot].mask = 0;
+        if (nseen[tidx] >= 64) return;
+        slot = nseen[tidx]++;
+        seen[tidx][slot].hash = c->diag_hash;
+        seen[tidx][slot].mask = 0;
     }
-    if (seen[slot].mask & bit) return;
-    seen[slot].mask |= bit;
+    if (seen[tidx][slot].mask & bit) return;
+    seen[tidx][slot].mask |= bit;
     diag_log("[maxwell] unmodelled %s (code=%u) at pc %#x in shader %016llx (stage %d)\n",
              what, detail, pc, (unsigned long long)c->diag_hash, c->stage);
+}
+
+// Record a carry-only .CC instruction (IADD/ISCADD/XMAD): emitted only at end of translate() if the shader reads Z/S.
+static void cc_warn_zs_defer(Ctx *c, uint32_t bit, const char *what, uint32_t pc) {
+    int idx = bit == CC_WARN_IADD_ZS ? 0 : 1;
+    if (c->zs_warn_mask & bit) return;
+    c->zs_warn_mask |= bit;
+    c->zs_warn_pc[idx] = pc;
+    c->zs_warn_what[idx] = what;
 }
 
 static uint64_t bits(uint64_t w, int lo, int n) { return (w >> lo) & ((n == 64) ? ~0ull : ((1ull << n) - 1)); }
@@ -1303,9 +1318,10 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
     const char *brcc = NULL;
     if ((w & 0xfff0000000000020ull) == 0xe240000000000000ull && bits(w, 0, 5) != 15) {
         int btest = (int)bits(w, 0, 5);
+        c->reads_zs_cc = true;
         brcc = cc_test(btest);
         if (brcc) c->uses_cc = true;
-        else cc_warn(c, CC_WARN_BRA_TEST, "BRA CC test", (uint32_t)btest, pc);
+        else cc_warn_emit(c, CC_WARN_BRA_TEST, "BRA CC test", (uint32_t)btest, pc);
     }
     if (brcc && guarded) sp(&c->body, "  if (%s && %s) {\n", P(pr, prn), brcc);
     else if (brcc) sp(&c->body, "  if (%s) {\n", brcc), guarded = true;
@@ -1631,7 +1647,7 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         sprintf(t, "(%s%s + %s%s%s)", bits(w, 49, 1) ? "-" : "", R(a), bits(w, 48, 1) ? "-" : "", B(false),
                 bits(w, 43, 1) ? " + cc" : "");
         if (bits(w, 47, 1)) {
-            cc_warn(c, CC_WARN_IADD_ZS, "IADD.CC Z/S flags", 0, pc);
+            cc_warn_zs_defer(c, CC_WARN_IADD_ZS, "IADD.CC Z/S flags", pc);
             sp(&c->body, "    { uint s = %s%s; uint t2 = %s%s; uint res = s + t2%s; cc = (res < s) ? 1u : 0u;\n", bits(w, 49, 1) ? "-" : "",
                R(a), bits(w, 48, 1) ? "-" : "", B(false), bits(w, 43, 1) ? " + cc" : "");
             if (d != RZ) { c->reg_used[d] = 1; sp(&c->body, "      r%d = res;\n", d); }
@@ -1642,7 +1658,7 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
     } else if (OPM(0x1c00000000000000ull, 0xfe00000000000000ull)) {  // IADD32I (CC bit 52, X bit 53)
         bool wcc = bits(w, 52, 1), x = bits(w, 53, 1);
         if (wcc || x) c->uses_cc = true;
-        if (wcc) cc_warn(c, CC_WARN_IADD_ZS, "IADD32I.CC Z/S flags", 0, pc);
+        if (wcc) cc_warn_zs_defer(c, CC_WARN_IADD_ZS, "IADD32I.CC Z/S flags", pc);
         sp(&c->body, "    { ulong sum = ulong(%s%s) + ulong(0x%08xu)%s;%s\n", bits(w, 56, 1) ? "-" : "", R(a), (uint32_t)bits(w, 20, 32),
            x ? " + ulong(cc)" : "", wcc ? " cc = uint(sum >> 32) & 1u;" : "");
         if (d != RZ) { c->reg_used[d] = 1; sp(&c->body, "      r%d = uint(sum);\n", d); }
@@ -1652,7 +1668,7 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         bool wcc3 = bits(w, 47, 1), x3 = bits(w, 48, 1);
         if (wcc3 || x3) {  // carry in/out (64-bit address math)
             c->uses_cc = true;
-            if (wcc3) cc_warn(c, CC_WARN_IADD_ZS, "IADD3.CC Z/S flags", 0, pc);
+            if (wcc3) cc_warn_zs_defer(c, CC_WARN_IADD_ZS, "IADD3.CC Z/S flags", pc);
             sp(&c->body, "    { ulong sum = ulong(%s%s) + ulong(%s%s) + ulong(%s%s)%s;\n", bits(w, 51, 1) ? "-" : "", R(a),
                bits(w, 50, 1) ? "-" : "", B(false), bits(w, 49, 1) ? "-" : "", R((int)bits(w, 39, 8)), x3 ? " + ulong(cc)" : "");
             if (wcc3) sp(&c->body, "      cc = uint(sum >> 32) & 1u;\n");
@@ -1669,7 +1685,7 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
                 B(false));
         if (bits(w, 47, 1)) {  // .CC: carry out for a following IADD.X (64-bit address math)
             c->uses_cc = true;
-            cc_warn(c, CC_WARN_IADD_ZS, "ISCADD.CC Z/S flags", 0, pc);
+            cc_warn_zs_defer(c, CC_WARN_IADD_ZS, "ISCADD.CC Z/S flags", pc);
             sp(&c->body, "    { uint s = %s%s << %du; uint t2 = %s%s; uint res = s + t2; cc = (res < s) ? 1u : 0u;\n",
                bits(w, 49, 1) ? "-" : "", R(a), (int)bits(w, 39, 5), bits(w, 48, 1) ? "-" : "", B(false));
             if (d != RZ) { c->reg_used[d] = 1; sp(&c->body, "      r%d = res;\n", d); }
@@ -1827,7 +1843,7 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         if (ext) sp(&c->body, "      uint res = prod + (cc & 1u);\n");
         else sp(&c->body, "      uint res = prod + cc_;\n");
         if (wcc) {
-            cc_warn(c, CC_WARN_XMAD_ZS, "XMAD.CC Z/S flags", 0, pc);
+            cc_warn_zs_defer(c, CC_WARN_XMAD_ZS, "XMAD.CC Z/S flags", pc);
             sp(&c->body, "      cc = (res < prod) ? 1u : 0u;\n");
         }
         if (mrg) sp(&c->body, "      res = (res & 0xFFFFu) | (xbu << 16);\n");
@@ -2175,6 +2191,7 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         const char *mask = B(false);
         if (bits(w, 40, 1)) {  // .CC: the flags Z, S, C, O as bits 0-3 (overflow isn't tracked: 0)
             c->uses_cc = true;
+            c->reads_zs_cc = true;
             sp(&c->body, "    { uint pr = (ccz ? 1u : 0u) | (ccs ? 2u : 0u) | ((cc & 1u) << 2);\n");
             sp(&c->body, "      uint m = (%s & 0xFu) << %du;\n", mask, shift);
             if (d != RZ) { c->reg_used[d] = 1; sp(&c->body, "      r%d = (%s & ~m) | ((pr << %du) & m);\n", d, R(a), shift); }
@@ -2196,6 +2213,7 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         const char *cond = cc_test(test);
         if (!cond) cond = "false", fail(c, "csetp test %d", test);
         c->uses_cc = true;
+        c->reads_zs_cc = true;
         int p = (int)bits(w, 3, 3), q = (int)bits(w, 0, 3), bo = (int)bits(w, 45, 2);
         const char *pc_ = P((int)bits(w, 39, 3), bits(w, 42, 1));
         sp(&c->body, "    { bool cmp = %s; bool pp = %s;\n", cond, pc_);
@@ -3022,10 +3040,13 @@ static ShaderInfo *translate(const uint8_t *blob, size_t max_size, int stage, co
         c->omap_depth = (*(const uint32_t *)(sph + 0x4C) >> 1) & 1;
     }
     size_t end = code_end(blob, code, max_size);
-    {
-        size_t hbytes = end * 8;
-        if (hbytes > 512) hbytes = 512;
-        c->diag_hash = fnv(0xcbf29ce484222325ull, code, hbytes);
+    {   // Match exec.c's shader hash (FNV-1a of 0x200 bytes from blob+0x30) when available.
+        if (max_size >= 0x230) c->diag_hash = fnv(1469598103934665603ull, blob + 0x30, 0x200);
+        else {
+            size_t hbytes = end * 8;
+            if (hbytes > 512) hbytes = 512;
+            c->diag_hash = fnv(1469598103934665603ull, code, hbytes);
+        }
     }
     // collect branch targets (labels)
     uint8_t *label = calloc(end + 4, 1);
@@ -3082,6 +3103,10 @@ static ShaderInfo *translate(const uint8_t *blob, size_t max_size, int stage, co
         info->num_insts++;
     }
     free(label);
+    if (c->reads_zs_cc && c->zs_warn_mask) {
+        if (c->zs_warn_mask & CC_WARN_IADD_ZS) cc_warn_emit(c, CC_WARN_IADD_ZS, c->zs_warn_what[0], 0, c->zs_warn_pc[0]);
+        if (c->zs_warn_mask & CC_WARN_XMAD_ZS) cc_warn_emit(c, CC_WARN_XMAD_ZS, c->zs_warn_what[1], 0, c->zs_warn_pc[1]);
+    }
     // (MSL: more textures than sampler slots take a slot table, at a buffer index the vertex stage's streams use)
     if (!c->glsl && stage == STAGE_VERTEX && info->ntex > MSL_MAX_SAMPLERS)
         fail(c, "%d textures in a vertex shader (Metal: %d samplers)", info->ntex, MSL_MAX_SAMPLERS);

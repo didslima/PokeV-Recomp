@@ -20,7 +20,7 @@ static void capture_log(const char *line) {
 }
 
 static size_t build_frag(uint8_t *buf, const uint64_t *insns, size_t ninsns) {
-    memset(buf, 0, 0x80 + 256);
+    memset(buf, 0, 0x230);
     uint32_t omap = 0xF;
     memcpy(buf + 0x30 + 0x48, &omap, 4);
     uint64_t *code = (uint64_t *)(buf + 0x80);
@@ -110,15 +110,41 @@ static void test_i2i_cc_aliasing(void) {
     maxwell_free(si);
 }
 
+static uint64_t expected_fs_hash(const uint8_t *blob, size_t len) {
+    uint64_t h = 1469598103934665603ull;
+    CHECK(len >= 0x230);
+    const uint8_t *p = blob + 0x30;
+    for (size_t i = 0; i < 0x200; i++) { h ^= p[i]; h *= 0x100000001B3ull; }
+    return h;
+}
+
+static void test_iadd_cc_without_zs_read_is_silent(void) {
+    uint8_t buf[1024];
+    uint64_t insns[] = {
+        enc_iadd_reg(2, 3, 4, true), // IADD.CC (64-bit address math: carry only, no Z/S reader)
+    };
+    size_t len = build_frag(buf, insns, 1);
+    ShaderKey key = {.glsl = 1};
+    g_log[0] = 0;
+    g_log_calls = 0;
+    ShaderInfo *si = maxwell_translate(buf, len, STAGE_FRAGMENT, &key);
+    CHECK(si && si->msl);
+    CHECK(g_log_calls == 0);
+    maxwell_free(si);
+}
+
 static void test_unmodelled_cc_diag_deduped(void) {
     uint8_t buf[1024];
     uint64_t insns[] = {
-        enc_bra(7, 7, 16),           // BRA CC.NUM (unmodelled test code 7)
+        enc_bra(7, 7, 16),           // BRA CC.NUM (unmodelled test code 7; also marks reads_zs_cc)
         enc_bra(7, 7, 8),            // duplicate in same shader -> must not log twice
-        enc_iadd_reg(2, 3, 4, true), // IADD.CC (updates cc, not ccz/ccs)
+        enc_iadd_reg(2, 3, 4, true), // IADD.CC (updates cc, not ccz/ccs) -> warns because shader reads Z/S
         enc_iadd_reg(5, 6, 7, true), // duplicate in same shader -> must not log twice
     };
     size_t len = build_frag(buf, insns, 4);
+    if (len < 0x230) len = 0x230;
+    char want_hash[32];
+    snprintf(want_hash, sizeof want_hash, "%016llx", (unsigned long long)expected_fs_hash(buf, len));
     ShaderKey key = {.glsl = 1};
     g_log[0] = 0;
     g_log_calls = 0;
@@ -126,6 +152,7 @@ static void test_unmodelled_cc_diag_deduped(void) {
     CHECK(si && si->msl);
     CHECK(strstr(g_log, "unmodelled BRA CC test (code=7)") != NULL);
     CHECK(strstr(g_log, "unmodelled IADD.CC Z/S flags") != NULL);
+    CHECK(strstr(g_log, want_hash) != NULL);
     CHECK(g_log_calls == 2);
     maxwell_free(si);
 
@@ -137,12 +164,44 @@ static void test_unmodelled_cc_diag_deduped(void) {
     maxwell_free(si);
 }
 
+static void test_bra_cc_not_starved_by_iadd_cc(void) {
+    uint8_t buf[1024];
+    ShaderKey key = {.glsl = 1};
+    // Fill > 64 distinct shaders that emit IADD.CC Z/S warnings (with a valid BRA CC.EQ reader).
+    for (int i = 0; i < 70; i++) {
+        uint64_t insns[] = {
+            enc_iadd_reg(2, 3, 4 + (i % 20), true),
+            enc_bra(7, 2, 16), // BRA CC.EQ (valid test, sets reads_zs_cc)
+            enc_iset_imm(255, 47, i + 1, 5, false, true),
+        };
+        size_t len = build_frag(buf, insns, 3);
+        ShaderInfo *si = maxwell_translate(buf, len, STAGE_FRAGMENT, &key);
+        CHECK(si && si->msl);
+        maxwell_free(si);
+    }
+    // A brand-new shader with an unmodelled BRA CC test must STILL be logged (separate table).
+    uint64_t insns[] = {
+        enc_bra(7, 7, 16), // BRA CC.NUM (code=7)
+        enc_bra(7, 8, 8),  // ignored (same bit in same shader)
+    };
+    size_t len = build_frag(buf, insns, 2);
+    g_log[0] = 0;
+    g_log_calls = 0;
+    ShaderInfo *si = maxwell_translate(buf, len, STAGE_FRAGMENT, &key);
+    CHECK(si && si->msl);
+    CHECK(strstr(g_log, "unmodelled BRA CC test (code=7)") != NULL);
+    CHECK(g_log_calls == 1);
+    maxwell_free(si);
+}
+
 int main(void) {
     maxwell_diag_log = capture_log;
     CHECK(maxwell_translator_id() && strlen(maxwell_translator_id()) > 0);
     test_hair_iset_bra_cc();
     test_i2i_cc_aliasing();
+    test_iadd_cc_without_zs_read_is_silent();
     test_unmodelled_cc_diag_deduped();
+    test_bra_cc_not_starved_by_iadd_cc();
     printf("test_translate_cc: all passed\n");
     return 0;
 }

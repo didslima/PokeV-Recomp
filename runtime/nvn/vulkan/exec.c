@@ -11834,8 +11834,28 @@ static bool gtao_is_lighting_(Prog *pr) {
         }
     }
     if (nk < 64) { known[nk] = fs; verdict[nk++] = (int8_t)d; }
-    if (d >= 0) LOG("[gtao] lighting variant fs %016llx (%d textures, the depth as texture %d fmt %#x, tex1 fmt %#x, rt0 fmt %#x)\n",
-                    (unsigned long long)g_cur_fs_hash, pr->fi->ntex, d, dfmt, t1fmt, rt0fmt);
+    if (d >= 0) {
+        LOG("[gtao] lighting variant fs %016llx (%d textures, the depth as texture %d fmt %#x, tex1 fmt %#x, rt0 fmt %#x)\n",
+            (unsigned long long)g_cur_fs_hash, pr->fi->ntex, d, dfmt, t1fmt, rt0fmt);
+        static const char *const tnames[] = {"1d", "2d", "3d", "cube", "2da", "ca", "1da"};
+        char tbuf[1024] = "";
+        size_t tl = 0;
+        for (int i = 0; i < pr->fi->ntex && tl + 40 < sizeof tbuf; i++) {
+            const ShaderTexture *stx = &pr->fi->tex[i];
+            NvnTexEntry *te = gtao_tex_entry(pr->fi, i);
+            const char *tn = stx->type <= TEXTYPE_1D_ARRAY ? tnames[stx->type] : "?";
+            if (!te || !te->tex) {
+                tl += (size_t)snprintf(tbuf + tl, sizeof tbuf - tl, "%s%d:%s:none", tl ? " " : "", i, tn);
+                continue;
+            }
+            const char *kind = stx->stencil ? "/S" : stx->sint ? "/I" : "";
+            int ds = te->has_view && (te->view.setmask & 16) ? te->view.ds_mode : te->tex->ds_mode;
+            tl += (size_t)snprintf(tbuf + tl, sizeof tbuf - tl, "%s%d:%s:%#x%s(%ux%u%s)",
+                                   tl ? " " : "", i, tn, te->tex->format, kind,
+                                   te->tex->width, te->tex->height, ds == 1 ? ",ds1" : "");
+        }
+        LOG("[gtao] lighting variant fs %016llx tex: %s\n", (unsigned long long)g_cur_fs_hash, tbuf);
+    }
     if (d >= 0) gtao_depth_i = d;
     return d >= 0;
 }

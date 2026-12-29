@@ -791,9 +791,11 @@ static void rom_index(void) {
     packs_check();
     // Layered files (mods, a randomizer seed): replacements are served from their folders. The file-meta table is patched
     // (in a copy) to point them at data appended past the end of the image; reads there go to host files.
+    int ov_before = ov_n;
     trpfd_unlist(fmeta, foff, fsz);
     const char *ov_names[20];
     int ov_named = 0;
+    if (ov_n > ov_before) ov_names[ov_named++] = "arc/data.trpfd (unlisted)";
     for (int i = 0; i < rom_nfiles; i++) {
         char host[1200];
         if (!layer_file(rom_files[i].path, host, sizeof host)) continue;
