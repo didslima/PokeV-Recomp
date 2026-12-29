@@ -17,27 +17,35 @@ _Atomic uint64_t g_steady_min_ns;  // (objects.c steady_pace; 0: present as it i
 _Atomic bool g_steady_min_on;      // (in place: device.c steers the wait in the queue, not the phase)
 static id (*next_drawable)(id, SEL);
 static void (*present_now)(id, SEL);
+static SEL min_sel;
 
 static void present_least(id self, SEL cmd) {
     uint64_t ns = atomic_load_explicit(&g_steady_min_ns, memory_order_relaxed);
-    if (ns) ((void (*)(id, SEL, double))objc_msgSend)(self, sel_registerName("presentAfterMinimumDuration:"), ns / 1e9);
+    if (ns) ((void (*)(id, SEL, double))objc_msgSend)(self, min_sel, ns / 1e9);
     else present_now(self, cmd);
 }
 static pthread_once_t once = PTHREAD_ONCE_INIT;
-static Class drawable_class;
+static _Atomic(Class) drawable_class;
 static void hook_present(void) {
-    SEL p = sel_registerName("present");
-    Method m = class_getInstanceMethod(drawable_class, p);
-    if (!m || !class_getInstanceMethod(drawable_class, sel_registerName("presentAfterMinimumDuration:"))) return;
+    Class cls = atomic_load_explicit(&drawable_class, memory_order_acquire);
+    SEL p = sel_registerName("present"), m_sel = sel_registerName("presentAfterMinimumDuration:");
+    Method m = cls ? class_getInstanceMethod(cls, p) : NULL;
+    if (!m || !class_getInstanceMethod(cls, m_sel)) return;
+    min_sel = m_sel;
     present_now = (void (*)(id, SEL))method_getImplementation(m);
     // (added to the drawable's own class: a method it inherits stays as it is for others)
-    if (!class_addMethod(drawable_class, p, (IMP)present_least, method_getTypeEncoding(m))) method_setImplementation(m, (IMP)present_least);
+    if (!class_addMethod(cls, p, (IMP)present_least, method_getTypeEncoding(m))) method_setImplementation(m, (IMP)present_least);
     atomic_store(&g_steady_min_on, true);
-    LOG("[pace] even frame rate: images kept up a least time (%s)\n", class_getName(drawable_class));
+    LOG("[pace] even frame rate: images kept up a least time (%s)\n", class_getName(cls));
 }
 static id next_hooked(id self, SEL cmd) {
     id d = next_drawable(self, cmd);
-    if (d) drawable_class = object_getClass(d), pthread_once(&once, hook_present);
+    if (d && !atomic_load_explicit(&drawable_class, memory_order_relaxed)) {
+        Class expected = NULL;
+        atomic_compare_exchange_strong_explicit(&drawable_class, &expected, object_getClass(d),
+            memory_order_release, memory_order_relaxed);
+        pthread_once(&once, hook_present);
+    }
     return d;
 }
 void steady_macos_init(void) {  // (before the first swapchain: device.c)

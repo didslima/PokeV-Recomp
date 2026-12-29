@@ -1118,6 +1118,10 @@ extern _Atomic uint64_t g_steady_min_ns;  // (steady_macos.c: the least time an 
 #define STEADY_MIN(ns) ((void)0)
 #define STEADY_DEFAULT 0
 #endif
+static void steady_off(void) {
+    atomic_store_explicit(&g_steady_vsync, 0, memory_order_relaxed);
+    STEADY_MIN(0);
+}
 static bool steady_pace(uint64_t *next, uint64_t now) {  // true: waited
     static Steady st;
     static uint32_t mhz;
@@ -1127,8 +1131,7 @@ static bool steady_pace(uint64_t *next, uint64_t now) {  // true: waited
     uint32_t hz = atomic_load_explicit(&g_display_mhz, memory_order_relaxed);
     if (hz != mhz) mhz = hz, st_init(&st, hz / 1000.0);
     if (!on || !st.vsync || g_settings.fps60_lock || ff_factor() > 1) {
-        atomic_store_explicit(&g_steady_vsync, 0, memory_order_relaxed);
-        STEADY_MIN(0);
+        steady_off();
         if (st.vsync) st_init(&st, hz / 1000.0);
         return false;
     }
@@ -1163,8 +1166,9 @@ static void present_pace(int interval) {
     if (interval != logged) { logged = interval; LOG("[nvn] present interval %d\n", interval); }
     extern int g_out_present_interval;  // (output_scale.c: dynamic resolution's frame budget)
     g_out_present_interval = interval;
-    if (interval <= 0) return;
+    if (interval <= 0) { steady_off(); return; }
     if (interval > 4) interval = 1;  // (not a sane interval: the console's default)
+    if (interval != 1) steady_off();
     uint64_t period = 16666667ull * (uint64_t)interval, now = plat_now_ns();
     if (interval == 2) { uint64_t p = plock_period30(); if (p) period = p; }
     if (interval == 1 && steady_pace(&next, now)) return;

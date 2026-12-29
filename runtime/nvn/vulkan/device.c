@@ -1039,6 +1039,8 @@ static VkPresentModeKHR present_mode(void) {
     return VK_PRESENT_MODE_FIFO_KHR;
 }
 
+static bool sl_retire_begin(void);
+static void sl_retire_end(bool locked);
 static void create_swapchain(void) {
     VkSurfaceCapabilitiesKHR caps;
     VK_CHECK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_vk.phys, g_vk.surface, &caps));
@@ -1084,10 +1086,12 @@ static void create_swapchain(void) {
     static bool pw_made;
     if (!pw_made) pw_init(&pw, &pw_ops), pw_made = true;  // (before any present: they come after a swapchain)
     pw_retire_begin(&pw);
+    bool sl_locked = sl_retire_begin();
 #ifdef __APPLE__
     { extern void steady_macos_init(void); steady_macos_init(); }
 #endif
     VkResult cr = vkCreateSwapchainKHR(g_vk.dev, &ci, NULL, &g_vk.swapchain);
+    sl_retire_end(sl_locked);
     pw_retire_end(&pw);
     VK_CHECK(cr);
     {   // (the 30 fps display lock starts over: a new display, mode or present mode)
@@ -1672,8 +1676,16 @@ static const PwOps pw_ops = {pwv_wait, pwv_current, pwv_now, pwv_yield, pwv_begi
                              pwv_thread_start, pwv_dropped, NULL};
 // LARECOMP_SHOWN_LOG=1: every image's own wait (the one-slot waiter leaves out those that overlap)
 static _Atomic uint64_t sl_newest;
+static _Atomic bool sl_active;
 static uint64_t sl_time[64];
 static pthread_mutex_t sl_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_rwlock_t sl_sc_lock = PTHREAD_RWLOCK_INITIALIZER;
+static bool sl_retire_begin(void) {
+    if (!atomic_load_explicit(&sl_active, memory_order_acquire)) return false;
+    pthread_rwlock_wrlock(&sl_sc_lock);
+    return true;
+}
+static void sl_retire_end(bool locked) { if (locked) pthread_rwlock_unlock(&sl_sc_lock); }
 static int sl_thread(void *arg) {
     uint64_t me = (uint64_t)(uintptr_t)arg, id = 0;
     static uint64_t done, last;  // (sl_mu)
@@ -1682,7 +1694,10 @@ static int sl_thread(void *arg) {
         uint64_t nw = atomic_load(&sl_newest);
         if (!id || id + 32 < nw) { id = nw - nw % 6 + me; if (id < nw) id += 6; }
         if (nw < id || !nw) { SDL_DelayNS(300000); continue; }
-        VkResult r = g_present_wait(g_vk.dev, g_vk.swapchain, id, 200000000ull);
+        pthread_rwlock_rdlock(&sl_sc_lock);
+        VkSwapchainKHR sc = g_vk.swapchain;
+        VkResult r = sc ? g_present_wait(g_vk.dev, sc, id, 200000000ull) : VK_ERROR_OUT_OF_DATE_KHR;
+        pthread_rwlock_unlock(&sl_sc_lock);
         uint64_t t = plat_now_ns();
         pthread_mutex_lock(&sl_mu);
         sl_time[id % 64] = r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR ? t : 1;
@@ -1701,6 +1716,7 @@ static void sl_note(uint64_t id) {
     static int on = -1;
     if (on < 0) {
         on = ENV("LARECOMP_SHOWN_LOG") != NULL && g_present_wait;
+        if (on) atomic_store_explicit(&sl_active, true, memory_order_release);
         for (int i = 0; on && i < 6; i++) SDL_DetachThread(SDL_CreateThread(sl_thread, "shown log", (void *)(uintptr_t)i));
     }
     if (on) atomic_store(&sl_newest, id);
