@@ -1,0 +1,54 @@
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -13795,7 +13795,15 @@
+             VkImageView inputs[]={world_stencil,material};
+             int saved_count=post_nearest_count;
+             post_nearest_count=2;
++            // The local decoded texture owns alpha. Reserve codes 1..43 for
++            // the daylight skin response, below the landscape flags.
++            float tone=!room_active ? fminf(.85f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_SKIN_TONE",0))) : 0.f;
++            float day=fminf(1.f,fmaxf(0.f,(.4f-world_night_weight)/.3f));
++            float tint_pc[32]={tone*day*(50.f/255.f)};
++            const float *saved_tint=post_pc_big;
++            post_pc_big=tint_pc;
+             post_pass(cb,"world_material.frag",inputs,2,decoded,NULL,false);
++            post_pc_big=saved_tint;
+             post_nearest_count=saved_count;
+             material=post_view(decoded);
+         }
+--- a/runtime/nvn/vulkan/shaders.c
++++ b/runtime/nvn/vulkan/shaders.c
+@@ -2878,11 +2878,12 @@
+             "layout(binding=0) uniform usampler2D stencilTex;\n"
+             "layout(binding=1) uniform sampler2D packedTex;\n"
+             "layout(location=0) out vec4 surface;\n"
++            "layout(push_constant) uniform Skin {float tone;} skin;\n"
+             "vec4 decodeSurface(uint tag,vec4 packedValue){\n"
+             "    uint model=(tag>>3u)&7u;\n"
+             "    if(model==2u || model==3u) packedValue.g=0.;\n"
+             "    // Preserve RGB including window classification in blue. A is local to the decoded material copy.\n"
+-            "    packedValue.a=tag==1u?1.:(tag==0u?.5:0.);\n"
++            "    packedValue.a=tag==1u?1.:(tag==0u?.5:(tag==21u?skin.tone:0.));\n"
+             "    return packedValue;\n"
+             "}\n"
+             "void main(){\n"
+@@ -3214,6 +3215,19 @@
+             "        }\n"
+             "        vec3 direct=(diffuse*diffuseSun/3.14159265+spec)*pc.eye.rgb*(nl*v);\n"
+             "        vec3 indirect=diffuse*gi.rgb+reflected/max(glossWeight,.035);\n"
++            "        // Preserve luminance of the actual traced bounce independently at every\n"
++            "        // skin pixel. Keep sun, reflections, ambient occlusion and eye glints.\n"
++            "        if(pc.eye.w==3.&&pc.opts.w==.25&&pc.opts.y>=0.&&props.a>0.&&props.a<.2){\n"
++            "            vec3 y0=vec3(.2126,.7152,.0722);\n"
++            "            vec3 traced=diffuse*gi.rgb;\n"
++            "            float y=dot(traced,y0),value=dot(diffuse,y0);\n"
++            "            if(y>0.&&value>.001){\n"
++            "                vec3 palette=diffuse*(y/value);\n"
++            "                float softShade=1.-smoothstep(.055,.36,nl*v);\n"
++            "                float strength=min(5.1*props.a,.85)*softShade;\n"
++            "                indirect+=strength*(palette-traced);\n"
++            "            }\n"
++            "        }\n"
+             "        if(pc.opts.z<0.){\n"
+             "            vec3 Y=vec3(.2126,.7152,.0722);\n"
+             "            color=vec4(dot(indirect,Y)/max(dot(direct+indirect,Y),1e-6),0.,1.,1.);return;\n"

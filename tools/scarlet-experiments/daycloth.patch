@@ -1,0 +1,207 @@
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -12751,6 +12751,23 @@
+     return v ? (float)atof(v) : def;
+ }
+ 
++
++// Optional material-pair diagnostic only. Keep the guest clock, light paths,
++// ray sampling phase, motion vectors and temporal accumulation running.
++static uint64_t light_pair_window(uint64_t f) {
++    if (gtao_env("SCARLET_PAIR_LOCK",0)!=1.f) return 0;
++    float n=gtao_env("LARECOMP_MATERIAL_PAIR",0);
++    if (!(n>=1.f && n<=16777215.f) || n!=(float)(uint64_t)n) return 0;
++    uint64_t a=(uint64_t)n;
++    return f+4>=a && f<=a+34 ? a : 0;
++}
++static float light_cloud_time(uint64_t frame,uint64_t a) {
++    return (float)((a ? (a>4?a-4:0) : frame)%2592000u)/60.f;
++}
++static bool light_hold_ev(uint64_t f,uint64_t a,bool valid) {
++    return a && f>a && valid;
++}
++
+ // F1 > Ambient occlusion (ambient_occlusion: 0 off, 1 low, 2 medium, 3 high; LARECOMP_GTAO=<0-3> overrides it)
+ static int gtao_level(void) {
+     static int env = -2;  // (read once: it is asked on every draw, and getenv is slow on Windows)
+@@ -12987,7 +13004,18 @@
+                 if (!portals && water_path_enabled() && gtao_env("LARECOMP_WORLD_DOME",0))
+                     world_cloud[0]=rain_coverage(world_cloud[0],rain_target,amount);
+             }
+-            world_cloud[1]=(float)(frame%2592000u)/60.f;
++            uint64_t lock=light_pair_window(vk_frame_counter());
++            world_cloud[1]=light_cloud_time(frame,lock);
++            if (lock) {
++                static uint64_t held;
++                static float coverage;
++                if (held!=lock) { held=lock; coverage=world_cloud[0]; }
++                world_cloud[0]=coverage;
++                uint64_t f=vk_frame_counter();
++                if (f==lock || f==lock+32)
++                    LOG("[pair-light] cloud frame=%llu time=%.6f coverage=%.5f\n",
++                        (unsigned long long)f,world_cloud[1],world_cloud[0]);
++            }
+             memcpy(params_pc+1,world_cloud,sizeof world_cloud);
+             for (int i=0;i<4;i++) params_pc[4+i]=(float)((address>>(16*i))&65535u);
+         }
+@@ -13801,6 +13829,11 @@
+         }
+         VkImageView base=ssgi.albedo;
+         bool cloth_finish=world_relight && gtao_env("LARECOMP_WORLD_FABRIC",0);
++        uint64_t cf=vk_frame_counter(),cn=light_pair_window(cf);
++        int clothMode=(int)fminf(3,fmaxf(0,gtao_env("SCARLET_WEAVE",0)));
++        int weave=cloth_finish && !room_active && material && world_stencil && cn && cf>cn && cf<=cn+32 ? clothMode : 0;
++        if(clothMode && cn && (cf==cn || cf==cn+1 || cf==cn+32))
++            LOG("[weave] frame=%llu mode=%d\n",(unsigned long long)cf,weave);
+         bool eye_finish=world_relight && gtao_env("LARECOMP_WORLD_EYES",0);
+         if (world_relight && material && world_stencil && (cloth_finish || eye_finish)) {
+             // Share the adjusted roughness between transport, history and RR.
+@@ -13808,7 +13841,7 @@
+             VkImageView inputs[]={world_stencil,base,material};
+             int saved_count=post_nearest_count;
+             post_nearest_count=3;
+-            float finish_pc[32]={cloth_finish?1.f:0.f,eye_finish?1.f:0.f};
++            float finish_pc[32]={cloth_finish?1.f:0.f,eye_finish?1.f:0.f,(weave&1)?1.f:0.f};
+             const float *saved_finish=post_pc_big;
+             post_pc_big=finish_pc;
+             post_pass(cb,"world_fabric.frag",inputs,3,fabric,NULL,false);
+@@ -13830,7 +13863,7 @@
+         uint64_t lawn_addr=((face_active&2) && atomic_load(&lawn_seen)==ff+1 &&
+             lamp_hits.frame==ff+1 && lamp_hits.w==w && lamp_hits.h==h) ? lamp_hits.address : 0;
+         if(!lawn_addr)face_active&=~2;
+-        if (actor_facing || skin_ior>0 || face_active) {
++        if (actor_facing || skin_ior>0 || face_active || (weave&2)) {
+             TexBackend *facing=post_image(88,w,h);
+             VkImageView inputs[]={gtao.depth,sss_normals,world_stencil,
+                 base ? base : sss_normals, material ? material : sss_normals};
+@@ -13841,6 +13874,7 @@
+             actor_pc[28]=actor_facing?1.f:0.f;
+             actor_pc[29]=skin_ior;
+             actor_pc[30]=(float)face_active;
++            actor_pc[31]=(weave&2)?1.f:0.f;
+             memcpy(actor_pc+26,&lawn_addr,8);
+             if(lawn_addr)vk_full_barrier(cb);
+             if (skin_ior>0 && sun_dump) LOG("[world] skin IOR %.6f\n",skin_ior);
+@@ -14498,24 +14532,25 @@
+             memcpy(di,world_pc,sizeof di);
+             di[27]=fminf(1,dermal)*fmaxf(1,pc[31]);
+             di[28]=pc[19];
++            di[23]=(weave&2)?1.f:0.f;
+             float gain=fminf(1,fmaxf(0,coat))*fmaxf(1,pc[31]);
+             // Only split the two stencil classes for same-frame diagnostics.
+             di[29]=pair && sun_dump ? 0.f : gain;
+             di[30]=pair && sun_dump ? 0.f : planes*fmaxf(1,pc[31]);
+             di[31]=di[30]*fminf(1,fmaxf(0,dermal));
+             post_pc_big=di;
+-            VkImageView layers[]={gtao.depth,normal_view,base,world_stencil,a[6]};
++            VkImageView layers[]={gtao.depth,normal_view,base,world_stencil,a[6],material ? material : base};
+             int count=post_nearest_count;
+             post_nearest_count=4;
+             if (di[27]>0 || di[29]>0 || di[30]>0)
+-                post_pass_ex(cb,"world_dermal.frag",layers,5,tb,NULL,false,NULL,4);
++                post_pass_ex(cb,"world_dermal.frag",layers,6,tb,NULL,false,NULL,4);
+             if (pair && sun_dump) {
+                 dermal_pair[1]=post_image(87,w,h);
+                 post_pass(cb,"bounce_view.frag",&lit,1,dermal_pair[1],NULL,false);
+                 if (gain>0) {
+                     di[27]=0;
+                     di[29]=gain;
+-                    post_pass_ex(cb,"world_dermal.frag",layers,5,tb,NULL,false,NULL,4);
++                    post_pass_ex(cb,"world_dermal.frag",layers,6,tb,NULL,false,NULL,4);
+                     dermal_pair[2]=post_image(90,w,h);
+                     post_pass(cb,"bounce_view.frag",&lit,1,dermal_pair[2],NULL,false);
+                 }
+@@ -14525,7 +14560,7 @@
+                     di[27]=di[29]=0;
+                     di[30]=planes*fmaxf(1,pc[31]);
+                     di[31]=di[30]*fminf(1,fmaxf(0,dermal));
+-                    post_pass_ex(cb,"world_dermal.frag",layers,5,tb,NULL,false,NULL,4);
++                    post_pass_ex(cb,"world_dermal.frag",layers,6,tb,NULL,false,NULL,4);
+                     plane_pair[1]=post_image(96,w,h);
+                     post_pass(cb,"bounce_view.frag",&lit,1,plane_pair[1],NULL,false);
+                 }
+@@ -14980,7 +15015,12 @@
+             TexBackend *meter=post_image_f(48+k,1,1,VK_FORMAT_R32_SFLOAT);
+             VkImageView old=valid?post_view(post_image_f(49-k,1,1,VK_FORMAT_R32_SFLOAT)):target;
+             VkImageView samples[]={target,dnow,old};
+-            float controls[32]={key,3.f*night+1.5f*day,valid};
++            uint64_t lock=room_active ? 0 : light_pair_window(f);
++            bool hold=light_hold_ev(f,lock,valid);
++            if (lock && (f==lock || f==lock+32 || (f>lock && !valid)))
++                LOG("[pair-light] meter frame=%llu valid=%d hold=%d key=%.6f\n",
++                    (unsigned long long)f,(int)valid,(int)hold,key);
++            float controls[32]={key,3.f*night+1.5f*day,valid,hold};
+             post_pc_big=controls;
+             post_pass(vk_cmd(),"world_adapt.frag",samples,3,meter,NULL,false);
+             VkImageView gain=post_view(meter);
+--- a/runtime/nvn/vulkan/shaders.c
++++ b/runtime/nvn/vulkan/shaders.c
+@@ -315,6 +315,7 @@
+             "layout(binding=2) uniform sampler2D base;\n"
+             "layout(binding=3) uniform usampler2D stencilTex;\n"
+             "layout(binding=4) uniform sampler2D visibility;\n"
++            "layout(binding=5) uniform sampler2D actorMaterial;\n"
+             "layout(push_constant) uniform Params {mat4 invVP;vec4 eye;vec4 sun;vec4 flux;vec4 opts;} pc;\n"
+             "layout(location=0) out vec4 correction;\n"
+             WORLD_NORMAL_GLSL
+@@ -373,7 +374,7 @@
+             "    ivec2 p=ivec2(gl_FragCoord.xy),size=textureSize(dep,0);\n"
+             "    uint tag=texelFetch(stencilTex,p,0).r;\n"
+             "    bool plane=pc.opts.z>0.&&(tag==4u||tag==21u||tag==22u);\n"
+-            "    if(!plane&&!(tag==21u&&pc.flux.w>0.)&&!(tag==22u&&pc.opts.y>0.))return;\n"
++            "    if(!plane&&!(tag==4u&&pc.sun.w>.5)&&!(tag==21u&&pc.flux.w>0.)&&!(tag==22u&&pc.opts.y>0.))return;\n"
+             "    float z=texelFetch(dep,p,0).r;\n"
+             "    if(z<=0.)return;\n"
+             "    vec2 stepUV=vec2(2.,-2.)/vec2(size);\n"
+@@ -387,6 +388,14 @@
+             "        float x=clamp(dot(n,l),0.,1.);\n"
+             "        float response=(actorRamp(x)-x)/max(x,.001);\n"
+             "        correction.rgb=pc.flux.rgb*a.rgb*(center*response*diffuse*pc.opts.z/3.14159265);\n"
++            "    }\n"
++            "    if(tag==4u&&pc.sun.w>.5&&center>0.){\n"
++            "        float fabric=smoothstep(.61,.74,a.a)*(1.-smoothstep(.015,.085,texelFetch(actorMaterial,p,0).g));\n"
++            "        vec3 view=normalize(pc.eye.xyz*h.w-h.xyz);\n"
++            "        // Reciprocal tangential backscatter; its azimuthal integral vanishes.\n"
++            "        float nv=dot(n,view),nl=dot(n,l);\n"
++            "        float scatter=.38*(dot(view,l)-nv*nl)*smoothstep(0.,.16,nv)*smoothstep(0.,.16,nl);\n"
++            "        correction.rgb+=pc.flux.rgb*a.rgb*(center*scatter*fabric*diffuse/3.14159265);\n"
+             "    }\n"
+             "    if(tag==4u||(tag==21u&&pc.flux.w<=0.&&pc.opts.w<=0.))return;\n"
+             "    if(tag==22u){\n"
+@@ -509,6 +518,7 @@
+             "layout(push_constant) uniform Params {vec4 controls;} pc;\n"
+             "layout(location=0) out float ev;\n"
+             "void main(){\n"
++            "    if(pc.controls.w>.5){ev=texelFetch(prior,ivec2(0),0).r;return;}\n"
+             "    ivec2 size=textureSize(hdr,0);\n"
+             "    float sum=0.,count=0.;\n"
+             "    for(int y=0;y<18;y++)for(int x=0;x<32;x++){\n"
+@@ -2621,6 +2631,11 @@
+             "    result=texelFetch(norms,p,0);\n"
+             "    uint tag=texelFetch(stencilTex,p,0).r;\n"
+             "    result.a=skinSpecular(tag,result.a,pc.opts.y);\n"
++            "    // Effective specular level for rough, nonmetal textile. Keep GGX grazing Fresnel.\n"
++            "    if(tag==4u && pc.opts.w>.5){\n"
++            "        float fabric=smoothstep(.61,.74,texelFetch(faceBase,p,0).a)*(1.-smoothstep(.015,.085,texelFetch(faceFinish,p,0).g));\n"
++            "        result.a*=1.-.36*fabric;\n"
++            "    }\n"
+             "    bool actor=pc.opts.x>0. && actorFacingTag(tag);\n"
+             "    bool ground=(tag==0u && (int(pc.opts.z)&1)!=0)||(tag==1u && (int(pc.opts.z)&2)!=0);\n"
+             "    if(!actor && !ground)return;\n"
+@@ -2794,13 +2809,15 @@
+             "layout(binding=1) uniform sampler2D base;\n"
+             "layout(binding=2) uniform sampler2D mat;\n"
+             "layout(location=0) out vec4 surface;\n"
+-            "layout(push_constant) uniform Finish {vec2 activeLobes;} finish;\n"
++            "layout(push_constant) uniform Finish {vec3 activeLobes;} finish;\n"
+             "float fabricRoughness(uint tag,float r,float metal){\n"
+             "    // Outfit stencil also covers trim, zippers and polished accessories.\n"
+             "    if(tag!=4u || metal>=.18 || r<=.16 || r>=.7)return r;\n"
+             "    float weight=(1.-smoothstep(.03,.18,metal))*smoothstep(.16,.32,r)*(1.-smoothstep(.48,.7,r));\n"
+             "    // Broaden the microfacet lobe in alpha squared, retaining texture variation.\n"
+             "    float alpha=r*r;\n"
++            "    // Keep most of the separation between a semi-gloss hide and a matte weave.\n"
++            "    if(finish.activeLobes.z>.5)weight*=1.-.7*smoothstep(.19,.32,r)*(1.-smoothstep(.48,.62,r));\n"
+             "    return mix(r,sqrt(sqrt(alpha*alpha+.48*.48*.48*.48)),weight);\n"
+             "}\n"
+             "float eyeRoughness(uint tag,float r,float metal){\n"

@@ -371,6 +371,16 @@ static char *capture_vertex(const char *source, bool terrain, bool ridge) {
     char tail[sizeof prefix + sizeof inverse_camera + sizeof projection + sizeof columns + 64];
     snprintf(tail,sizeof tail,"%s%s%s%s}\n",ridge ? projection : "",prefix,
              terrain ? "world=vec4(v1.xyz,1.);\n" : inverse_camera,ridge ? columns : "");
+    if(strstr(source,"meadowFlex") && strstr(source,"float cover=")){
+        const char *key="objectKey=row.x>0.?";
+        const char *m=strstr(tail,key);
+        if(!m)return NULL;
+        const char *marker="(uint(gl_InstanceIndex)&65536u)==0u&&";
+        size_t pos=(size_t)(m-tail)+strlen("objectKey=");
+        if(strlen(tail)+strlen(marker)>=sizeof tail)return NULL;
+        memmove(tail+pos+strlen(marker),tail+pos,strlen(tail+pos)+1);
+        memcpy(tail+pos,marker,strlen(marker));
+    }
     return shell_wrap(source,tail);
 }
 
@@ -522,7 +532,311 @@ static const char ridge_patch[] =
     "    return true;\n"
     "}\n";
 
-char *world_geometry(uint32_t outputs, int kind, int cutout) {
+static const char paving_shader[]=
+    "layout(set=0,binding=18,std140) uniform PavingControl { vec4 pavingRow; };\n"
+    "layout(set=0,binding=5,std140) uniform PavingCamera { uvec4 pavingCamera[16]; };\n"
+    "#define PAVE_INTERP(a) (a[0]*w.x+a[1]*w.y+a[2]*w.z)\n"
+    "const int pavingSteps=12;\n"
+    "void pavingVertex(int i,int j) {\n"
+    "    // Equal integer edge weights divide by the same fixed grid size on both faces.\n"
+    "    vec3 w=vec3(pavingSteps-i-j,i,j)/float(pavingSteps);\n"
+    "    v0=PAVE_INTERP(a0); v1=PAVE_INTERP(a1); v2=PAVE_INTERP(a2); v3=PAVE_INTERP(a3);\n"
+    "    vec4 clip=gl_in[0].gl_Position*w.x+gl_in[1].gl_Position*w.y+gl_in[2].gl_Position*w.z;\n"
+    "    vec4 uvTransform=uintBitsToFloat(cb8[1]);\n"
+    "    vec2 uv=(v0.xy-uvTransform.zw)*uvTransform.xy;\n"
+    "    uv.y=1.-uv.y;\n"
+    "    // The t5 stone atlas holds sides and caps below the two rows of stone tops.\n"
+    "    // Fade before the islands, keep slopes and vertical fascia untouched.\n"
+    "    vec2 st=fract(uv);\n"
+    "    float island=min(min(st.x,1.-st.x),min(st.y,.458-st.y));\n"
+    "    float mask=smoothstep(.002,.021,island);\n"
+    "    mask*=smoothstep(.82,.98,v2.y/max(length(v2.xyz),.0001));\n"
+    "    float fade=1.-smoothstep(5.,11.,length(clip.xyw));\n"
+    "    // Classify stone/mortar in linear space at the source footprint. The two\n"
+    "    // plateaux deliberately reject learned albedo grain on both surfaces.\n"
+    "    vec3 rgb=textureLod(leaf,uv,4.).rgb;\n"
+    "    float luma=dot(rgb,vec3(.2126,.7152,.0722));\n"
+    "    float chroma=clamp(rgb.b-.25*rgb.r,-.032,.032);\n"
+    "    float score=luma+.72*chroma;\n"
+    "    float bevel=smoothstep(.123,.167,score);\n"
+    "    float height=pavingRow.w*bevel*mask*fade;\n"
+    "    vec3 delta=vec3(0.,height,0.);\n"
+    "    v1.xyz+=delta;\n"
+    "    gl_Position=clip+uintBitsToFloat(pavingCamera[1])*height;\n"
+    "    pathPoint(w,delta,uv,height);\n"
+    "    EmitVertex();\n"
+    "}\n"
+    "void pavingStrip(){\n"
+    "    if(pavingRow.w<=0.)return;\n"
+    "    vec3 z=vec3(gl_in[0].gl_Position.w,gl_in[1].gl_Position.w,gl_in[2].gl_Position.w);\n"
+    "    if(all(greaterThan(z,vec3(11.)))||all(lessThanEqual(z,vec3(0.))))return;\n"
+    "    int i=gl_InvocationID-1;\n"
+    "    for(int j=0;j<pavingSteps-i;j++){pavingVertex(i,j);pavingVertex(i+1,j);}\n"
+    "    pavingVertex(i,pavingSteps-i);\n"
+    "    EndPrimitive();\n"
+    "}\n"
+    "\n";
+
+static const char course_shader[]=
+    "layout(set=0,binding=18,std140) uniform CourseControl { vec4 courseRow; };\n"
+    "layout(set=0,binding=5,std140) uniform CourseCamera { uvec4 courseVP[16]; };\n"
+    "#define COURSE(a) (a[0]*w.x+a[1]*w.y+a[2]*w.z)\n"
+    "const float stagger[10]=float[10](.438,0.,.5755,.143,.7115,.585,.152,.7275,.296,.8635);\n"
+    "vec2 originalUV;\n"
+    "mat2 fromTile;\n"
+    "vec2 cellScale=vec2(12.,20.);\n"
+    "vec4 tilePoint(vec2 pos,float h){\n"
+    "    vec2 k=fromTile*(pos-originalUV);\n"
+    "    return vec4(1.-k.x-k.y,k,h);\n"
+    "}\n"
+    "void courseVertex(vec4 point){\n"
+    "    vec3 w=max(point.xyz,vec3(0.));\n"
+    "    w/=dot(w,vec3(1.));\n"
+    "    v0=COURSE(a0); v1=COURSE(a1); v2=COURSE(a2); v3=COURSE(a3);\n"
+    "    vec4 clip=gl_in[0].gl_Position*w.x+gl_in[1].gl_Position*w.y+gl_in[2].gl_Position*w.z;\n"
+    "    vec4 tr=uintBitsToFloat(cb8[1]);\n"
+    "    vec2 uv=(v0.xy-tr.zw)*tr.xy;\n"
+    "    uv.y=1.-uv.y;\n"
+    "    float h=point.w;\n"
+    "    vec3 delta=vec3(0.,h,0.);\n"
+    "    v1.xyz+=delta;\n"
+    "    gl_Position=clip+uintBitsToFloat(courseVP[1])*h;\n"
+    "    pathPoint(w,delta,uv,h);\n"
+    "    EmitVertex();\n"
+    "}\n"
+    "// Clip the top and each bevel against all three guest triangle edges.\n"
+    "// A convex quadrilateral clipped by three half-planes has at most seven corners.\n"
+    "void facet(vec4 a,vec4 b,vec4 c,vec4 d,bool mirrored){\n"
+    "    vec4 q[8],outp[8];\n"
+    "    q[0]=a;q[1]=mirrored?d:b;q[2]=c;q[3]=mirrored?b:d;\n"
+    "    int n=4;\n"
+    "    for(int k=0;k<3;k++){\n"
+    "        vec4 prev=q[n-1];\n"
+    "        int m=0;\n"
+    "        for(int t=0;t<n;t++){\n"
+    "            vec4 cur=q[t];\n"
+    "            if((prev[k]<0.)!=(cur[k]<0.)){\n"
+    "                vec4 crossPoint=mix(prev,cur,prev[k]/(prev[k]-cur[k]));\n"
+    "                crossPoint[k]=0.;\n"
+    "                outp[m++]=crossPoint;\n"
+    "            }\n"
+    "            if(cur[k]>=0.)outp[m++]=cur;\n"
+    "            prev=cur;\n"
+    "        }\n"
+    "        if(m<3)return;\n"
+    "        n=m;\n"
+    "        for(int t=0;t<n;t++)q[t]=outp[t];\n"
+    "    }\n"
+    "    emitted=0;\n"
+    "    for(int t=0;t<n;t++){\n"
+    "        int idx=t==0?0:((t&1)!=0?(t+1)/2:n-t/2);\n"
+    "        courseVertex(q[idx]);\n"
+    "    }\n"
+    "    EndPrimitive();\n"
+    "}\n"
+    "void courseStrip(){\n"
+    "    if(!(courseRow.w>0.))return;\n"
+    "    vec3 a=gl_in[0].gl_Position.xyw,b=gl_in[1].gl_Position.xyw,c=gl_in[2].gl_Position.xyw;\n"
+    "    vec3 nearBox=clamp(vec3(0.),min(a,min(b,c)),max(a,max(b,c)));\n"
+    "    if(dot(nearBox,nearBox)>110.25||max(a.z,max(b.z,c.z))<-.05)return;\n"
+    "    if(min(a2[0].y,min(a2[1].y,a2[2].y))<.96)return;\n"
+    "    vec4 tr=uintBitsToFloat(cb8[1]);\n"
+    "    vec2 tileScale=tr.xy*vec2(12.,-20.);\n"
+    "    originalUV=(a0[0].xy-tr.zw)*tileScale+vec2(0.,20.);\n"
+    "    vec2 u=(a0[1].xy-a0[0].xy)*tileScale,v=(a0[2].xy-a0[0].xy)*tileScale;\n"
+    "    mat2 axes=mat2(u,v);\n"
+    "    float det=determinant(axes);\n"
+    "    if(!(abs(det)>.0001))return;\n"
+    "    vec2 bot=originalUV+min(vec2(0.),min(u,v)),top=originalUV+max(vec2(0.),max(u,v));\n"
+    "    if(top.x-bot.x>12.75||top.y-bot.y>33.75)return;\n"
+    "    int id=int(enabled[0]>>8u)-65536;\n"
+    "    float row=floor(bot.y)+float(id/14);\n"
+    "    if(row>=top.y)return;\n"
+    "    float phase=stagger[int(mod(row,10.))];\n"
+    "    float col=floor(bot.x-phase)+phase+float(id%14);\n"
+    "    if(col>=top.x)return;\n"
+    "    fromTile=inverse(axes);\n"
+    "    vec2 origin=vec2(col,row);\n"
+    "    vec3 w=tilePoint(origin+.5,0.).xyz;\n"
+    "    vec3 reach=vec3(abs(fromTile[0].x+fromTile[0].y)+abs(fromTile[1].x+fromTile[1].y),\n"
+    "        abs(fromTile[0].x)+abs(fromTile[1].x),abs(fromTile[0].y)+abs(fromTile[1].y))*.5;\n"
+    "    if(any(lessThan(w+reach,vec3(-.0001))))return;\n"
+    "    vec3 center=a*w.x+b*w.y+c*w.z;\n"
+    "    float h=courseRow.w*(1.-smoothstep(5.5,9.,length(center)));\n"
+    "    if(h<.00008||center.z<-.5)return;\n"
+    "    vec4 outerP[4],innerP[4];\n"
+    "    for(int i=0;i<4;i++){\n"
+    "        vec2 signXY=vec2(i==1||i==2?1.:-1.,i>=2?1.:-1.);\n"
+    "        outerP[i]=tilePoint(origin+.5+signXY*(.5-cellScale*(.38/512.)),0.);\n"
+    "        innerP[i]=tilePoint(origin+.5+signXY*(.5-cellScale*(1.85/512.)),h);\n"
+    "    }\n"
+    "    bool flip=det<0.;\n"
+    "    facet(innerP[0],innerP[1],innerP[2],innerP[3],flip);\n"
+    "    for(int i=0;i<4;i++){\n"
+    "        int j=(i+1)&3;\n"
+    "        facet(outerP[i],outerP[j],innerP[j],innerP[i],flip);\n"
+    "    }\n"
+    "}\n";
+
+static const char harbor_shader[]=
+    "layout(set=0,binding=18,std140) uniform CourseControl { vec4 courseRow; };\n"
+    "layout(set=0,binding=5,std140) uniform CourseCamera { uvec4 courseVP[16]; };\n"
+    "#define COURSE(a) (a[0]*w.x+a[1]*w.y+a[2]*w.z)\n"
+    "const float stagger[10]=float[10](.438,0.,.5755,.143,.7115,.585,.152,.7275,.296,.8635);\n"
+    "vec2 originalUV;\n"
+    "mat2 fromTile;\n"
+    "vec2 cellScale=vec2(8.,16.);\n"
+    "vec4 tilePoint(vec2 pos,float h){\n"
+    "    vec2 k=fromTile*(pos-originalUV);\n"
+    "    return vec4(1.-k.x-k.y,k,h);\n"
+    "}\n"
+    "// Turn the entire normal-map basis with the displaced bevel. Use\n"
+    "// local vectors to avoid subtracting two metre-scale world positions\n"
+    "// for every millimetre of bevel. Top and substrate keep their basis.\n"
+    "vec3 tiltAxis;\n"
+    "float tiltInv;\n"
+    "vec3 bevelVec(vec4 dp){\n"
+    "    return (a1[1].xyz-a1[0].xyz)*dp.y+(a1[2].xyz-a1[0].xyz)*dp.z;\n"
+    "}\n"
+    "vec3 tilt(vec3 v){\n"
+    "    vec3 e=cross(tiltAxis,v);\n"
+    "    return v+e+cross(tiltAxis,e)*tiltInv;\n"
+    "}\n"
+    "void alignBevel(vec4 a,vec4 b,vec4 d){\n"
+    "    tiltAxis=vec3(0);tiltInv=.5;\n"
+    "    if(abs(d.w-a.w)<.00001)return;\n"
+    "    vec3 u=bevelVec(b-a),v=bevelVec(d-a);\n"
+    "    vec3 f=cross(u,v),n=cross(u,v+vec3(0.,d.w-a.w,0.));\n"
+    "    if(min(dot(f,f),dot(n,n))<1.e-14)return;\n"
+    "    f=normalize(f)*sign(f.y);n=normalize(n)*sign(n.y);\n"
+    "    vec3 k=cross(f,n);\n"
+    "    float m=length(k);\n"
+    "    if(!(m>.0001))return;\n"
+    "    // The donor normals already include a grout gradient, so soften\n"
+    "    // this rotation, and keep it below sixteen degrees at all times.\n"
+    "    float s=min(.27,.58*m);\n"
+    "    mat3 vp=mat3(uintBitsToFloat(courseVP[0].xyw),uintBitsToFloat(courseVP[1].xyw),uintBitsToFloat(courseVP[2].xyw));\n"
+    "    if(abs(determinant(vp))<.00001)return;\n"
+    "    vec3 clip=gl_in[0].gl_Position.xyw*a.x+gl_in[1].gl_Position.xyw*a.y+gl_in[2].gl_Position.xyw*a.z;\n"
+    "    vec3 V=normalize(-inverse(vp)*clip);\n"
+    "    vec3 bent=f*sqrt(1.-s*s)+cross(k/m,f)*s;\n"
+    "    s*=smoothstep(.06,.21,dot(bent,V));\n"
+    "    tiltAxis=k*(s/m);tiltInv=1./(1.+sqrt(1.-s*s));\n"
+    "}\n"
+    "void courseVertex(vec4 point){\n"
+    "    vec3 w=max(point.xyz,vec3(0.));\n"
+    "    w/=dot(w,vec3(1.));\n"
+    "    v0=COURSE(a0); v1=COURSE(a1); v2=COURSE(a2); v3=COURSE(a3);\n"
+    "    v2.xyz=tilt(v2.xyz); v3.xyz=tilt(v3.xyz);\n"
+    "    vec4 clip=gl_in[0].gl_Position*w.x+gl_in[1].gl_Position*w.y+gl_in[2].gl_Position*w.z;\n"
+    "    vec4 tr=uintBitsToFloat(cb8[1]);\n"
+    "    vec2 uv=(v0.xy-tr.zw)*tr.xy;\n"
+    "    uv.y=1.-uv.y;\n"
+    "    float h=point.w;\n"
+    "    vec3 delta=vec3(0.,h,0.);\n"
+    "    v1.xyz+=delta;\n"
+    "    gl_Position=clip+uintBitsToFloat(courseVP[1])*h;\n"
+    "    pathPoint(w,delta,uv,h);\n"
+    "    EmitVertex();\n"
+    "}\n"
+    "// Clip the top and each bevel against all three guest triangle edges.\n"
+    "// A convex quadrilateral clipped by three half-planes has at most seven corners.\n"
+    "void facet(vec4 a,vec4 b,vec4 c,vec4 d,bool mirrored){\n"
+    "    vec4 q[8],outp[8];\n"
+    "    q[0]=a;q[1]=mirrored?d:b;q[2]=c;q[3]=mirrored?b:d;\n"
+    "    int n=4;\n"
+    "    for(int k=0;k<3;k++){\n"
+    "        vec4 prev=q[n-1];\n"
+    "        int m=0;\n"
+    "        for(int t=0;t<n;t++){\n"
+    "            vec4 cur=q[t];\n"
+    "            if((prev[k]<0.)!=(cur[k]<0.)){\n"
+    "                vec4 crossPoint=mix(prev,cur,prev[k]/(prev[k]-cur[k]));\n"
+    "                crossPoint[k]=0.;\n"
+    "                outp[m++]=crossPoint;\n"
+    "            }\n"
+    "            if(cur[k]>=0.)outp[m++]=cur;\n"
+    "            prev=cur;\n"
+    "        }\n"
+    "        if(m<3)return;\n"
+    "        n=m;\n"
+    "        for(int t=0;t<n;t++)q[t]=outp[t];\n"
+    "    }\n"
+    "    alignBevel(a,b,d);\n"
+    "    emitted=0;\n"
+    "    for(int t=0;t<n;t++){\n"
+    "        int idx=t==0?0:((t&1)!=0?(t+1)/2:n-t/2);\n"
+    "        courseVertex(q[idx]);\n"
+    "    }\n"
+    "    EndPrimitive();\n"
+    "}\n"
+    "void courseStrip(){\n"
+    "    int id=int(enabled[0]>>8u)-65536;\n"
+    "    if(!(courseRow.w>0.)||mesh.stats[13]!=0u||mesh.cap<60000u)return;\n"
+    "    vec3 a=gl_in[0].gl_Position.xyw,b=gl_in[1].gl_Position.xyw,c=gl_in[2].gl_Position.xyw;\n"
+    "    vec3 nearBox=clamp(vec3(0.),min(a,min(b,c)),max(a,max(b,c)));\n"
+    "    if(dot(nearBox,nearBox)>225.||max(a.z,max(b.z,c.z))<-.2)return;\n"
+    "    vec3 n=cross(a1[1].xyz-a1[0].xyz,a1[2].xyz-a1[0].xyz);\n"
+    "    if(!(abs(n.y)>.995*length(n)))return;\n"
+    "    vec4 tr=uintBitsToFloat(cb8[1]);\n"
+    "    vec2 tileScale=tr.xy*vec2(8.,-16.);\n"
+    "    originalUV=(a0[0].xy-tr.zw)*tileScale+vec2(0.,16.);\n"
+    "    vec2 u=(a0[1].xy-a0[0].xy)*tileScale,v=(a0[2].xy-a0[0].xy)*tileScale;\n"
+    "    mat2 axes=mat2(u,v);\n"
+    "    float det=determinant(axes);\n"
+    "    if(!(abs(det)>.0001))return;\n"
+    "    vec2 bot=originalUV+min(vec2(0.),min(u,v)),top=originalUV+max(vec2(0.),max(u,v));\n"
+    "    fromTile=inverse(axes);\n"
+    "    mat2x3 proj=mat2x3(b-a,c-a)*fromTile;\n"
+    "    mat2 metric=transpose(proj)*proj;\n"
+    "    if(!(determinant(metric)>1.e-10))return;\n"
+    "    vec2 focus=originalUV-inverse(metric)*(transpose(proj)*a);\n"
+    "    float row=floor(focus.y)-24.+float(id/32);\n"
+    "    if(row>top.y || row+1.<bot.y)return;\n"
+    "    float phase=.5*mod(row,2.);\n"
+    "    float col=floor(focus.x-phase)-16.+phase+float(id%32);\n"
+    "    if(col>top.x || col+1.<bot.x)return;\n"
+    "    vec2 origin=vec2(col,row);\n"
+    "    vec3 w=tilePoint(origin+.5,0.).xyz;\n"
+    "    vec3 reach=vec3(abs(fromTile[0].x+fromTile[0].y)+abs(fromTile[1].x+fromTile[1].y),\n"
+    "        abs(fromTile[0].x)+abs(fromTile[1].x),abs(fromTile[0].y)+abs(fromTile[1].y))*.5;\n"
+    "    if(any(lessThan(w+reach,vec3(-.0001))))return;\n"
+    "    vec3 center=a*w.x+b*w.y+c*w.z;\n"
+    "    vec2 radius=abs(origin+.5-focus)/vec2(15.,23.);\n"
+    "    float fade=1.-smoothstep(.72,1.,max(radius.x,radius.y));\n"
+    "    float h=courseRow.w*fade*(1.-smoothstep(7.,12.,length(center)));\n"
+    "    if(h<.00008||center.z<-.5)return;\n"
+    "    if(atomicAdd(mesh.count,0u)>=mesh.cap-60000u)return;\n"
+    "    vec4 outerP[4],innerP[4];\n"
+    "    for(int i=0;i<4;i++){\n"
+    "        vec2 signXY=vec2(i==1||i==2?1.:-1.,i>=2?1.:-1.);\n"
+    "        outerP[i]=tilePoint(origin+.5+signXY*(.5-cellScale*(.3/256.)),0.);\n"
+    "        innerP[i]=tilePoint(origin+.5+signXY*(.5-cellScale*(1.25/256.)),h);\n"
+    "    }\n"
+    "    bool flip=det<0.;\n"
+    "    facet(innerP[0],innerP[1],innerP[2],innerP[3],flip);\n"
+    "    for(int i=0;i<4;i++){\n"
+    "        int j=(i+1)&3;\n"
+    "        facet(outerP[i],outerP[j],innerP[j],innerP[i],flip);\n"
+    "    }\n"
+    "}\n";
+
+char *world_geometry(uint32_t outputs, int kind, int cutout, bool hasCB7) {
+    bool harbor=cutout==WORLD_HARBOR;
+    if(harbor){
+        if(outputs!=15 || kind!=1)return NULL;
+        cutout=WORLD_SOLID|6;
+    }
+    bool course=cutout==WORLD_COURSE;
+    if(course){
+        if(outputs!=15 || kind!=2)return NULL;
+        cutout=-3;
+    }
+    bool paving=cutout==WORLD_PAVING;
+    if(paving){
+        if (outputs!=15 || kind!=2)return NULL;
+        cutout=-5;
+    }
     bool ridge=cutout==WORLD_RIDGE;
     if(ridge){
         if(outputs!=0x3d || kind!=2)return NULL;
@@ -578,6 +892,8 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
         "layout(set=0,binding=23,std430) buffer Mesh {uint count,cap,stats[14];uvec4 v[];} mesh;\n"
         "const int category=%d;\n", path ?
             "layout(triangles,invocations=31) in; layout(triangle_strip,max_vertices=31) out;" :
+            (course||harbor) ? "layout(triangles) in; layout(triangle_strip,max_vertices=35) out;" :
+            paving ? "layout(triangles,invocations=13) in; layout(triangle_strip,max_vertices=25) out;" :
             ridge ? "layout(triangles) in; layout(triangle_strip,max_vertices=12) out; layout(location=8) flat in mat3x4 project[]; layout(location=8) out vec4 ridgePoint;" :
             "layout(triangles) in; layout(triangle_strip,max_vertices=3) out;", kind);
     for (int i=0;i<13;i++) if (outputs & (1u<<i))
@@ -586,12 +902,28 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
         pos+=snprintf(s+pos,16384-pos,
             "layout(set=1,binding=%d) uniform sampler2D leaf;\n%s",
             32 + (cutout<0 ? -cutout : (cutout-1)%3), (cutout<0 || cutout>3) ? "layout(set=1,binding=8,std140) uniform Leaf {uvec4 cb8[2];};\n" : "");
+    if(harbor){
+        if(pos<0 || (size_t)pos+sizeof path_capture+sizeof harbor_shader+4200>=16384){free(s);return NULL;}
+        pos+=snprintf(s+pos,16384-pos,"%s%s",path_capture,harbor_shader);
+    }
+    if(course){
+        if(pos<0 || (size_t)pos+sizeof path_capture+sizeof course_shader+5500>=16384){free(s);return NULL;}
+        pos+=snprintf(s+pos,16384-pos,"%s%s",path_capture,course_shader);
+    }
+    if(paving){
+        if(pos<0 || (size_t)pos+sizeof path_capture+sizeof paving_shader+5500>=16384){free(s);return NULL;}
+        pos+=snprintf(s+pos,16384-pos,"%s%s",path_capture,paving_shader);
+    }
     if(ridge && (pos<0 || (size_t)pos+sizeof ridge_patch+6000>=16384)){free(s);return NULL;}
     if(path){
         if(pos<0 || (size_t)pos+sizeof path_capture+sizeof relief+5500>=16384){free(s);return NULL;}
         pos+=snprintf(s+pos,16384-pos,"%s%s",path_capture,relief);
     }
-    if (mode==WORLD_THRESHOLD)
+    bool separateMask=kind==1 && mode==WORLD_SOLID &&
+                      ((outputs==15 && cutout==6) || (outputs==31 && cutout==5));
+    // Split coverage draws retain the guest depth pass cutoff in CB7[1].z.
+    bool nativeThreshold=mode==WORLD_THRESHOLD || (separateMask && hasCB7);
+    if (nativeThreshold)
         pos+=snprintf(s+pos,16384-pos,
             "layout(set=1,binding=7,std140) uniform Coverage {uvec4 cb7[2];};\n");
     pos+=snprintf(s+pos,16384-pos,
@@ -613,7 +945,8 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
             " vec4 tr=%s;\n"
             " vec2 uv=((face==0u?(a0[0].xy+a0[1].xy+a0[2].xy)/3.:center)-tr.zw)*tr.xy;\n"
             " rgb=packUnorm4x8(vec4(textureLod(leaf,vec2(uv.x,1.-uv.y),3.).rgb,1.));\n",transform);
-    if (cutout>0 && mode!=WORLD_SOLID)
+    if(separateMask)pos+=snprintf(s+pos,16384-pos," if(enabled[0]==507u){\n");
+    if (separateMask || (cutout>0 && mode!=WORLD_SOLID))
         pos+=snprintf(s+pos,16384-pos,
             " vec4 tr=%s; vec2 uv[3];\n"
             " for(int i=0;i<3;i++){uv[i]=(a0[i].xy-tr.zw)*tr.xy; if(category!=3)uv[i].y=1.-uv[i].y;}\n"
@@ -624,8 +957,10 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
             "  vec4 c=textureLod(leaf,uv[0]+b.x*(uv[1]-uv[0])+b.y*(uv[2]-uv[0]),0.);\n"
             "  if(c.a>=threshold){opacity[j>>5]|=1u<<(j&31);alb+=c.rgb;samples++;}\n"
             " }\n"
-            " if(samples==0.)return; rgb=packUnorm4x8(vec4(alb/samples,1.));\n",
-            transform,mode==WORLD_THRESHOLD ? "uintBitsToFloat(cb7[1].z)" : ".5");
+            " %s\n",
+            transform,nativeThreshold ? "uintBitsToFloat(cb7[1].z)" : ".5",
+            separateMask ? "if(samples>0.)rgb=packUnorm4x8(vec4(alb/samples,1.)); }" :
+                      "if(samples==0.)return; rgb=packUnorm4x8(vec4(alb/samples,1.));");
     pos+=snprintf(s+pos,16384-pos,
         " uint idx;\n"
         " if(category==4){\n"
@@ -667,7 +1002,7 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
         "%s\n"
         "void main(){%scapture(vec3(0),vec3(0),vec3(0),vec2(0),0u);if(enabled[0]==3u)return;for(int i=0;i<3;i++){gl_Position=gl_in[i].gl_Position;\n",
         ridge ? ridge_patch : "",
-        ridge ? "if(enabled[0]>512u && ridgePatch())return;" : path ? "if(gl_InvocationID!=0){stonePatch();return;}" : "");
+        ridge ? "if(enabled[0]>512u && ridgePatch())return;" : paving ? "if(gl_InvocationID!=0){pavingStrip();return;}" : (course||harbor) ? "if(enabled[0]>=16777216u){courseStrip();return;}" : path ? "if(gl_InvocationID!=0){stonePatch();return;}" : "");
     for (int i=0;i<13;i++) if (outputs & (1u<<i))
         pos+=snprintf(s+pos,16384-pos,"v%d=a%d[i];\n",i,i);
     if(ridge)pos+=snprintf(s+pos,16384-pos,"ridgePoint=enabled[0]>512u && abs(world[i].w)>1e-6 ? vec4(world[i].xyz/world[i].w,.01*float(enabled[0]&127u)) : vec4(0);\n");

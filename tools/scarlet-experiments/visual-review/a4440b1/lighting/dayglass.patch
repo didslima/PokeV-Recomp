@@ -1,0 +1,234 @@
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -8114,7 +8114,47 @@
+     VkImageView meter;
+     float transmission;
+     bool sky, sky_audit;
++    bool distributed;
+ } window_scene;
++// Host-coherent, one target frame only, no attachment changes.
++static struct {VkBuffer buf; VmaAllocation mem; uint32_t *p; uint64_t va,frame; unsigned w,h;} pane_test;
++static void pane_begin(unsigned w,unsigned h) {
++    const char *at=ENV("SCARLET_PANE_OBSERVE");
++    if(!at||vk_frame_counter()!=strtoull(at,NULL,10)||pane_test.buf||!g_vk.ssbo_chunks||!w||!h||w>4096||h>4096)return;
++    VkBufferCreateInfo b={.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,.size=4ull*w*h,.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT};
++    VmaAllocationCreateInfo a={.usage=VMA_MEMORY_USAGE_AUTO,.flags=VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT|VMA_ALLOCATION_CREATE_MAPPED_BIT,.requiredFlags=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT};
++    VmaAllocationInfo info;
++    if(vmaCreateBuffer(g_vk.vma,&b,&a,&pane_test.buf,&pane_test.mem,&info)!=VK_SUCCESS)return;
++    pane_test.p=info.pMappedData;
++    memset(pane_test.p,0,b.size);
++    VkBufferDeviceAddressInfo v={.sType=VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,.buffer=pane_test.buf};
++    pane_test.va=vkGetBufferDeviceAddress(g_vk.dev,&v);
++    pane_test.frame=vk_frame_counter();
++    pane_test.w=w;pane_test.h=h;
++    LOG("[pane] observing %llu %ux%u\n",(unsigned long long)pane_test.frame,w,h);
++}
++static void pane_end(uint64_t frame) {
++    if(!pane_test.buf||frame<=pane_test.frame)return;
++    vk_end_pass();
++    VkMemoryBarrier2 m={.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
++        .srcStageMask=VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,.srcAccessMask=VK_ACCESS_2_SHADER_WRITE_BIT,
++        .dstStageMask=VK_PIPELINE_STAGE_2_HOST_BIT,.dstAccessMask=VK_ACCESS_2_HOST_READ_BIT};
++    VkDependencyInfo di={.sType=VK_STRUCTURE_TYPE_DEPENDENCY_INFO,.memoryBarrierCount=1,.pMemoryBarriers=&m};
++    rec_CmdPipelineBarrier2(vk_cmd(),&di);
++    renderer_flush();
++    FILE *f=fopen("build/pane.bin","wb");
++    unsigned touched=0;
++    if(f){
++        uint32_t hdr[2]={pane_test.w,pane_test.h};fwrite(hdr,4,2,f);
++        for(unsigned i=0;i<pane_test.w*pane_test.h;i++)if(pane_test.p[i]){
++            uint32_t row[2]={i,pane_test.p[i]};fwrite(row,4,2,f);touched++;
++        }
++        fclose(f);
++    }
++    LOG("[pane] %u unique raster addresses\n",touched);
++    vmaDestroyBuffer(g_vk.vma,pane_test.buf,pane_test.mem);
++    memset(&pane_test,0,sizeof pane_test);
++}
+ // The exterior backdrop is a forward draw after deferred lighting. Its material
+ // chooses a directional source with CB7[33].y, just as opaque geometry selects
+ // a source by stencil. Carry the selector for one frame, never the lit color.
+@@ -8298,10 +8338,14 @@
+                         rs[22][0]=window_scene.transmission;
+                     rs[22][1]=window_scene.sky;
+                     rs[22][2]=window_scene.sky_audit;
++                    rs[22][3]=window_scene.distributed;
+                     if (!logged) LOG("[world] traced forward glass %ux%u transmission %.3f sky %d audit %d\n",window_scene.target->width,window_scene.target->height,rs[22][0],window_scene.sky,window_scene.sky_audit);
+                     logged=true;
+                 }
+-                nt=22;
++                memset(rs[23],0,16);
++                if(window && pane_test.va && pane_test.frame==vk_frame_counter() && rs[20][0]==pane_test.w && rs[20][1]==pane_test.h)
++                    memcpy(rs[23],&pane_test.va,sizeof pane_test.va);
++                nt=23;
+             }
+             if (stage == 1 && (p->world_inline || p->world_probe)) {
+                 memset(rs+nt+1,0,(17-nt)*sizeof rs[0]);
+@@ -12751,6 +12795,23 @@
+     return v ? (float)atof(v) : def;
+ }
+ 
++
++// Optional material-pair diagnostic only. Keep the guest clock, light paths,
++// ray sampling phase, motion vectors and temporal accumulation running.
++static uint64_t light_pair_window(uint64_t f) {
++    if (gtao_env("SCARLET_PAIR_LOCK",0)!=1.f) return 0;
++    float n=gtao_env("LARECOMP_MATERIAL_PAIR",0);
++    if (!(n>=1.f && n<=16777215.f) || n!=(float)(uint64_t)n) return 0;
++    uint64_t a=(uint64_t)n;
++    return f+4>=a && f<=a+34 ? a : 0;
++}
++static float light_cloud_time(uint64_t frame,uint64_t a) {
++    return (float)((a ? (a>4?a-4:0) : frame)%2592000u)/60.f;
++}
++static bool light_hold_ev(uint64_t f,uint64_t a,bool valid) {
++    return a && f>a && valid;
++}
++
+ // F1 > Ambient occlusion (ambient_occlusion: 0 off, 1 low, 2 medium, 3 high; LARECOMP_GTAO=<0-3> overrides it)
+ static int gtao_level(void) {
+     static int env = -2;  // (read once: it is asked on every draw, and getenv is slow on Windows)
+@@ -12987,7 +13048,18 @@
+                 if (!portals && water_path_enabled() && gtao_env("LARECOMP_WORLD_DOME",0))
+                     world_cloud[0]=rain_coverage(world_cloud[0],rain_target,amount);
+             }
+-            world_cloud[1]=(float)(frame%2592000u)/60.f;
++            uint64_t lock=light_pair_window(vk_frame_counter());
++            world_cloud[1]=light_cloud_time(frame,lock);
++            if (lock) {
++                static uint64_t held;
++                static float coverage;
++                if (held!=lock) { held=lock; coverage=world_cloud[0]; }
++                world_cloud[0]=coverage;
++                uint64_t f=vk_frame_counter();
++                if (f==lock || f==lock+32)
++                    LOG("[pair-light] cloud frame=%llu time=%.6f coverage=%.5f\n",
++                        (unsigned long long)f,world_cloud[1],world_cloud[0]);
++            }
+             memcpy(params_pc+1,world_cloud,sizeof world_cloud);
+             for (int i=0;i<4;i++) params_pc[4+i]=(float)((address>>(16*i))&65535u);
+         }
+@@ -13328,6 +13400,7 @@
+ static TexBackend *skin_pair[2], *world_pair[2], *transmission_dump, *transmission_off, *transmission_on;
+ static uint64_t skin_pair_frame;
+ void vk_save_skin_pair(uint64_t frame) {
++    pane_end(frame);
+     if (palette_pair[0]) {
+         renderer_save_texture_tex(palette_pair[0],"build/palette_off.png");
+         renderer_save_texture_tex(palette_pair[1],"build/palette_on.png");
+@@ -14960,6 +15033,11 @@
+         if (skip_native_light && ((unsigned)water_path_pc[27]&1u)) {
+             window_scene.frame=vk_frame_counter()+1;
+             window_scene.target=tb;
++            pane_begin(tb->width,tb->height);
++            uint64_t wf=vk_frame_counter(),wn=light_pair_window(wf);
++            window_scene.distributed=wn && wf>wn && wf<=wn+32 && gtao_env("SCARLET_SKY_DISTRIBUTION",0)==1.f;
++            if(wn && (wf==wn || wf==wn+1 || wf==wn+32))
++                LOG("[window-diffuse] frame=%llu distribution=%d\n",(unsigned long long)wf,window_scene.distributed);
+             window_scene.meter=VK_NULL_HANDLE;
+             window_scene.sky_audit=gtao_env("LARECOMP_WORLD_GLASS_AUDIT",0)>0;
+             window_scene.sky=gtao_env("LARECOMP_WORLD_GLASS_SKY",1)>0;
+@@ -14980,7 +15058,12 @@
+             TexBackend *meter=post_image_f(48+k,1,1,VK_FORMAT_R32_SFLOAT);
+             VkImageView old=valid?post_view(post_image_f(49-k,1,1,VK_FORMAT_R32_SFLOAT)):target;
+             VkImageView samples[]={target,dnow,old};
+-            float controls[32]={key,3.f*night+1.5f*day,valid};
++            uint64_t lock=room_active ? 0 : light_pair_window(f);
++            bool hold=light_hold_ev(f,lock,valid);
++            if (lock && (f==lock || f==lock+32 || (f>lock && !valid)))
++                LOG("[pair-light] meter frame=%llu valid=%d hold=%d key=%.6f\n",
++                    (unsigned long long)f,(int)valid,(int)hold,key);
++            float controls[32]={key,3.f*night+1.5f*day,valid,hold};
+             post_pc_big=controls;
+             post_pass(vk_cmd(),"world_adapt.frag",samples,3,meter,NULL,false);
+             VkImageView gain=post_view(meter);
+--- a/runtime/nvn/vulkan/shaders.c
++++ b/runtime/nvn/vulkan/shaders.c
+@@ -509,6 +509,7 @@
+             "layout(push_constant) uniform Params {vec4 controls;} pc;\n"
+             "layout(location=0) out float ev;\n"
+             "void main(){\n"
++            "    if(pc.controls.w>.5){ev=texelFetch(prior,ivec2(0),0).r;return;}\n"
+             "    ivec2 size=textureSize(hdr,0);\n"
+             "    float sum=0.,count=0.;\n"
+             "    for(int y=0;y<18;y++)for(int x=0;x<32;x++){\n"
+--- a/runtime/nvn/vulkan/ray_capture.c
++++ b/runtime/nvn/vulkan/ray_capture.c
+@@ -961,7 +961,31 @@
+             "    float opacity=1.-(1.-F)*transmission;\n"
+             "    return vec4(incident*(F/max(opacity,1e-6)),coverage*opacity);\n"
+             "}\n"
++            "layout(early_fragment_tests) in;\n"
++            "layout(buffer_reference,std430,buffer_reference_align=4) buffer PaneBits {uint bits[];};\n"
++            "// Integrate the visible part of the projected hemisphere disk. At lateral\n"
++            "// coordinate u, the sky occupies v in [-N.y,1]*sqrt(1-u*u). Two points\n"
++            "// along each axis retain the constant and quadratic projected moments.\n"
++            "vec3 paneSkylight(vec3 P, vec3 N, vec3 L){\n"
++            "    vec3 side=cross(N,vec3(0,1,0));\n"
++            "    side=dot(side,side)>1e-8?normalize(side):vec3(1,0,0);\n"
++            "    vec3 up=cross(side,N);\n"
++            "    vec3 sum=vec3(0);\n"
++            "    for(int q=0;q<4;q++){\n"
++            "        float x=(q&1)==0?-.5:.5;\n"
++            "        float y=.86602540378*mix(-N.y,1.,(q&2)==0?.2113248654:.7886751346);\n"
++            "        float z=sqrt(max(0.,.75-y*y));\n"
++            "        vec3 wi=normalize(x*side+y*up+z*N);\n"
++            "        float v=sunlit(P,wi);\n"
++            "        if(v>0.)sum+=v*cloudSky(P,wi,L,rscale[18].rgb,airLight(wi,L),rscale[21].zw,8);\n"
++            "    }\n"
++            "    return sum*(.125*(1.+N.y));\n"
++            "}\n"
+             "vec4 glassMirror(float coverage){\n"
++            "    bool observe=any(notEqual(floatBitsToUint(rscale[23].xy),uvec2(0)));\n"
++            "    bool corrected=rscale[22].w>.5;\n"
++            "    float delta=0.;\n"
++            "    uint flags=1u;\n"
+             "    vec2 uv=gl_FragCoord.xy/rscale[20].xy;\n"
+             "    mat4 relativeVP=mat4(rscale[12],rscale[13],rscale[14],rscale[15]);\n"
+             "    vec4 h=relativeVP*vec4((uv*2.-1.)*vec2(1.,-1.),gl_FragCoord.z,1.);\n"
+@@ -1000,17 +1024,39 @@
+             "        if(nl>0.)radiance+=rho*rscale[18].rgb*\n"
+             "            (nl*sunlit(pt,L)*cloudShadow(pt,L,rscale[21].zw)/3.14159265);\n"
+             "        // Match the projected sky contribution on reflected water hits.\n"
++            "        flags|=2u;\n"
+             "        if(rscale[22].y>0.&&N.y>-.999){\n"
+-            "            vec3 wi=normalize(N+vec3(0,1,0));\n"
+-            "            float w=.5*(1.+N.y)*sunlit(pt,wi);\n"
+-            "            if(w>0.){\n"
+-            "                vec3 bounce=rho*w*cloudSky(pt,wi,L,rscale[18].rgb,airLight(wi,L),rscale[21].zw,8);\n"
+-            "                radiance+=bounce;\n"
+-            "                if(any(greaterThan(bounce,vec3(0))))audit=vec3(0,1,0);\n"
++            "            vec3 prior=vec3(0),revised=vec3(0);\n"
++            "            if(!corrected||observe){\n"
++            "                vec3 wi=normalize(N+vec3(0,1,0));\n"
++            "                float w=.5*(1.+N.y)*sunlit(pt,wi);\n"
++            "                if(w>0.)prior=rho*w*cloudSky(pt,wi,L,rscale[18].rgb,airLight(wi,L),rscale[21].zw,8);\n"
+             "            }\n"
++            "            if(corrected||observe)revised=rho*paneSkylight(pt,N,L);\n"
++            "            if(observe){\n"
++            "                vec3 lum=vec3(.2126,.7152,.0722);\n"
++            "                if(dot(lum,prior+radiance)<1e-6)flags|=4u;\n"
++            "                if(dot(lum,revised+radiance)<1e-6)flags|=8u;\n"
++            "                if(dot(lum,prior)>1e-6)flags|=16u;\n"
++            "                if(dot(lum,revised)>1e-6)flags|=32u;\n"
++            "                delta=dot(lum,revised-prior);\n"
++            "            }\n"
++            "            vec3 bounce=corrected?revised:prior;\n"
++            "            radiance+=bounce;\n"
++            "            if(any(greaterThan(bounce,vec3(0))))audit=vec3(0,1,0);\n"
+             "        }\n"
+             "        float fog=reflectedHaze(localPos,D,dist);\n"
++            "        delta*=1.-fog;\n"
+             "        if(fog>0.)radiance=mix(radiance,airHorizon(D,L),fog);\n"
++            "    }\n"
++            "    if(observe&&!gl_HelperInvocation && coverage>0. && all(lessThan(gl_FragCoord.xy,rscale[20].xy))){\n"
++            "        float diff=delta*gain*F*clamp(coverage,0.,1.);\n"
++            "        if(diff>0.)flags|=64u;\n"
++            "        if(diff<0.)flags|=128u;\n"
++            "        uint packed=(uint(min(round(abs(diff)*1048576.),16777214.))<<8u)|flags;\n"
++            "        uint index=uint(gl_FragCoord.y)*uint(rscale[20].x)+uint(gl_FragCoord.x);\n"
++            "        PaneBits records=PaneBits(floatBitsToUint(rscale[23].xy));\n"
++            "        atomicMax(records.bits[index],packed);\n"
+             "    }\n"
+             "    if(rscale[22].z>0.)return vec4(audit,1);\n"
+             "    return glassLayer(radiance*gain,F,coverage,rscale[22].x);\n"

@@ -5,6 +5,9 @@
     "layout(buffer_reference,std430,buffer_reference_align=16) readonly buffer Mesh {uvec4 v[];};\n"\
     "#ifdef WORLD_PROXY_DEPTH\n"\
     "mat4 proxyVP;\n"\
+    "#ifdef WORLD_RETAINED_BANKS\n"\
+    "uint retainedStart=0xffffffffu;\n"\
+    "#endif\n"\
     "// A simplified shadow caster can sit in front of the real door or\n"\
     "// cutout. Reject only proxy hits contradicted by camera depth. Use\n"\
     "// the nearest of four reversed-depth samples to guard silhouettes.\n"\
@@ -106,6 +109,20 @@
     "        bool proxy=(mesh.v[i].w>>24)==253u;\n"\
     "#ifdef WORLD_PROXY_DEPTH\n"\
     "        if(proxy&&falseProxy(origin+dir*rayQueryGetIntersectionTEXT(q,false)))continue;\n"\
+    "#ifdef WORLD_RETAINED_BANKS\n"\
+    "        // Previous terrain meshes can intersect the visible bank after a LOD switch.\n"\
+    "        // Leave live, emissive, masked and offscreen candidates untouched.\n"\
+    "        if(i>=retainedStart && payload && mesh.v[i+1].w==0u){\n"\
+    "            uint code=mesh.v[i+2].w&63u;\n"\
+    "            float tHit=rayQueryGetIntersectionTEXT(q,false);\n"\
+    "            if(code>=12u && code<=15u && tHit<=.10){\n"\
+    "                vec3 a=uintBitsToFloat(mesh.v[i].xyz);\n"\
+    "                vec3 fn=cross(uintBitsToFloat(mesh.v[i+1].xyz)-a,uintBitsToFloat(mesh.v[i+2].xyz)-a);\n"\
+    "                if(fn.y*fn.y>.64*dot(fn,fn) && dot(fn,dir)>0. &&\n"\
+    "                   falseProxy(origin+dir*tHit))continue;\n"\
+    "            }\n"\
+    "        }\n"\
+    "#endif\n"\
     "#endif\n"\
     "#ifdef WORLD_LANTERN\n"\
     "        if(proxy&&shadow&&lampConnection){\n"\

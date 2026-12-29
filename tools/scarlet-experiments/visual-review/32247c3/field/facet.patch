@@ -1,0 +1,127 @@
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -2681,6 +2681,80 @@
+         "    vec2 rockNormalUV=uvs(vec2(as_f(r23),as_f(r24)),rscale[1]);\n";
+     static const char body[]=
+     "\n"
++    "\n"
++    "    if(rscale[19].x==7971.){\n"
++    "        mat3 basis=mat3(uintBitsToFloat(cb5[0].xyw),uintBitsToFloat(cb5[1].xyw),uintBitsToFloat(cb5[2].xyw));\n"
++    "        if(abs(determinant(basis))>.00001){\n"
++    "            mat3 inv=inverse(basis);\n"
++    "            vec3 rel=inv*v4.xyw;\n"
++    "            vec3 P=inv*(v4.xyw-uintBitsToFloat(cb5[3].xyw));\n"
++    "            vec3 dx=inv*dFdx(v4.xyw),dy=inv*dFdy(v4.xyw);\n"
++    "            vec3 N=vec3(as_f(r23),as_f(r24),as_f(r25));\n"
++    "            vec3 T=vec3(as_f(r27),as_f(r26),as_f(r29));\n"
++    "            vec3 B=vec3(as_f(r28),as_f(r30),as_f(r31));\n"
++    "            float turf=as_f(r9); // resolved native blend, after authoring bias and threshold\n"
++    "            float d=length(rel), footprint=max(length(dx),length(dy));\n"
++    "            float fade=(1.-smoothstep(.005,.16,turf))*(1.-smoothstep(.63,.90,abs(N.y)))*\n"
++    "                       (1.-smoothstep(100.,235.,d))*(1.-smoothstep(.27,.75,footprint));\n"
++    "            if(fade>.002 && gl_FrontFacing && dot(N,N)>.9 && dot(N,N)<1.1){\n"
++    "                vec3 sun=normalize(rscale[19].yzw);\n"
++    "                // Scalar fields interpolate continuously within each tetrahedron.\n"
++    "                // Their analytic gradients are flat, unlike noise filtered per\n"
++    "                // pixel. Warp smaller breaks with the broad underlying strata.\n"
++    "                vec3 offset=vec3(0.),slope=vec3(0.);\n"
++    "                float mass=0.,faceTone=0.;\n"
++    "                for(int level=0;level<3;level++){\n"
++    "                    vec3 u=level==0 ? vec3(.081,.037,.045) : level==1 ? vec3(.176,-.068,-.114) : vec3(.399,.135,.158);\n"
++    "                    vec3 v=level==0 ? vec3(-.031,.235,.025) : level==1 ? vec3(.105,.555,.077) : vec3(-.217,1.395,.110);\n"
++    "                    vec3 w=level==0 ? vec3(-.042,.016,.096) : level==1 ? vec3(.118,.05,.217) : vec3(-.205,-.083,.411);\n"
++    "                    vec3 st=vec3(dot(P,u),dot(P,v),dot(P,w))+offset;\n"
++    "                    vec3 f=fract(st);\n"
++    "                    // Sort the axes with consistent ties and evaluate only\n"
++    "                    // the four corners that bound this point.\n"
++    "                    int a=f.x>=f.y ? 0:1;\n"
++    "                    if(f.z>f[a])a=2;\n"
++    "                    int b=(a+1)%3,c=(a+2)%3;\n"
++    "                    if(f[b]<f[c]){int k=b;b=c;c=k;}\n"
++    "                    uvec3 cell=uvec3(ivec3(floor(st)));\n"
++    "                    uvec3 j=uvec3(0x9e3779b9u,0x85ebca6bu,0xc2b2ae35u);\n"
++    "                    uint origin=cell.x*j.x+cell.y*j.y+cell.z*j.z+uint(level)*0x27d4eb2du;\n"
++    "                    uvec4 h=origin+uvec4(0u,j[a],j[a]+j[b],j.x+j.y+j.z);\n"
++    "                    h^=h>>16;h*=0x7feb352du;h^=h>>15;h*=0x846ca68bu;h^=h>>16;\n"
++    "                    vec4 l=vec4(h>>8)*(2./16777215.)-1.;\n"
++    "                    vec3 g=vec3(0.);\n"
++    "                    g[a]=l.y-l.x;g[b]=l.z-l.y;g[c]=l.w-l.z;\n"
++    "                    float plane=l.x+dot(g,f);\n"
++    "                    vec3 grad=g.x*u+g.y*v+g.z*w;\n"
++    "                    vec3 projected=grad-N*dot(grad,N);\n"
++    "                    vec3 direction=-projected*inversesqrt(.005+dot(projected,projected));\n"
++    "                    float facing=dot(direction,sun);\n"
++    "                    float band=level==0 ? .67 : level==1 ? .57*(1.-smoothstep(.11,.45,footprint))\n"
++    "                                                         : .29*(1.-smoothstep(.038,.175,footprint));\n"
++    "                    // Broken paint bands follow real strata. Avoid repeated outlines.\n"
++    "                    float fracture=smoothstep(-.17,.04,plane)-.5;\n"
++    "                    mass+=band*(.68*plane+.68*fracture);\n"
++    "                    faceTone+=band*facing;\n"
++    "                    slope+=band*direction;\n"
++    "                    offset+=vec3(.18,.37,-.23)*plane;\n"
++    "                }\n"
++    "                float lit=tanh(1.7*faceTone);\n"
++    "                float tone=tanh(1.43*mass+.72*faceTone);\n"
++    "                vec3 source=vec3(as_f(r4),as_f(r5),as_f(r6));\n"
++    "                // Warm planes turn into the live key. The blue-grey recesses\n"
++    "                // still receive the game's actual shadows, cloud and fog.\n"
++    "                vec3 multiplier=vec3(1.125+.56*tone)+vec3(.19,.012,-.166)*lit;\n"
++    "                vec3 painted=source*clamp(multiplier,vec3(.43),vec3(1.87));\n"
++    "                vec3 outRock=mix(source,painted,fade);\n"
++    "                r4=as_u(outRock.r);r5=as_u(outRock.g);r6=as_u(outRock.b);\n"
++    "                vec2 basisXY=vec2(as_f(r32),as_f(r34));\n"
++    "                vec2 delta=vec2(dot(T,slope),dot(B,slope))*.30;\n"
++    "                vec3 oldN=T*basisXY.x+B*basisXY.y+N*sqrt(max(0.,1.-dot(basisXY,basisXY)));\n"
++    "                float guard=smoothstep(.04,.38,dot(oldN,-normalize(rel)))*(1.-smoothstep(.44,.77,length(basisXY)));\n"
++    "                vec2 result=basisXY+delta*(fade*guard*.285/sqrt(.081225+dot(delta,delta)));\n"
++    "                r32=as_u(result.x);r34=as_u(result.y);\n"
++    "            }\n"
++    "        }\n"
++    "    }\n"
+     "    // Executed immediately after the game's final grass blend factor (r9).\n"
+     "    // r32/r34 contain first-layer tangent slopes before Z reconstruction.\n"
+     "    if(rscale[20].w==17.){\n"
+@@ -8166,6 +8240,7 @@
+ static bool room_active;
+ static float room_exposure;
+ static VkImageView world_air, water_emitters;
++static atomic_uint_fast64_t cliff_sun;
+ static float world_pc[32], water_path_pc[32], world_cloud[2];
+ static struct {
+     uint64_t frame;
+@@ -10535,6 +10610,7 @@
+             profiles[9]=&mineralProfile;
+         }
+     }
++    SurfaceProfile cliffPalette={0};
+     SurfaceProfile lampExtent={0},lampAddress={0};
+     if(pr->road_program && pr->surface_profile && !raster_discard && st.rt.ncolor==8 &&
+        (st.stencil_ref[0]&255)==1 && st.rt.depth && pr->fi->ntex>=5 &&
+@@ -10583,6 +10659,14 @@
+                         NvnTexture *map=FTEX(slots[j]);
+                         const TexBackend *be=map?map->backend:NULL;
+                         valid=be && be->data_hash==ids[j];
++                    }
++                    if(valid && pr->mineral && !profiles[8] && ENV("SCARLET_FACET") &&
++                       !strcmp(ENV("SCARLET_FACET"),"1")){
++                        uint64_t packed=atomic_load(&cliff_sun);
++                        for(int j=0;j<3;j++)cliffPalette.value[j+1]=(float)((packed>>(16*j))&65535u)/32767.f-1.f;
++                        cliffPalette.value[0]=7971.f;
++                        bool applyCliff=packed!=0;
++                        if(applyCliff)profiles[8]=&cliffPalette;
+                     }
+                     if(valid)lampExtent.value[3]=alt?7970.f:7969.f;
+                 }
+@@ -13082,6 +13166,12 @@
+                 memcpy(world_pc+24,key+3,12);
+             }
+             world_light_arc(pc+20,gtao_env("LARECOMP_WORLD_SOLAR_ARC",0));
++            if(ENV("SCARLET_FACET") && !strcmp(ENV("SCARLET_FACET"),"1")){
++                uint64_t packed=0;
++                for(int j=0;j<3;j++)
++                    packed|=(uint64_t)lroundf(32767.f*(1.f+fminf(1.f,fmaxf(-1.f,pc[20+j]))))<<(16*j);
++                atomic_store(&cliff_sun,packed);
++            }
+             memcpy(world_pc+20,pc+20,3*sizeof(float));
+             // The game keeps elevation close to 40 degrees even at night.
+             // Classify the incoming beam before atmospheric extinction,

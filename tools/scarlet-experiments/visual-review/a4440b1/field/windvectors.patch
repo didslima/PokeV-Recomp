@@ -1,0 +1,72 @@
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -2407,7 +2407,7 @@
+     VkShaderModule gs;       // layered drawing without shaderOutputLayer (layer_gs.h); or NULL
+     bool capture_mixed;   // only allow known opaque materials on mixed passes
+     int stone;             // albedo slot for optional stone displacement
+-    bool surface_profile, hedge_program, inlay_program, mineral, lamp_program, lawn_program;
++    bool surface_profile, hedge_program, inlay_program, mineral, lamp_program, lawn_program, plant_motion;
+     bool world_point, world_inline, world_probe, world_window, world_rain;
+     int world_kind, world_cutout;
+     uint8_t grass_cluster;
+@@ -3270,6 +3270,17 @@
+             if ((foliage || cascade) && hash!=0xc79ca6d14538aa7eull && (p->vi->out_mask & 1) &&
+                 strstr(p->fi->msl,binding) && (!transform || strstr(p->fi->msl,"cb8[1]")))
+                 p->world_cutout = world_coverage(p->fi->msl,slot+1+(transform?3:0));
++            // Match the exact wind scroll, interaction and instancing
++            // layout. No skinned meshes or indirect compute culling.
++            p->plant_motion=(hash==0x43c5602763354e94ull || hash==0x14e8ebfd40f0801cull ||
++                hash==0xff8ebc7694b68f1aull || hash==0x985783b0d6337f30ull ||
++                hash==0x7445a74eeafa92f0ull || hash==0x580e43a9f214ad9cull) &&
++                (p->world_kind==1||p->world_kind==2) && !p->vi->uses_gmem &&
++                (p->vi->cbuf_mask&0x2f0u)==0x2f0u &&
++                (p->vi->cbuf_mask&0x3fc00u)==0u &&
++                strstr(p->vi->msl,"cb4[55][3]") && strstr(p->vi->msl,"cb4[54][0]") &&
++                strstr(p->vi->msl,"cb4[56][0]") && strstr(p->vi->msl,"gl_InstanceIndex") &&
++                ENV("SCARLET_PLANT_MOTION") && !strcmp(ENV("SCARLET_PLANT_MOTION"),"1");
+             // The sparse cliff variant reads two normal channels from t3.
+             // Its first color layer uses t1 and the cb8[1] UV transform.
+             if (hash == 0x3d29d0c7102a6831ull && p->vi->out_mask == 61 &&
+@@ -17652,6 +17663,11 @@
+     // Scarlet's tall and short grass use different vertex addresses.
+     // Identify the captured grass material and its wind/instance layout.
+     // An explicit LARECOMP_OBJMV_WIND list still overrides discovery.
++    // Reuse the current instance lists and their matching per-batch
++    // constants. Only the camera (5) and wind (4) belong to the previous
++    // frame. Instance order and the visible batch can change each frame.
++    if (mo_wind_auto && pr->capture_slots==9 && pr->plant_motion)
++        return (1u<<31) | 0x3c0u;
+     if (mo_wind_auto && pr->capture_slots==9 && pr->world_kind==5 &&
+         pr->vi && (pr->vi->cbuf_mask&0x3f0u)==0x3f0u)
+         return (1u<<31) | (1u<<9) | (1u<<6);
+@@ -17696,6 +17712,8 @@
+     bool pvd = mo_pv_draw;  // (a menu's character / Pokémon image, pv_*: its own motion image, objmv_replay_pv)
+     if (gmem || !objmv_on() || !(pvd || fsr2_scene_pass())) return;
+     uint32_t wkeep = mo_wind_keep(pr);
++    if(pr->plant_motion && mo_wind_auto &&
++       ((st.stencil_ref[0]&255)!=1 || st.rt.ncolor!=8 || dc->kind==2))return;
+     bool wind = wkeep != 0;
+     if (!wind) {
+         if (!xm_buf || !st.nstream || ss.vb[0] != xm_buf || !(ss.vb_known & 1) || st.stream[0][0] != 12 || st.stream[0][1]) return;
+@@ -17741,6 +17759,21 @@
+         uint64_t key = v0.addr ^ ((uint64_t)(uintptr_t)pr * 0x9E3779B97F4A7C15ull) ^ (k * 0xC2B2AE3D27D4EB4Full);
+         MvCbuf *c = mo_cbuf(key ? key : 1, f);
+         if (!c) break;
++        // A swath of flowers can reuse one mesh over many draws. Our
++        // only previous state is camera and weather. If their data is
++        // identical, avoid using another slot in the actor draw table.
++        if(pr->plant_motion && mo_wind_auto && c->frame[cur]==f &&
++           c->mask==mask && c->size==v0.size && (mask & ~wkeep)==0x30u){
++            bool same=true;
++            for(int j=4;j<=5;j++){
++                Range u=st.ubuf[0][j-3];
++                if(!u.addr||!u.size||u.size>65536||c->len[cur][j]!=u.size||
++                   memcmp((const void *)(uintptr_t)u.addr,c->data[cur][j],u.size)){
++                    same=false;break;
++                }
++            }
++            if(same){e=c;break;}
++        }
+         if (c->frame[cur] != f) { e = c; break; }  // (the first of the pair's entries not taken yet this frame)
+     }
+     if (!e) {
