@@ -27,6 +27,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "../hle.h"
 #include "../platform.h"
 #include "../rt.h"
 
@@ -647,14 +648,23 @@ static void hang_state(const char *pfx) {
     }
 }
 
-static _Atomic uint64_t hang_t_start;  // the GPU device setup (rq_hang_watch_start)
+static _Atomic uint64_t hang_t_start;  // the GPU device setup (rq_hang_watch_start); 0 while torn down (start screen)
+static _Atomic uint64_t hang_epoch;    // bumped on reset so hang_check drops stale frame/report state
 static bool hang_check(uint64_t limit, char *why, size_t nwhy) {
-    static uint64_t last_frames, frames_at;
+    static uint64_t last_frames, frames_at, seen_epoch;
     static bool reported_first, reported_stall;
     static uint64_t reported_since[NWATCH];
     uint64_t t_start = atomic_load(&hang_t_start);
     if (!t_start) return false;
     uint64_t now = plat_now_ns();
+    uint64_t ep = atomic_load(&hang_epoch);
+    if (ep != seen_epoch) {
+        seen_epoch = ep;
+        last_frames = 0;
+        frames_at = now;
+        reported_first = reported_stall = false;
+        memset(reported_since, 0, sizeof reported_since);
+    }
     if (!frames_at) frames_at = now;
     extern uint64_t renderer_present_count(void);
     uint64_t f = renderer_present_count() + atomic_load(&presents_done);
@@ -691,4 +701,13 @@ static void watchdog_start_once(void) {
     extern void kernel_hang_hooks(bool (*)(uint64_t, char *, size_t), void (*)(const char *));
     kernel_hang_hooks(hang_check, hang_state);
 }
-void rq_hang_watch_start(void) { pthread_once(&wd_once, watchdog_start_once); }
+void rq_hang_watch_start(void) {
+    pthread_once(&wd_once, watchdog_start_once);
+    if (!atomic_load(&hang_t_start)) atomic_store(&hang_t_start, plat_now_ns());
+}
+// Stop the hang watch while the game is torn down (Start Screen) so it doesn't fire a false "presenting stopped" dump
+// 30 s after returning from the game (issue #260).
+RT_ON_RESET(rq_hang_watch_reset) {
+    atomic_store(&hang_t_start, 0);
+    atomic_fetch_add(&hang_epoch, 1);
+}
