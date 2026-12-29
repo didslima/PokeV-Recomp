@@ -27,6 +27,8 @@
 #define PAINT_BLOCK_GLSL \
     "layout(binding=0) uniform sampler2D profile;\n" \
     "layout(binding=1) uniform sampler2D depth;\n" \
+    "layout(binding=2) uniform sampler2D hdr;\n" \
+    "layout(binding=3) uniform sampler2D depthNow;\n" \
     "layout(location=0) out vec4 result;\n" \
     "\n" \
     "void main(){\n" \
@@ -41,7 +43,12 @@
     "        vec4 m=texelFetch(profile,p,0);\n" \
     "        if(abs(m.r-.25)>.02)continue;\n" \
     "        float z=texelFetch(depth,p,0).r;\n" \
-    "        sum+=vec4(m.ba,1.,log2(max(z,1.e-7)));\n" \
+    "        // Filter lit rock only. Reject forward water and bright FX\n" \
+    "        // before gathering the broad value of the face.\n" \
+    "        if(abs(texelFetch(depthNow,p,0).r-z)>max(.000001,z*.0001))continue;\n" \
+    "        float y=dot(texelFetch(hdr,p,0).rgb,vec3(.2126,.7152,.0722));\n" \
+    "        if(y<=.015625||y>1.55)continue;\n" \
+    "        sum+=vec4(mix(m.b,m.a,.62),sqrt(y),1.,log2(max(z,1.e-7)));\n" \
     "    }\n" \
     "    result=sum*(1./16.);\n" \
     "}\n"
@@ -71,6 +78,7 @@
     "layout(binding=3) uniform usampler2D tags;\n" \
     "layout(binding=4) uniform sampler2D material;\n" \
     "layout(binding=5) uniform sampler2D visibility;\n" \
+    "layout(binding=6) uniform sampler2D accents;\n" \
     "layout(push_constant) uniform Params {mat4 invVP;vec4 eye;vec4 sun;vec4 power;vec4 options;} pc;\n" \
     "layout(location=0) out vec4 result;\n" \
     "\n" \
@@ -97,6 +105,15 @@
     "    float key=clamp(dot(n,pc.sun.xyz)*vis,0.,1.);\n" \
     "    // The tags are shared by many meshes. Use separate actor tags and\n" \
     "    // avoid painting over smooth dielectric, metal and eye highlights.\n" \
+    "    // Separate saturated luminous markings from eye highlights even\n" \
+    "    // when both share stencil 6 and black base color. Use the authored\n" \
+    "    // auxiliary texture, independent of PT exposure or weather.\n" \
+    "    if(tag==6u && pc.options.w>0. && max(a.r,max(a.g,a.b))<.065){\n" \
+    "        vec3 e=texelFetch(accents,p,0).rgb;\n" \
+    "        float high=max(e.r,max(e.g,e.b)),low=min(e.r,min(e.g,e.b));\n" \
+    "        if(high>.16 && low<high*.52)result=vec4(1.,0.,0.,0.);\n" \
+    "        return;\n" \
+    "    }\n" \
     "    if(metal>.12||a.a<.32)return;\n" \
     "    float kind=0.;\n" \
     "    if(tag==4u||tag==21u||tag==22u||tag==31u){\n" \
@@ -105,7 +122,7 @@
     "        kind=1.;\n" \
     "        bool turf=a.g>max(a.r*1.04,a.b*1.16)&&a.g>.012;\n" \
     "        bool dirt=a.r>a.g*1.08&&a.g>a.b*1.12;\n" \
-    "        if(round(nr.a*255.)==253.)kind=5.;\n" \
+    "        if(round(nr.a*255.)==253.||round(nr.a*255.)==252.)kind=5.;\n" \
     "        else if(tag==1u&&round(nr.a*255.)==254.&&!turf&&(!dirt||abs(g.y)<.89))kind=2.;\n" \
     "        else if(turf&&a.a>.56)kind=a.a>.985?3.:5.;\n" \
     "        else if(a.a>.985&&dirt)kind=4.;\n" \
@@ -143,7 +160,7 @@
     "// one uninterrupted value even when its original albedo has many flecks.\n" \
     "vec3 fold(vec3 p,float footprint){\n" \
     "    vec2 warp=vec2(wash(p.xz*.011+p.y*.021),wash(p.zx*.022-p.y*.014));\n" \
-    "    vec2 q=(p.xz+warp*9.+p.y*vec2(.16,.095))/17.;\n" \
+    "    vec2 q=(p.xz+warp*7.+p.y*vec2(.16,.095))/22.;\n" \
     "    vec2 cell=floor(q),f=fract(q);\n" \
     "    float first=10.,second=10.,id=0.,next=0.;\n" \
     "    for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){\n" \
@@ -161,9 +178,9 @@
     "    float span=fract(p.y/(29.+seed*25.)+seed*4.);\n" \
     "    float pressure=smoothstep(.03,.46,span)*(1.-smoothstep(.59,.83,span));\n" \
     "    float taper=pressure*smoothstep(.25,.55,seed);\n" \
-    "    float aa=clamp(footprint/17.,.001,.13);\n" \
-    "    float width=mix(.007,.031,seed)*taper;\n" \
-    "    float cut=(1.-smoothstep(max(0.,width-aa*.5),width+aa*.65,gap))*min(1.,width*1.6/aa)*taper;\n" \
+    "    float aa=clamp(footprint/22.,.001,.13);\n" \
+    "    float width=mix(.003,.011,seed)*taper;\n" \
+    "    float cut=(1.-smoothstep(max(0.,width-aa*.74),width+aa*1.1,gap))*min(1.,width*1.6/aa)*taper;\n" \
     "    float plane=mix(.5*(id+next),id,smoothstep(0.,aa*1.3,gap))-.5;\n" \
     "    float lip=(1.-smoothstep(0.,.11+seed*.13,gap))*plane*pressure;\n" \
     "    return vec3(plane,cut,lip)*(1.-smoothstep(.8,2.7,footprint));\n" \
@@ -192,24 +209,27 @@
     "\n" \
     "\n" \
     "float kindOf(vec4 m){return floor(m.r*8.+.5);}\n" \
-    "// Class-aware low-pass of both cosines. The original bump detail\n" \
-    "// and hard visibility return via the exact-pixel light sample.\n" \
-    "float rockPlane(vec2 uv,float z,float key){\n" \
+    "// Gather face orientation and the traced value at quarter resolution.\n" \
+    "// Use premultiplied samples across the mask. Only comparable depths and\n" \
+    "// light levels join the wash, preserving foreground and cast shadows.\n" \
+    "vec2 rockPlane(vec2 uv,float z,float key,float value){\n" \
     "    vec2 size=vec2(textureSize(blocks,0));\n" \
     "    vec2 center=uv*vec2(textureSize(profile,0))*.25;\n" \
     "    float logZ=log2(max(1.e-7,z));\n" \
     "    vec3 sum=vec3(0);\n" \
-    "    float radius=clamp(size.y/280.,.85,2.4);\n" \
-    "    for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){\n" \
-    "        vec2 s=clamp(center+vec2(i,j)*radius*1.35,vec2(.5),size-.5);\n" \
+    "    float radius=clamp(size.y/191.,.8,3.8);\n" \
+    "    for(int j=-2;j<=2;j++)for(int i=-2;i<=2;i++){\n" \
+    "        vec2 s=clamp(center+vec2(i,j)*radius,vec2(.5),size-.5);\n" \
     "        vec4 block=textureLod(blocks,s/size,0.);\n" \
-    "        float dz=abs(block.w/max(1.e-6,block.z)-logZ);\n" \
-    "        float weight=(1.-smoothstep(.064,.30,dz))/(1.+.55*float(i*i+j*j));\n" \
+    "        float inv=1./max(1.e-6,block.z);\n" \
+    "        float dz=abs(block.w*inv-logZ);\n" \
+    "        float dy=abs(block.y*inv-value);\n" \
+    "        float weight=(1.-smoothstep(.055,.20,dz))*(1.-smoothstep(.092,.235,dy));\n" \
+    "        weight*=exp2(-.34*float(i*i+j*j));\n" \
     "        sum+=block.xyz*weight;\n" \
     "    }\n" \
-    "    if(sum.z<1.e-4)return key;\n" \
-    "    float guided=mix(sum.x,sum.y,.46)/sum.z;\n" \
-    "    return mix(key,guided,.83*smoothstep(.04,.44,sum.z));\n" \
+    "    vec2 anchor=vec2(key,value);\n" \
+    "    return mix(anchor,sum.xy/max(.0001,sum.z),smoothstep(.20,1.8,sum.z));\n" \
     "}\n" \
     "\n" \
     "float keyFor(vec4 m,float kind){\n" \
@@ -325,12 +345,12 @@
     "    // band without applying the sun a second time.\n" \
     "    float shade=1.-smoothstep(.04,.44,visibility);\n" \
     "    float key=diffuse+shade*(facing-.44)*mix(.26,.12,skin);\n" \
-    "    float shadow=smoothstep(.35,.438,key);\n" \
-    "    float halfTone=smoothstep(.54,.603,key);\n" \
-    "    float sun=smoothstep(.705,.806,key);\n" \
+    "    float shadow=smoothstep(.327,.467,key);\n" \
+    "    float halfTone=smoothstep(.502,.632,key);\n" \
+    "    float sun=smoothstep(.68,.832,key);\n" \
     "    float peak=smoothstep(1.02,1.16,key);\n" \
     "    float plane=.321+.141*shadow+.182*halfTone+.238*sun+.285*peak;\n" \
-    "    float volume=mix(diffuse,plane,mix(.92,.66,skin));\n" \
+    "    float volume=mix(diffuse,plane,mix(.79,.58,skin));\n" \
     "    // The soft shoulder compresses the broad plastic-looking specular\n" \
     "    // lobe. Genuine eye surfaces are outside this material class.\n" \
     "    float creamy=mix(volume,diffuse,.2*skin);\n" \
@@ -394,8 +414,8 @@
     "}\n" \
     "// Some crests are rendered after the G-buffer, before depth is\n" \
     "// copied. Their final stencil can therefore cover a terrain profile\n" \
-    "// even when both sampled depths agree. A deferred type 6 surface\n" \
-    "// always has profile 0 (including the eyes); leave those intact.\n" \
+    "// even when both depths agree. Profile 8 holds chromatic accents.\n" \
+    "// Neutral eye glints and glossy cutouts stay protected at profile 0.\n" \
     "bool lateActor(uint tag,float kind){\n" \
     "    return kind>0. && (tag==6u || (kind<6. && actorTag(tag)));\n" \
     "}\n" \
@@ -405,14 +425,15 @@
     "float inkCoverage(ivec2 p,ivec2 size,float z,vec4 m,float distanceToEye,bool late,float power){\n" \
     "    vec4 a=texelFetch(pigments,p,0);\n" \
     "    float px=float(size.y)/1080.;\n" \
-    "    float pen=max(1.,px*mix(2.28,1.44,smoothstep(3.,16.,distanceToEye)));\n" \
+    "    float pen=max(1.,px*mix(1.48,.93,smoothstep(3.,16.,distanceToEye)));\n" \
+    "    if(kindOf(m)==8.)pen=max(1.,pen*.75);\n" \
     "    float extent=0.,foldLine=0.,detail=0.,ring=0.;\n" \
     "    // Accumulate support along the rim of a circle. A soft pixel at\n" \
     "    // both ends of the interval keeps shallow slopes from stair-stepping.\n" \
     "    for(int i=0;i<16;i++){\n" \
     "        float theta=6.2831853*float(i)*.0625;\n" \
     "        vec2 dir=vec2(cos(theta),sin(theta));\n" \
-    "        ivec2 q=clamp(p+ivec2(round(dir*pen)),ivec2(0),size-1);\n" \
+    "        ivec2 q=clamp(p+ivec2(round(dir*pen*((i&1)==0?1.:.69))),ivec2(0),size-1);\n" \
     "        vec4 mat=texelFetch(profile,q,0);\n" \
     "        float other=texelFetch(depthNow,q,0).r;\n" \
     "        bool ahead=replaced(other,texelFetch(depthBefore,q,0).r);\n" \
@@ -436,9 +457,12 @@
     "        float turn=smoothstep(.23,.48,abs(m.a-mat.a)+.55*abs(a.a-b.a));\n" \
     "        detail+=max(line,.72*turn)*smoothstep(-.018,.001,dz);\n" \
     "    }\n" \
-    "    extent=smoothstep(.46,4.38,ring);\n" \
-    "    float crease=.955*smoothstep(1.40,5.,foldLine);\n" \
-    "    float thin=.84*smoothstep(2.27,5.96,detail);\n" \
+    "    extent=.94*smoothstep(.31,5.75,ring);\n" \
+    "    // A colored luminous crest keeps its authored interior. A narrow\n" \
+    "    // stroke belongs only at its edge against the environment.\n" \
+    "    if(kindOf(m)==8.)return power*.72*extent;\n" \
+    "    float crease=.81*smoothstep(1.48,5.8,foldLine);\n" \
+    "    float thin=.70*smoothstep(2.35,6.45,detail);\n" \
     "    return power*max(extent,max(crease,thin));\n" \
     "}\n" \
     "vec3 layInk(vec3 c,float ink){\n" \
@@ -454,7 +478,7 @@
     "// cast, cutout clusters, and draw only on the closer surface.\n" \
     "float landEdge(ivec2 p,ivec2 size,float z,vec4 m,float kind,float d){\n" \
     "    float px=clamp(float(size.y)/1080.,.75,3.);\n" \
-    "    float reach=max(1.,px*mix(1.37,1.04,smoothstep(4.,65.,d)));\n" \
+    "    float reach=max(1.,px*mix(.94,.74,smoothstep(4.,65.,d)));\n" \
     "    float lip=0.,face=0.,color=0.,separation=0.;\n" \
     "    vec3 dye=texelFetch(pigments,p,0).rgb;\n" \
     "    for(int i=0;i<8;i++){\n" \
@@ -478,8 +502,8 @@
     "            // not every small variation in the dirt's luminance.\n" \
     "            float here=(dye.r-dye.b)/max(.10,dye.g);\n" \
     "            float there=(pigment.r-pigment.b)/max(.10,pigment.g);\n" \
-    "            float line=step(here,.371)*step(.371,there);\n" \
-    "            separation+=line*smoothstep(.024,.068,there-here);\n" \
+    "            float line=(1.-smoothstep(.340,.402,here))*smoothstep(.34,.402,there);\n" \
+    "            separation+=line*smoothstep(.038,.11,there-here);\n" \
     "        }\n" \
     "        float side=smoothstep(.017,.168,mat.g-m.g);\n" \
     "        float change=smoothstep(.091,.22,length(dye-pigment));\n" \
@@ -487,11 +511,11 @@
     "        color+=change*side;\n" \
     "        face+=smoothstep(.19,.62,facet)*step(m.a,mat.a);\n" \
     "    }\n" \
-    "    float silhouette=.875*smoothstep(.43,2.4,lip);\n" \
-    "    float seam=(kind==1.?.59:.39)*smoothstep(1.12,3.8,color);\n" \
-    "    float crease=.44*smoothstep(1.1,3.6,face);\n" \
-    "    seam=max(seam,.72*smoothstep(.45,2.52,separation));\n" \
-    "    return max(silhouette,max(seam,crease))*(1.-.54*smoothstep(150.,470.,d));\n" \
+    "    float silhouette=.60*smoothstep(.48,3.3,lip);\n" \
+    "    float seam=(kind==1.?.42:.30)*smoothstep(1.48,4.05,color);\n" \
+    "    float crease=.25*smoothstep(1.65,4.2,face);\n" \
+    "    seam=max(seam,.56*smoothstep(.67,2.62,separation));\n" \
+    "    return max(silhouette,max(seam,crease))*(1.-.65*smoothstep(90.,400.,d));\n" \
     "}\n" \
     "// Keep the shape and exposure of the traced sky. Group the silver\n" \
     "// lining, body and underbelly into broad washes on the same cloud.\n" \
@@ -542,7 +566,7 @@
     "    }\n" \
     "    uint tag=texelFetch(lateTags,p,0).r;\n" \
     "    bool late=!water&&lateActor(tag,kind);\n" \
-    "    bool actor=(!water&&kind>=6.)||late;\n" \
+    "    bool actor=(!water&&kind>=6.&&kind<=7.)||late;\n" \
     "    bool inkAudit=pc.options.w<=-2.;\n" \
     "    float weights=inkAudit?-pc.options.w-2.:pc.options.w;\n" \
     "    float inkPower=mod(weights,256.)/255.;\n" \
@@ -555,13 +579,17 @@
     "        if(actor||water||z<=0.)return;\n" \
     "    }\n" \
     "    if((h.w<=0.&&z>0.)||day<=0.||y<=.015625)return;\n" \
+    "    if(kind==8.&&!water){\n" \
+    "        if(late)result=vec4(layInk(scene,ink),0.);\n" \
+    "        return;\n" \
+    "    }\n" \
     "    if(late){\n" \
     "        // Work from the actual forward color. In particular, never\n" \
     "        // apply the ground albedo or its brush strokes to a crest.\n" \
     "        float value=sqrt(y);\n" \
     "        float b=value*5.5;\n" \
     "        float plane=(floor(b)+smoothstep(.26,.74,fract(b)))/5.5;\n" \
-    "        vec3 hue=max(vec3(0),mix(vec3(y),scene,1.35));\n" \
+    "        vec3 hue=max(vec3(0),mix(vec3(y),scene,1.11));\n" \
     "        hue*=y/max(.001,luminance(hue));\n" \
     "        float w=sat(pc.options.z*day*strength)*(1.-smoothstep(.94,1.15,value));\n" \
     "        vec3 layer=mix(scene,hue*clamp(plane/value,.90,1.065),w);\n" \
@@ -645,29 +673,29 @@
     "    if(stone>0.){\n" \
     "        vec3 cut=fold(point,footprint);\n" \
     "        float bank=wash(point.xz*.016+point.y*vec2(.015,-.012));\n" \
-    "        float facets=(.63*cut.x+.55*cut.z+.34*(bank-.5))*slope;\n" \
-    "        key=rockPlane(uv,z,key);\n" \
-    "        float paintLight=key+.12*(diffuse-.44)+facets;\n" \
+    "        float facets=(.39*cut.x+.30*cut.z+.21*(bank-.5))*slope;\n" \
+    "        vec2 broad=rockPlane(uv,z,key,diffuse);\n" \
+    "        key=mix(key,broad.x,.97);\n" \
+    "        float distant=smoothstep(8.,65.,d);\n" \
+    "        float broadValue=mix(diffuse,broad.y,mix(.71,.95,distant));\n" \
+    "        float paintLight=key+.10*(broadValue-.44)+facets;\n" \
     "        float face=smoothstep(.165,.318,paintLight);\n" \
     "        float sun=smoothstep(.50,.59,paintLight);\n" \
     "        // A slate face keeps its grey, sandstone keeps its iron reds.\n" \
     "        // Separate the paint value from the stone hue so the lines can\n" \
     "        // read clearly without recolouring the whole cliff into shadow.\n" \
-    "        vec3 nativeHue=mix(c/max(.001,diffuse),dye/grey,.32*colorWeight);\n" \
-    "        vec3 lightHue=mix(vec3(.995,.944,.947),vec3(1.14,1.01,.818),sun);\n" \
-    "        vec3 pigment=mix(nativeHue,lightHue,.24+.19*face);\n" \
+    "        vec3 nativeHue=mix(c/max(.001,diffuse),dye/grey,.08*colorWeight);\n" \
+    "        vec3 lightHue=mix(vec3(1.012,.979,.954),vec3(1.141,1.015,.850),sun);\n" \
+    "        vec3 pigment=mix(nativeHue,lightHue,.34+.21*face);\n" \
     "        // A broken, shadowed plane beside each fissure, broadening\n" \
     "        // near the foot. The cut is world-locked, like the texture.\n" \
-    "        float relief=.33*cut.x+.43*cut.z+.14*(bank-.5);\n" \
-    "        float detail=fold(point*2.7+17.3,footprint*2.7).y;\n" \
-    "        float distant=smoothstep(29.,115.,d);\n" \
-    "        stroke=sat(stone)*slope*(mix(.16,.55,distant)*cut.y+.24*detail);\n" \
-    "        float reliefLight=.825+.197*face+.118*sun+relief;\n" \
-    "        // Group adjacent values without neutralising local red rock.\n" \
-    "        float pigmentValue=diffuse*clamp(reliefLight,.64,1.195);\n" \
+    "        float relief=.18*cut.x+.24*cut.z+.083*(bank-.5);\n" \
+    "        stroke=sat(stone)*slope*mix(.16,.37,distant)*cut.y;\n" \
+    "        float reliefLight=.884+.123*face+.086*sun+relief;\n" \
+    "        float pigmentValue=broadValue*clamp(reliefLight,.755,1.18);\n" \
     "        float band=floor(pigmentValue*6.4);\n" \
-    "        float terrace=(band+smoothstep(.335,.665,fract(pigmentValue*6.4)))/6.4;\n" \
-    "        vec3 stoneColor=pigment*mix(pigmentValue,terrace,.64);\n" \
+    "        float terrace=(band+smoothstep(.20,.80,fract(pigmentValue*6.4)))/6.4;\n" \
+    "        vec3 stoneColor=pigment*mix(pigmentValue,terrace,.36);\n" \
     "        c=mix(matte,stoneColor,sat(stone));\n" \
     "    }else if(field>0.){\n" \
     "        float grass=kind==4.?0.:1.;\n" \
@@ -718,6 +746,14 @@
     "    // Dark pressure strokes are applied after the highlight limit so\n" \
     "    // they are still legible across both lit and shaded planes.\n" \
     "    vec3 painted=compose(scene,c,strength*keep*day,smoothstep(.03,.72,key));\n" \
+    "    // Filtering may restore a dark texel next to a brighter texel\n" \
+    "    // of the same rock. Keep the shadow toe and the scene meter.\n" \
+    "    if(stone>0.){\n" \
+    "        vec3 washLight=c*c;\n" \
+    "        washLight*=min(1.,1.64*y/max(.00001,luminance(washLight)));\n" \
+    "        float weight=sat(strength*day*keep*stone)*smoothstep(.016,.052,y);\n" \
+    "        painted=mix(painted,washLight,weight);\n" \
+    "    }\n" \
     "    float boundary=0.;\n" \
     "    if(landPower>0.&&(kind==1.||kind==2.||kind==4.)){\n" \
     "        float penWeight=kind==1.?1.:kind==2.?pc.rock:pc.options.y;\n" \
@@ -727,10 +763,10 @@
     "    float mixPaint=strength*day*keep*smoothstep(.015625,.045,y);\n" \
     "    boundary*=landPower;\n" \
     "    if(inkAudit){\n" \
-    "        result.r=sat(boundary*mixPaint);\n" \
+    "        result.r=sat(max(stroke*landPower,boundary)*mixPaint);\n" \
     "        return;\n" \
     "    }\n" \
-    "    float pressure=sat(max(stroke,boundary)*mixPaint);\n" \
+    "    float pressure=sat(max(stroke*landPower,boundary)*mixPaint);\n" \
     "    result=vec4(painted*(1.-pressure)*(1.-pressure),0.);\n" \
     "}\n" \
     "\n"

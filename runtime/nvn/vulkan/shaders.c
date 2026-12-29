@@ -2820,6 +2820,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "    uint tag=texelFetch(stencilTex,p,0).r;\n"
             "    float marker=round(255.*result.a);\n"
             "    if((int(pc.opts.z)&8)!=0&&((tag==1u&&marker==254.)||((tag==0u||tag==1u)&&marker==253.)))result.a=1.;\n"
+            "    if((int(pc.opts.z)&8)!=0&&(tag==0u||tag==1u)&&marker==252.)result.a=0.;\n"
             "    result.a=skinSpecular(tag,result.a,pc.opts.y);\n"
             "    bool actor=pc.opts.x>0. && actorFacingTag(tag);\n"
             "    bool ground=(tag==0u && (int(pc.opts.z)&1)!=0)||(tag==1u && (int(pc.opts.z)&6)!=0);\n"

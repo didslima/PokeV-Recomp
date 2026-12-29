@@ -2418,7 +2418,7 @@ typedef struct {
     VkShaderModule gs;       // layered drawing without shaderOutputLayer (layer_gs.h); or NULL
     bool capture_mixed;   // only allow known opaque materials on mixed passes
     int stone;             // albedo slot for optional stone displacement
-    bool surface_profile, paint_cliff, hedge_program, inlay_program, mineral, lamp_program, lawn_program, road_program, plant_motion;
+    bool surface_profile, paint_cliff, paint_plant, hedge_program, inlay_program, mineral, lamp_program, lawn_program, road_program, plant_motion;
     bool world_point, world_inline, world_probe, world_window, world_rain;
     int world_kind, world_cutout;
     bool harbor;
@@ -2930,13 +2930,13 @@ static uint32_t *surface_compile_impl(Prog *p,const char *src,const char *name,s
 // cutout foliage programs (253). Restore the original 1 before
 // lighting, wetness, secondary rays and RR. Never change the packed normal.
 static uint32_t *surface_compile(Prog *p,const char *src,const char *name,size_t *words) {
-    bool foliage=(p->world_kind==5 || (p->world_kind==1 && p->world_cutout>0 &&
+    bool foliage=(p->paint_plant || p->world_kind==5 || (p->world_kind==1 && p->world_cutout>0 &&
                    !(p->world_cutout&WORLD_SOLID))) && vk_ray_world &&
                    ENV("LARECOMP_WORLD_PAINT") && atof(ENV("LARECOMP_WORLD_PAINT"))>0.;
     const char *level=p->paint_cliff || foliage ? strstr(src,"c2[3] = as_f(") : NULL;
     const char *end=level ? strchr(level,';') : NULL;
     if (end && end-level<48 && strstr(src,"out vec4 c2;")) {
-        const char *tag=foliage ? "\n  if(c2.a==1.)c2.a=253./255.;\n"
+        const char *tag=foliage ? "\n  if(c2.a==1.)c2.a=253./255.;else if(c2.a==0.)c2.a=252./255.;\n"
                                 : "\n  if(c2.a==1.)c2.a=254./255.;\n";
         size_t length=strlen(tag);
         size_t n=(size_t)(end+1-src);
@@ -3335,6 +3335,9 @@ static bool translate_program_now(Prog *p) {
             // from t0 using CB8[1] UVs and the material threshold in CB7.
             bool plant_cutout = hash == 0x5aac009b4db97cc1ull || hash == 0x580e43a9f214ad9cull ||
                                 hash == 0x0cb1d3fcce9f0e6dull;
+            // The plumes share material and stencil values with hard scenery.
+            // Retain their classification if the ray capture program falls back.
+            p->paint_plant=plant_cutout || hash==0x43c5602763354e94ull;
             bool foliage = plant_cutout || ray_mixed_pass(hash) || hash == 0x7445a74eeafa92f0ull || hash == 0x3f511ba3c85ab509ull ||
                            hash == 0x54f7888110cd7b04ull || hash == 0xc79ca6d14538aa7eull ||
                            hash == 0x43c5602763354e94ull || hash == 0xff8ebc7694b68f1aull;
@@ -10046,6 +10049,15 @@ static void draw_(CmdRec *r, bool indexed) {
             }
         } else if (b && path == (b->data_hash == 0x8592a4810605abf8ull) && (!path || b->hd))
             capture_row[3] = stone_height(pr->stone, b->data_hash);
+        // The visual surface rises above the game's flat collision plane.
+        // Limit only the recognized path, never the independent paving or harbor draws.
+        if (path && capture_row[3]>0) {
+            const char *limit=ENV("LARECOMP_WORLD_PATH_MM");
+            if (limit) {
+                float mm=(float)atof(limit);
+                if (mm>=1 && mm<=70) capture_row[3]=fminf(capture_row[3],mm*.001f);
+            }
+        }
         if (capture_row[3] > 0) {
             if (pr->world_cutout==WORLD_PATH && pr->path_blend) {
                 NvnTexture *sand=shader_texture_object(1,&pr->fi->tex[4]);
@@ -11045,6 +11057,15 @@ static void draw_(CmdRec *r, bool indexed) {
         } else if (!use_index) rec_CmdDraw(cb, count, run_n[ri], first, base_inst + run_at[ri]);
         else rec_CmdDrawIndexed(cb, icount, run_n[ri], 0, base_vertex, base_inst + run_at[ri]);
 
+        // The setup log alone does not establish that the pipeline recorded a draw.
+        if (pr->world_cutout==WORLD_PATH && pr->gs && capture_row[3]>0.f &&
+            !raster_discard && ri==0 && run_n[ri] && use_index && icount>=3 &&
+            !(g_ind_gpu && ind_ok && nruns==1) && vk_frame_counter()>=vk_world_from) {
+            static atomic_bool submitted;
+            if (!atomic_load(&submitted) && !atomic_exchange(&submitted,true))
+                LOG("[stone] triangle patch draw recorded, %u indices, max %.1f mm, shoulder %d\n",
+                    (unsigned)icount, capture_row[3]*1000.f, capture_row[1]==2.f);
+        }
         if(pr->harbor && capture_row[3]>0. && ri==0){
             bool extra=nruns==1 && !raster_discard && !g_ind_gpu && use_index && indexed &&
                 base_inst==0 && inst==1 && run_n[0]==1 && run_at[0]==0 && icount==408 &&
@@ -14848,15 +14869,17 @@ static void ssgi_apply(TexBackend *tb) {
         if (amount>0 && world_relight && !room_active && !pc[30] && world_stencil && material &&
             w==tb->width && h==tb->height && water_path_frame==vk_frame_counter()+1 &&
             vk_frame_counter()>=(uint64_t)fmaxf(0.f,gtao_env("LARECOMP_WORLD_PAINT_FROM",0))) {
-            VkImageView sources[]={gtao.depth,sss_normals,ssgi.albedo,world_stencil,material,a[6]};
+            VkImageView sources[]={gtao.depth,sss_normals,ssgi.albedo,world_stencil,material,a[6],
+                                   world_aux ? world_aux : ssgi.albedo};
             int count=post_nearest_count;
             float guide[32];
             memcpy(guide,world_pc,sizeof guide);
             ray_relative_inverse(guide,world_pc);
+            guide[31]=world_aux && eye_finish ? 1.f : 0.f;
             post_pc_big=guide;
-            post_nearest_count=6;
+            post_nearest_count=7;
             paint.profile=post_image(100,w,h);
-            post_pass(cb,"paint_profile.frag",sources,6,paint.profile,NULL,false);
+            post_pass(cb,"paint_profile.frag",sources,7,paint.profile,NULL,false);
             paint.pigment=post_image(106,w,h);
             post_pass(cb,"paint_pigment.frag",sources,3,paint.pigment,NULL,false);
             post_nearest_count=count;
@@ -15362,10 +15385,10 @@ static void water_apply_pending(void) {
             cfg[31]=roundf(255.f*ink)+256.f*roundf(255.f*lines);
             TexBackend *layer=post_image_f(101,tb->width,tb->height,VK_FORMAT_R16G16B16A16_SFLOAT);
             TexBackend *blocks=post_image_f(105,(tb->width+3)/4,(tb->height+3)/4,VK_FORMAT_R16G16B16A16_SFLOAT);
-            VkImageView guide[]={post_view(paint.profile),dpre};
+            VkImageView guide[]={post_view(paint.profile),dpre,target,dnow};
             post_pc_big=cfg;
-            post_nearest_count=2;
-            post_pass(vk_cmd(),"paint_block.frag",guide,2,blocks,NULL,false);
+            post_nearest_count=4;
+            post_pass(vk_cmd(),"paint_block.frag",guide,4,blocks,NULL,false);
             VkImageView inputs[]={target,dnow,dpre,guide[0],post_view(blocks),world_stencil,post_view(paint.pigment)};
             // Binding 5 is always point sampled, including the late stencil.
             post_nearest_count=4;

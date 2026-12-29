@@ -75,6 +75,8 @@ PRESET = {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--scarlet-hd", action="store_true",
+                        help="use a local Scarlet HD pack, relief blending and matching terrain normals")
     parser.add_argument("--painted-mist", action="store_true",
                         help="enable the outdoor gouache treatment on top of the stylized PT preset")
     for option, description in (("strength", "overall blend"), ("rock", "rock planes and creases"),
@@ -108,6 +110,7 @@ def main():
     parser.add_argument("--rain-clouds", type=float, help="cloud coverage target during rain (0 to 1)")
     parser.add_argument("--rain-wetness", type=float, help="wetness driven by observed rain draws (0 to 1)")
     parser.add_argument("--wetness", type=float, default=0., help="manual outdoor surface wetness (0 to 1)")
+    parser.add_argument("--path-mm", type=float, help="cap HD stepping stone relief at 1 to 70 mm")
     parser.add_argument("--path-height", action="store_true", help="displace stepping stones with a compatible HD alpha height map")
     parser.add_argument("--cliff-detail", type=int, help="layered rock color and normal relief on identified gray cliffs (0 to 100, default off)")
     parser.add_argument("--cliff-shape", type=int, help="experimental subdivision and displacement with --cliff-detail (0 to 100, default off)")
@@ -140,6 +143,16 @@ def main():
             if not options.painted_mist or not 0 <= value <= 1:
                 parser.error("--paint-" + key + " requires --painted-mist and a value between 0 and 1")
             paint[key] = value
+    if options.path_mm is not None:
+        if not 1 <= options.path_mm <= 70:
+            parser.error("--path-mm must be between 1 and 70")
+        options.path_height = True
+    if options.scarlet_hd:
+        if options.surface_profiles:
+            parser.error("--scarlet-hd needs the built-in material selectors, without --surface-profiles")
+        options.path_blend = True
+        if options.rain_wetness is None:
+            options.rain_wetness = .65
     if options.painted_mist:
         options.stylized = True
     # Resolve preset-dependent defaults after parsing so an explicit zero wins
@@ -202,6 +215,18 @@ def main():
 
     env = os.environ.copy()
     env.update(PRESET)
+    if options.scarlet_hd:
+        # Keep the built-in selectors active, even in a shell used for an earlier pack.
+        env.pop("LARECOMP_WORLD_SURFACES", None)
+        env.update(LARECOMP_TEX_HD="1", LARECOMP_TEX_HD_ASYNC="0", LARECOMP_SHADER_PREP="0",
+                   LARECOMP_WORLD_PATH_FACE="1", LARECOMP_WORLD_TERRAIN_FACE="3",
+                   SCARLET_ROCK_FACE="1", SCARLET_PAVEMENT_MM="7",
+                   LARECOMP_WORLD_LED_SHOULDER="1", LARECOMP_WORLD_LAMP_SHOULDER="0.035",
+                   LARECOMP_WORLD_DIFFUSE_PHASE="1")
+        if options.rr:
+            env["LARECOMP_WORLD_STEADY_LENS"] = "1"
+        if options.surf:
+            env["LARECOMP_WORLD_SWASH"] = "1"
     if options.painted_mist:
         # The guest shader variant must be identified from its original program.
         env["LARECOMP_WORLD_PAINT"] = str(paint.pop("strength", 1.))
@@ -234,6 +259,8 @@ def main():
         env["LARECOMP_WORLD_SURFACES"] = str(options.surface_profiles.resolve())
         env["LARECOMP_TEX_HD"] = "1"
         env["LARECOMP_SHADER_PREP"] = "0"
+    if options.path_mm is not None:
+        env["LARECOMP_WORLD_PATH_MM"] = str(options.path_mm)
     if options.path_blend:
         env["LARECOMP_WORLD_PATH_BLEND"] = "1"
     if options.path_height or options.path_blend:

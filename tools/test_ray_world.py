@@ -19,6 +19,7 @@ parser.add_argument("--wet-patch", type=int, nargs=4, metavar=("X","Y","W","H"),
                     help="Check exposed paving around the trainer's shoes in a wet capture")
 parser.add_argument("--wet", action="store_true", help="Require a wet ground receiver pair")
 parser.add_argument("--path-blend", action="store_true", help="Require live displacement and the HD sand blend")
+parser.add_argument("--path-mm", type=float, help="Expected recorded HD path patch height, in mm")
 parser.add_argument("--path-height", action="store_true", help="Require a compatible stepping stone draw with live world capture")
 parser.add_argument("--leaves", action="store_true", help="Require a leaf-only increase in direct visibility with opaque blades")
 parser.add_argument("--fabric", action="store_true", help="Require a roughness increase confined to eligible outfit pixels")
@@ -78,7 +79,9 @@ if args.rain_state:
     args.wet = args.rain_state == "rain"
 if args.wet and not args.log:
     parser.error("--wet requires --log")
-if args.path_blend:
+if args.path_mm is not None and not 1 <= args.path_mm <= 70:
+    parser.error("--path-mm must be between 1 and 70")
+if args.path_blend or args.path_mm is not None:
     args.path_height = True
 if args.path_height and not args.log:
     parser.error("--path-height requires --log")
@@ -1060,7 +1063,11 @@ if args.log:
     if args.path_blend:
         assert "[stone] path shoulder blend active" in log, "No calibrated path draw"
     if args.path_height:
-        assert "[stone] relief draw 8592a4810605abf8, max 35.0 mm" in log, "No compatible HD path draw"
+        height = 70.0 if args.path_mm is None else args.path_mm
+        assert f"[stone] relief draw 8592a4810605abf8, max {height:.1f} mm" in log, "No compatible HD path draw"
+        patches = re.findall(r"\[stone\] triangle patch draw recorded, (\d+) indices, max ([\d.]+) mm, shoulder (\d+)", log)
+        assert any(int(n) >= 3 and abs(float(h)-height) <= .051 and (blend == "1" or not args.path_blend)
+                   for n, h, blend in patches), "HD path patch was not recorded"
         assert "[world] isolated sun transport frame" in log
     if args.coat:
         assert "[vk] saved build/receiver_tags.png" in log and "[vk] saved build/coat_on.png" in log

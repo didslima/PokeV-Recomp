@@ -25,6 +25,40 @@ class TracedLaunch(unittest.TestCase):
                              [self.game, *(extra or ("--play", "--game-slot", "scarlet"))])
             return run.call_args.kwargs["env"]
 
+    def test_path_mm(self):
+        self.assertNotIn("LARECOMP_WORLD_PATH_MM", self.launch("--scarlet-hd"))
+        for mm in ("1", "12", "70"):
+            env = self.launch("--path-mm", mm)
+            self.assertEqual(env["LARECOMP_WORLD_PATH_HEIGHT"], "1")
+            self.assertEqual(float(env["LARECOMP_WORLD_PATH_MM"]), float(mm))
+        for bad in ("0", "nan", "71"):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.launch("--path-mm", bad)
+
+    def test_scarlet_hd(self):
+        for args in ((), ("--painted-mist",)):
+            baseline = self.launch(*args)
+            self.assertNotIn("LARECOMP_WORLD_PATH_FACE", baseline)
+            self.assertNotIn("SCARLET_PAVEMENT_MM", baseline)
+            hd = self.launch(*args, "--scarlet-hd", inherited={"LARECOMP_WORLD_SURFACES": "stale"})
+            self.assertNotIn("LARECOMP_WORLD_SURFACES", hd)
+            self.assertEqual(hd["LARECOMP_WORLD_PATHS"], baseline["LARECOMP_WORLD_PATHS"])
+            self.assertEqual(hd["LARECOMP_WORLD_RAIN_WET"], "0.65")
+            self.assertNotIn("LARECOMP_WORLD_SWASH", hd)
+            self.assertNotIn("LARECOMP_WORLD_STEADY_LENS", hd)
+        launch = self.launch("--painted-mist", "--rr", "--surf", "--scarlet-hd",
+                             "--diffuse-paths", "1", "--rain-wetness", "0")
+        for suffix in ("PATH_HEIGHT", "PATH_BLEND", "PATH_FACE", "LED_SHOULDER", "SWASH",
+                       "STEADY_LENS", "PATHS", "DIFFUSE_PHASE"):
+            self.assertEqual(launch["LARECOMP_WORLD_" + suffix], "1", suffix)
+        self.assertEqual(launch["LARECOMP_WORLD_TERRAIN_FACE"], "3")
+        self.assertEqual(launch["LARECOMP_TEX_HD"], "1")
+        self.assertEqual(launch["LARECOMP_TEX_HD_ASYNC"], "0")
+        self.assertEqual(launch["SCARLET_PAVEMENT_MM"], "7")
+        self.assertEqual(launch["LARECOMP_WORLD_RAIN_WET"], "0.0")
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.launch("--scarlet-hd", "--surface-profiles", self.game)
+
     def test_painted_mist(self):
         for args in ((), ("--stylized",)):
             self.assertNotIn("LARECOMP_WORLD_PAINT", self.launch(*args))

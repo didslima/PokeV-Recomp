@@ -169,15 +169,15 @@ int main(void) {
     assert(world_coverage("void main(){}",6)==(6|WORLD_SOLID));
     assert(world_coverage("if (a<.5)discard;",1)==1);
     assert(world_coverage("binding = 7) uniform CB7 ... < as_f(cb7[1][2])) ... discard;",4)==(4|WORLD_THRESHOLD));
-    assert(!world_geometry(15,1,WORLD_THRESHOLD));
-    assert(!world_geometry(15,1,WORLD_THRESHOLD|WORLD_SOLID|1));
-    assert(!world_geometry(8192,0,0));
-    assert(!world_geometry(2,1,4));
-    assert(!world_geometry(15,1,-1));
-    assert(!world_geometry(15,2,WORLD_PATH));
-    assert(!world_geometry(63,1,WORLD_PATH));
-    assert(!world_geometry(63,2,WORLD_RIDGE));
-    assert(!world_geometry(0x3d,1,WORLD_RIDGE));
+    assert(!world_geometry(15,1,WORLD_THRESHOLD,true));
+    assert(!world_geometry(15,1,WORLD_THRESHOLD|WORLD_SOLID|1,true));
+    assert(!world_geometry(8192,0,0,false));
+    assert(!world_geometry(2,1,4,false));
+    assert(!world_geometry(15,1,-1,false));
+    assert(!world_geometry(15,2,WORLD_PATH,false));
+    assert(!world_geometry(63,1,WORLD_PATH,false));
+    assert(!world_geometry(63,2,WORLD_RIDGE,false));
+    assert(!world_geometry(0x3d,1,WORLD_RIDGE,false));
     assert(!world_ridge_fragment(NULL));
     assert(!world_ridge_fragment("out vec4 c2;"));
     static const char light[] =
@@ -253,12 +253,23 @@ int main(void) {
     char *blend=world_path_blend(path_input);
     assert(blend && strstr(blend,"flat in float pathActive") && strstr(blend,"max(as_f(r6)"));
     assert(!world_path_blend(NULL) && !world_path_blend(rain) && !world_path_blend(blend));
-    char *plume=world_geometry(0x2f,1,4|WORLD_THRESHOLD);
+    // A solid variant can share its coverage mask with a depth-only pass.
+    // Read the native threshold only if CB7 exists on that draw.
+    for (int i=0;i<2;++i) {
+        int mask=i ? 31 : 15, slot=i ? 5 : 6;
+        char *native=world_geometry(mask,1,WORLD_SOLID|slot,true);
+        char *fallback=world_geometry(mask,1,WORLD_SOLID|slot,false);
+        assert(native && fallback);
+        assert(strstr(native,"uintBitsToFloat(cb7[1].z)") && !strstr(fallback,"uintBitsToFloat(cb7[1].z)"));
+        free(native);
+        free(fallback);
+    }
+    char *plume=world_geometry(0x2f,1,4|WORLD_THRESHOLD,true);
     assert(plume && strstr(plume,"binding=32) uniform sampler2D leaf") &&
            strstr(plume,"vec4 tr=uintBitsToFloat(cb8[1])") &&
            strstr(plume,"float threshold=uintBitsToFloat(cb7[1].z)") &&
            strstr(plume,"category=1;"));
-    char *cliff=world_geometry(0x3d,2,WORLD_SOLID|5);
+    char *cliff=world_geometry(0x3d,2,WORLD_SOLID|5,false);
     assert(cliff && strstr(cliff,"binding=33) uniform sampler2D leaf") &&
            strstr(cliff,"vec4 tr=uintBitsToFloat(cb8[1])") &&
            strstr(cliff,"textureLod(leaf,vec2(uv.x,1.-uv.y),3.).rgb") &&
@@ -268,9 +279,9 @@ int main(void) {
                        ray_capture_vertex(ground,2), ray_capture_geometry(2,0), ray_capture_geometry(6,3),
                        ray_capture_geometry(4,-1), ray_capture_geometry(5,-1),
                        world_vertex(vert,false), world_vertex(ground,true),
-                       world_geometry(0x3d,2,0), world_geometry(0xff,1,1),
-                       world_geometry(3,3,1|WORLD_THRESHOLD), world_geometry(15,1,6|WORLD_THRESHOLD), world_geometry(15,1,5|WORLD_SOLID),
-                       world_geometry(0x3d,2,-3), world_geometry(63,4,0), world_geometry(15,5,1), world_point(light), world_inline_sun(variant),probe,glass,drops,world_geometry(0x1ef6,2,0),world_geometry(63,2,WORLD_PATH),blend,plume,cliff,world_ridge_vertex(vert),world_geometry(0x3d,2,WORLD_RIDGE),
+                       world_geometry(0x3d,2,0,false), world_geometry(0xff,1,1,false),
+                       world_geometry(3,3,1|WORLD_THRESHOLD,true), world_geometry(15,1,6|WORLD_THRESHOLD,true), world_geometry(15,1,5|WORLD_SOLID,false),
+                       world_geometry(0x3d,2,-3,false), world_geometry(63,4,0,false), world_geometry(15,5,1,false), world_point(light), world_inline_sun(variant),probe,glass,drops,world_geometry(0x1ef6,2,0,false),world_geometry(63,2,WORLD_PATH,false),blend,plume,cliff,world_ridge_vertex(vert),world_geometry(0x3d,2,WORLD_RIDGE,false),
                        world_ridge_fragment("#version 460\nlayout(location=1) out vec4 c1; layout(location=2) out vec4 c2;\nvoid main() { c1=c2=vec4(1); }\n")};
     const char *paths[] = {"test.vert","four.geom","six.geom","paving.geom","wall.geom","ground.vert","ground.geom","path.geom","branch.geom","canopy.geom",
                           "world.vert","world_ground.vert","world_sparse.geom","world_grass.geom",

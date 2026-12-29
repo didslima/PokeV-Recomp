@@ -6,7 +6,7 @@ from pathlib import Path
 from PIL import Image, ImageChops
 
 
-def audit(folder, require, neutral, unchanged=(), require_ink=()):
+def audit(folder, require, neutral, unchanged=(), require_ink=(), glint_boxes=()):
     def load(name):
         with Image.open(folder / ("paint_" + name + ".png")) as frame:
             return frame.convert("RGB")
@@ -54,6 +54,24 @@ def audit(folder, require, neutral, unchanged=(), require_ink=()):
         if ink.size != before.size:
             raise ValueError("Mismatched ink capture size")
         pressure, tags, category = ink.split()
+        # Check the authored highlight in each selected eye separately.
+        # A bright background or a colored crest must not pass this test.
+        for x, y, w, h in glint_boxes:
+            if x < 0 or y < 0 or w <= 0 or h <= 0 or x+w > ink.width or y+h > ink.height:
+                raise ValueError("Invalid eye crop")
+            box = x, y, x+w, y+h
+            r, g, b = before.crop(box).split()
+            lo = ImageChops.darker(r, ImageChops.darker(g, b))
+            hi = ImageChops.lighter(r, ImageChops.lighter(g, b))
+            white = lo.point(lambda v: 255 if v > 174 else 0)
+            neutral_core = ImageChops.subtract(hi, lo).point(lambda v: 255 if v < 25 else 0)
+            eye = tags.crop(box).point(lambda v: 255 if v == 6 else 0)
+            core = ImageChops.darker(eye, ImageChops.darker(white, neutral_core))
+            pixels = core.histogram()[255]
+            changed = sum(diff.crop(box).histogram(core)[1:])
+            print(f"glint {box} {pixels} white pixels, {changed} changed")
+            if pixels < 4 or changed:
+                errors.append(f"Missing or altered eye highlight at {box}")
         late = category.point(lambda v: 255 if v == 255 else 0)
         actors = category.point(lambda v: 255 if v >= 150 else 0)
         expected = ImageChops.lighter(groups["cast"], late)
@@ -79,7 +97,7 @@ def audit(folder, require, neutral, unchanged=(), require_ink=()):
             print(f"ink {group:8} {count:8} pixels at or above 25% pressure")
             if group in require_ink and count < 16:
                 errors.append(f"No visible {group} outlines")
-    elif require_ink:
+    elif require_ink or glint_boxes:
         errors.append("Missing paint_ink.png")
     for name, mask in groups.items():
         histogram = diff.histogram(mask)
@@ -107,5 +125,7 @@ if __name__ == "__main__":
                         help="require each selected group to be visible and identical to the PT input")
     parser.add_argument("--require-ink", nargs="+", choices=("cast", "scenery", "crest"), default=[],
                         help="require visible outlines in the selected regions")
+    parser.add_argument("--glint-box", type=int, nargs=4, action="append", default=[],
+                        metavar=("X", "Y", "W", "H"), help="require an intact white highlight in this eye crop, repeat per eye")
     args = parser.parse_args()
-    audit(args.folder, args.require, args.neutral, args.unchanged, args.require_ink)
+    audit(args.folder, args.require, args.neutral, args.unchanged, args.require_ink, args.glint_box)

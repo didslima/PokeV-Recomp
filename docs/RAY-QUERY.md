@@ -40,6 +40,25 @@ if the loader reports a version mismatch. On Windows see the
 [build instructions](BUILD-windows.md). Keep the previous runtime and
 library together until the new pair has been tested.
 
+### Scarlet HD materials
+
+The [4090 handoff](SCARLET-4090-HANDOFF.md) describes the separate texture
+pack. Restore it to the active data root and verify its contents there.
+The renderer does not include or download the pack.
+
+```sh
+python tools/scarlet-pbr/verify_pack.py /path/to/textures/hd
+python tools/play_traced.py --scarlet-hd --painted-mist --rr --surf --caustics --solar-arc --clouds .45 --diffuse-paths 1 path/to/PokeV-Recomp.exe
+```
+
+`--scarlet-hd` selects synchronous maps, path height and blending, matching
+terrain normals, the 7 mm paving and lamp and LED highlight controls.
+It uses built-in selectors and cannot be combined with `--surface-profiles`.
+It enables the lens correction with `--rr` and receding water with `--surf`.
+The diffuse phase correction runs only with a single temporal diffuse path.
+Use `--rain-wetness 0` to disable wet ground. Omit `--painted-mist` to
+keep the ordinary PT shading.
+
 ### Painted Mist
 
 Use the optional exterior daylight treatment with the same lighting and
@@ -59,7 +78,9 @@ keeps the previous appearance. The following controls all accept 0 through
 | `--paint-strength` | Overall mix. Zero skips the paint passes. |
 | `--paint-rock` | Broad rock planes and tapered creases. |
 | `--paint-field` | Vegetation, soil and ground brush marks. |
-| `--paint-cast` | Trainer and creature shading, including the colored contours. |
+| `--paint-cast` | Trainer and creature shading and contours. |
+| `--paint-ink` | Character contours only. |
+| `--paint-lines` | Hard scenery edges, path seams and cliff strokes. |
 | `--paint-air` | Sky colors and depth fade. |
 | `--paint-water` | Color of traced water, vertical foam and spray. |
 
@@ -72,12 +93,13 @@ at or below 1/64 scene-linear luminance unchanged and tapers off at night.
 Indoor lighting keeps its existing path.
 
 The profile uses opaque material data, stencils, traced direct visibility
-and three known terrain programs. It stores a one-step marker in the
-dielectric level of eligible cliff programs and restores the original
-level in the normal view used by lighting. The launcher disables shader
+and recognized terrain and vegetation programs. Temporary markers
+in the dielectric channel distinguish cliff faces from cutout plants.
+The normal view restores the original values before lighting. The
+terrain normal correction has its own flags. The launcher disables shader
 preparation while paint is active to allow the variant. A low-resolution
-guide averages the normal map and geometric facing with rock coverage
-and depth weights. World-space cells then supply broken creases, so
+guide averages traced brightness, normal map and geometric facing
+with rock coverage, depth and shadow weights. World-space cells then supply broken creases, so
 the cliff can read at a distance without adding geometry. This cannot
 change a silhouette, fill missing LODs, or cast new shadows. Unknown
 geometry can miss the rock treatment, and terrain and vegetation
@@ -87,9 +109,10 @@ The actor pass estimates diffuse illumination from traced luminance
 and surface reflectance. It averages nearby samples of similar depth,
 color and illumination. A soft ramp shapes the reflected light in
 shade as well as direct sunlight. The skin ramp is gentler. Narrow
-contours use the foreground material's own color and stay on the
-character side of depth edges. The profile skips glossy eyes and
-metal. The contour and ramp share the cast control. Setting it to
+contours stay on the character side of depth edges. With eye finish
+enabled, the renderer restores authored highlights after reconstruction.
+Saturated luminous markings can receive an outer contour. Neutral
+eye highlights stay outside the paint pass. Setting the cast control to
 zero keeps the original character lighting while painting the world.
 
 Water color requires a matching water triangle. A short downward ray on
@@ -97,8 +120,8 @@ steep faces estimates how close the falling water is to the ground.
 The existing reflection remains the source of the water color.
 
 For validation, set `LARECOMP_WORLD_PAINT_DUMP` to a rendered outdoor
-frame number. The five images in the game's `build` directory include
-the material profile, diffuse color, depth diagnostics, and two
+frame number. The six images in the game's `build` directory include
+the material profile, diffuse color, depth, ink pressure and two
 same-frame HDR previews using the bounce preview curve. They exclude
 the HUD and final game
 display transform. Use `LARECOMP_WORLD_PAINT_FROM` to delay the color
@@ -108,12 +131,14 @@ pass until a specific frame for normal screenshot comparisons.
 python tools/test_play_traced.py
 python tools/test_ray_world.py
 python tools/check_painted_frame.py path/to/build --require rock field cast falls
-python tools/check_painted_frame.py path/to/trainer/build --require body skin
+python tools/check_painted_frame.py path/to/trainer/build --require body skin --require-ink cast scenery
+python tools/check_painted_frame.py path/to/closeup/build --glint-box 1653 619 58 60 --glint-box 1723 538 56 56
 python tools/check_painted_frame.py path/to/cast-off/build --require field --unchanged cast
 python tools/check_painted_frame.py path/to/night/build --neutral
 ```
 
-The capture checker uses Pillow. Only require groups visible in the
+The capture checker uses Pillow. Set each glint box to the corresponding
+eye using X, Y, width and height in pixels. Only require groups visible in the
 chosen view. A fully dark night control should match exactly.
 
 ### Reproduce the outdoor preview
@@ -311,8 +336,11 @@ infer the meaning of arbitrary alpha values.
 On the six-varying path pass, the geometry shader divides each nearby
 triangle into 22 segments per edge. It uses the same displaced points
 for rasterization and the live ray scene. Heights below 0.10 are flat,
-those above 0.94 reach 35 mm, and the sand blend and distance fade
-reduce the displacement. Flat subtriangles add no extra ray geometry.
+those above 0.94 reach 70 mm, and the sand blend and distance fade
+reduce the displacement. Use `--path-mm 12` to cap the rise on the
+Starter path when raised stones intersect small feet. This adjusts both
+raster and ray geometry. The cap accepts 1 to 70 mm and leaves smaller
+paving and harbor surfaces unchanged. Flat subtriangles add no extra ray geometry.
 The original face covers cracks and is the sole retained proxy when
 the draw leaves the scene. Shadows from individual raised edges can
 therefore disappear when the game culls the path. Gameplay collision
@@ -390,14 +418,15 @@ The path shader already samples a second sand layer. On the tested
 stretch its vertex weight is zero right up to the edge. The new weight
 uses distance to the repeating UV boundary and preserves stronger
 authored weights. This fades both the color and the normal in material
-space. The sand multiplier (1.75, 1.43, 1.22 in linear RGB) was calibrated
+space. The sand multiplier (1.25, 1.08, 1.02 in linear RGB) was calibrated
 against the adjacent ground before lighting. The geometry stage uses
 the same falloff for height. Secondary rays still see a single path
 color sample per triangle, so the color transition is approximate in
 indirect lighting.
 
 Use `tools/test_ray_world.py --log <capture> --path-blend` to check
-activation. Compare the receiver color dump as well as gameplay to
+activation. Include the same `--path-mm` value when testing a capped draw.
+The check requires a recorded indexed patch after PT starts. Compare the receiver color dump as well as gameplay to
 distinguish material changes from lighting differences.
 
 ## Live world lighting for Scarlet
