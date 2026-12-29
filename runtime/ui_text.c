@@ -2102,6 +2102,12 @@ static const struct { const char *en, *zh, *es; } T[] = {
     {"Level up the Pokémon at or above the level listed (battle or Rare/Exp. Candy). When an item is listed, it must be holding that item.",
      "在以下等级或更高等级让宝可梦升级（对战或使用神奇糖果/经验糖果）。如列有道具，升级时必须携带该道具。",
      "Sube de nivel al Pokémon en el nivel indicado o superior (combate o Caramelo Raro/Exp.). Si figura un objeto, debe llevarlo equipado."},
+    {"30 fps: as on the Switch. 60 fps: smoother, and Scarlet / Violet step by real frame time below 60 fps (so 45-50 fps still runs at normal speed, without slow motion).",
+     "30 fps：与 Switch 相同。60 fps：更流畅，且朱/紫在低于 60 fps 时按真实帧时间推进（因此 45-50 fps 仍以正常速度运行，不会慢动作）。",
+     "30 fps: como en Switch. 60 fps: más fluido, y Escarlata / Púrpura avanzan según el tiempo real por debajo de 60 fps (así 45-50 fps siguen yendo a velocidad normal, sin cámara lenta)."},
+    {"With 60 fps: when this PC doesn't hold 60, paces frames at an even divisor of the display refresh (e.g. 40 or 30 fps on 120 Hz, 30 fps on 60 Hz) to avoid micro-stutter.",
+     "开启 60 fps 时：若此电脑无法稳定保持 60 fps，会按显示器刷新率的整数分频保持均匀帧率（例如 120 Hz 下 40 或 30 fps，60 Hz 下 30 fps），以避免微卡顿。",
+     "Con 60 fps: cuando este PC no mantiene 60, acompasa los fotogramas a un divisor exacto del refresco de la pantalla (p. ej., 40 o 30 fps en 120 Hz, 30 fps en 60 Hz) para evitar microtirones."},
 };
 enum { N_T = sizeof T / sizeof T[0], N_SLOTS = 4096 };  // (a power of two, well over N_T)
 _Static_assert(N_T * 2 <= N_SLOTS, "ui_text: grow N_SLOTS");
