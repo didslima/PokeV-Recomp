@@ -302,6 +302,19 @@ struct PresenceCtx {
     std::string state = "launcher";
     std::string game = "violet";
     OnlinePresenceSnapshot snap{};
+
+    ~PresenceCtx() {
+        std::thread to_join;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            stop_req = true;
+            wake_now = true;
+            running = false;
+            cv.notify_all();
+            to_join = std::move(worker);
+        }
+        if (to_join.joinable()) to_join.join();
+    }
 };
 
 PresenceCtx &ctx() {
@@ -410,6 +423,11 @@ extern "C" void online_presence_start(const char *data_root, bool enabled) {
     c.send_leave = false;
     c.running = true;
     c.worker = std::thread(worker_loop);
+    static bool atexit_reg = false;
+    if (!atexit_reg) {
+        atexit_reg = true;
+        std::atexit(online_presence_stop);  // (ui_run may call exit(0) without returning to main.c)
+    }
 }
 
 extern "C" void online_presence_set_state(const char *state, const char *game_slot) {

@@ -984,6 +984,23 @@ static bool record_clear(int index, int kind, const void *color, uint32_t mask, 
     return true;
 }
 
+// Match clear fragment shader output type to the bound attachment format (ClearColor / DiscardColor may send float on uint/sint targets).
+static int pixel_format_kind(MTLPixelFormat pf) {
+    switch (pf) {
+    case MTLPixelFormatR8Uint: case MTLPixelFormatRG8Uint: case MTLPixelFormatRGBA8Uint:
+    case MTLPixelFormatR16Uint: case MTLPixelFormatRG16Uint: case MTLPixelFormatRGBA16Uint:
+    case MTLPixelFormatR32Uint: case MTLPixelFormatRG32Uint: case MTLPixelFormatRGBA32Uint:
+    case MTLPixelFormatRGB10A2Uint:
+        return 2;
+    case MTLPixelFormatR8Sint: case MTLPixelFormatRG8Sint: case MTLPixelFormatRGBA8Sint:
+    case MTLPixelFormatR16Sint: case MTLPixelFormatRG16Sint: case MTLPixelFormatRGBA16Sint:
+    case MTLPixelFormatR32Sint: case MTLPixelFormatRG32Sint: case MTLPixelFormatRGBA32Sint:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 static void clear(int index, int kind, const void *color, uint32_t mask, bool depth, float dval, bool stencil,
                   uint32_t sval, uint32_t smask) {
     if (record_clear(index, kind, color, mask, depth, dval, stencil, sval, smask)) return;
@@ -995,11 +1012,17 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
             dval, stencil, pw, ph, st.scissor[0][0], st.scissor[0][1], st.scissor[0][2], st.scissor[0][3]);
     }
     MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+    attachment_formats(pd);
+    int fkind = kind;
+    if (index >= 0) {
+        MTLPixelFormat pf = pd.colorAttachments[index].pixelFormat;
+        if (pf == MTLPixelFormatInvalid) return;
+        fkind = pixel_format_kind(pf);
+    }
     id<MTLLibrary> lib = clear_lib(index < 0 ? 0 : index);
     pd.vertexFunction = [lib newFunctionWithName:@"vs"];
     static NSString *const fs[] = {@"fs_f", @"fs_i", @"fs_u"};
-    pd.fragmentFunction = [lib newFunctionWithName:index >= 0 ? fs[kind] : @"fs_none"];
-    attachment_formats(pd);
+    pd.fragmentFunction = [lib newFunctionWithName:index >= 0 ? fs[fkind] : @"fs_none"];
     for (int i = 0; i < 8; i++) pd.colorAttachments[i].writeMask = MTLColorWriteMaskNone;
     if (index >= 0) {
         MTLColorWriteMask m = 0;
@@ -1010,13 +1033,19 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
         pd.colorAttachments[index].writeMask = m;
     }
     NSError *err;
-    NSString *key = [NSString stringWithFormat:@"clear %d %d %u %d %d %lu %lu %lu", index, kind, mask, depth, stencil,
+    NSString *key = [NSString stringWithFormat:@"clear %d %d %u %d %d %lu %lu %lu", index, fkind, mask, depth, stencil,
                      (unsigned long)pd.colorAttachments[index < 0 ? 0 : index].pixelFormat,
                      (unsigned long)pd.depthAttachmentPixelFormat, (unsigned long)pd.stencilAttachmentPixelFormat];
-    id<MTLRenderPipelineState> pipe = cache[key];
+    id pobj = cache[key];
+    if (pobj == [NSNull null]) return;
+    id<MTLRenderPipelineState> pipe = pobj;
     if (!pipe) {
         pipe = TIMED_COMPILE([dev newRenderPipelineStateWithDescriptor:pd error:&err]);
-        if (!pipe) { LOG("[metal] clear pipeline: %s\n", err.localizedDescription.UTF8String); return; }
+        if (!pipe) {
+            LOG("[metal] clear pipeline: %s\n", err.localizedDescription.UTF8String);
+            cache[key] = [NSNull null];
+            return;
+        }
         cache[key] = pipe;
     }
     MTLDepthStencilDescriptor *dd = [MTLDepthStencilDescriptor new];
