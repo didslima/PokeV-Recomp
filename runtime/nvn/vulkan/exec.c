@@ -4479,6 +4479,9 @@ static float mv_vp[2][16];
 // resolved the frame before (a frame it doesn't resolve is never shown jittered: at most the first one)
 static float fsr2_jx, fsr2_jy;
 static uint64_t fsr2_jit_frame = ~0ull, fsr2_ok_frame = ~0ull;
+// A late trainer lens is composited on the already reconstructed image.
+static uint64_t trainer_rr_frame = ~0ull;
+static TexBackend *trainer_rr_target;
 static NvnTexture *fsr2_pic;  // the picture resolved last (fsr2_copy: its interface's first draw starts the early resolve)
 static NvnTexture *fsr2_scol;  // the scene's light: the HDR image drawn with the scene's depth (fsr2_scene_on)
 // (its size, set with it: sw_walk_risky_ runs on the shadow workers, ahead of the render thread that sets and clears
@@ -10696,8 +10699,28 @@ static void draw_(CmdRec *r, bool indexed) {
         float vy = vp[1] * vp_sy + vp_oy;
         fsr2_frame_jitter();
         mo_pv_draw = false;
-        if ((fsr2_jx != 0 || fsr2_jy != 0) && fsr2_scene_pass())  // (FSR 2: the frame's sub-pixel offset)
-            vx += fsr2_jx * vw / (float)fsr2_scene_w, vy += fsr2_jy * fabsf(vp[3] * vp_sy) / (float)fsr2_scene_h;
+        if ((fsr2_jx != 0 || fsr2_jy != 0) && fsr2_scene_pass()) {
+            bool steady_lens = false;
+            if (g_cur_fs_hash == 0xc1cbc9430c069e90ull && (st.stencil_ref[0] & 255) == 5 &&
+                trainer_rr_frame == vk_frame_counter() && fsr2_ok_frame == trainer_rr_frame &&
+                st.rt.color[0] && st.rt.color[0]->backend == trainer_rr_target &&
+                pr && pr->fi && pr->fi->ntex >= 3 && ENV("LARECOMP_WORLD_STEADY_LENS") &&
+                !strcmp(ENV("LARECOMP_WORLD_STEADY_LENS"), "1")) {
+                // Only cm_eye_lens00 normal, layer and base. Preserve the earlier eye
+                // draw, all depth passes on other targets and the clothing screen.
+                const uint64_t targets[3] = {0x377a84c7212b0fb6ull, 0xba02e31735880319ull, 0x1c7e8a15e9f70486ull};
+                steady_lens = true;
+                for (int i = 0; i < 3 && steady_lens; i++) {
+                    NvnTexture *tex = shader_texture_object(1, &pr->fi->tex[i]);
+                    const TexBackend *b = tex ? tex->backend : NULL;
+                    steady_lens = b && b->data_hash == targets[i];
+                }
+            }
+            if (!steady_lens) {
+                vx += fsr2_jx * vw / (float)fsr2_scene_w;
+                vy += fsr2_jy * fabsf(vp[3] * vp_sy) / (float)fsr2_scene_h;
+            }
+        }
         else if ((mo_pv_draw = pv_pass()) && pv_note() && (fsr2_jx != 0 || fsr2_jy != 0))  // (the clothing screen's character: its own pixels)
             vx += fsr2_jx * vw / (float)st.rt.color[0]->width, vy += fsr2_jy * fabsf(vp[3] * vp_sy) / (float)st.rt.color[0]->height;
         pvao_note();  // (the clothing screen's character: its ambient occlusion, when the menu leaves its image)
@@ -11913,9 +11936,12 @@ static VkDescriptorSetLayout post_set_layout;
 // stencil is 1 (g_vk.smaa_stencil; dsfmt: the stencil format); 3 multiplies the target's colour by the shader's output
 // (GTAO onto the game's lit image). cfmt: the colour target's format.
 static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, VkFormat cfmt) {
-    static struct { const char *fs; int kind; VkFormat f, cf; VkPipeline p; } cache[68];
-    for (int i = 0; i < 68; i++)
-        if (cache[i].p && cache[i].fs == fs && cache[i].kind == kind && cache[i].f == dsfmt && cache[i].cf == cfmt) return cache[i].p;
+    // Distinct blend kinds and attachment formats can use the same shader.
+    enum { POST_CAPACITY = 256 };
+    static struct { const char *fs; int kind; VkFormat f, cf; VkPipeline p; } cache[POST_CAPACITY];
+    static int used;
+    for (int i = 0; i < used; i++)
+        if (cache[i].fs == fs && cache[i].kind == kind && cache[i].f == dsfmt && cache[i].cf == cfmt) return cache[i].p;
     if (!post_layout) {
         VkDescriptorSetLayoutBinding b[8];  // world transport includes the camera meter
         for (uint32_t i = 0; i < 8; i++)
@@ -11985,8 +12011,11 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
                                        .pColorBlendState = &cb, .pDynamicState = &dy, .layout = post_layout};
     VkPipeline p;
     VK_CHECK(vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &p));
-    for (int i = 0; i < 68; i++)
-        if (!cache[i].p) { cache[i].fs = fs; cache[i].kind = kind; cache[i].f = dsfmt; cache[i].cf = cfmt; cache[i].p = p; break; }
+    if (used < POST_CAPACITY) {
+        int i = used;
+        cache[i].fs = fs; cache[i].kind = kind; cache[i].f = dsfmt; cache[i].cf = cfmt; cache[i].p = p;
+        ++used;
+    }
     return p;
 }
 
@@ -13872,6 +13901,8 @@ static void world_rr(VkCommandBuffer cb, TexBackend *tb, VkImageView lit, uint64
     // The full-size opaque image was already resolved by RR. Leave the
     // ordinary DLAA/FSR path available on unsupported or failed frames.
     fsr2_ok_frame=vk_frame_counter();
+    trainer_rr_frame = fsr2_ok_frame;
+    trainer_rr_target = tb;
     memcpy(prev,gtao.pc,sizeof prev);
     width=w; height=h; next=frame+1; stamp=now; interior=room;
 }
@@ -14030,6 +14061,8 @@ static void ssgi_apply(TexBackend *tb) {
             memcpy(rain_pc,world_pc,sizeof rain_pc);
             rain_pc[24]=swash?water_path_pc[29]:0.f;
             rain_pc[28]=wet+(swash?2.f:0.f);
+            // Optional film response. The mesh address in opts.zw stays intact.
+            rain_pc[25]=gtao_env("LARECOMP_WORLD_RAIN_COAT",0)>0.f?1.f:0.f;
             rain_pc[29]=pools;
             // Reuse the resolved emitter depth buffer. The low bit distinguishes
             // grass from a lamp. Depth zero and unmarked pixels fall through.

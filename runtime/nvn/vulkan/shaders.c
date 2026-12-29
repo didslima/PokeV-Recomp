@@ -2937,6 +2937,37 @@ static const char *builtin_src(const char *name, int *stage) {
             "        if((marked&1u)!=0u && abs(frag-z)<=max(1.e-8,z*2.e-6))\n"
             "            capacity*=1.-smoothstep(.15,.95,float((marked>>1u)&7u)/7.);\n"
             "    }\n"
+            "    if(pc.dims.y>.5){\n"
+            "        // Nonporous highlights and highly rough cutouts keep the existing response.\n"
+            "        float coat=smoothstep(.38,.47,original)*(1.-smoothstep(.70,.92,original));\n"
+            "        // Independent diffuse escape at the water interface. Internal\n"
+            "        // hemispherical return of the water-air boundary is about 0.475.\n"
+            "        vec4 sealed=surface;\n"
+            "        float y=clamp(dot(dry.rgb,vec3(.2126,.7152,.0722)),0.,1.);\n"
+            "        float escape=.525/(1.-.475*y);\n"
+            "        float amount=wet*visibility;\n"
+            "        float fill=amount*(1.60-.60*amount);\n"
+            "        float absorb=mix(.14,1.-escape,.92*smoothstep(.35,.82,original));\n"
+            "        float filmR=mix(.17,.335,smoothstep(.56,.90,original));\n"
+            "        float delta=mix(original,filmR,fill)-.26;\n"
+            "        // Smooth lower bound prevents the normal override on partially wet stone.\n"
+            "        sealed.a=min(surface.a,.26+.5*(delta+sqrt(delta*delta+.001225)));\n"
+            "        sealed.rgb=min(surface.rgb,dry.rgb*(1.-fill*absorb));\n"
+            "        if(capacity>.05){\n"
+            "            vec2 q=P.xz*1.17;\n"
+            "            float basin=.67*filmNoise(q)+.23*filmNoise(q*3.1+3.7)+.10*filmNoise(q*9.3-7.9);\n"
+            "            float extent=smoothstep(.06,.43,capacity);\n"
+            "            float stock=smoothstep(.86-.36*capacity,.97-.36*capacity,basin)*extent;\n"
+            "            float water=smoothstep(.843-.415*capacity,.965-.415*capacity,basin)*extent;\n"
+            "            float poolR=.105+.070*smoothstep(8.,23.,d);\n"
+            "            surface.a=mix(surface.a,.144+.052*smoothstep(9.,24.,d),stock);\n"
+            "            surface.rgb*=1.-.085*stock;\n"
+            "            sealed.rgb=mix(sealed.rgb,min(sealed.rgb,dry.rgb*escape),water);\n"
+            "            sealed.a=mix(sealed.a,min(sealed.a,poolR),water);\n"
+            "        }\n"
+            "        surface=mix(dry,mix(surface,min(surface,sealed),coat),mineral);\n"
+            "        return;\n"
+            "    }\n"
             "    if(capacity<=.05){surface=mix(dry,surface,mineral);return;}\n"
             "    vec2 q=P.xz*1.17;\n"
             "    float basin=.67*filmNoise(q)+.23*filmNoise(q*3.1+3.7)+.10*filmNoise(q*9.3-7.9);\n"
@@ -5089,7 +5120,8 @@ static const char *builtin_src(const char *name, int *stage) {
 }
 
 VkShaderModule vk_builtin_shader(const char *name) {
-    static struct { char name[32]; VkShaderModule m; } cache[64];
+    enum { BUILTIN_CAPACITY = 128 };
+    static struct { char name[32]; VkShaderModule m; } cache[BUILTIN_CAPACITY];
     static int n;
     for (int i = 0; i < n; i++) if (!strcmp(cache[i].name, name)) return cache[i].m;
     int stage = 0;
@@ -5097,6 +5129,6 @@ VkShaderModule vk_builtin_shader(const char *name) {
     if (!src) FATAL("no built-in shader %s\n", name);
     VkShaderModule m = vk_compile_glsl(src, stage, name);
     if (!m) FATAL("built-in shader %s failed to compile\n", name);
-    if (n < 64) { snprintf(cache[n].name, sizeof cache[n].name, "%s", name); cache[n++].m = m; }
+    if (n < BUILTIN_CAPACITY) { snprintf(cache[n].name, sizeof cache[n].name, "%s", name); cache[n++].m = m; }
     return m;
 }
