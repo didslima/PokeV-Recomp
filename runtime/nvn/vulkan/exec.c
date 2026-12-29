@@ -152,6 +152,13 @@ static int passes_in_sub;  // render passes in the submission being recorded (LA
 // (cq_resolve keeps it host side and no longer writes the game's memory late - the game may have reused the slot).
 // LARECOMP_GPU_OVERLAP=0: off (the wait on the fence's own submission, as before); =1: on.
 #define VK_OVERLAP_DEFAULT 1  // on where the write watch can run (overlap_on: off by itself without page write tracking)
+#ifndef VK_OVERLAP_UNTRACKED  // macOS: on without page write tracking too, as the Metal backend's (tests set it)
+#ifdef __APPLE__
+#define VK_OVERLAP_UNTRACKED 1
+#else
+#define VK_OVERLAP_UNTRACKED 0
+#endif
+#endif
 static uint64_t deferred_seq;   // (seq_lock) the fence the game was told is done but whose submission wasn't waited for
 static uint64_t stat_deferred;  // SyncWaits returned without waiting (stats)
 static uint64_t stat_snap_bytes, stat_snap_copies;  // storage copies made (snap_storage; stats, per period)
@@ -159,8 +166,11 @@ static uint64_t stat_snap_bytes, stat_snap_copies;  // storage copies made (snap
 // the game rewriting its light lists with the same bytes while the GPU reads them. Where the OS gives no tracking
 // (Linux over a userptr or dma-buf heap - AMD, the Steam Deck -, a kernel before 6.7 without PAGEMAP_SCAN, a
 // container without userfaultfd, a Windows window reserved without write watch) the overlap turns itself off: the
-// full fence wait as before. LARECOMP_GPU_OVERLAP=1 forces it on anyway (tests; the hash probe stands in for the
-// watch then), =0 turns it off.
+// full fence wait as before. Not on macOS (VK_OVERLAP_UNTRACKED): there is no tracking there at all, and in series the
+// GPU idled for the CPU's ~5 ms of every frame, after which macOS took its clock down for good (M2 Pro: 18 -> 43 ms of
+// GPU time a frame after 45 s, 19 fps; with the overlap 40, no drop in 3.5 minutes). The hash probe stands in for the
+// watch, and the Metal backend overlaps without one as well. LARECOMP_GPU_OVERLAP=1 forces it on anyway (tests; the
+// hash probe stands in for the watch then), =0 turns it off.
 static int pages_cpu_written(uint64_t addr, uint64_t size, uint32_t since, uint32_t *now);  // (the page tables below)
 static const char *heap_tracking_reason(void);  // (why the heap has no page write tracking, for the log)
 static bool overlap_on(void) {
@@ -178,14 +188,14 @@ static bool overlap_on(void) {
             on = 0;
             LOG("[vk] GPU overlap off on this AMD GPU (#39; F1 > Compatibility or LARECOMP_GPU_OVERLAP=1: on)\n");
             return on;
-        } else if (VK_OVERLAP_DEFAULT && !tracked) {
+        } else if (VK_OVERLAP_DEFAULT && !tracked && (!VK_OVERLAP_UNTRACKED || (w && atoi(w) == 0))) {
             on = 0;
             LOG("[vk] GPU overlap off: no page write tracking on this system (%s); LARECOMP_GPU_OVERLAP=1 forces it on\n",
                 w && atoi(w) == 0 ? "LARECOMP_OVERLAP_WATCH=0" : heap_tracking_reason());
             return on;
         } else on = VK_OVERLAP_DEFAULT;
         LOG("[vk] GPU overlap %s (the game's frame fence waited one frame late; LARECOMP_GPU_OVERLAP=%d: %s%s)\n", on ? "on" : "off",
-            !on, on ? "off" : "on", on && !tracked ? "; forced without page write tracking: the hash probe instead of the write watch" : "");
+            !on, on ? "off" : "on", on && !tracked ? "; without page write tracking: the hash probe instead of the write watch" : "");
     }
     return on;
 }
@@ -3937,6 +3947,10 @@ uint32_t nvn_window_origin(void);
 // a crash in live_remove when the game freed textures walking into a new area of the city.
 void vk_exec_texture_destroyed(NvnTexture *t) {
     bool rt = false;
+    if (!t->backend) for (int i = 0; i < 9; i++) if ((i < 8 ? st.rt.color[i] : st.rt.depth) == t) {
+        static int nlog;
+        if (nlog++ < 8) LOG("[vk] texture %ux%u fmt %#x freed while bound as target %d, never drawn to: unbound\n", t->width, t->height, t->format, i);
+    }
     for (int i = 0; i < 8; i++) if (st.rt.color[i] == t) st.rt.color[i] = NULL, rt = true;
     if (st.rt.depth == t) st.rt.depth = NULL, rt = true;
     if (rt) st.rt_dirty = true;  // (an open pass keeps its views: they are destroyed once the GPU is done)
@@ -13179,17 +13193,27 @@ void renderer_save_texture_tex(TexBackend *b, const char *path) {
 }
 
 static void exec_list(uint64_t handle, int depth);
+// The game still sets targets whose texture it has finalized (Violet: loading the world, closing a clothing shop's
+// menu). Their NvnTexture is freed memory: clears and draws read and wrote whatever was allocated there since
+static NvnTexture *rt_alive(uint64_t p, int i) {
+    extern bool nvn_texture_exists(NvnTexture *t);
+    NvnTexture *t = (NvnTexture *)(uintptr_t)p;
+    if (!t || nvn_texture_exists(t)) return t;
+    static int nlog;
+    if (nlog++ < 8) LOG("[vk] render target %d (%p) was freed: left out\n", i, (void *)t);
+    return NULL;
+}
 static void rt_from_rec(const CmdRec *r, RtState *o) {  // (CMD_SET_RENDER_TARGETS)
     const struct { uint64_t tex[8]; NvnTextureView views[8]; uint8_t has_view[8]; uint64_t depth;
                    NvnTextureView dview; uint8_t has_dview; } *rt = (const void *)r->extra;
     memset(o, 0, sizeof *o);
     o->ncolor = (int)r->x[0] > 8 ? 8 : (int)r->x[0];
     for (int i = 0; i < o->ncolor; i++) {
-        o->color[i] = (NvnTexture *)(uintptr_t)rt->tex[i];
+        o->color[i] = rt_alive(rt->tex[i], i);
         o->cview[i] = rt->views[i];
         o->has_cview[i] = rt->has_view[i];
     }
-    o->depth = (NvnTexture *)(uintptr_t)rt->depth;
+    o->depth = rt_alive(rt->depth, 8);
     o->dview = rt->dview;
     o->has_dview = rt->has_dview;
 }
