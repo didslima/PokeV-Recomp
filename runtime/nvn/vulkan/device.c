@@ -1780,7 +1780,8 @@ static void ui_watch(void) {
     static bool stuck;
     static uint64_t next;
     uint64_t now = SDL_GetTicksNS(), b = atomic_load(&ui_beat);
-    if (!b || now < next) return;
+    if (!b) { stuck = false; return; }  // (stopped while rebooting / on the start screen)
+    if (now < next) return;
     next = now + 500000000ull;
     if (now - b > 2000000000ull) {
         if (!stuck) LOG("[ui] the window thread has been away for %.1f s (in %s)\n", (now - b) / 1e9, atomic_load(&ui_stage));
@@ -2659,7 +2660,11 @@ int ui_run(void) {
     ui_window_init();
     atomic_store(&ui_ready, true);
     for (;;) {
-        if (rt_reboot_requested()) return rt_reboot_requested();  // (runtime/main.c tears the game down)
+        if (rt_reboot_requested()) {
+            atomic_store(&ui_beat, 0);
+            atomic_store(&ui_stage, NULL);
+            return rt_reboot_requested();  // (runtime/main.c tears the game down)
+        }
         SDL_Event e;
         atomic_store(&ui_beat, SDL_GetTicksNS());
         atomic_store(&ui_stage, "waiting for events");
