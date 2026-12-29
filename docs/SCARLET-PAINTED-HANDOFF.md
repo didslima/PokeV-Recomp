@@ -33,7 +33,52 @@ paving stays unchanged. For the unpainted control, keep all flags and add
   open. Check the first shoreline frames, pale grass plumes that still get
   outlines, and small feet on raised stones. Recheck rain and lamps at night.
 
-## Next visual pass
+## 4090 follow-up
+
+The follow-up branch builds from `32211b5`. It keeps the integrated lighting,
+wetness, path caps, eye fixes and clouds. The illustrated rock filter now
+checks the projected depth of a slanted face and compares two scales of
+traced brightness with the geometric sun-facing signal. The character pass
+uses two weighted rings for contour coverage and protects forward neutral
+highlights. The skin ramp and game materials for actors are unchanged.
+
+The 20-material environment trial is distributed separately. It covers
+ten Badlands, four coastal, four plaza and two lighthouse albedos.
+The [optional stone map](RAY-QUERY.md#painted-mist) gives these small
+repeating tiles a second scale in world space. The regular pack and the
+paired test can both run without that image. Set the native pairing option
+for Badlands because the cliff and ground blend includes two stock layers.
+
+The 4090 comparisons use one 3840 × 2160 replay per pair with the full
+12,611-file HD directory, history, synchronous loading and Ray Reconstruction.
+The review build also held cloud time and coverage and locked the meter.
+Those extra measurement controls are local. Ordinary replays can differ in
+weather, automatic exposure, particles, character motion and lighting.
+
+In the Academy 10:06 route the material switch occurred after frame 1760.
+All ten replacement albedos appeared in the draw log at 1792. The first
+albedo-only attempt mostly added grain. A normal-weighted projection made
+fine stripes on distant planes. The retained two oblique projections use
+world position without axis weights from screen derivatives. In a static
+830 × 515 cliff crop the absolute RGB difference averaged 9.66 levels per
+channel out of 255 compared with 0.16 over a second 32-frame interval with
+no switch. The hill, earth and asphalt still change very little. These are
+visibility checks only. The illustrated reference has simpler shapes, warmer
+light and a different sky. The plaza mosaic is smoother, but the wall change
+was too small to recommend a larger bake.
+
+The 1080p Starter replay passed stop-on-error Vulkan validation, the
+12 mm path and shoulder check and the actor and scenery ink checks. It
+recorded 420 patch indices. The driver reported unused fragment outputs
+on draws without a color attachment. Protected, forward and deep samples
+had no changes above the frame check threshold. On the separate moving
+close-up, both authored eye glints were intact in nine open-eye samples.
+One blink closed both eyes. No character textures are part of the pilot.
+The local lighthouse route uses Academy fast travel. Its camera differs
+from the Field save reference. Wind, mist and actor motion make its grass
+change inconclusive.
+
+## Original integration review goals
 
 Start with the badlands view facing the crates, fence and distant cliffs.
 The earlier treatment at `37f4035` had heavy fissures. The current treatment

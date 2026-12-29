@@ -1,5 +1,6 @@
 // Executes recorded NVN command lists with Vulkan (port of renderer.m; same structure, same behaviour).
 #include <SDL3/SDL_cpuinfo.h>
+#include <SDL3/SDL_surface.h>
 #include <SDL3/SDL_timer.h>
 #include <float.h>
 #include <math.h>
@@ -12087,7 +12088,8 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
     // 108-111: film normal, nighttime glossy receiver, LED mask and RGB adjustment.
     // 100-101: profile and HDR paint. 102-104: captures. 105-106: rock guide and reflectance. 107: ink audit.
-    static TexBackend img[112]; // 98-99: actor palette.
+    // 112-113: optional painted stone pattern and its disabled descriptor.
+    static TexBackend img[114]; // 98-99: actor palette.
     // 97: exposure stencil. 95-96: diffuse plane comparison.
     // 93-94: raw lobes. 92: daylight meter. 91: wet ground.
     // 90: rough body comparison. 88-89: actor normals and audit. 86-87: dermal controls.
@@ -12114,7 +12116,7 @@ static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
                                 .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
                                 .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
         if (i==62) ci.usage|=VK_IMAGE_USAGE_STORAGE_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        if (i==29 || i==30 || i==31) ci.usage|=VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        if (i==29 || i==30 || i==31 || i==112) ci.usage|=VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
         VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &d->image, &d->mem, NULL));
         d->format = f; d->width = w; d->height = h; d->depth = 1; d->layers = 1; d->levels = 1;
@@ -12128,6 +12130,47 @@ static TexBackend *post_image(int i, uint32_t w, uint32_t h) { return post_image
 static VkImageView post_view(TexBackend *d) {
     static const VkComponentMapping id = {0};
     return vk_image_view(d, VK_IMAGE_VIEW_TYPE_2D, d->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_COLOR_BIT);
+}
+
+// A world-scale pigment tile supplements the repeating albedo. RGB hold
+// progressively softer versions of a signed value (128 = no change). Keep
+// this out of the traced light, motion and exposure histories.
+static VkImageView paint_stone_view(uint64_t frame) {
+    static TexBackend *tile;
+    static bool tried;
+    static uint64_t after;
+    if (!tried) {
+        tried=true;
+        const char *path=ENV("LARECOMP_WORLD_PAINT_STONE_MAP");
+        if (path && *path) {
+            const char *at=ENV("LARECOMP_MATERIAL_PAIR");
+            if (at && atol(at)>0) after=(uint64_t)atol(at);
+            SDL_Surface *src=SDL_LoadPNG(path);
+            if (src && src->w==src->h && src->w>=64 && src->w<=2048) {
+                SDL_Surface *s=SDL_ConvertSurface(src,SDL_PIXELFORMAT_ABGR8888);
+                if (s && s->pitch==4*s->w) {
+                    uint32_t size=(uint32_t)s->w;
+                    tile=post_image(112,size,size);
+                    VkSpan data=vk_transient_copy(s->pixels,size*size*4,16);
+                    VkBufferImageCopy copy={.bufferOffset=data.off,.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},
+                                            .imageExtent={size,size,1}};
+                    vk_full_barrier(vk_cmd());
+                    rec_CmdCopyBufferToImage(vk_cmd(),data.buf,tile->image,VK_IMAGE_LAYOUT_GENERAL,1,&copy);
+                    vk_full_barrier(vk_cmd());
+                }
+                SDL_DestroySurface(s);
+            }
+            SDL_DestroySurface(src);
+            if (!tile) LOG("[paint] stone map unavailable, using base materials\n");
+        }
+    }
+    if (!tile || frame<=after) return post_view(post_image(113,1,1));
+    static bool logged;
+    if (!logged) {
+        LOG("[paint] stone map bound %u at %llu\n",tile->width,(unsigned long long)frame);
+        logged=true;
+    }
+    return post_view(tile);
 }
 
 // ================================================================== temporal anti-aliasing: AMD FSR 2 (vk_fsr2.h)
@@ -15389,10 +15432,11 @@ static void water_apply_pending(void) {
             post_pc_big=cfg;
             post_nearest_count=4;
             post_pass(vk_cmd(),"paint_block.frag",guide,4,blocks,NULL,false);
-            VkImageView inputs[]={target,dnow,dpre,guide[0],post_view(blocks),world_stencil,post_view(paint.pigment)};
+            VkImageView inputs[]={target,dnow,dpre,guide[0],post_view(blocks),world_stencil,post_view(paint.pigment),
+                                  paint_stone_view(vk_frame_counter())};
             // Binding 5 is always point sampled, including the late stencil.
             post_nearest_count=4;
-            post_pass(vk_cmd(),"paint_world.frag",inputs,7,layer,NULL,false);
+            post_pass(vk_cmd(),"paint_world.frag",inputs,8,layer,NULL,false);
             VkImageView result=post_view(layer);
             uint64_t frame=vk_frame_counter();
             bool audit=frame && frame==(uint64_t)gtao_env("LARECOMP_WORLD_PAINT_DUMP",0);
@@ -15404,9 +15448,9 @@ static void water_apply_pending(void) {
                 post_pass(vk_cmd(),"bounce_view.frag",&result,1,paint.dump[2],NULL,false);
                 paint.dump[5]=post_image(107,tb->width,tb->height);
                 cfg[31]=-2.f-cfg[31];
-                post_pass(vk_cmd(),"paint_world.frag",inputs,7,paint.dump[5],NULL,false);
+                post_pass(vk_cmd(),"paint_world.frag",inputs,8,paint.dump[5],NULL,false);
                 cfg[31]=-1.f;
-                post_pass(vk_cmd(),"paint_world.frag",inputs,7,paint.dump[3],NULL,false);
+                post_pass(vk_cmd(),"paint_world.frag",inputs,8,paint.dump[3],NULL,false);
             }
             // Blend kind 7 retains the target alpha and skips unpainted pixels.
             post_pass_ex(vk_cmd(),"paint_copy.frag",&result,1,tb,NULL,false,NULL,7);

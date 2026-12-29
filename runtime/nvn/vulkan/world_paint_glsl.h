@@ -13,6 +13,7 @@
     "layout(binding=4) uniform sampler2D blocks;\n" \
     "layout(binding=5) uniform usampler2D lateTags;\n" \
     "layout(binding=6) uniform sampler2D pigments;\n" \
+    "layout(binding=7) uniform sampler2D stoneMap;\n" \
     "layout(push_constant) uniform Params {\n" \
     "    mat4 relative;\n" \
     "    vec4 eye;\n" \
@@ -48,7 +49,8 @@
     "        if(abs(texelFetch(depthNow,p,0).r-z)>max(.000001,z*.0001))continue;\n" \
     "        float y=dot(texelFetch(hdr,p,0).rgb,vec3(.2126,.7152,.0722));\n" \
     "        if(y<=.015625||y>1.55)continue;\n" \
-    "        sum+=vec4(mix(m.b,m.a,.62),sqrt(y),1.,log2(max(z,1.e-7)));\n" \
+    "        // The visibility-weighted triangle cosine is stable across normal-map grain.\n" \
+    "        sum+=vec4(m.a,sqrt(y),1.,log2(max(z,1.e-7)));\n" \
     "    }\n" \
     "    result=sum*(1./16.);\n" \
     "}\n"
@@ -179,9 +181,9 @@
     "    float pressure=smoothstep(.03,.46,span)*(1.-smoothstep(.59,.83,span));\n" \
     "    float taper=pressure*smoothstep(.25,.55,seed);\n" \
     "    float aa=clamp(footprint/22.,.001,.13);\n" \
-    "    float width=mix(.003,.011,seed)*taper;\n" \
+    "    float width=mix(.004,.012,seed)*taper;\n" \
     "    float cut=(1.-smoothstep(max(0.,width-aa*.74),width+aa*1.1,gap))*min(1.,width*1.6/aa)*taper;\n" \
-    "    float plane=mix(.5*(id+next),id,smoothstep(0.,aa*1.3,gap))-.5;\n" \
+    "    float plane=mix(.5*(id+next),id,smoothstep(0.,aa*1.55,gap))-.5;\n" \
     "    float lip=(1.-smoothstep(0.,.11+seed*.13,gap))*plane*pressure;\n" \
     "    return vec3(plane,cut,lip)*(1.-smoothstep(.8,2.7,footprint));\n" \
     "}\n" \
@@ -208,28 +210,62 @@
     "}\n" \
     "\n" \
     "\n" \
+    "// The map is tileable with a constant half-texel guard. Each channel\n" \
+    "// is a low-pass level to avoid thin painted creases sparkling far away.\n" \
+    "float stoneSample(vec2 uv,float lod){\n" \
+    "    vec3 level=textureLod(stoneMap,fract(uv),0.).rgb;\n" \
+    "    float v=mix(level.x,level.y,smoothstep(.35,2.1,lod));\n" \
+    "    return (mix(v,level.z,smoothstep(2.,4.,lod))*255.-128.)/127.;\n" \
+    "}\n" \
+    "float stonePattern(vec3 p,float footprint){\n" \
+    "    // Two oblique projections, independent of screen derivatives. The\n" \
+    "    // reconstructed normal at range can jump between axes on adjacent\n" \
+    "    // quads, producing a stippled or striped face under a moving camera.\n" \
+    "    float period=161.;\n" \
+    "    float lod=log2(max(.01,footprint*float(textureSize(stoneMap,0).x)/period));\n" \
+    "    vec3 q=p*vec3(1.,-.95,1.)/period;\n" \
+    "    vec2 shift=vec2(wash(q.xz+.6*q.y),wash(q.zx-.7*q.y))*.14;\n" \
+    "    vec2 axis=mat2(.8,-.6,.6,.8)*q.xz;\n" \
+    "    float a=stoneSample(vec2(axis.x,q.y+.12*axis.y)+shift,lod);\n" \
+    "    float b=stoneSample(vec2(axis.y,q.y-.24*axis.x)+shift+.4,lod);\n" \
+    "    return mix(a,b,.19)*(1.-smoothstep(4.,5.3,lod));\n" \
+    "}\n" \
     "float kindOf(vec4 m){return floor(m.r*8.+.5);}\n" \
-    "// Gather face orientation and the traced value at quarter resolution.\n" \
-    "// Use premultiplied samples across the mask. Only comparable depths and\n" \
-    "// light levels join the wash, preserving foreground and cast shadows.\n" \
-    "vec2 rockPlane(vec2 uv,float z,float key,float value){\n" \
+    "// Two scales from the same quarter-resolution taps. A slanted triangle\n" \
+    "// has an affine device-depth gradient. Compare with its predicted depth,\n" \
+    "// then reject changes in geometric sun facing and cast visibility.\n" \
+    "vec3 rockPlane(vec2 uv,float z,vec2 dz,float facing,float value){\n" \
     "    vec2 size=vec2(textureSize(blocks,0));\n" \
     "    vec2 center=uv*vec2(textureSize(profile,0))*.25;\n" \
-    "    float logZ=log2(max(1.e-7,z));\n" \
-    "    vec3 sum=vec3(0);\n" \
-    "    float radius=clamp(size.y/191.,.8,3.8);\n" \
+    "    // The local guide limits 2x2 derivative steps on a triangle edge.\n" \
+    "    // Do not fill holes in the guide with the adjacent cliff.\n" \
+    "    vec4 core=textureLod(blocks,center/size,0.);\n" \
+    "    float reliable=smoothstep(.55,.96,core.z);\n" \
+    "    vec2 sample0=core.xy/max(.001,core.z);\n" \
+    "    reliable*=1.-smoothstep(.07,.17,abs(sample0.y-value));\n" \
+    "    reliable*=1.-smoothstep(.032,.10,abs(core.w/max(.001,core.z)-log2(max(z,1.e-7))));\n" \
+    "    facing=mix(facing,sample0.x,reliable);\n" \
+    "    vec3 wide=vec3(0),mid=vec3(0);\n" \
+    "    float radius=clamp(size.y/228.,.8,1.34);\n" \
     "    for(int j=-2;j<=2;j++)for(int i=-2;i<=2;i++){\n" \
     "        vec2 s=clamp(center+vec2(i,j)*radius,vec2(.5),size-.5);\n" \
     "        vec4 block=textureLod(blocks,s/size,0.);\n" \
     "        float inv=1./max(1.e-6,block.z);\n" \
-    "        float dz=abs(block.w*inv-logZ);\n" \
+    "        float expected=z+dot((s-center)*4.,dz);\n" \
+    "        float error=abs(block.w*inv-log2(max(1.e-7,expected)));\n" \
+    "        float turn=abs(block.x*inv-facing);\n" \
     "        float dy=abs(block.y*inv-value);\n" \
-    "        float weight=(1.-smoothstep(.055,.20,dz))*(1.-smoothstep(.092,.235,dy));\n" \
-    "        weight*=exp2(-.34*float(i*i+j*j));\n" \
-    "        sum+=block.xyz*weight;\n" \
+    "        float gate=(1.-smoothstep(.020,.072,error))*(1.-smoothstep(.098,.29,turn));\n" \
+    "        gate*=1.-smoothstep(.080,.192,dy);\n" \
+    "        float r2=float(i*i+j*j);\n" \
+    "        wide+=block.xyz*(gate*exp2(-.25*r2));\n" \
+    "        mid+=block.xyz*(gate*exp2(-.69*r2));\n" \
     "    }\n" \
-    "    vec2 anchor=vec2(key,value);\n" \
-    "    return mix(anchor,sum.xy/max(.0001,sum.z),smoothstep(.20,1.8,sum.z));\n" \
+    "    vec2 anchor=vec2(facing,value);\n" \
+    "    vec2 local=mix(anchor,mid.xy/max(.0001,mid.z),smoothstep(.18,1.05,mid.z));\n" \
+    "    local.x=mix(local.x,wide.x/max(.0001,wide.z),.38*smoothstep(1.,3.,wide.z));\n" \
+    "    float broad=mix(local.y,wide.y/max(.0001,wide.z),smoothstep(.55,2.4,wide.z));\n" \
+    "    return vec3(local,broad);\n" \
     "}\n" \
     "\n" \
     "float keyFor(vec4 m,float kind){\n" \
@@ -249,7 +285,10 @@
     "        if(kindOf(m)!=kind)continue;\n" \
     "        float gate=1.-smoothstep(.005,.04,abs(texelFetch(depthNow,q,0).r-z)/max(z,1.e-7));\n" \
     "        vec3 t=texelFetch(hdr,q,0).rgb;\n" \
-    "        gate*=1.-smoothstep(.2,.8,abs(luminance(t)-luminance(c)));\n" \
+    "        if(kind==2.){\n" \
+    "            gate*=1.-smoothstep(.075,.24,abs(keyFor(m,kind)-key));\n" \
+    "            gate*=1.-smoothstep(.08,.18,abs(sqrt(max(0.,luminance(t)))-sqrt(max(0.,luminance(c)))));\n" \
+    "        }else gate*=1.-smoothstep(.2,.8,abs(luminance(t)-luminance(c)));\n" \
     "        sum+=vec4(t,keyFor(m,kind))*gate;\n" \
     "        total+=gate;\n" \
     "    }\n" \
@@ -350,7 +389,12 @@
     "    float sun=smoothstep(.68,.832,key);\n" \
     "    float peak=smoothstep(1.02,1.16,key);\n" \
     "    float plane=.321+.141*shadow+.182*halfTone+.238*sun+.285*peak;\n" \
-    "    float volume=mix(diffuse,plane,mix(.79,.58,skin));\n" \
+    "    // Separate the two shaded body planes using the smooth normal.\n" \
+    "    // Darken the turn away from the light without lifting the lit side\n" \
+    "    // or changing the skin ramp. Never draw a band through a glint.\n" \
+    "    float turnAway=(1.-smoothstep(.30,.53,facing))*shade;\n" \
+    "    float form=(1.-skin)*turnAway*smoothstep(.22,.40,diffuse);\n" \
+    "    float volume=mix(diffuse,plane,mix(.79,.58,skin))*(1.-.103*form);\n" \
     "    // The soft shoulder compresses the broad plastic-looking specular\n" \
     "    // lobe. Genuine eye surfaces are outside this material class.\n" \
     "    float creamy=mix(volume,diffuse,.2*skin);\n" \
@@ -425,15 +469,19 @@
     "float inkCoverage(ivec2 p,ivec2 size,float z,vec4 m,float distanceToEye,bool late,float power){\n" \
     "    vec4 a=texelFetch(pigments,p,0);\n" \
     "    float px=float(size.y)/1080.;\n" \
-    "    float pen=max(1.,px*mix(1.48,.93,smoothstep(3.,16.,distanceToEye)));\n" \
-    "    if(kindOf(m)==8.)pen=max(1.,pen*.75);\n" \
+    "    float pen=px*mix(1.23,.86,smoothstep(3.,16.,distanceToEye));\n" \
+    "    if(kindOf(m)==8.)pen*=.78;\n" \
     "    float extent=0.,foldLine=0.,detail=0.,ring=0.;\n" \
-    "    // Accumulate support along the rim of a circle. A soft pixel at\n" \
-    "    // both ends of the interval keeps shallow slopes from stair-stepping.\n" \
-    "    for(int i=0;i<16;i++){\n" \
-    "        float theta=6.2831853*float(i)*.0625;\n" \
+    "    // A single rounded ring collapses to the same eight pixels at\n" \
+    "    // 1080p. A lighter second ring gives a fractional inner edge on\n" \
+    "    // diagonals. Both rings are evaluated only on the visible actor.\n" \
+    "    for(int i=0;i<20;i++){\n" \
+    "        bool inner=i<8;\n" \
+    "        float theta=6.2831853*(inner?float(i)/8.:float(i-8)/12.);\n" \
     "        vec2 dir=vec2(cos(theta),sin(theta));\n" \
-    "        ivec2 q=clamp(p+ivec2(round(dir*pen*((i&1)==0?1.:.69))),ivec2(0),size-1);\n" \
+    "        float radius=inner?max(.90,pen*.83):max(1.24,pen*1.52);\n" \
+    "        float weight=inner?1.31:.46;\n" \
+    "        ivec2 q=clamp(p+ivec2(round(dir*radius)),ivec2(0),size-1);\n" \
     "        vec4 mat=texelFetch(profile,q,0);\n" \
     "        float other=texelFetch(depthNow,q,0).r;\n" \
     "        bool ahead=replaced(other,texelFetch(depthBefore,q,0).r);\n" \
@@ -442,11 +490,11 @@
     "        bool covered=actorTag(t)||(!ahead&&kindOf(mat)>=6.);\n" \
     "        float dz=(z-other)/max(1.e-7,z);\n" \
     "        float fringe=covered?0.:smoothstep(-.002,.002,dz);\n" \
-    "        ring+=fringe;\n" \
+    "        ring+=weight*fringe;\n" \
     "        if(!covered)continue;\n" \
     "        float back=smoothstep(.007,.021,dz);\n" \
     "        float crossing=late!=ahead?1.:0.;\n" \
-    "        foldLine+=max(back,crossing*smoothstep(.0008,.009,dz));\n" \
+    "        foldLine+=weight*max(back,crossing*smoothstep(.0008,.009,dz));\n" \
     "        // No lines through catchlights or across glossy cutouts.\n" \
     "        if(late||ahead||kindOf(mat)==0.)continue;\n" \
     "        vec4 b=texelFetch(pigments,q,0);\n" \
@@ -455,9 +503,9 @@
     "        // changes for internal seams between similarly colored limbs.\n" \
     "        float line=smoothstep(.139,.32,pigment)*mix(.045,1.,smoothstep(-.045,.056,mat.g-m.g));\n" \
     "        float turn=smoothstep(.23,.48,abs(m.a-mat.a)+.55*abs(a.a-b.a));\n" \
-    "        detail+=max(line,.72*turn)*smoothstep(-.018,.001,dz);\n" \
+    "        detail+=weight*max(line,.72*turn)*smoothstep(-.018,.001,dz);\n" \
     "    }\n" \
-    "    extent=.94*smoothstep(.31,5.75,ring);\n" \
+    "    extent=.94*smoothstep(.16,7.40,ring);\n" \
     "    // A colored luminous crest keeps its authored interior. A narrow\n" \
     "    // stroke belongs only at its edge against the environment.\n" \
     "    if(kindOf(m)==8.)return power*.72*extent;\n" \
@@ -543,6 +591,7 @@
     "    vec3 delta=h.xyz/max(1.e-7,h.w);\n" \
     "    vec3 point=delta+pc.eye.xyz;\n" \
     "    vec3 dx=dFdx(delta),dy=dFdy(delta);\n" \
+    "    vec2 depthSlope=vec2(dFdx(z),dFdy(z));\n" \
     "    float d=length(delta);\n" \
     "    float footprint=max(length(dx),length(dy));\n" \
     "    vec3 ng=cross(dx,dy);\n" \
@@ -566,19 +615,25 @@
     "    }\n" \
     "    uint tag=texelFetch(lateTags,p,0).r;\n" \
     "    bool late=!water&&lateActor(tag,kind);\n" \
+    "    // A forward white accent can overwrite scenery without changing\n" \
+    "    // depth. Protect its neutral core even when the opaque profile is\n" \
+    "    // still the path. Saturated crests keep their contour.\n" \
+    "    float low=min(scene.r,min(scene.g,scene.b));\n" \
+    "    float high=max(scene.r,max(scene.g,scene.b));\n" \
+    "    bool glint=late&&tag==6u&&low>.72&&low>.49*high;\n" \
     "    bool actor=(!water&&kind>=6.&&kind<=7.)||late;\n" \
     "    bool inkAudit=pc.options.w<=-2.;\n" \
     "    float weights=inkAudit?-pc.options.w-2.:pc.options.w;\n" \
     "    float inkPower=mod(weights,256.)/255.;\n" \
     "    float landPower=floor(weights/256.)/255.;\n" \
     "    float ink=0.;\n" \
-    "    if(actor&&z>0.&&h.w>0.&&y>.015625&&inkPower>0.)\n" \
+    "    if(actor&&!glint&&z>0.&&h.w>0.&&y>.015625&&inkPower>0.)\n" \
     "        ink=inkCoverage(p,size,z,m,d,late,sat(inkPower*strength*pc.options.z*day));\n" \
     "    if(inkAudit){\n" \
     "        result=vec4(ink,float(tag)/255.,late?1.:actor?.6:water?.31:0.,1.);\n" \
     "        if(actor||water||z<=0.)return;\n" \
     "    }\n" \
-    "    if((h.w<=0.&&z>0.)||day<=0.||y<=.015625)return;\n" \
+    "    if(glint||(h.w<=0.&&z>0.)||day<=0.||y<=.015625)return;\n" \
     "    if(kind==8.&&!water){\n" \
     "        if(late)result=vec4(layInk(scene,ink),0.);\n" \
     "        return;\n" \
@@ -673,29 +728,38 @@
     "    if(stone>0.){\n" \
     "        vec3 cut=fold(point,footprint);\n" \
     "        float bank=wash(point.xz*.016+point.y*vec2(.015,-.012));\n" \
-    "        float facets=(.39*cut.x+.30*cut.z+.21*(bank-.5))*slope;\n" \
-    "        vec2 broad=rockPlane(uv,z,key,diffuse);\n" \
-    "        key=mix(key,broad.x,.97);\n" \
+    "        float facets=(.46*cut.x+.31*cut.z+.19*(bank-.5))*slope;\n" \
+    "        vec3 planes=rockPlane(uv,z,depthSlope,m.a,diffuse);\n" \
+    "        key=mix(key,planes.x,.97);\n" \
     "        float distant=smoothstep(8.,65.,d);\n" \
-    "        float broadValue=mix(diffuse,broad.y,mix(.71,.95,distant));\n" \
+    "        // Retain a bounded band of traced structure. No raw detail or\n" \
+    "        // screen-space sharpening gets added back to the distant rock.\n" \
+    "        float structure=clamp(planes.y-planes.z,-.047,.047);\n" \
+    "        float broadValue=mix(diffuse,planes.y+structure*.10,mix(.65,.94,distant));\n" \
     "        float paintLight=key+.10*(broadValue-.44)+facets;\n" \
-    "        float face=smoothstep(.165,.318,paintLight);\n" \
-    "        float sun=smoothstep(.50,.59,paintLight);\n" \
+    "        float face=smoothstep(.187,.279,paintLight);\n" \
+    "        float sun=smoothstep(.49,.57,paintLight);\n" \
     "        // A slate face keeps its grey, sandstone keeps its iron reds.\n" \
     "        // Separate the paint value from the stone hue so the lines can\n" \
     "        // read clearly without recolouring the whole cliff into shadow.\n" \
     "        vec3 nativeHue=mix(c/max(.001,diffuse),dye/grey,.08*colorWeight);\n" \
-    "        vec3 lightHue=mix(vec3(1.012,.979,.954),vec3(1.141,1.015,.850),sun);\n" \
+    "        vec3 lightHue=mix(vec3(1.012,.979,.954),vec3(1.173,1.013,.823),sun);\n" \
     "        vec3 pigment=mix(nativeHue,lightHue,.34+.21*face);\n" \
     "        // A broken, shadowed plane beside each fissure, broadening\n" \
     "        // near the foot. The cut is world-locked, like the texture.\n" \
-    "        float relief=.18*cut.x+.24*cut.z+.083*(bank-.5);\n" \
-    "        stroke=sat(stone)*slope*mix(.16,.37,distant)*cut.y;\n" \
-    "        float reliefLight=.884+.123*face+.086*sun+relief;\n" \
+    "        float relief=.32*cut.x+.38*cut.z+.058*(bank-.5);\n" \
+    "        stroke=sat(stone)*slope*mix(.16,.49,distant)*cut.y;\n" \
+    "        float reliefLight=.837+.155*face+.128*sun+relief;\n" \
     "        float pigmentValue=broadValue*clamp(reliefLight,.755,1.18);\n" \
     "        float band=floor(pigmentValue*6.4);\n" \
     "        float terrace=(band+smoothstep(.20,.80,fract(pigmentValue*6.4)))/6.4;\n" \
-    "        vec3 stoneColor=pigment*mix(pigmentValue,terrace,.36);\n" \
+    "        vec3 stoneColor=pigment*mix(pigmentValue,terrace,.52);\n" \
+    "        if(textureSize(stoneMap,0).x>1){\n" \
+    "            float shape=stonePattern(point,1.35*d/float(size.y));\n" \
+    "            float gain=mix(.16,.33,distant);\n" \
+    "            // Keep the traced shadow toe, including shaded rock in sunlight.\n" \
+    "            stoneColor*=1.+gain*shape*mix(.68,1.,face);\n" \
+    "        }\n" \
     "        c=mix(matte,stoneColor,sat(stone));\n" \
     "    }else if(field>0.){\n" \
     "        float grass=kind==4.?0.:1.;\n" \

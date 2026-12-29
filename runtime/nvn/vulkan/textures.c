@@ -971,10 +971,15 @@ static void hd_pair_swap(void) {
     if (!dir || !*dir || hd_on <= 0 || hd_async_on()) return;
     HdSet overlay = {0};
     hd_scan(&overlay,dir);
+    // Terrain blends can combine HD surfaces with stock layers. Opt in
+    // only for still-resident, normally replaceable CPU textures.
+    const char *native = ENV("LARECOMP_MATERIAL_PAIR_NATIVE");
+    bool allow_native = native && atoi(native) == 1;
     int replaced=0;
     for (int i=0;i<g_nlive;i++) {
         TexBackend *b=g_live[i];
-        if (!b->hd || b->dynamic || b->layers!=1 || !hd_set_has(&overlay,b->data_hash)) continue;
+        if (b->dynamic || b->layers!=1 || !hd_set_has(&overlay,b->data_hash)) continue;
+        if (!b->hd && (!allow_native || !b->uploaded || !b->owner || !b->image || !hd_candidate(b->owner,b))) continue;
         char path[1024];
         int n=snprintf(path,sizeof path,"%s/%016llx.dds",dir,(unsigned long long)b->data_hash);
         if (n<0 || (size_t)n>=sizeof path) continue;

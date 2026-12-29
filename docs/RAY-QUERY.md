@@ -92,14 +92,28 @@ and before the interface. It leaves values
 at or below 1/64 scene-linear luminance unchanged and tapers off at night.
 Indoor lighting keeps its existing path.
 
+For an optional second scale of rock pigment, set
+`LARECOMP_WORLD_PAINT_STONE_MAP` to a seamless square PNG, 64 to 2048 pixels
+wide. Use unsigned linear data. Red contains the signed shape field centered
+at 128. Green and blue contain progressively softer versions of the same
+field. Keep opposite borders equal and avoid directional light, sky, or
+shadows in the map. A 512 pixel tile with blur radii of roughly 0.5, 2.4 and
+8.5 pixels works as a starting point. The shader blends these channels
+according to the projected pixel size. It uses two oblique world projections
+over rock pixels, so the base material can retain its original UVs.
+This layer affects illustrated color only. It adds no geometric relief and
+does not feed back into traced illumination. Leave the variable unset to
+disable it. The renderer reads the image once per launch.
+
 The profile uses opaque material data, stencils, traced direct visibility
 and recognized terrain and vegetation programs. Temporary markers
 in the dielectric channel distinguish cliff faces from cutout plants.
 The normal view restores the original values before lighting. The
 terrain normal correction has its own flags. The launcher disables shader
 preparation while paint is active to allow the variant. A low-resolution
-guide averages traced brightness, normal map and geometric facing
-with rock coverage, depth and shadow weights. World-space cells then supply broken creases, so
+guide averages traced brightness and geometric sun facing with rock
+coverage and visibility weights. Two filter widths retain planes with
+similar brightness, facing and projected depth. World-space cells then supply broken creases, so
 the cliff can read at a distance without adding geometry. This cannot
 change a silhouette, fill missing LODs, or cast new shadows. Unknown
 geometry can miss the rock treatment, and terrain and vegetation
@@ -1847,3 +1861,10 @@ and hybrid presets retain their previous weather paths.
 Use `python tools/bake_roughness.py inputs.csv path/to/hd new-overlay --texconv path/to/texconv.exe` with reviewed scalar maps. The CSV columns are `hash,albedo,normal,kind,name` with three lowercase 16-character texture hashes, a recipe key from the script and a descriptive name. Optional `source_sha256` checks the original roughness file. Use a fresh directory. Leave packed maps and unknown aliases out. Check results.jsonl for each completed map. Avoid stacking additional runtime roughness gains.
 
 For a diagnostic run, enable HD textures, world relighting and synchronous uploads (`LARECOMP_TEX_HD_ASYNC=0`). Set `LARECOMP_MATERIAL_OVERLAY` to the overlay directory and `LARECOMP_MATERIAL_PAIR` to a positive frame N after streaming settles. Request captures N and N+32 using `LARECOMP_SHOT_AT`. The renderer holds the directional key, swaps matching live HD images after N and saves the finish buffers to build/finish-before.png and build/finish-after.png. Inspect red for roughness. The swap applies only to resident images and lasts until reload. Confirm both key vectors in the pair log, then compare static surfaces. Animation, weather and temporal noise may vary. A binding alone cannot establish visible coverage.
+
+For a blend containing stock layers, set `LARECOMP_MATERIAL_PAIR_NATIVE=1`
+to include matching, uploaded single-layer images that pass the normal
+HD eligibility checks. Dynamic textures stay excluded. When a stone map
+is supplied with a pair, the renderer also holds that map until after N.
+Look for `[pair] installed` for the DDS files and `[paint] stone map bound`
+for the optional PNG. Omit the stone map to isolate the albedo swap.
