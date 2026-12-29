@@ -1001,7 +1001,7 @@ static const struct { const char *en, *zh, *es; } T[] = {
     {"Controls", "操作", "Controles"},
     {"Video", "画面", "Vídeo"},
     {"Audio", "声音", "Audio"},
-    {"PokeV-Recomp v0.0.28, game 4.0.0", "PokeV-Recomp v0.0.28, 游戏 4.0.0", "PokeV-Recomp v0.0.28, juego 4.0.0"},
+    {"PokeV-Recomp %s, game 4.0.0", "PokeV-Recomp %s, 游戏 4.0.0", "PokeV-Recomp %s, juego 4.0.0"},
     {"Frame", "帧", "Fotograma"},
     {"max 8888.8 ms", "最大 8888.8 ms", "máx. 8888.8 ms"},
     {"0.1% low 888", "0.1% low 888", "0.1% bajo 888"},
