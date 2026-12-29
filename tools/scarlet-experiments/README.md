@@ -22,3 +22,5 @@ Each patch targets the integrated renderer at a4440b1. Apply one at a time in a 
 The water trials use LARECOMP_WORLD_SURF=1. The original effect was faint. Lighting drift prevented a fair final-frame comparison of the stronger version. Shoreline continuity and terrain contact remain under review.
 
 The daycontact patch tests reduced ray bias near horizontal ground with SCARLET_GROUND_BIAS=1 and LARECOMP_WORLD_CONTACT_COMPARE=1.
+
+The sandmix patch tests Asado sand layer normalization with SCARLET_STRATA=1.
