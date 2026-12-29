@@ -30,12 +30,14 @@ class TracedLaunch(unittest.TestCase):
             self.assertNotIn("LARECOMP_WORLD_PAINT", self.launch(*args))
         ink = self.launch("--painted-mist")
         self.assertEqual(ink, dict(self.launch("--stylized"), LARECOMP_WORLD_PAINT="1.0", LARECOMP_SHADER_PREP="0"))
-        for key in ("rock", "air", "field", "cast"):
+        zero = self.launch("--painted-mist", "--paint-strength", "0")
+        self.assertEqual(zero, dict(self.launch("--stylized"), LARECOMP_WORLD_PAINT="0.0"))
+        for key in ("rock", "air", "field", "cast", "ink", "lines", "water"):
             env = self.launch("--paint-" + key, "0", "--painted-mist", "--actor-ramp", ".33")
             self.assertEqual(env["LARECOMP_WORLD_PAINT_" + key.upper()], "0.0")
             self.assertEqual(env["LARECOMP_WORLD_ACTOR_RAMP"], "0.33")
         for args in (("--paint-air", "1"), ("--painted-mist", "--paint-strength", "nan"),
-                     ("--painted-mist", "--paint-cast", "-1"), ("--painted-mist", "--paint-rock", "1.1")):
+                     ("--painted-mist", "--paint-ink", "1.1"), ("--painted-mist", "--paint-cast", "-1"), ("--painted-mist", "--paint-rock", "1.1")):
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 self.launch(*args)
 

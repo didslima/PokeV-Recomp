@@ -79,7 +79,8 @@ def main():
                         help="enable the outdoor gouache treatment on top of the stylized PT preset")
     for option, description in (("strength", "overall blend"), ("rock", "rock planes and creases"),
                                 ("air", "distance and sky palette"), ("field", "vegetation and soil"),
-                                ("cast", "trainer and creature shading")):
+                                ("cast", "trainer and creature shading"), ("ink", "character line weight"),
+                                ("lines", "scenery line weight"), ("water", "water and waterfall color")):
         parser.add_argument("--paint-" + option, type=float, metavar="0..1",
                             help="Painted Mist " + description + " (default 1)")
     parser.add_argument("--stylized", action="store_true",
@@ -115,7 +116,7 @@ def main():
     parser.add_argument("--coat", action="store_true", help="enable rough diffuse shading on creature bodies")
     parser.add_argument("--skin-ior", type=float, help="skin refractive index for dielectric F0, 1.30 to 1.50")
     parser.add_argument("--skin", action="store_true", help="enable outdoor skin diffusion and thin-surface transmission")
-    parser.add_argument("--eyes", action="store_true", help="narrow the glossy reflection on smooth trainer eye surfaces")
+    parser.add_argument("--eyes", action="store_true", help="refine trainer eye reflections and restore authored creature glints outdoors")
     parser.add_argument("--fabric", action="store_true", help="broaden highlights on selected outfit materials")
     parser.add_argument("--native-rain", action="store_true", help="keep the original rain opacity")
     parser.add_argument("--solar-arc", action="store_true", help="vary sun and moon elevation with the game's light direction")
@@ -133,7 +134,7 @@ def main():
     parser.add_argument("args", nargs=argparse.REMAINDER, help="game arguments")
     options = parser.parse_args()
     paint = {}
-    for key in ("strength", "rock", "air", "field", "cast"):
+    for key in ("strength", "rock", "air", "field", "cast", "ink", "lines", "water"):
         value = getattr(options, "paint_" + key)
         if value is not None:
             if not options.painted_mist or not 0 <= value <= 1:

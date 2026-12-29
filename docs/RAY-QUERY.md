@@ -40,6 +40,82 @@ if the loader reports a version mismatch. On Windows see the
 [build instructions](BUILD-windows.md). Keep the previous runtime and
 library together until the new pair has been tested.
 
+### Painted Mist
+
+Use the optional exterior daylight treatment with the same lighting and
+material settings as `--stylized`. Stock textures work. No model or image
+generator runs during play.
+
+```sh
+python tools/play_traced.py --painted-mist --rr --surf --caustics path/to/PokeV-Recomp.exe
+```
+
+Omit `--rr` to use the normal temporal filter. Passing only `--stylized`
+keeps the previous appearance. The following controls all accept 0 through
+1, default to 1 and require `--painted-mist`.
+
+| Control | Effect |
+| --- | --- |
+| `--paint-strength` | Overall mix. Zero skips the paint passes. |
+| `--paint-rock` | Broad rock planes and tapered creases. |
+| `--paint-field` | Vegetation, soil and ground brush marks. |
+| `--paint-cast` | Trainer and creature shading, including the colored contours. |
+| `--paint-air` | Sky colors and depth fade. |
+| `--paint-water` | Color of traced water, vertical foam and spray. |
+
+Individual controls adjust a layer. Stone and grass at zero still share
+the general daylight grade. Actors bypass ground marks and aerial paint.
+The renderer uses the original traced lighting for each surface. The
+illustration pass works on the metered HDR image after reconstruction
+and before the interface. It leaves values
+at or below 1/64 scene-linear luminance unchanged and tapers off at night.
+Indoor lighting keeps its existing path.
+
+The profile uses opaque material data, stencils, traced direct visibility
+and three known terrain programs. It stores a one-step marker in the
+dielectric level of eligible cliff programs and restores the original
+level in the normal view used by lighting. The launcher disables shader
+preparation while paint is active to allow the variant. A low-resolution
+guide averages the normal map and geometric facing with rock coverage
+and depth weights. World-space cells then supply broken creases, so
+the cliff can read at a distance without adding geometry. This cannot
+change a silhouette, fill missing LODs, or cast new shadows. Unknown
+geometry can miss the rock treatment, and terrain and vegetation
+classification can vary on mixed materials.
+
+The actor pass estimates diffuse illumination from traced luminance
+and surface reflectance. It averages nearby samples of similar depth,
+color and illumination. A soft ramp shapes the reflected light in
+shade as well as direct sunlight. The skin ramp is gentler. Narrow
+contours use the foreground material's own color and stay on the
+character side of depth edges. The profile skips glossy eyes and
+metal. The contour and ramp share the cast control. Setting it to
+zero keeps the original character lighting while painting the world.
+
+Water color requires a matching water triangle. A short downward ray on
+steep faces estimates how close the falling water is to the ground.
+The existing reflection remains the source of the water color.
+
+For validation, set `LARECOMP_WORLD_PAINT_DUMP` to a rendered outdoor
+frame number. The five images in the game's `build` directory include
+the material profile, diffuse color, depth diagnostics, and two
+same-frame HDR previews using the bounce preview curve. They exclude
+the HUD and final game
+display transform. Use `LARECOMP_WORLD_PAINT_FROM` to delay the color
+pass until a specific frame for normal screenshot comparisons.
+
+```sh
+python tools/test_play_traced.py
+python tools/test_ray_world.py
+python tools/check_painted_frame.py path/to/build --require rock field cast falls
+python tools/check_painted_frame.py path/to/trainer/build --require body skin
+python tools/check_painted_frame.py path/to/cast-off/build --require field --unchanged cast
+python tools/check_painted_frame.py path/to/night/build --neutral
+```
+
+The capture checker uses Pillow. Only require groups visible in the
+chosen view. A fully dark night control should match exactly.
+
 ### Reproduce the outdoor preview
 
 Use this starting point for the lighting and material options used

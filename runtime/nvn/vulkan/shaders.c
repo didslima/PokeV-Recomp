@@ -532,6 +532,19 @@ static const char *builtin_src(const char *name, int *stage) {
             WORLD_NORMAL_GLSL
             PAINT_PROFILE_GLSL;
     }
+    if (!strcmp(name, "paint_pigment.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 460\n"
+            WORLD_NORMAL_GLSL
+            PAINT_PIGMENT_GLSL;
+    }
+    if (!strcmp(name, "paint_block.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 460\n"
+            PAINT_BLOCK_GLSL;
+    }
     if (!strcmp(name, "paint_world.frag")) {
         *stage = STAGE_FRAGMENT;
         return
@@ -577,6 +590,28 @@ static const char *builtin_src(const char *name, int *stage) {
             "    vec3 energy=max(vec3(.002),a.rgb)*vec3(.2126,.7152,.0722);\n"
             "    gain*=dot(energy,vec3(1))/dot(energy,gain);\n"
             "    factor=vec4(mix(vec3(1),gain,pc.key.w*matte),1.);\n"
+            "}\n";
+    }
+    if (!strcmp(name, "world_actor_accents.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 460\n"
+            "layout(binding=0) uniform usampler2D tags;\n"
+            "layout(binding=1) uniform sampler2D aux;\n"
+            "layout(binding=2) uniform sampler2D base;\n"
+            "layout(location=0) out vec4 result;\n"
+            "void main(){\n"
+            "    ivec2 p=ivec2(gl_FragCoord.xy);\n"
+            // 6 stores the animated glint and the intrinsic color of
+            // luminous markings in aux. 22 uses it for unrelated data.
+            "    if(texelFetch(tags,p,0).r!=6u)discard;\n"
+            "    vec4 a=texelFetch(base,p,0);\n"
+            "    vec3 e=clamp(texelFetch(aux,p,0).rgb,vec3(0),vec3(8));\n"
+            "    float peak=max(e.r,max(e.g,e.b));\n"
+            "    float highlight=smoothstep(.04,.40,peak);\n"
+            "    float pigment=1.-smoothstep(.012,.065,max(a.r,max(a.g,a.b)));\n"
+            "    if(highlight*pigment<=0.)discard;\n"
+            "    result=vec4(e*highlight*pigment,0.);\n"
             "}\n";
     }
     if (!strcmp(name, "world_actor_tags.frag")) {
@@ -2352,7 +2387,8 @@ static const char *builtin_src(const char *name, int *stage) {
             "    ivec2 p=ivec2(gl_FragCoord.xy);\n"
             "    result=texelFetch(norms,p,0);\n"
             "    uint tag=texelFetch(stencilTex,p,0).r;\n"
-            "    if(pc.opts.z>0.&&tag==1u&&round(255.*result.a)==254.)result.a=1.;\n"
+            "    float marker=round(255.*result.a);\n"
+            "    if(pc.opts.z>0.&&((tag==1u&&marker==254.)||((tag==0u||tag==1u)&&marker==253.)))result.a=1.;\n"
             "    result.a=skinSpecular(tag,result.a,pc.opts.y);\n"
             "    if(pc.opts.x<=0.||!actorFacingTag(tag))return;\n"
             "    float z=texelFetch(dep,p,0).r;\n"

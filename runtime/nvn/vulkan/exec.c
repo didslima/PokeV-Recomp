@@ -2495,20 +2495,25 @@ static uint32_t *surface_compile_impl(Prog *p,const char *src,const char *name,s
 }
 
 // Transport the shader classification through the opaque pass without
-// a ninth MRT. These cliff programs store 1 in the dielectric level.
-// Reserve 254/255 for this case only and restore the original 1 before
+// a ninth MRT. Mark dielectric level 1 on confirmed cliff (254) and
+// cutout foliage programs (253). Restore the original 1 before
 // lighting, wetness, secondary rays and RR. Never change the packed normal.
 static uint32_t *surface_compile(Prog *p,const char *src,const char *name,size_t *words) {
-    const char *level=p->paint_cliff ? strstr(src,"c2[3] = as_f(") : NULL;
+    bool foliage=(p->world_kind==5 || (p->world_kind==1 && p->world_cutout>0 &&
+                   !(p->world_cutout&WORLD_SOLID))) && vk_ray_world &&
+                   ENV("LARECOMP_WORLD_PAINT") && atof(ENV("LARECOMP_WORLD_PAINT"))>0.;
+    const char *level=p->paint_cliff || foliage ? strstr(src,"c2[3] = as_f(") : NULL;
     const char *end=level ? strchr(level,';') : NULL;
     if (end && end-level<48 && strstr(src,"out vec4 c2;")) {
-        static const char tag[]="\n  if(c2.a==1.)c2.a=254./255.;\n";
+        const char *tag=foliage ? "\n  if(c2.a==1.)c2.a=253./255.;\n"
+                                : "\n  if(c2.a==1.)c2.a=254./255.;\n";
+        size_t length=strlen(tag);
         size_t n=(size_t)(end+1-src);
-        char *marked=malloc(strlen(src)+sizeof tag);
+        char *marked=malloc(strlen(src)+length+1);
         if (marked) {
             memcpy(marked,src,n);
-            memcpy(marked+n,tag,sizeof tag-1);
-            strcpy(marked+n+sizeof tag-1,src+n);
+            memcpy(marked+n,tag,length);
+            strcpy(marked+n+length,src+n);
             uint32_t *spv=surface_compile_impl(p,marked,name,words);
             free(marked);
             if (spv) return spv;
@@ -2856,7 +2861,7 @@ static bool translate_program_now(Prog *p) {
         // The sparse two-layer cliff shader, layered walls and snow line
         // share stencil 1 with roofs, crates and houses. Only mark these
         // programs. Keep the original program for every other preset.
-        p->paint_cliff=(hash==0x3d29d0c7102a6831ull || hash==0xf712bdbe713514a4ull ||
+        p->paint_cliff=vk_ray_world && (hash==0x3d29d0c7102a6831ull || hash==0xf712bdbe713514a4ull ||
                         hash==0x7d1c27f4cc85e29cull) &&
                        ENV("LARECOMP_WORLD_PAINT") && atof(ENV("LARECOMP_WORLD_PAINT"))>0.;
         bool cascade = (p->vi->out_mask == 2 || p->vi->out_mask == 3) &&
@@ -8645,7 +8650,7 @@ static bool water_path_enabled(void) {
 // compact copy of only the inputs needed by the optional painted treatment.
 static struct {
     uint64_t frame;
-    TexBackend *profile, *dump[4];
+    TexBackend *profile, *pigment, *dump[6];
     float amount;
 } paint;
 static TexBackend *pair_finish;
@@ -11192,8 +11197,8 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    // 100: paint profile, 101: painted HDR layer, 102-104: diagnostics.
-    static TexBackend img[105]; // 98-99: actor palette. 100-104: painted preset and captures.
+    // 100-101: profile and HDR paint. 102-104: captures. 105-106: rock guide and reflectance. 107: ink audit.
+    static TexBackend img[108]; // 98-99: actor palette.
     // 97: exposure stencil. 95-96: diffuse plane comparison.
     // 93-94: raw lobes. 92: daylight meter. 91: wet ground.
     // 90: rough body comparison. 88-89: actor normals and audit. 86-87: dermal controls.
@@ -12745,8 +12750,9 @@ void vk_save_skin_pair(uint64_t frame) {
     }
     if (paint.dump[0]) {
         static const char *names[] = {"build/paint_profile.png","build/paint_before.png",
-                                      "build/paint_after.png","build/paint_depth.png"};
-        for (int i=0;i<4;i++) {
+                                      "build/paint_after.png","build/paint_depth.png",
+                                      "build/paint_pigment.png","build/paint_ink.png"};
+        for (int i=0;i<6;i++) {
             if (paint.dump[i]) renderer_save_texture_tex(paint.dump[i],names[i]);
             paint.dump[i]=NULL;
         }
@@ -13859,6 +13865,17 @@ static void ssgi_apply(TexBackend *tb) {
             }
         }
         if (world_relight && !pc[30]) world_rr(cb,tb,lit,frame,pair,room_active,rr_hit,material,base,normal_view);
+        // Preserve the artist-authored highlights on creature eyes and
+        // bright markings after RR. Keep these out of the mesh light
+        // cache, denoiser feedback, and the world emission exposure gain.
+        if (eye_finish && !room_active && world_stencil && world_aux && !pc[30] &&
+            !gtao_env("LARECOMP_WORLD_DARK_TEST",0) && w==tb->width && h==tb->height) {
+            VkImageView accents[]={world_stencil,world_aux,ssgi.albedo};
+            int nearest=post_nearest_count;
+            post_nearest_count=3;
+            post_pass_ex(cb,"world_actor_accents.frag",accents,3,tb,NULL,false,NULL,4);
+            post_nearest_count=nearest;
+        }
         paint.frame=0;
         if (amount>0 && world_relight && !room_active && !pc[30] && world_stencil && material &&
             w==tb->width && h==tb->height && water_path_frame==vk_frame_counter()+1 &&
@@ -13872,6 +13889,8 @@ static void ssgi_apply(TexBackend *tb) {
             post_nearest_count=6;
             paint.profile=post_image(100,w,h);
             post_pass(cb,"paint_profile.frag",sources,6,paint.profile,NULL,false);
+            paint.pigment=post_image(106,w,h);
+            post_pass(cb,"paint_pigment.frag",sources,3,paint.pigment,NULL,false);
             post_nearest_count=count;
             post_pc_big=pc;
             paint.frame=water_path_frame;
@@ -14298,7 +14317,7 @@ static void water_apply_pending(void) {
         }
         // The current HDR frame has already been reconstructed, lit, and
         // metered. Do not feed a camera treatment into PT or exposure history.
-        if (paint.frame==vk_frame_counter()+1 && paint.profile &&
+        if (paint.frame==vk_frame_counter()+1 && paint.profile && world_stencil &&
             paint.profile->width==tb->width && paint.profile->height==tb->height &&
             tb->width==db->width && tb->height==db->height) {
             float cfg[32];
@@ -14312,27 +14331,40 @@ static void water_apply_pending(void) {
             cfg[22]=water_path_pc[29];
             cfg[23]=world_night_weight;
             memcpy(cfg+24,water_path_pc+30,2*sizeof(float));
-            cfg[26]=0.f;
+            cfg[26]=gtao_env("LARECOMP_WORLD_PAINT_WATER",1.f);
             cfg[27]=gtao_env("LARECOMP_WORLD_PAINT_ROCK",1.f);
             cfg[28]=gtao_env("LARECOMP_WORLD_PAINT_AIR",1.f);
             cfg[29]=gtao_env("LARECOMP_WORLD_PAINT_FIELD",1.f);
             cfg[30]=gtao_env("LARECOMP_WORLD_PAINT_CAST",1.f);
-            cfg[31]=0.f;
+            // Two independent UNORM8 line weights fit exactly in the
+            // last float. Negative values select the debug outputs.
+            float ink=fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_PAINT_INK",1.f)));
+            float lines=fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_PAINT_LINES",1.f)));
+            cfg[31]=roundf(255.f*ink)+256.f*roundf(255.f*lines);
             TexBackend *layer=post_image_f(101,tb->width,tb->height,VK_FORMAT_R16G16B16A16_SFLOAT);
-            VkImageView inputs[]={target,dnow,dpre,post_view(paint.profile)};
+            TexBackend *blocks=post_image_f(105,(tb->width+3)/4,(tb->height+3)/4,VK_FORMAT_R16G16B16A16_SFLOAT);
+            VkImageView guide[]={post_view(paint.profile),dpre};
             post_pc_big=cfg;
+            post_nearest_count=2;
+            post_pass(vk_cmd(),"paint_block.frag",guide,2,blocks,NULL,false);
+            VkImageView inputs[]={target,dnow,dpre,guide[0],post_view(blocks),world_stencil,post_view(paint.pigment)};
+            // Binding 5 is always point sampled, including the late stencil.
             post_nearest_count=4;
-            post_pass(vk_cmd(),"paint_world.frag",inputs,4,layer,NULL,false);
+            post_pass(vk_cmd(),"paint_world.frag",inputs,7,layer,NULL,false);
             VkImageView result=post_view(layer);
             uint64_t frame=vk_frame_counter();
             bool audit=frame && frame==(uint64_t)gtao_env("LARECOMP_WORLD_PAINT_DUMP",0);
             if (audit) {
                 paint.dump[0]=paint.profile;
+                paint.dump[4]=paint.pigment;
                 for (int i=1;i<=3;i++) paint.dump[i]=post_image(101+i,tb->width,tb->height);
                 post_pass(vk_cmd(),"bounce_view.frag",&target,1,paint.dump[1],NULL,false);
                 post_pass(vk_cmd(),"bounce_view.frag",&result,1,paint.dump[2],NULL,false);
-                cfg[31]=1.f;
-                post_pass(vk_cmd(),"paint_world.frag",inputs,4,paint.dump[3],NULL,false);
+                paint.dump[5]=post_image(107,tb->width,tb->height);
+                cfg[31]=-2.f-cfg[31];
+                post_pass(vk_cmd(),"paint_world.frag",inputs,7,paint.dump[5],NULL,false);
+                cfg[31]=-1.f;
+                post_pass(vk_cmd(),"paint_world.frag",inputs,7,paint.dump[3],NULL,false);
             }
             // Blend kind 7 retains the target alpha and skips unpainted pixels.
             post_pass_ex(vk_cmd(),"paint_copy.frag",&result,1,tb,NULL,false,NULL,7);
