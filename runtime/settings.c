@@ -83,6 +83,7 @@ Settings g_settings = {
     .bg_input = true,  // (as before the setting; on macOS it needs Input Monitoring permission, so Off there)
 #endif
     .net_enabled = false,  // opt-in: offline by default
+    .online_presence = true,  // anonymous 1-per-machine counter (click indicator to toggle)
 };
 
 // The game's own text languages: its RomFS carries these per region (regionUS/USen|USes|USfr, regionEU/EUen|EUes|...,
@@ -479,6 +480,7 @@ void settings_load(void) {
         if (!strcmp(key, "mods_violet_off")) { strlcpy(g_settings.mods_violet_off, val, sizeof g_settings.mods_violet_off); continue; }
         if (!strcmp(key, "mods_scarlet_off")) { strlcpy(g_settings.mods_scarlet_off, val, sizeof g_settings.mods_scarlet_off); continue; }
         if (!strcmp(key, "net_enabled")) { __atomic_store_n(&g_settings.net_enabled, atoi(val) != 0, __ATOMIC_RELEASE); continue; }
+        if (!strcmp(key, "online_presence")) { g_settings.online_presence = atoi(val) != 0; continue; }
         if (!strcmp(key, "net_redirect_host")) { strlcpy(g_settings.net_redirect_host, val, sizeof g_settings.net_redirect_host); continue; }
         if (!strcmp(key, "net_ca_file")) { strlcpy(g_settings.net_ca_file, val, sizeof g_settings.net_ca_file); continue; }
         if (!strcmp(key, "launcher_language")) {
@@ -816,8 +818,8 @@ static bool write_settings(FILE *f) {
     if (g_settings.game_dir_scarlet[0]) fprintf(f, "game_dir_scarlet = %s\n", g_settings.game_dir_scarlet);
     fprintf(f, "mods_order = %s\nmods_off = %s\nmods_violet_off = %s\nmods_scarlet_off = %s\n",
             g_settings.mods_order, g_settings.mods_off, g_settings.mods_violet_off, g_settings.mods_scarlet_off);
-    fprintf(f, "net_enabled = %d\nnet_redirect_host = %s\nnet_ca_file = %s\n",
-            g_settings.net_enabled, g_settings.net_redirect_host, g_settings.net_ca_file);
+    fprintf(f, "net_enabled = %d\nnet_redirect_host = %s\nnet_ca_file = %s\nonline_presence = %d\n",
+            g_settings.net_enabled, g_settings.net_redirect_host, g_settings.net_ca_file, g_settings.online_presence);
     bool ok = !ferror(f);
     return fclose(f) == 0 && ok;
 }

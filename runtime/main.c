@@ -557,8 +557,23 @@ int main(int argc, char **argv) {
             extern void launcher_run(char *root, size_t root_cap);
             launcher_run(active_root, sizeof active_root);
         }
+        {
+            extern void online_presence_start(const char *data_root, bool enabled);
+            extern void online_presence_set_state(const char *state, const char *game_slot);
+            const GameIdentity *pgid = game_identity_for_dir(active_root);
+            const char *pslot = (pgid && pgid->slot) ? pgid->slot : "violet";
+            online_presence_start(rt_data_root(), g_settings.online_presence);
+            online_presence_set_state("game", pslot);
+        }
         boot(active_root);
         int kind = ui_run();  // window and input on the main thread; returns when a reboot is requested
+        if (kind == RT_REBOOT_TITLE) {
+            extern void online_presence_set_state(const char *state, const char *game_slot);
+            online_presence_set_state("launcher", "violet");
+        } else {
+            extern void online_presence_stop(void);
+            online_presence_stop();
+        }
         teardown(kind == RT_REBOOT_TITLE);
         title = kind == RT_REBOOT_TITLE;
     }
