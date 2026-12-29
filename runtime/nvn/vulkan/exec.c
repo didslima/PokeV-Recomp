@@ -2084,7 +2084,7 @@ static void pass_size(int *w, int *h) {
 #undef sw_ctx
 }
 
-static VkRect2D scissor_rect(void) {
+static VkRect2D scissor_rect_for(bool ui_frustum) {
     TLS_LOCALS();
 #define st_cur() st_l_
 #define ss_cur() ss_l_
@@ -2094,9 +2094,19 @@ static VkRect2D scissor_rect(void) {
     pass_size(&w, &h);
     if (!w) return (VkRect2D){{0, 0}, {pass_w, pass_h}};
     int x = st.scissor[0][0], y = st.scissor[0][1], sw = st.scissor[0][2], sh = st.scissor[0][3];
-    if (vp_sx != 1 || vp_sy != 1 || vp_ox != 0 || vp_oy != 0) {
-        double x0 = floor(x * (double)vp_sx + vp_ox), y0 = floor(y * (double)vp_sy + vp_oy);
-        double x1 = ceil(((double)x + sw) * vp_sx + vp_ox), y1 = ceil(((double)y + sh) * vp_sy + vp_oy);
+    double sx = vp_sx, sy = vp_sy, ox = vp_ox, oy = vp_oy;
+    if (ui_frustum && st.rt.ncolor && st.rt.color[0]) {
+        // Full-width UI frustum: a full-target guest scissor opens to the whole reshaped pass (so ultrawide
+        // speech bubbles etc. are not clipped at the 16:9 edges), while a partial guest scissor (Bag/Pokédex/Map
+        // scroll regions) stays mapped to the centred 16:9 box where those panels sit.
+        int rt_w = (int)st.rt.color[0]->width, rt_h = (int)st.rt.color[0]->height;
+        double u = fmin((double)pass_sx, (double)pass_sy);
+        if (sw < 16384 && (x > 0 || x + sw < rt_w)) { sx = u; ox = (w - rt_w * u) * 0.5; }
+        if (sh < 16384 && (y > 0 || y + sh < rt_h)) { sy = u; oy = (h - rt_h * u) * 0.5; }
+    }
+    if (sx != 1 || sy != 1 || ox != 0 || oy != 0) {
+        double x0 = floor(x * sx + ox), y0 = floor(y * sy + oy);
+        double x1 = ceil(((double)x + sw) * sx + ox), y1 = ceil(((double)y + sh) * sy + oy);
         if (sw >= 16384) x1 = 1e9;
         if (sh >= 16384) y1 = 1e9;
         if (x1 > 1e9) x1 = 1e9;
@@ -2119,13 +2129,15 @@ static VkRect2D scissor_rect(void) {
 #undef sw_ctx
 }
 
-static void apply_scissor(void) {
+static VkRect2D scissor_rect(void) { return scissor_rect_for(false); }
+
+static void apply_scissor_for(bool ui_frustum) {
     TLS_LOCALS();
 #define st_cur() st_l_
 #define ss_cur() ss_l_
 #define pass_cur() pass_l_
 #define sw_ctx() ctx_l_
-    VkRect2D r = scissor_rect();
+    VkRect2D r = scissor_rect_for(ui_frustum);
     if (!ss_need(SS_SC, !memcmp(&r, &ss.sc, sizeof r))) return;
     ss.sc = r;
     rec_CmdSetScissor(vk_cmd(), 0, 1, &r);
@@ -4848,6 +4860,11 @@ static VkSpan far_blur_copy(ShaderInfo *si, Range r, uint64_t *sizep) {
     return vk_transient_copy(tmp, size, 256);
 }
 
+// Full-width UI frustum (runtime/hle/widescreen.c): during a vertex-set rebuild for a reshaped UI pane/text draw,
+// cbuf 3 (st.ubuf[0][0]) reads the rescaled projection copy via vk_transient_copy instead of guest_copy.
+static _Thread_local const float *ui_ubo_ov;
+static _Thread_local uint64_t ui_ubo_ov_sz;
+
 static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32_t gx, uint32_t gy, uint32_t gz) {
     TLS_LOCALS();
 #define st_cur() st_l_
@@ -4928,6 +4945,8 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
     // and drops the shared copies).
     // (lazy heap chunks) pointers in it import their chunks: scanned once per shared copy (LARECOMP_VK_NO_SCAN_ONCE=1:
     // at every draw, as before)
+    if (stage == 0 && k == 3 && ui_ubo_ov && ui_ubo_ov_sz >= size)
+        return ubo_span(vk_transient_copy(ui_ubo_ov, size, 256), size);
     if (stage == 1 && k == 3 && pp_n) {
         uint64_t fsz = size;
         VkSpan fb = far_blur_copy(si, r, &fsz);
@@ -7232,6 +7251,35 @@ static void shadow_slot_check(int stage, const ShaderTexture *st_, int i, uint64
     *view = vk_dummy_depth_view(st_->type);
 }
 
+// Non-shadow slot where a bound texture fell back to the 1x1 black dummy (type mismatch, multisample, etc.).
+// Deduplicated by (fs_hash, stage, slot, texture address, want type) so future reports identify the exact shader
+// and binding without repeating the same line every frame. LARECOMP_TEX_DUMMY_LOG=1 logs up to 200 distinct pairs.
+static void tex_dummy_log(uint64_t fs_hash, uint64_t frame, int stage, const ShaderTexture *st_, int i, uint64_t h,
+                          uint32_t tic, const NvnTexEntry *e, NvnTexture *t) {
+    static int verbose = -1;
+    if (verbose < 0) verbose = getenv("LARECOMP_TEX_DUMMY_LOG") != NULL;
+    static struct { uint64_t fs, addr; uint8_t stage, slot, want; } seen[200];
+    static _Atomic int nseen;
+    int cap = verbose ? 200 : 32;
+    int cur = atomic_load_explicit(&nseen, memory_order_relaxed);
+    int n = cur < cap ? cur : cap;
+    for (int k = 0; k < n; k++)
+        if (seen[k].fs == fs_hash && seen[k].addr == t->addr && seen[k].stage == (uint8_t)stage &&
+            seen[k].slot == (uint8_t)i && seen[k].want == st_->type)
+            return;
+    int idx = atomic_fetch_add_explicit(&nseen, 1, memory_order_relaxed);
+    if (idx >= cap) return;
+    seen[idx] = (__typeof__(seen[0])){fs_hash, t->addr, (uint8_t)stage, (uint8_t)i, st_->type};
+    TexBackend *b = (TexBackend *)t->backend;
+    LOG("[tex] dummy slot t%d (stage %d, c[%#x], want %d) f%llu fs %016llx: handle %#llx tic %u, tex %#llx %ux%ux%u "
+        "target %u nvn fmt %#x vk fmt %d lv %u ly %u samples %u view %d(mask %#x target %u fmt %#x) - 1x1 black dummy%s\n",
+        i, stage, st_->handle_offset, st_->type, (unsigned long long)frame, (unsigned long long)fs_hash,
+        (unsigned long long)h, tic, (unsigned long long)t->addr, t->width, t->height, t->depth, t->target, t->format,
+        b ? b->format : 0, b ? b->levels : 0, b ? b->layers : 0, b ? b->samples : 0,
+        e && e->has_view, e && e->has_view ? e->view.setmask : 0, e && e->has_view ? e->view.target : 0,
+        e && e->has_view ? e->view.format : 0, verbose ? "" : " (deduped)");
+}
+
 static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo *out, float sc[2], uint32_t wh[2], float fr[2]) {
     TLS_LOCALS();
 #define st_cur() st_l_
@@ -7385,6 +7433,11 @@ static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo
     }
     if (st_->shadow)
         shadow_slot_check(stage, st_, i, h, tic, ent, ent && ent->tex ? (naliases ? alias_read(ent->tex) : ent->tex) : NULL, &view);
+    else if (ent && ent->tex && view && view == vk_dummy_view(st_->type)) {
+        extern uint64_t vk_frame_counter(void);
+        tex_dummy_log(g_cur_fs_hash, vk_frame_counter(), stage, st_, i, h, tic, ent,
+                      naliases ? alias_read(ent->tex) : ent->tex);
+    }
     if (!view) view = vk_dummy_view(st_->type);
     if (!smp) smp = vk_default_sampler(!st_->stencil && !st_->sint);
     *out = (VkDescriptorImageInfo){smp, view, VK_IMAGE_LAYOUT_GENERAL};
@@ -8915,10 +8968,28 @@ static void draw_(CmdRec *r, bool indexed) {
             st.stream[0][0] = 12;
         }
         if (on && st.nattrib <= 1 && (pr->vi->attr_mask & ~1u)) {
-            static uint64_t nskip;
-            if (nskip++ < 20) LOG("[vtxstate] skipped draw: vs %llx reads attribs %#x, %d bound (vb0 %llx)\n",
-                                  (unsigned long long)st.program->stages[0].code_addr, pr->vi->attr_mask, st.nattrib,
-                                  (unsigned long long)st.vbuf[0].addr);
+            static struct { uint64_t vs, fs; uint32_t mask; uint8_t nattrib; } seen[20];
+            static _Atomic int nseen;
+            uint64_t vs_addr = st.program->stages[0].code_addr;
+            uint64_t fs_hash = g_cur_fs_hash;
+            int cur = atomic_load_explicit(&nseen, memory_order_relaxed);
+            int n = cur < 20 ? cur : 20;
+            bool dup = false;
+            for (int k = 0; k < n; k++)
+                if (seen[k].vs == vs_addr && seen[k].fs == fs_hash && seen[k].mask == pr->vi->attr_mask &&
+                    seen[k].nattrib == (uint8_t)st.nattrib) { dup = true; break; }
+            if (!dup) {
+                int idx = atomic_fetch_add_explicit(&nseen, 1, memory_order_relaxed);
+                if (idx < 20) {
+                    extern uint64_t vk_frame_counter(void);
+                    seen[idx] = (__typeof__(seen[0])){vs_addr, fs_hash, pr->vi->attr_mask, (uint8_t)st.nattrib};
+                    LOG("[vtxstate] skipped draw f%llu: vs %llx fs %016llx reads attribs %#x, %d bound "
+                        "(vb0 %llx stride %u attr0 %#x)\n",
+                        (unsigned long long)vk_frame_counter(), (unsigned long long)vs_addr, (unsigned long long)fs_hash,
+                        pr->vi->attr_mask, st.nattrib, (unsigned long long)st.vbuf[0].addr,
+                        st.nstream ? st.stream[0][0] : 0, st.nattrib ? st.attrib[0] : 0);
+                }
+            }
             SKIP(SK_HIDDEN);
             return;
         }
@@ -9290,6 +9361,7 @@ static void draw_(CmdRec *r, bool indexed) {
         movie_boxed = movie_draw_apply(cb, (TexBackend *)st.rt.color[0]->backend, st.rt.ncolor, ntex, ftbs, tex_wh[1],
                                        quad_full_vp, video_draw_ok, reshaped);
     }
+    bool ui_frustum = false;
     if (!movie_boxed && fabsf(pass_sx - pass_sy) > 0.01f * pass_sy && st.rt.ncolor && renderer_texture_presented(st.rt.color[0])) {
         // Draws into the swapchain image (see renderer.m): composites fill the window, UI goes in a centred 16:9 box.
         bool reads_scene = false;
@@ -9316,10 +9388,16 @@ static void draw_(CmdRec *r, bool indexed) {
         if (!composite) wide_frame = ~0ull;
         if (!composite) vp_box_16_9();
     } else if (!movie_boxed && fabsf(pass_sx - pass_sy) > 0.01f * pass_sy && st.rt.ncolor && st.ubuf[0][0].addr) {
-        // HUD layout panes and font text drawn into a reshaped intermediate composite target: centred 16:9 box.
+        // HUD layout panes and font text drawn into a reshaped intermediate composite target: partial panes (560 B)
+        // and font text (128 B) use a full-width UI frustum (projection X/Y rows divided by the reshape ratio,
+        // full-pass viewport) so world-projected UI outside the 16:9 box (e.g. ultrawide NPC speech bubbles, issue #229)
+        // draws unclipped while elements inside [-960, +960] land on the exact same pixels as vp_box_16_9().
+        // Static 16:9 fullscreen artwork (Title Screen, DLC art) stays boxed via vp_box_16_9().
+        // LARECOMP_WIDE_UI_FRUSTUM=0 reverts all boxed UI draws to vp_box_16_9().
         extern bool widescreen_ui_boxed_draw(const float *u, uint64_t size, int ntex,
                                              const float (*sc_)[2], const uint32_t (*wh_)[2],
                                              const bool *tex_gpu);
+        extern bool widescreen_ui_frustum_ubo(const float *u, uint64_t size, float k, float ky, float *out);
         const float *u = (const float *)(uintptr_t)st.ubuf[0][0].addr;
         int ntex = pr->fi->ntex < 64 ? pr->fi->ntex : 64;
         bool tex_gpu[64];
@@ -9329,10 +9407,29 @@ static void draw_(CmdRec *r, bool indexed) {
             tex_gpu[i] = b && b->gpu_owned;
         }
         bool boxed = widescreen_ui_boxed_draw(u, st.ubuf[0][0].size, ntex, tex_sc[1], tex_wh[1], tex_gpu);
-        if (boxed) vp_box_16_9();
+        if (boxed) {
+            float sc_min = fminf(pass_sx, pass_sy);
+            float fk = pass_sx / sc_min, fky = pass_sy / sc_min;
+            float ui_ubo[140];
+            if (st.ubuf[0][0].size <= sizeof ui_ubo &&
+                widescreen_ui_frustum_ubo(u, st.ubuf[0][0].size, fk, fky, ui_ubo)) {
+                ui_frustum = true;
+                ui_ubo_ov = ui_ubo;
+                ui_ubo_ov_sz = st.ubuf[0][0].size;
+                uint64_t prof_tf_ = prof ? SDL_GetTicksNS() : 0;
+                ndyn = 0;
+                vset = stage_set(pr, pr->set_layout[0], 0, 0, pr->vi, NULL, NULL, 0, 0, 0, NULL, dyn, &ndyn);
+                nv_dyn = ndyn;
+                if (prof) prof_sets += SDL_GetTicksNS() - prof_tf_;
+                ui_ubo_ov = NULL;
+                ui_ubo_ov_sz = 0;
+            } else {
+                vp_box_16_9();
+            }
+        }
         if (g_debug_frame && (st.ubuf[0][0].size == 128 || st.ubuf[0][0].size == 560)) {
             LOG("[draw]   ui %s %s: proj %g %g %g %g / %g %g %g %g", st.ubuf[0][0].size == 560 ? "pane" : "text",
-                boxed ? "boxed" : "not boxed", u[0], u[3], u[5], u[7], u[12], u[13], u[14], u[15]);
+                ui_frustum ? "frustum" : boxed ? "boxed" : "not boxed", u[0], u[3], u[5], u[7], u[12], u[13], u[14], u[15]);
             if (st.ubuf[0][0].size == 560) LOG(", rect %g %g %g %g", u[132], u[133], u[134], u[135]);
             LOG("\n");
         }
@@ -9352,14 +9449,14 @@ static void draw_(CmdRec *r, bool indexed) {
         pvao_note();  // (the clothing screen's character: its ambient occlusion, when the menu leaves its image)
         set_viewport(vx, vy, vw, vp[3] * vp_sy, zn, zf);
         if (g_debug_frame) {
-            VkRect2D sr = scissor_rect();
+            VkRect2D sr = scissor_rect_for(ui_frustum);
             LOG("[draw]   vp %.2f %.2f %.2f %.2f (stretch %.3f, fs hash %016llx) scissor %d %d %u %u | guest sc %d %d %d %d | pass %ux%u s %.4f %.4f\n",
                 vx, vp[1] * vp_sy + vp_oy, vw, vp[3] * vp_sy, k, (unsigned long long)g_cur_fs_hash, sr.offset.x, sr.offset.y,
                 sr.extent.width, sr.extent.height, st.scissor[0][0], st.scissor[0][1], st.scissor[0][2], st.scissor[0][3], pass_w, pass_h,
                 vp_sx, vp_sy);
         }
     }
-    apply_scissor();
+    apply_scissor_for(ui_frustum);
     float rs0[4] = {vp_sx, vp_sy, vp_ox, vp_oy};
     uint64_t prof_t1_ = prof ? SDL_GetTicksNS() : 0;
     VkDescriptorSet fset = stage_set(pr, pr->set_layout[1], 1, 1, pr->fi, rs0, tint, 0, 0, 0, fii, dyn, &ndyn);
