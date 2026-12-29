@@ -80,7 +80,7 @@ static uint32_t skip_why[4096];
 static uint64_t stat_xfb_sessions;  // vertex stream bytes bound from the vertex cache / from host memory
 static uint64_t stat_scene_wait_ns;  // (wait_scene)
 static uint64_t stat_passes, stat_dispatches, stat_wait_ns, stat_flushes, stat_feedback_copies;
-static uint64_t stat_fb_snap_reused, stat_fb_snap_depth;  // (feedback snapshot hits and depth-buffer copies)
+static uint64_t stat_fb_snap_reused, stat_fb_snap_depth, stat_fb_snap_compute;  // (feedback snapshot hits, depth copies, compute-invalidated)
 // (the guest heap for shaders in chunks: with the heap import below)
 static uint32_t gc_shift;
 static uint32_t gmem_chunk_shift(void);
@@ -181,9 +181,17 @@ static bool overlap_on(void) {
         uint32_t g;
         bool tracked = (!w || atoi(w) != 0) && pages_cpu_written(HEAP_BASE, 4096, 0, &g) >= 0;
         int cs = g_settings.gpu_compat[GPU_OVERLAP];  // (F1 > Compatibility)
+        // Steam Deck (RADV VANGOGH integrated APU): verified in issue #264 (v0.31.2-test.1) to double FPS
+        // (23-28 -> 45-56 fps, 1% lows 19-22 -> 31-40 fps) with no device loss over 3,594 frames.
+        bool steam_deck = g_vk.props.vendorID == 0x1002 &&
+                          g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU &&
+                          strstr(g_vk.props.deviceName, "RADV VANGOGH") != NULL;
         if (e) on = atoi(e) != 0;
         else if (cs != GPU_AUTO) on = cs == GPU_ON;
-        else if (VK_OVERLAP_DEFAULT && g_vk.props.vendorID == 0x1002) {
+        else if (VK_OVERLAP_DEFAULT && steam_deck && (!w || atoi(w) != 0)) {
+            on = 1;
+            LOG("[vk] GPU overlap on for Steam Deck (RADV VANGOGH, #264; F1 > Compatibility or LARECOMP_GPU_OVERLAP=0: off)\n");
+        } else if (VK_OVERLAP_DEFAULT && g_vk.props.vendorID == 0x1002) {
             // AMD: off by default - new in v0.1.10 with the dynamic vertex input (device.c), and AMD GPUs lose the device
             // there at the first frames in the world, "read invalid 0xbeefdeadc000" (#39, #54)
             on = 0;
@@ -1480,7 +1488,7 @@ const char *renderer_stats(void) {
     snprintf(stats_text, sizeof stats_text,
              "%llu draws, %llu skipped, %llu passes, %llu dispatches, %llu flushes, wait %.0fms, compile %d, fbcopy %llu, upload %.1fMB, "
              "vertices %.0fMB cached %.0fMB host, xfb sessions %llu, scene waits %.0fms, deferred %llu, snap %lluKB/%llu, "
-             "fbsnap %llu/%llu (d %llu)",
+             "fbsnap %llu/%llu (d %llu, cs %llu)",
              (unsigned long long)stat_draws, (unsigned long long)stat_skipped, (unsigned long long)stat_passes,
              (unsigned long long)stat_dispatches, (unsigned long long)stat_flushes, (double)stat_wait_ns / 1e6,
              atomic_exchange(&stat_compiles, 0), (unsigned long long)stat_feedback_copies, (double)stat_upload_bytes / 1048576.0,
@@ -1488,9 +1496,10 @@ const char *renderer_stats(void) {
              (double)stat_scene_wait_ns / 1e6, (unsigned long long)__atomic_exchange_n(&stat_deferred, 0, __ATOMIC_RELAXED),
              (unsigned long long)(stat_snap_bytes >> 10), (unsigned long long)stat_snap_copies,
              (unsigned long long)stat_feedback_copies, (unsigned long long)stat_fb_snap_reused,
-             (unsigned long long)stat_fb_snap_depth);  // (overlap: SyncWaits returned early; storage copies made)
+             (unsigned long long)stat_fb_snap_depth,
+             (unsigned long long)stat_fb_snap_compute);  // (overlap: SyncWaits returned early; storage copies made)
     stat_scene_wait_ns = 0;
-    stat_feedback_copies = stat_fb_snap_reused = stat_fb_snap_depth = stat_upload_bytes = stat_snap_bytes = stat_snap_copies = 0;
+    stat_feedback_copies = stat_fb_snap_reused = stat_fb_snap_depth = stat_fb_snap_compute = stat_upload_bytes = stat_snap_bytes = stat_snap_copies = 0;
     stat_vtx_cached = stat_vtx_host = stat_xfb_sessions = 0;
     if (ENV("LARECOMP_SKIP_WHY")) {
         LOG("[vk] skipped by line:");
@@ -4158,6 +4167,7 @@ static void resolve_feedback_(Prog *pr) {
             }
             stat_feedback_copies++;
             if (src->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) stat_fb_snap_depth++;
+            if (si >= 0 && snap_why[si] && !strcmp(snap_why[si], "compute")) stat_fb_snap_compute++;
             if (ct_on()) LOG("[ct] snapshot %p %ux%u (was %s, si %d)\n", (void *)t, src->width, src->height, si >= 0 ? snap_why[si] : "new", si);
             vk_end_pass();
             TexBackend *dst = snapshot_image(t, src);
@@ -10106,9 +10116,9 @@ static void copy_region_dims(NvnTexture *t, const TexRefRec *ref, const FormatIn
 }
 
 static void copy_buffer_to_texture(uint64_t src, const TexRefRec *dst) {
-    snap_reason = "buf2tex"; snapshots_invalidate(NULL);
     NvnTexture *t = (NvnTexture *)(uintptr_t)dst->tex;
     if (!t || !src) return;
+    snap_reason = "buf2tex"; snapshots_invalidate(t);
     alias_before_write(t, 0, "upload");
     vk_end_pass();
     const FormatInfo *fi;
@@ -10318,9 +10328,9 @@ static void copy_texture(const TexRefRec *src, const TexRefRec *dst, uint64_t fl
 }
 
 static void copy_texture_gpu(const TexRefRec *src, const TexRefRec *dst, uint64_t flags) {
-    snap_reason = "tex2tex"; snapshots_invalidate(NULL);
     NvnTexture *st_ = (NvnTexture *)(uintptr_t)src->tex, *dt = (NvnTexture *)(uintptr_t)dst->tex;
     if (!st_ || !dt) return;
+    snap_reason = "tex2tex"; snapshots_invalidate(dt);
     vk_end_pass();
     if (dl_on == 2) renderer_flush();  // (LARECOMP_VK_DEVLOST_TRACE=2: each copy its own submission, waited on)
     gp_mark(vk_cmd(), "copy texture %ux%u -> %ux%u", st_->width, st_->height, dt->width, dt->height);
@@ -14452,8 +14462,11 @@ static void exec_list(uint64_t handle, int depth) {
         case CMD_SET_PRIMITIVE_RESTART: st.prim_restart = r->x[0] != 0; st.restart_index = (uint32_t)r->x[1]; break;
         case CMD_SET_COPY_STRIDES: st.copy_row_stride = r->x[0]; st.copy_image_stride = r->x[1]; break;
         case CMD_CLEAR_COLOR: {
-            snap_reason = "clear-color"; snapshots_invalidate(NULL);
             int index = (int)r->x[0];
+            if (index < st.rt.ncolor && st.rt.color[index]) {
+                snap_reason = "clear-color";
+                snapshots_invalidate(st.rt.color[index]);
+            }
             if (ENV("LARECOMP_LOG_CLEARS") && index < st.rt.ncolor && st.rt.color[index])
                 LOG("[cclear] frame %llu idx %d %ux%u f%#x mask %#x\n", (unsigned long long)renderer_present_count(), index,
                     st.rt.color[index]->width, st.rt.color[index]->height, st.rt.color[index]->format, (uint32_t)r->x[2]);
@@ -14469,7 +14482,7 @@ static void exec_list(uint64_t handle, int depth) {
             const struct { uint64_t tex; NvnTextureView view; uint8_t has_view; int32_t region[6]; float color[4]; } *ct = x;
             NvnTexture *t = (NvnTexture *)(uintptr_t)ct->tex;
             if (!t) break;
-            snap_reason = "clear-texture"; snapshots_invalidate(NULL);
+            snap_reason = "clear-texture"; snapshots_invalidate(t);
             alias_before_write(t, 0, "clear");
             RtState saved = st.rt;
             int32_t sc[4];
@@ -14491,7 +14504,7 @@ static void exec_list(uint64_t handle, int depth) {
             break;
         }
         case CMD_CLEAR_DEPTH_STENCIL:
-            snap_reason = "clear-depth"; snapshots_invalidate(NULL);
+            if (st.rt.depth) { snap_reason = "clear-depth"; snapshots_invalidate(st.rt.depth); }
             if (ct_on() && st.rt.depth)
                 LOG("[ct] clear-depth %p d%d s%d sc %d %d %d %d\n", (void *)st.rt.depth, r->x[0] != 0, r->x[2] != 0, st.scissor[0][0],
                     st.scissor[0][1], st.scissor[0][2], st.scissor[0][3]);
