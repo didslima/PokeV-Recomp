@@ -75,6 +75,13 @@ PRESET = {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--painted-mist", action="store_true",
+                        help="enable the outdoor gouache treatment on top of the stylized PT preset")
+    for option, description in (("strength", "overall blend"), ("rock", "rock planes and creases"),
+                                ("air", "distance and sky palette"), ("field", "vegetation and soil"),
+                                ("cast", "trainer and creature shading")):
+        parser.add_argument("--paint-" + option, type=float, metavar="0..1",
+                            help="Painted Mist " + description + " (default 1)")
     parser.add_argument("--stylized", action="store_true",
                         help="soft actor lighting, fuller native grass, atmospheric perspective and night exposure")
     parser.add_argument("--rr", action="store_true", help="request NVIDIA Ray Reconstruction")
@@ -125,6 +132,15 @@ def main():
     parser.add_argument("executable", type=Path, help="path to the built game executable")
     parser.add_argument("args", nargs=argparse.REMAINDER, help="game arguments")
     options = parser.parse_args()
+    paint = {}
+    for key in ("strength", "rock", "air", "field", "cast"):
+        value = getattr(options, "paint_" + key)
+        if value is not None:
+            if not options.painted_mist or not 0 <= value <= 1:
+                parser.error("--paint-" + key + " requires --painted-mist and a value between 0 and 1")
+            paint[key] = value
+    if options.painted_mist:
+        options.stylized = True
     # Resolve preset-dependent defaults after parsing so an explicit zero wins
     # regardless of whether it appears before or after --stylized.
     for key, value in dict(haze=.75, beams=1., rain_clouds=.85, rain_wetness=.65,
@@ -185,6 +201,13 @@ def main():
 
     env = os.environ.copy()
     env.update(PRESET)
+    if options.painted_mist:
+        # The guest shader variant must be identified from its original program.
+        env["LARECOMP_WORLD_PAINT"] = str(paint.pop("strength", 1.))
+        if float(env["LARECOMP_WORLD_PAINT"]) > 0:
+            env["LARECOMP_SHADER_PREP"] = "0"
+        for key, value in paint.items():
+            env["LARECOMP_WORLD_PAINT_" + key.upper()] = str(value)
     if options.stylized:
         env.update(LARECOMP_FAR_BLUR="-1", LARECOMP_WORLD_NIGHT_KEY="0.018",
                    LARECOMP_WORLD_ACTOR_FACING="1")

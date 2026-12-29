@@ -25,6 +25,20 @@ class TracedLaunch(unittest.TestCase):
                              [self.game, *(extra or ("--play", "--game-slot", "scarlet"))])
             return run.call_args.kwargs["env"]
 
+    def test_painted_mist(self):
+        for args in ((), ("--stylized",)):
+            self.assertNotIn("LARECOMP_WORLD_PAINT", self.launch(*args))
+        ink = self.launch("--painted-mist")
+        self.assertEqual(ink, dict(self.launch("--stylized"), LARECOMP_WORLD_PAINT="1.0", LARECOMP_SHADER_PREP="0"))
+        for key in ("rock", "air", "field", "cast"):
+            env = self.launch("--paint-" + key, "0", "--painted-mist", "--actor-ramp", ".33")
+            self.assertEqual(env["LARECOMP_WORLD_PAINT_" + key.upper()], "0.0")
+            self.assertEqual(env["LARECOMP_WORLD_ACTOR_RAMP"], "0.33")
+        for args in (("--paint-air", "1"), ("--painted-mist", "--paint-strength", "nan"),
+                     ("--painted-mist", "--paint-cast", "-1"), ("--painted-mist", "--paint-rock", "1.1")):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                self.launch(*args)
+
     def test_surface_profiles(self):
         self.assertNotIn("LARECOMP_WORLD_SURFACES", self.launch())
         env = self.launch("--surface-profiles", self.game)

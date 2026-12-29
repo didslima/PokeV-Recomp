@@ -125,7 +125,12 @@ if args.history and not args.log:
 root = Path(__file__).resolve().parents[1]
 src = (root / "runtime/nvn/vulkan/shaders.c").read_text(encoding="utf-8")
 query = (root / "runtime/nvn/vulkan/world_query.h").read_text(encoding="utf-8")
-src = src.replace("            WORLD_QUERY", query)
+query, water_hit = query.split("#define WORLD_CAPTURED_WATER")
+src = src.replace("            WORLD_QUERY", query).replace("            WORLD_CAPTURED_WATER", water_hit)
+paint = (root / "runtime/nvn/vulkan/world_paint_glsl.h").read_text(encoding="utf-8")
+for part in paint.split("#define PAINT_")[1:]:
+    name, body = part.split(" ", 1)
+    src = src.replace("            PAINT_" + name, body)
 sky = (root / "runtime/nvn/vulkan/world_sky_glsl.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_SKY_GLSL", sky)
 cloud = (root / "runtime/nvn/vulkan/world_cloud_glsl.h").read_text(encoding="utf-8")
@@ -140,7 +145,7 @@ src = src.replace("            WORLD_FINISH_GLSL", finish_source)
 display = (root / "runtime/nvn/vulkan/world_display_glsl.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_DISPLAY_GLSL", display)
 with tempfile.TemporaryDirectory() as folder:
-    for name in ("world", "world_water", "world_dome", "world_air_sources", "world_beams", "world_beam_view", "world_adapt", "world_night_curve", "world_actor_exposure", "world_actor_tags", "world_actor_palette", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_finish", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_dermal", "world_transmission", "world_gloss", "world_fixture", "world_facing", "world_fabric", "world_wet", "world_receiver", "world_rejected", "world_source_hits", "world_material", "world_emission"):
+    for name in ("paint_profile", "paint_world", "paint_copy", "world", "world_water", "world_dome", "world_air_sources", "world_beams", "world_beam_view", "world_adapt", "world_night_curve", "world_actor_exposure", "world_actor_tags", "world_actor_palette", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_finish", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_dermal", "world_transmission", "world_gloss", "world_fixture", "world_facing", "world_fabric", "world_wet", "world_receiver", "world_rejected", "world_source_hits", "world_material", "world_emission"):
         path = Path(folder) / (name + ".frag")
         body = src.split('if (!strcmp(name, "' + path.name + '")) {', 1)[1].split("\n    }", 1)[0]
         shader = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
@@ -148,7 +153,7 @@ with tempfile.TemporaryDirectory() as folder:
         spv = path.with_suffix(".spv")
         subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
         subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
-        if name in ("world", "bounce", "world_water", "world_beams"):
+        if name in ("world", "bounce", "world_water", "world_beams", "paint_world"):
             assert b"SPV_KHR_ray_query" in spv.read_bytes()
             assert "rayQueryConfirmIntersectionEXT" in shader
         if name == "world_beams":

@@ -165,3 +165,27 @@
     "    trace(origin,dir,3000.,true,i,d,visibility);\n"\
     "    return visibility;\n"\
     "}\n"
+
+#define WORLD_CAPTURED_WATER \
+    "// Other forward draws can also change the depth buffer. Only accept\n"\
+    "// steep water when a captured water primitive agrees with the surface.\n"\
+    "bool capturedWater(vec3 P,vec3 V,out vec3 N){\n"\
+    "    float tolerance=clamp(distance(P,pc.eye.xyz)*.008,.08,4.);\n"\
+    "    rayQueryEXT query;\n"\
+    "    rayQueryInitializeEXT(query,accelerationStructureEXT(WORLD_SCENE),\n"\
+    "        gl_RayFlagsNoOpaqueEXT,255,P+V*tolerance,.001,-V,2.*tolerance);\n"\
+    "    Mesh mesh=Mesh(WORLD_MESH);\n"\
+    "    while(rayQueryProceedEXT(query)){\n"\
+    "        if(rayQueryGetIntersectionTypeEXT(query,false)!=gl_RayQueryCandidateIntersectionTriangleEXT)continue;\n"\
+    "        uint i=3u*uint(rayQueryGetIntersectionPrimitiveIndexEXT(query,false));\n"\
+    "        if((mesh.v[i].w>>24)==18u)rayQueryConfirmIntersectionEXT(query);\n"\
+    "    }\n"\
+    "    if(rayQueryGetIntersectionTypeEXT(query,true)!=gl_RayQueryCommittedIntersectionTriangleEXT)return false;\n"\
+    "    uint i=3u*uint(rayQueryGetIntersectionPrimitiveIndexEXT(query,true));\n"\
+    "    vec3 a=uintBitsToFloat(mesh.v[i].xyz);\n"\
+    "    vec3 g=cross(uintBitsToFloat(mesh.v[i+1].xyz)-a,uintBitsToFloat(mesh.v[i+2].xyz)-a);\n"\
+    "    if(!(dot(g,g)>1.e-12))return false;\n"\
+    "    N=normalize(g);\n"\
+    "    if(dot(V,N)<0.)N=-N;\n"\
+    "    return true;\n"\
+    "}\n"

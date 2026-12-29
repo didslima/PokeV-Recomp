@@ -4,6 +4,7 @@
 #include "world_brdf_glsl.h"
 #include "world_display_glsl.h"
 #include "world_normal_glsl.h"
+#include "world_paint_glsl.h"
 #include "world_finish_glsl.h"
 // GLSL -> SPIR-V (shaderc), descriptor layouts from the SPIR-V itself, translated NVN programs, built-in shaders.
 #include <pthread.h>
@@ -523,6 +524,30 @@ static const char *builtin_src(const char *name, int *stage) {
             "    float previous=pc.controls.z>0.?texelFetch(prior,ivec2(0),0).r:target;\n"
             "    ev=mix(previous,target,target>previous?.035:.09);\n"
             "}\n";
+    }
+    if (!strcmp(name, "paint_profile.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 460\n"
+            WORLD_NORMAL_GLSL
+            PAINT_PROFILE_GLSL;
+    }
+    if (!strcmp(name, "paint_world.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 460\n"
+            PAINT_INPUT_GLSL
+            WORLD_QUERY
+            WORLD_CAPTURED_WATER
+            PAINT_WORLD_GLSL;
+    }
+    if (!strcmp(name, "paint_copy.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 460\n"
+            "layout(binding=0) uniform sampler2D src; layout(location=0) out vec4 outColor;\n"
+            "void main(){vec4 c=texelFetch(src,ivec2(gl_FragCoord.xy),0);\n"
+            "outColor=c.a>0.?vec4(0,0,0,1):c;}\n";
     }
     if (!strcmp(name, "world_actor_palette.frag")) {
         *stage = STAGE_FRAGMENT;
@@ -1085,28 +1110,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "    if(waterSky())result+=waterColumn(P,D,N,N,pi*skySample(P,N,L),d,n,rho,-1.);\n"
             "    return result;\n"
             "}\n"
-            "// Other forward draws can also change the depth buffer. Only accept\n"
-            "// steep water when a captured water primitive agrees with the surface.\n"
-            "bool capturedWater(vec3 P,vec3 V,out vec3 N){\n"
-            "    float tolerance=clamp(distance(P,pc.eye.xyz)*.008,.08,4.);\n"
-            "    rayQueryEXT query;\n"
-            "    rayQueryInitializeEXT(query,accelerationStructureEXT(WORLD_SCENE),\n"
-            "        gl_RayFlagsNoOpaqueEXT,255,P+V*tolerance,.001,-V,2.*tolerance);\n"
-            "    Mesh mesh=Mesh(WORLD_MESH);\n"
-            "    while(rayQueryProceedEXT(query)){\n"
-            "        if(rayQueryGetIntersectionTypeEXT(query,false)!=gl_RayQueryCandidateIntersectionTriangleEXT)continue;\n"
-            "        uint i=3u*uint(rayQueryGetIntersectionPrimitiveIndexEXT(query,false));\n"
-            "        if((mesh.v[i].w>>24)==18u)rayQueryConfirmIntersectionEXT(query);\n"
-            "    }\n"
-            "    if(rayQueryGetIntersectionTypeEXT(query,true)!=gl_RayQueryCommittedIntersectionTriangleEXT)return false;\n"
-            "    uint i=3u*uint(rayQueryGetIntersectionPrimitiveIndexEXT(query,true));\n"
-            "    vec3 a=uintBitsToFloat(mesh.v[i].xyz);\n"
-            "    vec3 g=cross(uintBitsToFloat(mesh.v[i+1].xyz)-a,uintBitsToFloat(mesh.v[i+2].xyz)-a);\n"
-            "    if(!(dot(g,g)>1.e-12))return false;\n"
-            "    N=normalize(g);\n"
-            "    if(dot(V,N)<0.)N=-N;\n"
-            "    return true;\n"
-            "}\n"
+            WORLD_CAPTURED_WATER
             "vec3 foamLight(vec3 P,vec3 N,vec3 L){\n"
             "    vec3 pt=P+.015*N;\n"
             "    vec3 incident=pc.dims.rgb*(max(dot(N,L),0.)*sunlit(pt,L)*cloudShadow(P,L,texelFetch(weather,ivec2(0),0).yz)/pi);\n"
@@ -2348,6 +2352,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "    ivec2 p=ivec2(gl_FragCoord.xy);\n"
             "    result=texelFetch(norms,p,0);\n"
             "    uint tag=texelFetch(stencilTex,p,0).r;\n"
+            "    if(pc.opts.z>0.&&tag==1u&&round(255.*result.a)==254.)result.a=1.;\n"
             "    result.a=skinSpecular(tag,result.a,pc.opts.y);\n"
             "    if(pc.opts.x<=0.||!actorFacingTag(tag))return;\n"
             "    float z=texelFetch(dep,p,0).r;\n"
