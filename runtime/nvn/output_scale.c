@@ -475,8 +475,10 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
             else { dyn_update(now, game_ms, win_ms, h * (hh ? 720 : 1080)); dyn = g_dyn; }
         }
         else if (mode == RES_Q75) h *= 0.75;
-        else if (mode == RES_Q25) h *= 0.25;
         else if (mode == RES_Q50) h *= 0.5;
+        else if (mode == RES_Q40) h *= 0.40;
+        else if (mode == RES_Q35) h *= 0.35;
+        else if (mode == RES_Q25) h *= 0.25;
     }
     h = fmax(h, 0.1);  // (.25x of a small window)
     // The game sizes its render targets for the screen of the mode it was told (handheld: 1280x720, else 1920x1080), and

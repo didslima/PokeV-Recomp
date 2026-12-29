@@ -81,7 +81,7 @@ void rt_sv_npc_shown(void) {
         mgr = p;
         game = wrote = cur;
     }
-    uint32_t to = want > (int)game ? (uint32_t)want : game;
+    uint32_t to = want > 0 ? (uint32_t)want : game;  // (allow lowering below 12, e.g. 4 or 6, for weak CPUs/iGPUs; #254)
     if (cur != to) *lim = wrote = to;
     if (logged != (int)to) {
         logged = (int)to;

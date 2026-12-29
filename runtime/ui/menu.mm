@@ -624,10 +624,10 @@ static void tab_display(bool in_game) {
     // display order -> RES_* (the ini / enum order predates the menu order)
     // (up to 4x: 7680 x 4320, 8K - more only ran out of GPU memory, and sat next to 75% in the list)
     // (Match display in the middle: left from it 75% / 50% / 25%, right Dynamic then 1x-4x; user 2026-10-11)
-    const char *res[] = {"25%", "50%", "75%", TR("Match display", "Igual à tela"), TR("Dynamic", "Dinâmica"), "1x",
+    const char *res[] = {"25%", "35%", "40%", "50%", "75%", TR("Match display", "Igual à tela"), TR("Dynamic", "Dinâmica"), "1x",
                          TR("1.5x (experimental)", "1.5x (experimental)"), "2x", "3x", "4x"};
-    static const int res_mode[] = {RES_Q25, RES_Q50, RES_Q75, RES_MATCH, RES_DYNAMIC, 1, RES_X15, 2, 3, 4};
-    enum { RES_MATCH_AT = 3 };
+    static const int res_mode[] = {RES_Q25, RES_Q35, RES_Q40, RES_Q50, RES_Q75, RES_MATCH, RES_DYNAMIC, 1, RES_X15, 2, 3, 4};
+    enum { RES_MATCH_AT = 5 };
     enum { NRES = sizeof res_mode / sizeof res_mode[0] };
     {
         int ri = RES_MATCH_AT, rdef = RES_MATCH_AT;  // (rdef: the GPU's default - Dynamic on an integrated GPU)
@@ -640,12 +640,12 @@ static void tab_display(bool in_game) {
         char d[700];
         int n = snprintf(d, sizeof d, TR("How sharp the 3D image is. Match display: your screen's own resolution. Dynamic: "
                                          "as sharp as your GPU keeps at full speed. 1x-4x: the Switch's 1080p times that%s. "
-                                         "75%% / 50%% / 25%%: a share of the display, for slower machines. Only 1x-4x are "
+                                         "75%% / 50%% / 40%% / 35%% / 25%%: a share of the display, for slower machines. Only 1x-4x are "
                                          "exact: at the other sizes (1.5x, Match display, Dynamic, the shares) some objects "
                                          "can vanish for a moment - being fixed.\n\nRendering at %.0f x %.0f.",
                                          "O quão nítida é a imagem 3D. Igual à tela: a resolução da sua própria tela. "
                                          "Dinâmica: o mais nítido que a sua GPU aguenta a toda velocidade. 1x-4x: o 1080p do "
-                                         "Switch vezes isso%s. 75%% / 50%% / 25%%: uma parte da tela, para máquinas mais "
+                                         "Switch vezes isso%s. 75%% / 50%% / 40%% / 35%% / 25%%: uma parte da tela, para máquinas mais "
                                          "fracas. Só 1x-4x são exatas: nos outros tamanhos (1.5x, Igual à tela, Dinâmica, "
                                          "as partes) alguns objetos podem sumir por um instante - sendo corrigido.\n\n"
                                          "Renderizando em %.0f x %.0f."),
@@ -824,19 +824,19 @@ static void tab_display(bool in_game) {
                   "Um visual estilizado: a água um pouco mais turquesa e levemente brilhante, para continuar clara e "
                   "fácil de ver em lugares escuros. Desligado: as cores do próprio jogo. Muda na hora."));
     {   // town people with a model at once (hle/npc_shown.c: the character manager's limit, the game's 12)
-        static const int nv[] = {0, 24, 48, 64};
-        const char *ns[] = {TR("Game's (12)", "Do jogo (12)"), "24", "48", "64"};
-        int ni = 0;
-        for (int i = 0; i < 4; i++) if (nv[i] == g_settings.npc_shown) ni = i;
-        if (opt_choice(TR("People shown", "Pessoas visíveis"), &ni, ns, 4, 0,
+        static const int nv[] = {4, 6, 0, 24, 48, 64};
+        const char *ns[] = {"4", "6", TR("Game's (12)", "Do jogo (12)"), "24", "48", "64"};
+        int ni = 2;
+        for (int i = 0; i < 6; i++) if (nv[i] == g_settings.npc_shown) ni = i;
+        if (opt_choice(TR("People shown", "Pessoas visíveis"), &ni, ns, 6, 2,
                        TR("How many of a town's people are shown at once. The game shows the 12 nearest and hides the "
                           "rest, so a plaza's people pop in a few at a time as you walk up, and swap in and out in a "
-                          "crowd. More: the whole plaza from afar, at a little CPU and GPU time in big towns. Changes at "
-                          "once.",
+                          "crowd. 4 or 6: lighter for slower PCs. More: the whole plaza from afar, at a little CPU and "
+                          "GPU time in big towns. Changes at once.",
                           "Quantas pessoas de uma cidade aparecem de uma vez. O jogo mostra as 12 mais próximas e esconde "
                           "o resto, então as pessoas de uma praça surgem aos poucos conforme você se aproxima, e trocam "
-                          "de lugar numa multidão. Mais: a praça inteira de longe, por um pouco de tempo da CPU e da GPU "
-                          "em cidades grandes. Muda na hora.")))
+                          "de lugar numa multidão. 4 ou 6: mais leve para PCs mais fracos. Mais: a praça inteira de "
+                          "longe, por um pouco de tempo da CPU e da GPU em cidades grandes. Muda na hora.")))
             g_settings.npc_shown = nv[ni];
     }
     {   // how far town people keep their detailed models (hle/npc_detail.c: "chara_model" LOD distances, 8 / 15 / 30 m)
