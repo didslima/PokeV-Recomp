@@ -2028,11 +2028,64 @@ typedef struct { VkImage img; VmaAllocation im; VkBuffer buf; VmaAllocation bm; 
 static Probe probes[4];
 static uint64_t probe_dark_since;
 
+// ---- boot splash dark mode (Game Freak logo): invert white-background monochrome splash during initial boot.
+// State: 0 = waiting for splash, 1 = splash seen, 2 = done (permanently off until backend_reset).
+// LARECOMP_BOOT_INVERT=0 disables it.
+static _Atomic int boot_splash_state;
+static uint32_t boot_normal_streak;
+
+bool vk_boot_splash_invert_active(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = ENV("LARECOMP_BOOT_INVERT"); on = !e || atoi(e) != 0; }
+    if (!on) return false;
+    int s = atomic_load_explicit(&boot_splash_state, memory_order_relaxed);
+    if (s >= 2) return false;
+    // Safety cap in case LARECOMP_BLACK_PROBE=0 or the game boots without a detectable splash.
+    if (total_frames > 1800) { atomic_store_explicit(&boot_splash_state, 2, memory_order_relaxed); return false; }
+    return true;
+}
+
+static void boot_splash_observe(const uint8_t *px, double mean, uint64_t frame) {
+    int st = atomic_load_explicit(&boot_splash_state, memory_order_relaxed);
+    if (st >= 2) return;
+    if (frame > 1800) {
+        atomic_store_explicit(&boot_splash_state, 2, memory_order_relaxed);
+        return;
+    }
+    bool border_white = true;
+    int lo = 255, hi = 0;
+    static const int pts[8][2] = {{1, 1}, {30, 1}, {1, 16}, {30, 16}, {16, 1}, {16, 16}, {1, 9}, {30, 9}};
+    for (int i = 0; i < 8; i++) {
+        const uint8_t *p = px + (pts[i][1] * 32 + pts[i][0]) * 4;
+        int mn = p[0] < p[1] ? (p[0] < p[2] ? p[0] : p[2]) : (p[1] < p[2] ? p[1] : p[2]);
+        int mx = p[0] > p[1] ? (p[0] > p[2] ? p[0] : p[2]) : (p[1] > p[2] ? p[1] : p[2]);
+        if (mn < 217 || (mx - mn) > 13) { border_white = false; break; }
+        if (mn < lo) lo = mn;
+        if (mx > hi) hi = mx;
+    }
+    if (border_white && (hi - lo) > 16) border_white = false;
+    if (border_white) {
+        if (st == 0) {
+            atomic_store_explicit(&boot_splash_state, 1, memory_order_relaxed);
+            LOG("[vk] boot splash detected at frame %llu: dark-mode invert active\n", (unsigned long long)frame);
+        }
+        boot_normal_streak = 0;
+    } else if (st == 1 && mean >= 12) {
+        if (++boot_normal_streak >= 10) {
+            atomic_store_explicit(&boot_splash_state, 2, memory_order_relaxed);
+            LOG("[vk] boot splash finished at frame %llu: dark-mode invert off\n", (unsigned long long)frame);
+        }
+    } else {
+        boot_normal_streak = 0;
+    }
+}
+
 static void probe_check(Probe *p) {
     const uint8_t *px = p->map;
     double sum = 0;
     for (int i = 0; i < 32 * 18; i++) sum += 0.299 * px[4 * i] + 0.587 * px[4 * i + 1] + 0.114 * px[4 * i + 2];
     double mean = sum / (32 * 18);
+    boot_splash_observe(px, mean, p->frame);
     static double prev = -1;
     static uint64_t prev_frame;
     static const void *prev_tex;
@@ -2634,6 +2687,8 @@ void backend_reset(void) {
     vk_textures_reset();
     vk_exec_reset();
     g_last_presented = NULL;
+    atomic_store_explicit(&boot_splash_state, 0, memory_order_relaxed);
+    boot_normal_streak = 0;
 }
 void backend_guest_memory_reset(void) {}  // (exec.c re-imports the heap on first use)
 void backend_clear_window(void) {
