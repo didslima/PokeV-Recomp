@@ -89,6 +89,11 @@ BACKEND_OBJ := $(patsubst runtime/%.m,$(B)/rt/%.o,$(BACKEND_SRC))
 IMGUI_OBJ += $(B)/imgui/imgui_impl_metal.o
 UIFLAGS  := -fobjc-arc -DRT_METAL
 endif
+# Record SDK 11.0 in the executable: with 13.0 or newer, macOS 27 puts malloc's reservations into the guest window
+# [GUEST_LO, GUEST_HI) and the app exits at start ("guest address range ... is not free"; issue #270).
+# Override with MACOS_SDK= (empty: linker default) when testing newer macOS / SDK behavior.
+MACOS_SDK ?= 11.0
+LDFLAGS  += $(if $(MACOS_SDK),-Wl$(comma)-platform_version$(comma)macos$(comma)$(or $(MACOS_MIN),$(shell sw_vers -productVersion))$(comma)$(MACOS_SDK))
 GAMELIB  := $(B)/lasgame.dylib
 GAMELIB_LDFLAGS := -dynamiclib -undefined dynamic_lookup  # (the runtime functions it calls: the app's own)
 GAMELIB_SHARED := -shared -Wl,-undefined,dynamic_lookup  # (the same, for the start screen's build: zig cc)
