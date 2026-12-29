@@ -62,6 +62,7 @@ bool rando_tab_took_back(void);  // rando_tab.mm: B went back from the Triforce 
 extern "C" bool vk_dlaa_wanted(void);  // (runtime/nvn/vulkan/dlaa.c: F1 > Temporal anti-aliasing DLAA)
 extern "C" bool vk_dlaa_available(void);
 extern "C" bool vk_dlssg_available(void);
+extern "C" const char *rt_version(void);  // (runtime/ui/launcher.mm: LARECOMP_VERSION)
 }
 
 #define TR(en, pt) UI_TR(en, pt)  // (runtime/settings.h: English, or Portuguese as the start screen's PT | EN)
@@ -2259,7 +2260,7 @@ static void perfmon_draw(const ImVec2 &display, float scale) {
                      ram_c(0.80f, 0.45f, 0.70f, 1.0f), fps_c(0.95f, 0.95f, 0.95f, 1.0f),
                      wait_c(0.93f, 0.76f, 0.33f, 1.0f), pic_c(0.62f, 0.70f, 0.95f, 1.0f);
 
-        ImGui::TextDisabled("%s", TR("PokeV-Recomp v0.0.28, game 4.0.0", "PokeV-Recomp v0.0.28, jogo 4.0.0"));
+        ImGui::TextDisabled(TR("PokeV-Recomp %s, game 4.0.0", "PokeV-Recomp %s, jogo 4.0.0"), rt_version());
 
         if (ImGui::BeginTable("##perft", 4, ImGuiTableFlags_SizingFixedFit)) {
             unsigned generated;
