@@ -10,6 +10,7 @@ extern "C" {
 
 bool rt_sv_nuzlocke_active(void);  // a run is on in this save (any thread, no lock)
 bool rt_sv_nuzlocke_strict(void);  // ... and its rules apply already (the first Poké Ball; no room with others open)
+bool rt_sv_exp_share_enabled(void);  // false in Nuzlocke; otherwise LARECOMP_SV_EXP_SHARE or g_settings.exp_share
 
 typedef struct {
     bool on, started, over, given_up, tower;

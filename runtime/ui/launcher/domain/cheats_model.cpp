@@ -76,6 +76,11 @@ std::vector<CheatEntry> default_cheat_catalog() {
          "Tera Raids normais de Paldea, offline: o Pok\xc3\xa9mon da raid \xc3\xa9 shiny. Mesma esp\xc3\xa9""cie, estrelas e Tera Type; IVs, "
          "natureza, habilidade e tamanho s\xc3\xa3o os da vers\xc3\xa3o shiny. N\xc3\xa3o vale para raids de evento ou pretas.",
          false, 0, 0, true, 0, false, false, true},
+        // Exp. Share toggle: g_settings.exp_share (runtime/sv_plugin.c), also in F1 > Cheats. Forced off in Nuzlocke.
+        {"exp_share", CHEAT_CAT_TRAINING, "Exp. Share", "Exp. Share",
+         "Share battle experience with the whole party (on by default). Turn off so only Pokémon that enter battle earn experience. Always off in Nuzlocke mode.",
+         "Divide a experiência da batalha com o time inteiro (ligado por padrão). Desligue para que só os Pokémon que entram em batalha ganhem experiência. Sempre desligado no modo Nuzlocke.",
+         false, 0, 0, true, 0, false, false, true},
         // Trade evolutions by level: g_settings.sv_trade_evo_level (runtime/hle/sv_cheats.c), also in F1 > Cheats.
         {"trade_evolution", CHEAT_CAT_GAMEPLAY, "Trade evolutions by level", "Evoluções por troca por nível",
          "Pokémon that evolve by trade evolve on level up instead; those that need an item must still be holding it.",
@@ -97,6 +102,7 @@ int cheat_icon_item(const std::string &id) {
         {"all_tms", 329},            // (TM002's disc: any has the same shape)
         {"tera_raid_shiny", 1833},   // (the Tera Orb)
         {"trade_evolution", 233},    // (Metal Coat, of Onix's and Scyther's trades: the game has no Linking Cord)
+        {"exp_share", 216},          // (Exp. Share: extracted from the player's own game files into cache/item_icons)
         {"iv_judge", 795},           // (Bottle Cap: IV training / judging)
     };
     for (const auto &e : icons)

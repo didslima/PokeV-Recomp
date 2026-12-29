@@ -1453,9 +1453,23 @@ static void tab_game(bool in_game) {
 }
 
 // Scarlet / Violet: the cheats that work at once while playing, both kept in larecomp.ini (runtime/hle/sv_cheats.c,
-// runtime/hle/sv_iv_judge.c).
+// runtime/hle/sv_iv_judge.c, runtime/sv_plugin.c).
 static void sv_cheats_draw(float scale) {
     opt_begin("##sv_cheats", scale);
+    opt_section(TR("Training", "Treino"));
+    const bool nuz_on = rt_sv_nuzlocke_strict();
+    if (nuz_on) {
+        bool forced_off = false;
+        ImGui::BeginDisabled(true);
+        opt_toggle(TR("Exp. Share", "Exp. Share"), &forced_off, true,
+                   TR("Forced off while a Nuzlocke run is active. Only Pokémon that enter battle earn experience.",
+                      "Forçado desligado durante uma jornada Nuzlocke. Só os Pokémon que entram em batalha ganham experiência."));
+        ImGui::EndDisabled();
+    } else {
+        opt_toggle(TR("Exp. Share", "Exp. Share"), &g_settings.exp_share, true,
+                   TR("Share battle experience with the whole party (vanilla behavior). Turn off so only Pokémon that enter battle earn experience.",
+                      "Divide a experiência da batalha com o time inteiro (comportamento original). Desligue para que só os Pokémon que entram em batalha ganhem experiência."));
+    }
     opt_section(TR("Evolution", "Evolução"));
     opt_toggle(TR("Trade evolutions by level", "Evoluções por troca por nível"), &g_settings.sv_trade_evo_level, false,
                TR("Pokémon that evolve by trade (Haunter, Scyther, Slowpoke, Porygon...) evolve on level up instead. "
@@ -1940,6 +1954,9 @@ static void tab_nuzlocke(void) {
                   "O jogo não pergunta se você quer trocar quando um Pokémon do adversário é derrotado."), false);
     opt_action(TR("No items in battle", "Sem itens em batalha"), on,
                TR("The bag can't be used in battle. Poké Balls still work.", "A mochila não pode ser usada em batalha. As Poké Balls continuam valendo."), false);
+    opt_action(TR("Exp. Share", "Exp. Share"), TR("off", "desligado"),
+               TR("Forced off during a Nuzlocke run. Only Pokémon that enter battle earn experience.",
+                  "Forçado desligado durante a jornada Nuzlocke. Só os Pokémon que entram em batalha ganham experiência."), false);
     opt_action("Link Play", TR("blocked", "bloqueado"), TR("The run is played alone.", "A jornada é jogada sem outros jogadores."), false);
     if (st.events) opt_section(TR("Recent events", "Últimos acontecimentos"));
     NuzlockeEvent e;

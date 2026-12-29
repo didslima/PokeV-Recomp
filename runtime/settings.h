@@ -165,6 +165,7 @@ typedef struct {
                               // runtime/hle/sv_cheats.c); off
     bool battle_tower;      // Scarlet/Violet Battle Tower (runtime/hle/sv_battle_tower.c): the academy's tournament, from the next start
     bool nuzlocke_watermark;  // Scarlet/Violet Nuzlocke mode: its mark in the corner while playing (runtime/hle/sv_nuzlocke_mark.c); on
+    bool exp_share;         // Scarlet/Violet: party-wide Exp. Share (launcher: Cheats > Training, F1 > Cheats); on, forced off in Nuzlocke
     bool sv_iv_judge;       // Scarlet/Violet: the Boxes' Judge from the start, IVs as numbers (runtime/hle/sv_iv_judge.c); off
     int battle_tower_mode;  // TOWER_*: climb (UU, OU, Ubers, AG) or one tier
     int sv_shiny_rate;  // legacy/global wild shiny multiplier while on (default 64, 1..4096; runtime/hle/sv_shiny_rate.c)
