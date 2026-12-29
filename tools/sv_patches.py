@@ -111,6 +111,30 @@ def _sv_proj_aspect_s4(gen, a):
     return _sv_proj_aspect(gen, a, 4, 0xbd419264)   # ldr s4, [x19, #0x190]
 
 
+def _sv_lua_proj_matrix(gen, a):
+    # 0x700236e4b4: mov w8, #1 in f_700236e430 (Lua Camera:GetProjMatrix, registered as "fF49546D6"), right where
+    # all four camera-ref branches converge with the returned 4x4 projection matrix in v0..v3 before stp q0, q1, [sp, #48].
+    # Lua field scripts (NPC speech bubbles, world-projected UI) project 3D world positions into the 16:9 ui2d canvas
+    # [-960, +960] x [-540, +540]. Undoing the 3D camera's widescreen reshape here matches the full-width UI frustum
+    # (runtime/hle/widescreen.c, widescreen_ui_frustum_ubo), keeping speech bubbles aligned over NPCs across the full
+    # screen without clipping (issue #229). LARECOMP_SV_LUA_PROJ=0: leave the matrix untouched.
+    want = {
+        a - 0x4: 0xd63f0020,  # blr x1 (Camera::GetProjMatrix)
+        a:       0x52800028,  # mov w8, #1
+        a + 0xc: 0xad0187e0,  # stp q0, q1, [sp, #48]
+    }
+    for at, word in want.items():
+        w = struct.unpack_from('<I', gen.nso.image, at - gen.base)[0]
+        assert w == word, (hex(at), hex(w))
+    return ('{ extern void rt_sv_lua_proj_matrix(float *, float *, const float *); '
+            'float c0_[4], c1_[4], c2_[4]; '
+            'memcpy(c0_, &c->v[0], 16); memcpy(c1_, &c->v[1], 16); memcpy(c2_, &c->v[2], 16); '
+            'rt_sv_lua_proj_matrix(c0_, c1_, c2_); '
+            'memcpy(&c->v[0], c0_, 16); memcpy(&c->v[1], c1_, 16); '
+            'c->x[8] = 1u; }'
+            f'  /* {a:#x}: mov w8, #1 (Lua Camera:GetProjMatrix -> 16:9-unreshaped proj for ui2d frustum) */')
+
+
 def _sv_lua_frame_time(gen, a):
     # 0x7000b46da0: lua_pushnumber's first instruction, ldr x8, [x0, #0x10] (L->top; the game's Lua is 5.4). The
     # scripts step by a frame time of their own, the global C075A638F130352C3.S44460EB93267F798, which they set to
@@ -451,6 +475,7 @@ def sv_patches(build):
             0x7000cf11e8: _sv_proj_aspect_s16,
             0x7000cf182c: _sv_proj_half_fovy,
             0x7000cf18a4: _sv_proj_aspect_s4,
+            0x700236e4b4: _sv_lua_proj_matrix,
             0x7000b46da0: _sv_lua_frame_time,
             0x7000b92780: _sv_lua_clock_slot,
             0x7000027a64: _sv_lua_steps,
