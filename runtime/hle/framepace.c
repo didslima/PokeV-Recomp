@@ -64,6 +64,7 @@ uint32_t rt_frame_steps(uint32_t interval) {
 #define FPS60_WARM_S 5
 bool g_za_frame_hook;    // (set by the game's frame-mode hooks, rt_za_frame_cfg / rt_pla_is_60fps: exec.c leaves its GPU timing counters alone)
 bool g_fps60_uses_fallback;  // (true only in Z-A's rt_za_frame_cfg: SV steps by real delta-time below 60 fps instead)
+bool g_sv_frame_hook;    // (set by Scarlet / Violet's rt_pla_is_60fps: main render targets stay 1920x1080 even in handheld mode)
 bool g_fps60_fell_back;  // (60 fps chosen, but this session went back to 30: runtime/ui/menu.mm says so)
 static bool fps60_holds(void) {
     extern uint64_t renderer_present_count(void);
@@ -113,6 +114,7 @@ int32_t rt_za_frame_cfg(int32_t cfg) {
 // fps60_holds, while the slots still stepped 1/60 s).
 bool rt_pla_is_60fps(void) {
     g_za_frame_hook = true;
+    g_sv_frame_hook = true;
     if (ff_factor() > 1) return true;  // (fast forward: more steps a second, not longer ones - fast_forward.c)
     const char *e = ENV("LARECOMP_FPS");
     if (e) return atoi(e) >= 60;

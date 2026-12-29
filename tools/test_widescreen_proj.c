@@ -22,6 +22,7 @@
 Settings g_settings = {.res_mode = RES_MATCH};
 bool g_gpu_integrated = false;
 bool g_za_frame_hook = false;
+bool g_sv_frame_hook = false;
 bool am_handheld(void) { return false; }
 void pace_hitch(const char *why) { (void)why; }
 void pace_settings_changed(const char *what) { (void)what; }
