@@ -1641,7 +1641,7 @@ uint64_t renderer_present_count(void);
 void renderer_save_texture_tex(TexBackend *b, const char *path);
 // The pass's attachments, size and scale (begin_pass). Per thread: an async run's workers draw with their pass's while
 // the render thread begins the next ones (sw_async_*: pass_tls is the job's copy).
-typedef struct { float sx, sy; VkFormat color[8], depth, stencil; uint32_t ncolor, samples, w, h, layers, movie_bar_w, movie_bar_h; bool has_non_movie_draw; } PassG;
+typedef struct { float sx, sy; VkFormat color[8], depth, stencil; uint32_t ncolor, samples, w, h, layers, movie_bar_w, movie_bar_h; bool has_non_movie_draw; uint64_t lamp_address; } PassG;
 static PassG pass_main = {.sx = 1, .sy = 1, .samples = 1, .layers = 1};
 static __thread PassG *pass_tls;
 static inline PassG *pass_cur(void) { PassG *p = pass_tls; return p ? p : &pass_main; }
@@ -1690,6 +1690,71 @@ typedef struct {
     uint32_t attr_fmt[32], attr_off[32], attr_bind[32];
     uint32_t stride[17], divisor[17];  // divisor 0: per vertex; else per instance
 } VtxLayout;
+
+// Static Academy ground uses a0 -> cb10 -> cb5. Reject only triangles
+// whose entire clip.xyw box misses the GS radius plus a 1.5-unit cushion.
+// Runs index the already-bound buffer, preserving vertex and index formats.
+enum { COURSE_MAX_TRIANGLES=128 };
+typedef struct { uint32_t first,count; } CourseSpan;
+static int course_near_ranges(const VtxLayout *vl,Range v,Range camera,Range model,
+                              const void *indices,uint32_t indexType,uint32_t count,
+                              int32_t base,CourseSpan *runs,int *selected) {
+    *selected=0;
+    uint32_t s=vl->attr_bind[0];
+    if (!(vl->attr_mask&1u)||s>=16||!v.addr||!v.size||!vl->stride[s]||
+        !camera.addr||camera.size<64||!model.addr||model.size<64||
+        !indices||indexType>2||!count||count>6144||count%3)return -1;
+    VkFormat fmt=vl->attr_fmt[0];
+    bool half=fmt==VK_FORMAT_R16G16B16_SFLOAT||fmt==VK_FORMAT_R16G16B16A16_SFLOAT;
+    if(!half&&fmt!=VK_FORMAT_R32G32B32_SFLOAT&&fmt!=VK_FORMAT_R32G32B32A32_SFLOAT)return -2;
+    float vp[16],obj[16],m[3][4];
+    memcpy(vp,(const void *)(uintptr_t)camera.addr,sizeof vp);
+    memcpy(obj,(const void *)(uintptr_t)model.addr,sizeof obj);
+    for(int r=0;r<3;r++)for(int j=0;j<4;j++){
+        int k=r==2?3:r;
+        float x=vp[k]*obj[4*j]+vp[4+k]*obj[4*j+1]+vp[8+k]*obj[4*j+2]+vp[12+k]*obj[4*j+3];
+        if(!isfinite(x))return -3;
+        m[r][j]=x;
+    }
+    const unsigned char *src=indices;
+    int n=0;
+    for(uint32_t first=0;first<count;first+=3){
+        float lo[3]={1e30f,1e30f,1e30f},hi[3]={-1e30f,-1e30f,-1e30f};
+        for(int j=0;j<3;j++){
+            uint32_t idx=0;
+            uint32_t bytes=1u<<indexType;
+            memcpy(&idx,src+(first+j)*bytes,bytes);
+            int64_t actual=(int64_t)idx+base;
+            if(actual<0||actual>0x7fffffff)return -4;
+            uint64_t off=(uint64_t)actual*vl->stride[s]+vl->attr_off[0];
+            if(off>v.size||v.size-off<(half?6u:12u))return -5;
+            float p[3];
+            if(half){
+                _Float16 small[3];
+                memcpy(small,(const void *)(uintptr_t)(v.addr+off),sizeof small);
+                for(int k=0;k<3;k++)p[k]=(float)small[k];
+            }else memcpy(p,(const void *)(uintptr_t)(v.addr+off),sizeof p);
+            for(int r=0;r<3;r++){
+                float h=m[r][0]*p[0]+m[r][1]*p[1]+m[r][2]*p[2]+m[r][3];
+                if(!isfinite(h))return -6;
+                if(h<lo[r])lo[r]=h;
+                if(h>hi[r])hi[r]=h;
+            }
+        }
+        float lower=0;
+        for(int r=0;r<3;r++){
+            float a=lo[r]>0?lo[r]:hi[r]<0?hi[r]:0.f;
+            lower+=a*a;
+        }
+        if(lower>144.f||hi[2]<-1.f)continue;
+        if(++*selected>COURSE_MAX_TRIANGLES)return -7;
+        if(n&&runs[n-1].first+runs[n-1].count==first)runs[n-1].count+=3;
+        else runs[n++]=(CourseSpan){first,3};
+    }
+    return n;
+}
+
+
 
 // Redundant-state filter: what draw() last set in the current command buffer, so unchanged pipeline binds, dynamic
 // state and vertex / index buffer binds are not recorded again (a draw used to issue ~20 vkCmd* calls; most repeat the
@@ -1812,6 +1877,10 @@ static void gtao_forget(NvnTexture *t);  // (vk_exec_texture_destroyed: the AO a
 static bool pass_secondary;  // (sw_run) the next pass's contents are secondary command buffers
 static bool sw_enabled(void);
 static bool pass_mixed;  // (maintenance7, shadow workers on) the pass takes both: runs need no restart
+static uint64_t lamp_begin(VkCommandBuffer cb,uint32_t w,uint32_t h);
+static _Atomic uint64_t lamp_seen, lawn_seen;
+static _Atomic bool lawn_marker_requested;
+static float world_night_weight;
 static void begin_pass_(void);
 static void planar_replay_pending(void);
 static void planar_light_pending(void);
@@ -2029,6 +2098,15 @@ static void begin_pass_(void) {
     if (!pass_secondary && g_vk.maint7 && sw_enabled())
         ri.flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT | VK_RENDERING_CONTENTS_INLINE_BIT_KHR;
     pass_mixed = (ri.flags & VK_RENDERING_CONTENTS_INLINE_BIT_KHR) != 0;
+    pass_cur()->lamp_address=0;
+    // Eight guest slots, trimmed Vulkan attachment count ends at emissive slot 4.
+    if(st.rt.ncolor==8 && pass_ncolor==5 && has_d && pass_layers==1 && pass_samples==1 &&
+       !st.rt.color[0] && st.rt.color[1] && st.rt.color[2] && st.rt.color[3] && st.rt.color[4] &&
+       vk_ray_world && ((world_night_weight>.5f && atomic_load(&lamp_seen)) ||
+                        (atomic_load(&lawn_marker_requested) && atomic_load(&lawn_seen) &&
+                         vk_frame_counter()+1<=atomic_load(&lawn_seen)+3)) &&
+       minw>minh && minw>0 && minh>0 && st.rt.depth && st.rt.depth->depth==1)
+        pass_cur()->lamp_address=lamp_begin(cb,minw,minh);
     rec_CmdBeginRendering(cb, &ri);
     ss_forget();  // (whatever ran between the passes may have set its own state)
     in_pass = true;
@@ -2329,7 +2407,7 @@ typedef struct {
     VkShaderModule gs;       // layered drawing without shaderOutputLayer (layer_gs.h); or NULL
     bool capture_mixed;   // only allow known opaque materials on mixed passes
     int stone;             // albedo slot for optional stone displacement
-    bool surface_profile;
+    bool surface_profile, hedge_program, inlay_program, mineral, lamp_program, lawn_program;
     bool world_point, world_inline, world_probe, world_window, world_rain;
     int world_kind, world_cutout;
     uint8_t grass_cluster;
@@ -2477,15 +2555,325 @@ static void load_surface_profiles(void) {
     LOG("[surface] loaded %u HD map profiles\n",surface_count);
 }
 
+static char *inlay_source(const char *src){
+    const char *key="vec4 t = texture(t0, uvs(vec2(as_f(r11), as_f(r20)), rscale[1]));";
+    const char *p=strstr(src,key);
+    if(!p || !strstr(src,"vec4 rscale[65]") ||
+       !strstr(src,"texture(t4, uvs(vec2(as_f(r11), as_f(r20)), rscale[5]))"))return NULL;
+    p+=strlen(key);
+    static const char body[]=
+    "\n"
+    "      if(rscale[8].w==17.){\n"
+    "          // Only the two terracotta strips in the authenticated Academy mosaic.\n"
+    "          // Their 512px source rows are 62..105 and 115..152 with 40/20 columns.\n"
+    "          vec2 uv=fract(uvs(vec2(as_f(r11),as_f(r20)),rscale[1]));\n"
+    "          float v=uv.y*512.;\n"
+    "          float upper=smoothstep(61.,65.,v)*(1.-smoothstep(102.,106.,v));\n"
+    "          float lower=smoothstep(114.,118.,v)*(1.-smoothstep(150.,154.,v));\n"
+    "          float period=v<110.?12.8:25.6;\n"
+    "          float d=abs(fract((uv.x*512.+.55)/period+.5)-.5)*period;\n"
+    "          float interior=(upper+lower)*smoothstep(.85,2.1,d);\n"
+    "          if(interior>0.){\n"
+    "              vec2 slope=t.rg*2.-1.;\n"
+    "              float gain=mix(1.,rscale[8].y,interior);\n"
+    "              t.rg=.5+.5*slope*gain*inversesqrt(max(1.e-6,1.+(gain*gain-1.)*min(dot(slope,slope),.999)));\n"
+    "          }\n"
+    "      }\n";
+    static const char orient[]=
+    "\n"
+    "    if(rscale[8].w==17. && gl_FrontFacing){\n"
+    "        // Use the authored unperturbed mesh normal and the shader's own eye position.\n"
+    "        vec3 eyeDelta=uintBitsToFloat(cb5[19].xyz)-v1.xyz;\n"
+    "        vec3 eyeDir=eyeDelta*inversesqrt(max(1.e-12,dot(eyeDelta,eyeDelta)));\n"
+    "        vec3 baseN=vec3(as_f(r14),as_f(r15),as_f(r10));\n"
+    "        vec3 shadeN=vec3(as_f(r9),as_f(r21),as_f(r17));\n"
+    "        float basisView=dot(baseN,eyeDir), shadeView=dot(shadeN,eyeDir);\n"
+    "        if(basisView>.035 && shadeView<0. && dot(baseN,shadeN)>=-.001){\n"
+    "            float w=smoothstep(.035,.09,basisView);\n"
+    "            float lift=min(.085,min(.45*basisView,-.5*shadeView));\n"
+    "            vec3 safeN=normalize(shadeN+baseN*((lift-shadeView)*w/basisView));\n"
+    "            r9=as_u(safeN.x); r21=as_u(safeN.y); r17=as_u(safeN.z);\n"
+    "        }\n"
+    "    }\n";
+    const char *finish="    r17 = as_u(fma(as_f(r10), as_f(r20), as_f(r17)));";
+    const char *q=strstr(p,finish);
+    // Retain original terracotta correction even if translator output changes.
+    if(q && strstr(src,"r14 = as_u(v2[0] * gl_FragCoord.w * as_f(r2));") &&
+       strstr(src,"r9 = as_u(v1[0] * gl_FragCoord.w * as_f(r2));") &&
+       strstr(src,"r9 = as_u(((-as_f(r9)) + as_f(cb5[19][0])));") &&
+       strstr(q,"r3 = as_u((as_f(r9) * as_f(r0)));")){
+        q+=strlen(finish);
+    static const char gold[]=
+    "\n"
+    "      if(rscale[8].w==17. && rscale[8].z>0.){\n"
+    "          // The same mapped UV and t1 red mask select only the metallic motif.\n"
+    "          // Preserve strong original bevels and suppress added fine slopes inside.\n"
+    "          float y=fract(uvs(vec2(as_f(r11),as_f(r20)),rscale[2]).y)*512.;\n"
+    "          float motif=smoothstep(278.,282.,y)*(1.-smoothstep(501.,505.,y));\n"
+    "          float gold=motif*smoothstep(75./255.,100./255.,t.r);\n"
+    "          vec2 n=2.*vec2(as_f(r0),as_f(r1))-1.;\n"
+    "          float s=dot(n,n);\n"
+    "          gold*=1.-smoothstep(.15*.15,.32*.32,s);\n"
+    "          if(gold>0.){\n"
+    "              float k=mix(1.,rscale[8].z,gold);\n"
+    "              n*=k*inversesqrt(1.+(k*k-1.)*s);\n"
+    "              r0=as_u(.5+.5*n.x);\n"
+    "              r1=as_u(.5+.5*n.y);\n"
+    "          }\n"
+    "      }\n";
+        const char *readMetal="vec4 t = texture(t1, uvs(vec2(as_f(r11), as_f(r20)), rscale[2]));";
+        const char *m=strstr(p,readMetal);
+        if(m && m<q && !strstr(m+1,readMetal) && strstr(p,"r0 = as_u(t[0]);") &&
+           strstr(p,"r1 = as_u(t[1]);") && strstr(m,"r13 = as_u(t[0]);")){
+            m+=strlen(readMetal);
+            size_t size=strlen(src)+sizeof body+sizeof orient+sizeof gold;
+            char *result=malloc(size);
+            if(result)snprintf(result,size,"%.*s%s%.*s%s%.*s%s%s",(int)(p-src),src,body,
+                (int)(m-p),p,gold,(int)(q-m),m,orient,q);
+            return result;
+        }
+        size_t size=strlen(src)+sizeof body+sizeof orient;
+        char *result=malloc(size);
+        if(result)snprintf(result,size,"%.*s%s%.*s%s%s",(int)(p-src),src,body,(int)(q-p),p,orient,q);
+        return result;
+    }
+    size_t size=strlen(src)+sizeof body;
+    char *result=malloc(size);
+    if(result)snprintf(result,size,"%.*s%s%s",(int)(p-src),src,body,p);
+    return result;
+}
+
+static char *cypress_fork_source(const char *src){
+    const char *q=strstr(src,"void main(");
+    const char *read="vec4 t = texture(t2, uvs(vec2(as_f(r12), as_f(r18)), rscale[3]));";
+    const char *stop="r10 = as_u(fma(as_f(r8), as_f(r13), as_f(r10)));";
+    const char *t=strstr(src,read), *n=strstr(src,stop);
+    if(!q||!t||!n||!(q=strchr(q,'{'))||q>=t||t>=n||
+       !strstr(src,"r3 = as_u(v2[0] * gl_FragCoord.w * as_f(r10));")||
+       !strstr(src,"r14 = as_u(v1[0] * gl_FragCoord.w * as_f(r10));")||
+       !strstr(src,"as_f(cb5[19][2])"))return NULL;
+    q++;t+=strlen(read);n+=strlen(stop);
+    static const char a[]="\n    vec3 forkGeom=cross(dFdx(v1.xyz),dFdy(v1.xyz)); vec2 forkUV=vec2(0.);\n";
+    static const char b[]="\n    forkUV=fract(uvs(vec2(as_f(r12),as_f(r18)),rscale[3]))*255.;\n";
+    static const char code[]="\n    if(rscale[5].w==19. && gl_FrontFacing){\n        float band=smoothstep(77.,82.,forkUV.x)*(1.-smoothstep(105.,110.,forkUV.x))\n                  *smoothstep(33.,36.,forkUV.y)*(1.-smoothstep(38.,41.,forkUV.y));\n        vec3 view=vec3(as_f(r14),as_f(r12),as_f(r11));\n        vec3 raw=vec3(as_f(r18),as_f(r20),as_f(r10));\n        vec3 basis=vec3(as_f(r3),as_f(r7),as_f(r8));\n        float nlen=length(raw);\n        float nv=dot(raw,view)/max(.001,nlen);\n        if(band>0. && nv<0. && nv>-.85 && nlen>.65){\n            vec3 face=forkGeom*inversesqrt(max(1.e-24,dot(forkGeom,forkGeom)));\n            if(dot(face,view)<0.)face=-face;\n            float w=band*smoothstep(.25,.55,dot(face,view))*smoothstep(.02,.12,dot(face,basis))\n                  *(1.-smoothstep(.65,.85,-nv));\n            if(w>0.){\n                float lift=min(.085,-nv*.42);\n                float goal=nv+w*min(.52,lift-nv);\n                float s=sqrt(max(0.,1.-goal*goal)/max(.001,1.-nv*nv));\n                vec3 fixedN=raw*s+view*(nlen*(goal-nv*s));\n                r18=as_u(fixedN.x); r20=as_u(fixedN.y); r10=as_u(fixedN.z);\n            }\n        }\n    }\n";
+    size_t size=strlen(src)+sizeof code+sizeof a+sizeof b;
+    char *result=malloc(size);
+    if(result)snprintf(result,size,"%.*s%s%.*s%s%.*s%s%s",(int)(q-src),src,a,(int)(t-q),q,b,(int)(n-t),t,code,n);
+    return result;
+}
+static char *mineral_source(const char *src){
+    static const char uvKey[]="    { vec4 t = texture(t0, uvs(vec2(as_f(r23), as_f(r24)), rscale[1]));";
+    static const char finalKey[]="r9 = as_u((as_f(r7) * as_f(r9)));";
+    static const char uv[]=
+        "    vec2 rockMaterialUV=uvs(vec2(as_f(r23),as_f(r24)),rscale[2]);\n"
+        "    vec2 rockNormalUV=uvs(vec2(as_f(r23),as_f(r24)),rscale[1]);\n";
+    static const char body[]=
+    "\n"
+    "    // Executed immediately after the game's final grass blend factor (r9).\n"
+    "    // r32/r34 contain first-layer tangent slopes before Z reconstruction.\n"
+    "    if(rscale[20].w==17.){\n"
+    "        vec2 uv=rockMaterialUV;\n"
+    "        vec2 dx=dFdx(uv),dy=dFdy(uv);\n"
+    "        vec2 dim=vec2(textureSize(t1,0));\n"
+    "        float fp=max(length(dx*dim),length(dy*dim));\n"
+    "        float fade=(1.-smoothstep(6.,21.,fp))*(1.-smoothstep(42.,116.,1./max(gl_FragCoord.w,1e-6)));\n"
+    "        float lawn=clamp(as_f(r9),0.,1.);\n"
+    "        float grass=max(lawn,clamp(as_f(r18),0.,1.));\n"
+    "        float face=1.-smoothstep(.48,.78,abs(as_f(r24)));\n"
+    "        // Reduce added slope on glossy patches without editing roughness.\n"
+    "        float matte=smoothstep(.16,.42,as_f(r15));\n"
+    "        float amount=rscale[20].y*matte*fade*face*(1.-smoothstep(.015,.22,grass));\n"
+    "        if(amount>.001){\n"
+    "            // Mix two frequency bands from the same color UV. Scale the ring\n"
+    "            // with the pixel footprint so it cannot become subpixel sparkle.\n"
+    "            vec2 ring=vec2(max(2.5,fp*1.12))/dim;\n"
+    "            vec3 lum=vec3(.2126,.7152,.0722);\n"
+    "            float l=dot(textureGrad(t1,uv-vec2(ring.x,0.),dx,dy).rgb,lum);\n"
+    "            float r=dot(textureGrad(t1,uv+vec2(ring.x,0.),dx,dy).rgb,lum);\n"
+    "            float d=dot(textureGrad(t1,uv-vec2(0.,ring.y),dx,dy).rgb,lum);\n"
+    "            float b=dot(textureGrad(t1,uv+vec2(0.,ring.y),dx,dy).rgb,lum);\n"
+    "            float mid=dot(vec3(as_f(r4),as_f(r5),as_f(r6)),lum);\n"
+    "            float avg=(l+r+d+b)*.25;\n"
+    "            float denom=.095+.5*(avg+mid);\n"
+    "            // The native texture coordinates reverse V relative to the tangent basis.\n"
+    "            vec2 accent=vec2(l-r,b-d)/denom;\n"
+    "            vec2 base=vec2(as_f(r32),as_f(r34));\n"
+    "            vec2 broad=textureGrad(t0,rockNormalUV,dx*4.,dy*4.).rg*2.-1.;\n"
+    "            vec2 nativeDetail=base-broad*as_f(cb7[4][2]);\n"
+    "            vec2 slope=.53*accent+.58*nativeDetail;\n"
+    "            slope*=.26/sqrt(.0676+dot(slope,slope));\n"
+    "            vec2 result=base+amount*slope*(1.-smoothstep(.55,.88,length(base)));\n"
+    "            r32=as_u(result.x);\n"
+    "            r34=as_u(result.y);\n"
+    "        }\n"
+    "    }\n";
+    const char *a=strstr(src,uvKey), *b=strstr(src,finalKey);
+    if(!a||!b||a>=b||strstr(b+1,finalKey)||!strstr(src,"vec4 rscale[65]")||
+       !strstr(src,"texture(t1, uvs(vec2(as_f(r23), as_f(r24)), rscale[2]))")||
+       !strstr(src,"r18 = as_u((as_f(r18) * as_f(cb7[9][3])))"))return NULL;
+    b+=strlen(finalKey);
+    size_t size=strlen(src)+sizeof uv+sizeof body;
+    char *out=malloc(size);
+    if(out)snprintf(out,size,"%.*s%s%.*s%s%s",(int)(a-src),src,uv,(int)(b-a),a,body,b);
+    return out;
+}
+
+// Render thread owns both buffers. Workers use only the pass snapshot.
+// Keep the previous allocation alive through submission of the resize.
+static struct {
+    VkBuffer buf;
+    VmaAllocation mem;
+    uint64_t address, capacity, frame, seq;
+    uint32_t w,h;
+    bool failed;
+} lamp_hits,lamp_retired;
+static VkCommandPool lamp_pool[4];
+static VkCommandBuffer lamp_cb[4];
+static uint64_t lamp_seq[4];
+static void lamp_reset(void) {
+    // backend_reset drains workers and calls vkDeviceWaitIdle first.
+    if(lamp_hits.buf)vmaDestroyBuffer(g_vk.vma,lamp_hits.buf,lamp_hits.mem);
+    if(lamp_retired.buf)vmaDestroyBuffer(g_vk.vma,lamp_retired.buf,lamp_retired.mem);
+    memset(&lamp_hits,0,sizeof lamp_hits);
+    memset(&lamp_retired,0,sizeof lamp_retired);
+    atomic_store(&lamp_seen,0); atomic_store(&lawn_seen,0); atomic_store(&lawn_marker_requested,false);
+    for(int i=0;i<4;i++){
+        if(lamp_pool[i])vkDestroyCommandPool(g_vk.dev,lamp_pool[i],NULL);
+        lamp_pool[i]=VK_NULL_HANDLE;lamp_cb[i]=VK_NULL_HANDLE;lamp_seq[i]=0;
+    }
+}
+
+static VkCommandBuffer lamp_cmd(void) {
+    VkCommandPool *pool=lamp_pool;
+    VkCommandBuffer *buf=lamp_cb;
+    uint64_t *seq=lamp_seq;
+    static int k;
+    k = (k + 1) & 3;
+    if (!pool[k]) {
+        VkCommandPoolCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
+                                      .queueFamilyIndex = g_vk.qfam};
+        VK_CHECK(vkCreateCommandPool(g_vk.dev, &pi, NULL, &pool[k]));
+        VkCommandBufferAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool[k],
+                                          .level = VK_COMMAND_BUFFER_LEVEL_SECONDARY, .commandBufferCount = 1};
+        VK_CHECK(vkAllocateCommandBuffers(g_vk.dev, &ai, &buf[k]));
+    } else {
+        if (seq[k] > vk_completed_seq()) vk_wait_seq(seq[k]);
+        VK_CHECK(vkResetCommandPool(g_vk.dev, pool[k], 0));
+    }
+    seq[k] = vk_pending_seq();
+    VkCommandBufferInheritanceInfo ii = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO};
+    VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+                                   .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, .pInheritanceInfo = &ii};
+    VK_CHECK(vkBeginCommandBuffer(buf[k], &bi));
+    return buf[k];
+}
+static uint64_t lamp_begin(VkCommandBuffer cb,uint32_t w,uint32_t h) {
+    uint64_t frame=vk_frame_counter()+1;
+    if(lamp_retired.buf && vk_completed_seq()>=lamp_retired.seq){
+        vmaDestroyBuffer(g_vk.vma,lamp_retired.buf,lamp_retired.mem);
+        memset(&lamp_retired,0,sizeof lamp_retired);
+    }
+    if(frame>atomic_load(&lamp_seen)+3 && frame>atomic_load(&lawn_seen)+3)return 0;
+    if(lamp_hits.frame==frame)return lamp_hits.w==w && lamp_hits.h==h ? lamp_hits.address : 0;
+    uint64_t pixels=(uint64_t)w*h;
+    if(!pixels || pixels>16777216u || lamp_hits.failed)return false;
+    if(lamp_hits.buf && pixels>lamp_hits.capacity){
+        if(lamp_retired.buf)return 0;
+        lamp_retired=lamp_hits;
+        lamp_retired.seq=vk_pending_seq();
+        memset(&lamp_hits,0,sizeof lamp_hits);
+    }
+    if(!lamp_hits.buf){
+        VkBufferCreateInfo bi={.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,.size=pixels*4,
+            .usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT};
+        VmaAllocationCreateInfo ai={.usage=VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        if(vmaCreateBuffer(g_vk.vma,&bi,&ai,&lamp_hits.buf,&lamp_hits.mem,NULL)!=VK_SUCCESS){
+            lamp_hits.failed=true;return false;
+        }
+        VkBufferDeviceAddressInfo di={.sType=VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,.buffer=lamp_hits.buf};
+        lamp_hits.address=vkGetBufferDeviceAddress(g_vk.dev,&di);
+        lamp_hits.capacity=pixels;
+    }
+    if(!lamp_hits.address || pixels>lamp_hits.capacity)return false;
+    {
+        if(lamp_hits.seq==vk_pending_seq())return false;
+        lamp_hits.frame=frame;lamp_hits.w=w;lamp_hits.h=h;
+        lamp_hits.seq=vk_pending_seq();
+        vk_full_barrier(cb);
+        VkCommandBuffer upload=lamp_cmd();
+        vkCmdFillBuffer(upload,lamp_hits.buf,0,pixels*4,0);
+        VK_CHECK(vkEndCommandBuffer(upload));
+        rec_CmdExecuteCommands(cb,1,&upload);
+        vk_full_barrier(cb);
+    }
+    return lamp_hits.address;
+}
 static uint32_t *surface_compile(Prog *p,const char *src,const char *name,size_t *words) {
     if (vk_ray_world) {
         pthread_once(&surface_once,load_surface_profiles);
-        char *edited=surface_count ? surface_source(src,p->fi->ntex) : NULL;
+        if(g_vk.ray_query && g_vk.ssbo_chunks && p->fi->ntex==6 && p->code[1] && p->cmax[1]>=0x230 &&
+           ENV("LARECOMP_WORLD_LAMP_SHOULDER") && atof(ENV("LARECOMP_WORLD_LAMP_SHOULDER"))>0 && !surface_count &&
+           hmix(1469598103934665603ull,(const void *)(uintptr_t)(p->code[1]+0x30),0x200)==0x9be7c13124892d4full &&
+           strstr(src,"vec4 rscale[65]") && strstr(src,"  c4[3] = as_f(r19);")){
+            const char *start=strchr(src,'\n');
+            const char *tail=strstr(src,"  c4[3] = as_f(r19);")+strlen("  c4[3] = as_f(r19);");
+            const char *preamble="#extension GL_EXT_buffer_reference2 : require\n#extension GL_EXT_buffer_reference_uvec2 : require\nlayout(buffer_reference,std430,buffer_reference_align=4) buffer LampHit {uint z[];};\n";
+            const char *marker="\n  // Only the two exact lamp material tuples carry an address. Never change the guest outputs.\n  if(rscale[7].x==7931. && !gl_HelperInvocation && any(greaterThan(c4.rgb,vec3(0)))){\n    uvec4 bits=uvec4(rscale[8]);\n    uvec2 addr=bits.xz|(bits.yw<<16u);\n    uvec2 p=uvec2(gl_FragCoord.xy),sz=uvec2(rscale[7].yz);\n    if(any(notEqual(addr,uvec2(0))) && all(lessThan(p,sz))){\n      LampHit depthMark=LampHit(addr);\n      atomicMax(depthMark.z[p.y*sz.x+p.x],floatBitsToUint(gl_FragCoord.z)<<1u);\n    }\n  }\n";
+            if(start && ++start<tail){
+                size_t len=strlen(src)+strlen(preamble)+strlen(marker)+1;
+                char *text=malloc(len);
+                if(text){
+                    snprintf(text,len,"%.*s%s%.*s%s%s",(int)(start-src),src,preamble,(int)(tail-start),start,marker,tail);
+                    uint32_t *spv=vk_glsl_to_spirv(text,STAGE_FRAGMENT,name,words);
+                    free(text);
+                    if(spv){ p->lamp_program=true; p->surface_profile=true; return spv; }
+                }
+            }
+        }
+        // A single cliff shader blends a native grass layer into rock.
+        // Mark only the grass fraction. Leave every guest attachment unchanged.
+        if(g_vk.ray_query && g_vk.ssbo_chunks && !surface_count && p->fi->ntex==10 &&
+           p->code[1] && p->cmax[1]>=0x230 && strstr(src,"vec4 rscale[65]") &&
+           hmix(1469598103934665603ull,(const void *)(uintptr_t)(p->code[1]+0x30),0x200)==0x3d29d0c7102a6831ull){
+            const char *key="r7 = as_u(fma(as_f(r9), as_f(r2), as_f(r15)));";
+            const char *start=strchr(src,'\n'),*tail=strstr(src,key);
+            const char *preamble="#extension GL_EXT_buffer_reference2 : require\n#extension GL_EXT_buffer_reference_uvec2 : require\nlayout(buffer_reference,std430,buffer_reference_align=4) buffer LawnHit {uint z[];};\n";
+            const char *marker=
+                "\n    if(rscale[11].x==7954. && !gl_HelperInvocation && as_f(r9)>.12){\n"
+                "        uvec4 bits=uvec4(rscale[12]);\n"
+                "        uvec2 addr=bits.xz|(bits.yw<<16u);\n"
+                "        uvec2 p=uvec2(gl_FragCoord.xy),sz=uvec2(rscale[11].yz);\n"
+                "        if(any(notEqual(addr,uvec2(0))) && all(lessThan(p,sz))){\n"
+                "            uint grass=uint(round(clamp(as_f(r9),0.,1.)*7.));\n"
+                "            uint depth=floatBitsToUint(gl_FragCoord.z)&~7u;\n"
+                "            LawnHit hit=LawnHit(addr); atomicMax(hit.z[p.y*sz.x+p.x],((depth|grass)<<1u)|1u);\n"
+                "        }\n"
+                "    }\n";
+            if(start && tail && ++start<tail && !strstr(tail+1,key)){
+                tail+=strlen(key);
+                size_t len=strlen(src)+strlen(preamble)+strlen(marker)+1;
+                char *text=malloc(len);
+                if(text){
+                    snprintf(text,len,"%.*s%s%.*s%s%s",(int)(start-src),src,preamble,(int)(tail-start),start,marker,tail);
+                    uint32_t *spv=vk_glsl_to_spirv(text,STAGE_FRAGMENT,name,words);
+                    free(text);
+                    if(spv){ p->lawn_program=true; p->surface_profile=true; return spv; }
+                }
+            }
+        }
+        bool hedge=p->fi->ntex==3 && p->code[1] && p->cmax[1]>=0x230 &&
+            hmix(1469598103934665603ull,(const void *)(uintptr_t)(p->code[1]+0x30),0x200)==0x985783b0d6337f30ull;
+        char *edited=(surface_count || hedge) ? surface_source(src,p->fi->ntex) : NULL;
+        if (hedge && edited) {
+            char *forked=cypress_fork_source(edited);
+            if(forked){ free(edited); edited=forked; }
+        }
         if (edited) {
             uint32_t *spv=vk_glsl_to_spirv(edited,STAGE_FRAGMENT,name,words);
             free(edited);
             if (spv) {
                 p->surface_profile=true;
+                p->hedge_program=hedge;
                 return spv;
             }
             LOG("[surface] using original %s after compilation failure\n",name);
@@ -2537,9 +2925,25 @@ static void compile_program(void *arg) {
         char *vs = p->world_cutout==WORLD_RIDGE ? world_ridge_vertex(p->vi->msl) :
                    p->capture_slots == 9 ? world_vertex(cluster ? cluster : p->vi->msl, p->world_kind == 0)
                                         : ray_capture_vertex(p->vi->msl, p->capture_slots);
+
+        // The guest vertex program never consumes instance IDs. The second
+        // indexed pass selects one registered block per synthetic instance.
+        if(vs && p->world_cutout==WORLD_COURSE){
+            const char *key="enabled=uint(row.z);";
+            char *m=strstr(vs,key);
+            const char *add="if(row.w>0. && gl_InstanceIndex>=65536 && gl_InstanceIndex<66026)enabled|=uint(gl_InstanceIndex)<<8u;";
+            char *next=m?malloc(strlen(vs)+strlen(add)+1):NULL;
+            if(next){
+                m+=strlen(key);
+                sprintf(next,"%.*s%s%s",(int)(m-vs),vs,add,m);
+            }
+            free(vs);
+            vs=next;
+        }
         p->grass_cluster = !cluster ? 0 : layers >= 2 ? 2 : 1;
         free(cluster);
-        char *gs = p->capture_slots == 9 ? world_geometry(p->vi->out_mask,p->world_kind,p->world_cutout) : ray_capture_geometry(p->capture_slots, p->canopy ? -1 : p->stone);
+        char *gs = p->capture_slots == 9 ? world_geometry(p->vi->out_mask,p->world_kind,p->world_cutout,
+                (p->fi->cbuf_mask&(1u<<7)) && p->fi->cbuf_size[7]>=32) : ray_capture_geometry(p->capture_slots, p->canopy ? -1 : p->stone);
         if (vs && gs) {
             sv = vk_glsl_to_spirv(vs, STAGE_VERTEX, "capture vs", &nv);
             if (sv) p->gs = vk_compile_glsl(gs, STAGE_GEOMETRY, "capture gs");
@@ -2547,6 +2951,13 @@ static void compile_program(void *arg) {
         free(vs);
         free(gs);
         if (p->gs) {
+            if(p->mineral){
+                char *rock=mineral_source(p->fi->msl);
+                if(rock)sf=surface_compile(p,rock,"mineral relief",&nf);
+                free(rock);
+                if(sf)p->surface_profile=true;
+                else p->mineral=false;
+            }
             if (p->world_cutout==WORLD_RIDGE) {
                 char *rock=world_ridge_fragment(p->fi->msl);
                 if (rock) sf=surface_compile(p,rock,"cliff detail",&nf);
@@ -2558,6 +2969,13 @@ static void compile_program(void *arg) {
                 if (blend) sf=surface_compile(p,blend,"path blend",&nf);
                 free(blend);
                 p->path_blend=sf!=NULL;
+            }
+            if (!sf && p->inlay_program) {
+                char *tile=inlay_source(p->fi->msl);
+                if (tile) sf=surface_compile(p,tile,"terracotta detail",&nf);
+                free(tile);
+                if (sf) p->surface_profile=true;
+                else p->inlay_program=false;
             }
             if (!sf) sf = surface_compile(p,p->fi->msl,"fs",&nf);
             if (!vk_ray_world) LOG("[ray] capture shader ready (%d varyings)\n", p->capture_slots);
@@ -2858,12 +3276,30 @@ static bool translate_program_now(Prog *p) {
                 strstr(p->fi->msl,"cb8[1]") && strstr(p->fi->msl,"binding = 33) uniform sampler2D t1;"))
                 p->world_cutout = ENV("LARECOMP_WORLD_RIDGE") && atoi(ENV("LARECOMP_WORLD_RIDGE"))>0 ?
                                   WORLD_RIDGE : WORLD_SOLID | 5;
+            p->mineral=hash==0x3d29d0c7102a6831ull && p->vi->out_mask==61 &&
+                p->world_kind==2 && p->world_cutout==(WORLD_SOLID|5) &&
+                p->fi->ntex==10;
             // Solid paving and other stone carry albedo in t3/t5.
             int rock = stone_slot(hash);
             if (rock && (p->vi->out_mask & 1) && strstr(p->fi->msl,"cb8[1]") &&
                 strstr(p->fi->msl,rock==3 ? "binding = 35) uniform sampler2D t3;" :
                                             "binding = 37) uniform sampler2D t5;"))
                 p->world_cutout = -rock;
+            if (p->world_kind==2 && p->world_cutout==-3 && p->vi->out_mask==15 &&
+                hash==0xc379d7e56be71f36ull && p->fi->ntex==4 && !strstr(p->vi->msl,"gl_InstanceIndex") && !strstr(p->vi->msl,"gl_BaseInstance")){
+                p->stone=3;
+                p->world_cutout=WORLD_COURSE;
+            }
+            // Rigid exterior paving has the t5 stone atlas and a t1 tangent normal.
+            if (p->world_kind==2 && p->world_cutout==-5 && p->vi->out_mask==15 &&
+                hash==0x9be7c13124892d4full && p->fi->ntex==6 &&
+                strstr(p->fi->msl,"binding = 33) uniform sampler2D t1;") &&
+                ENV("SCARLET_PAVEMENT_MM") && !strcmp(ENV("SCARLET_PAVEMENT_MM"),"7")) {
+                p->stone=5;
+                p->world_cutout=WORLD_PAVING;
+            }
+            p->inlay_program=hash==0xee7d179038ce407dull && p->vi->out_mask==15 &&
+                p->world_kind==2 && p->fi->ntex==5;
             if (p->world_kind==2 && p->world_cutout==-3 && hash==0x8417f840e720289cull &&
                 p->vi->out_mask==63 && p->fi->ntex>3 && strstr(p->fi->msl,"cb7[9][3]") &&
                 ENV("LARECOMP_WORLD_PATH_HEIGHT") && atoi(ENV("LARECOMP_WORLD_PATH_HEIGHT"))) {
@@ -7320,10 +7756,75 @@ static int g_cs_n;  // (compute program table below)
 // programs, shared copies - and the heap import: its pages are replaced (re-imported on first use).
 static void lighting_views_reset(void);  // (below, with the water pass)
 static RainSurface wet_weather;
+static uint64_t sheen_frame;
+static VkImageView sheen_mask;
+// Stamped display adjustment, sampled only after camera adaptation.
+static VkImageView led_mask;
+static uint64_t led_stamp;
+// Clouds follow detected rain immediately. The ground retains a slower reservoir.
+typedef struct { uint64_t frame; float film, pool; } GroundRain;
+static GroundRain rain_ground;
+static void ground_step(uint64_t frame, bool indoor, const RainSurface *weather) {
+    if (indoor || frame<rain_ground.frame || frame-rain_ground.frame>90) rain_ground=(GroundRain){0};
+    if (indoor || frame==rain_ground.frame) return;
+    float dt=(float)(frame-rain_ground.frame)/60.f;
+    rain_ground.frame=frame;
+    if (weather->streak>=3) {
+        rain_ground.film=fminf(1.f,rain_ground.film+dt*.44f);
+        if(rain_ground.film>.55f)rain_ground.pool=fminf(1.f,rain_ground.pool+dt*.115f);
+    } else if (weather->missed>=6) {
+        rain_ground.film=fmaxf(0.f,rain_ground.film-dt*.032f);
+        rain_ground.pool=fmaxf(0.f,rain_ground.pool-dt*.055f);
+    }
+}
+// An outdoor loading gap can be shorter than the ordinary 90-frame
+// weather timeout. A remote destination should not inherit the previous
+// area's rain. Require a gap, a discontinuity and a settled dry arrival.
+typedef struct {
+    uint64_t frame, gap;
+    float x,z,origin_x,origin_z;
+    unsigned remote;
+} RainTravel;
+static RainTravel rain_travel;
+static bool rain_transfer(uint64_t f, bool indoor, const float *eye, unsigned missed) {
+    RainTravel *s=&rain_travel;
+    if(indoor || !isfinite(eye[0]) || !isfinite(eye[2])) {
+        *s=(RainTravel){0};
+        return false;
+    }
+    if(f==s->frame)return false;
+    if(!s->frame || f<s->frame || f-s->frame>90) {
+        *s=(RainTravel){.frame=f,.x=eye[0],.z=eye[2]};
+        return false;
+    }
+    uint64_t dt=f-s->frame;
+    if(dt>=8) {
+        s->gap=f;
+        s->origin_x=s->x;s->origin_z=s->z;
+        s->remote=0;
+    }
+    float sx=eye[0]-s->x,sz=eye[2]-s->z;
+    s->frame=f;s->x=eye[0];s->z=eye[2];
+    if(!s->gap || f-s->gap>45)return false;
+    float dx=s->x-s->origin_x,dz=s->z-s->origin_z;
+    float d2=dx*dx+dz*dz;
+    if(d2<256.f*256.f || !isfinite(d2)) {
+        s->remote=0;
+        return false;
+    }
+    // A one-frame camera cut or continued precipitation is insufficient.
+    if(!s->remote && (sx*sx+sz*sz<256.f*256.f || !isfinite(sx*sx+sz*sz)))return false;
+    if(++s->remote<6 || missed<6)return false;
+    s->gap=0;
+    return true;
+}
 static atomic_bool wet_capture;
 static uint64_t rain_draw_frame;
 void vk_exec_reset(void) {
     wet_weather=(RainSurface){0};
+    rain_ground=(GroundRain){0};
+    rain_travel=(RainTravel){0};
+    lamp_reset();
     wet_capture=false;
     rain_draw_frame=0;
     pool_reset();
@@ -7602,7 +8103,7 @@ static bool skip_native_light;
 static float world_sky_mix;
 static bool world_relight, world_full, world_full_sun;
 static uint64_t world_night_frame;
-static float world_night_grade, world_night_weight;
+static float world_night_grade;
 static bool room_active;
 static float room_exposure;
 static VkImageView world_air, water_emitters;
@@ -9404,7 +9905,29 @@ static void draw_(CmdRec *r, bool indexed) {
         NvnTexture *tex = shader_texture_object(1, &pr->fi->tex[pr->stone]);
         const TexBackend *b = tex ? tex->backend : NULL;
         bool path = pr->capture_slots == 6 || pr->world_cutout==WORLD_PATH;
-        if (b && path == (b->data_hash == 0x8592a4810605abf8ull) && (!path || b->hd))
+        if (pr->world_cutout==WORLD_COURSE) {
+            if (indexed && !g_ind_gpu && !(uint32_t)r->x[5] && (uint32_t)r->x[6]<=1 && b && b->hd &&
+                b->data_hash==0xe55a5ed32d58fcddull && st.rt.ncolor==8 && (st.stencil_ref[0]&255)==1){
+                const uint64_t ids[]={0x8096019e9abe67a8ull,0x820c1d6185e714e8ull,0x2d71f9c185eeacd2ull};
+                bool match=true;
+                for(int j=0;j<3;j++){
+                    NvnTexture *texj=shader_texture_object(1,&pr->fi->tex[j]);
+                    const TexBackend *m=texj?texj->backend:NULL;
+                    if(!m||m->data_hash!=ids[j]||(!j&&!m->hd))match=false;
+                }
+                if(match){
+                    capture_row[3]=.009f;
+                }
+            }
+        } else if (pr->world_cutout==WORLD_PAVING) {
+            if (b && b->hd && b->data_hash==0xe8527beec660be1eull && (st.stencil_ref[0]&255)==1) {
+                NvnTexture *normal=shader_texture_object(1,&pr->fi->tex[1]);
+                NvnTexture *mask=shader_texture_object(1,&pr->fi->tex[4]);
+                const TexBackend *n=normal?normal->backend:NULL,*m=mask?mask->backend:NULL;
+                if (n && m && n->data_hash==0x9079557e799ff5a5ull && m->data_hash==0x2503840423433d94ull)
+                    capture_row[3]=.007f;
+            }
+        } else if (b && path == (b->data_hash == 0x8592a4810605abf8ull) && (!path || b->hd))
             capture_row[3] = stone_height(pr->stone, b->data_hash);
         if (capture_row[3] > 0) {
             if (pr->world_cutout==WORLD_PATH && pr->path_blend) {
@@ -9788,9 +10311,45 @@ static void draw_(CmdRec *r, bool indexed) {
                 }
                 if (*value) capture_row[2]=(float)(256+*value);
             }
+            bool movingCypress=false;
+            // The cypress coverage pass clips leaf cards separately, so the
+            // G-buffer shader looks solid. Reuse its native t2 mask for rays.
+            if(tag==1 && pr->world_kind==1 && pr->world_cutout==(WORLD_SOLID|6) &&
+               capture_row[2]==1 && pr->vi->out_mask==15 && pr->fi->ntex==3 &&
+               st.rt.ncolor==8 && (st.stencil_ref[0]&255)==1 &&
+               (pr->hedge_program || g_cur_fs_hash==0x985783b0d6337f30ull)) {
+                const uint64_t keys[]={0x004fd067673c7fa3ull,0x4b01a2c6afc66297ull,0xc5aeac1659558a1eull};
+                bool match=true;
+                for(int j=0;j<3;j++){
+                    NvnTexture *tex=FTEX(j);
+                    const TexBackend *b=tex?tex->backend:NULL;
+                    if(!b || b->data_hash!=keys[j]) {match=false;break;}
+                }
+                if(match) { movingCypress=true; capture_row[2]=507.f; } // Above transmission, below ridge.
+            }
+            // Oak branches and cliff grass share the split coverage path with albedo in t1.
+            if(capture_row[2]==1 && pr->world_cutout==(WORLD_SOLID|5) &&
+               tag==1 && pr->world_kind==1 && pr->fi->ntex==3 && st.rt.ncolor==8 &&
+               (st.stencil_ref[0]&255)==1 && pr->vi->out_mask==31 && g_cur_fs_hash==0x7445a74eeafa92f0ull) {
+                const uint64_t keys[][3]={{0x7e08dfccff1b6f99ull,0x8c747bc042faf917ull,0x5ae75afa8788e597ull},
+                                          {0xb000a782aca416c8ull,0x9a77036e616d9da7ull,0x0e2e646c5da7e929ull},
+                                          {0x8cd2834543fd593cull,0x10dbef1f567d92bbull,0xc8f666b1d0ef3f00ull},
+                                          {0xb000a782aca416c8ull,0x10dbef1f567d92bbull,0xc8f666b1d0ef3f00ull}};
+                for(size_t m=0;m<sizeof keys/sizeof keys[0];m++){
+                    bool match=true;
+                    for(int j=0;j<3;j++){
+                        NvnTexture *tex=FTEX(j);
+                        const TexBackend *b=tex?tex->backend:NULL;
+                        if(!b || b->data_hash!=keys[m][j]) {match=false;break;}
+                    }
+                    if(match){capture_row[2]=507.f;break;}
+                }
+            }
             // Keep only landscape and static scenery. Neither guest buffer
             // pointers nor instance numbers alone identify a placed mesh.
-            if (tag == 1 || pr->world_kind == 0) {
+            // The cypress t2 cards move in wind. Keep their live capture and
+            // depth casters, but never replay prior poses as static scenery.
+            if (!movingCypress && (tag == 1 || pr->world_kind == 0)) {
                 uint64_t id = st.vbuf[0].addr ^ (g_cur_fs_hash >> 8);
                 capture_row[0] = (float)((id ^ (id >> 24)) & 0x7fffff) + 1.f;
             } else capture_row[0] = 0;
@@ -9835,6 +10394,114 @@ static void draw_(CmdRec *r, bool indexed) {
                 static NvnTextureView none;
                 fii[i].imageView = vk_view(ht, &none, false, false, pr->fi->tex[i].type);
             }
+        }
+    }
+    // The hedge and several props share a program. Soften only the original
+    // hedge BC5 slopes and keep the native opacity, UVs and mip selection.
+    if (pr->hedge_program && pr->surface_profile && pr->fi->ntex==3 && st.rt.ncolor==8 &&
+        (st.stencil_ref[0]&255)==1 && vk_frame_counter()>=vk_world_from && vk_frame_counter()!=vk_world_pair) {
+        static const SurfaceProfile hedge={0x2af7da254465fdc7ull,{.55f,0,0,0}};
+        const uint64_t keys[]={hedge.hash,0x4b01a2c6afc66297ull,0xcf6b41d6303494c5ull};
+        bool valid=true;
+        for (int j=0;j<3;j++) {
+            NvnTexture *tex=FTEX(j);
+            const TexBackend *b=tex?tex->backend:NULL;
+            if (!b || b->data_hash!=keys[j] || (!j && b->hd)) { valid=false; break; }
+        }
+        if (valid) profiles[0]=&hedge;
+    }
+    if (pr->hedge_program && pr->surface_profile && pr->fi->ntex==3 && st.rt.ncolor==8 &&
+        (st.stencil_ref[0]&255)==1 && !profiles[1]){
+        // The middle texture is a stock scalar. Its unused response row gates
+        // the front-facing adjustment on the inner cypress fork only.
+        static const SurfaceProfile flag={0x4b01a2c6afc66297ull,{0,0,0,19.f}};
+        const uint64_t k[]={0x570c2247d09becc3ull,flag.hash,0x3e8bd6d09d8fc017ull};
+        bool valid=true;
+        for(int j=0;j<3;j++){
+            NvnTexture *tex=FTEX(j);
+            const TexBackend *b=tex?tex->backend:NULL;
+            if(!b||b->data_hash!=k[j]||(j!=1&&!b->hd)){valid=false;break;}
+        }
+        if(valid)profiles[1]=&flag;
+    }
+    // The Academy terrace shares this program with multiple buildings. The
+    // Unused t2 response row selects terracotta bands and metal inlay.
+    if (pr->inlay_program && pr->surface_profile && pr->fi->ntex==5 && st.rt.ncolor==8 &&
+        (st.stencil_ref[0]&255)==1 && !profiles[2]) {
+        static const SurfaceProfile tile={0x8bb076145ac88513ull,{0,.39f,.44f,17.f}};
+        const uint64_t keys[]={0x0e480250cf675e2eull,0xae2ee182012cee3aull,tile.hash,
+                               0x636ba615b547c336ull,0x7afd9380b8c3da10ull};
+        bool valid=true;
+        for (int j=0;j<5;j++) {
+            NvnTexture *tex=shader_texture_object(1,&pr->fi->tex[j]);
+            const TexBackend *b=tex?tex->backend:NULL;
+            if (!b || b->data_hash!=keys[j] || ((j==0 || j==4) && !b->hd)) { valid=false; break; }
+        }
+        if (valid) profiles[2]=&tile;
+    }
+    SurfaceProfile mineralProfile={0};
+    if(pr->mineral && pr->surface_profile && pr->fi->ntex==10 &&
+       st.rt.ncolor==8 && (st.stencil_ref[0]&255)==1){
+        static const int slots[]={0,1,2,3,4,6,7};
+        static const uint64_t ids[7]={0x14ddc2c048e139e2ull,0xf41c51fd49e28adfull,0x7ac2a57ae28fd6d6ull,0xf87ca13eba13366bull,0xb624cd4cecf7bd47ull,0xe04e40f8318e253dull,0x9bebae8bd77e3935ull};
+        bool match=true;
+        for(int i=0;i<7 && match;i++){
+            NvnTexture *tex=shader_texture_object(1,&pr->fi->tex[slots[i]]);
+            const TexBackend *b=tex?tex->backend:NULL;
+            if(!b||b->data_hash!=ids[i]||(i==1&&!b->hd))match=false;
+        }
+        if(match){
+            NvnTexture *tex=shader_texture_object(1,&pr->fi->tex[9]);
+            const TexBackend *b=tex?tex->backend:NULL;
+            uint64_t h=b?b->data_hash:0;
+            match=h==0x1ef219627a112fc1ull || h==0x3e12982f52c40f4bull || h==0x6ba22cf5dcc3d60eull;
+        }
+        if(match && !profiles[9]){
+            mineralProfile.value[1]=.45f;
+            mineralProfile.value[3]=17.f;
+            profiles[9]=&mineralProfile;
+        }
+    }
+    SurfaceProfile lampExtent={0},lampAddress={0};
+    if(pr->lawn_program && pr->surface_profile && !raster_discard && st.rt.ncolor==8 &&
+       (st.stencil_ref[0]&255)==1 && st.rt.depth && pr->fi->ntex==10 &&
+       g_cur_fs_hash==0x3d29d0c7102a6831ull && atomic_load(&lawn_marker_requested)){
+        NvnTexture *t0=FTEX(0),*t2=FTEX(2);
+        const TexBackend *b0=t0?t0->backend:NULL,*b2=t2?t2->backend:NULL,*depth=st.rt.depth->backend;
+        if(b0 && b2 && depth && depth->samples==1 &&
+           b0->data_hash==0x805e1322365faa89ull && b2->data_hash==0x1e9e07c83d19775full){
+            atomic_store(&lawn_seen,vk_frame_counter()+1);
+            uint64_t address=pass_cur()->lamp_address;
+            if(address && pass_w==depth->width && pass_h==depth->height){
+                lampExtent.value[0]=7954.f;
+                lampExtent.value[1]=(float)depth->width;
+                lampExtent.value[2]=(float)depth->height;
+                for(int j=0;j<4;j++)lampAddress.value[j]=(float)((address>>(16*j))&65535u);
+                profiles[0]=&lampExtent;profiles[1]=&lampAddress;
+            }
+        }
+    }
+    if(pr->lamp_program && pr->surface_profile && !raster_discard && st.rt.ncolor==8 &&
+       (st.stencil_ref[0]&255)==1 && st.rt.depth && pr->fi->ntex==6 && g_cur_fs_hash==0x9be7c13124892d4full){
+        const uint64_t keys[]={0x6d3d2ac6f55929a6ull,0x09d551ef804c8929ull,0xd6f76d2204567c27ull,
+                               0xae605fd9aefabaf0ull,0x5b0d2dcb17725fedull,0xfc1adb64da16f527ull};
+        bool valid=true;
+        for(int j=0;j<6;j++){
+            NvnTexture *tex=FTEX(j);
+            const TexBackend *b=tex?tex->backend:NULL;
+            if(!b || (b->data_hash!=keys[j] && !(j==4 && b->data_hash==0x9ca749a98583bb8full))){
+                valid=false; break;
+            }
+        }
+        const TexBackend *depth=st.rt.depth->backend;
+        if(valid && depth && depth->samples==1)atomic_store(&lamp_seen,vk_frame_counter()+1);
+        uint64_t address=pass_cur()->lamp_address;
+        if(valid && depth && depth->samples==1 && address && pass_w==depth->width && pass_h==depth->height){
+            lampExtent.value[0]=7931.f;
+            lampExtent.value[1]=(float)depth->width;
+            lampExtent.value[2]=(float)depth->height;
+            for(int j=0;j<4;j++)lampAddress.value[j]=(float)((address>>(16*j))&65535u);
+            profiles[0]=&lampExtent;profiles[1]=&lampAddress;
         }
     }
 #undef FTEX
@@ -10180,6 +10847,26 @@ static void draw_(CmdRec *r, bool indexed) {
             rec_CmdDrawIndirect(cb, gmem_buf, g_ind_off, 1, g_ind_stride, indexed);
         } else if (!use_index) rec_CmdDraw(cb, count, run_n[ri], first, base_inst + run_at[ri]);
         else rec_CmdDrawIndexed(cb, icount, run_n[ri], 0, base_vertex, base_inst + run_at[ri]);
+
+        if(pr->world_cutout==WORLD_COURSE && capture_row[3]>0. && ri==0){
+            bool extra=nruns==1 && !raster_discard && !(g_ind_gpu&&ind_ok) && use_index &&
+                base_inst==0 && inst==1 && run_n[0]==1 && run_at[0]==0 && icount<=6144 &&
+                capture_row[2]==1.f && topo==3;
+            for(int j=0;j<17;j++)
+                if((vl.used_streams&(1u<<j))&&vl.divisor[j])extra=false;
+
+            if(extra && indexed && native && (vl.attr_mask&1u) && vl.attr_bind[0]<16 &&
+               (pr->vi->cbuf_mask&(1u<<10)) && (pr->vi->cbuf_mask&(1u<<5)) &&
+               strstr(pr->vi->msl,"a0[2]") && strstr(pr->vi->msl,"cb10[3][3]")){
+                uint32_t stream=vl.attr_bind[0];
+                CourseSpan ranges[COURSE_MAX_TRIANGLES];
+                int kept=0;
+                int num=course_near_ranges(&vl,st.vbuf[stream],st.ubuf[0][2],st.ubuf[0][7],
+                          (const void *)(uintptr_t)r->x[3],(uint32_t)r->x[1],icount,base_vertex,ranges,&kept);
+                for(int j=0;j<num;j++)
+                    rec_CmdDrawIndexed(cb,ranges[j].count,14u*35u,ranges[j].first,base_vertex,65536u);
+            }
+        }
         if (cluster) {
             rec_CmdDrawIndexed(cb, icount, inst, 0, base_vertex, base_inst | 65536u);
             if (pr->grass_cluster > 1) rec_CmdDrawIndexed(cb, icount, inst, 0, base_vertex, base_inst | 196608u);
@@ -11075,8 +11762,8 @@ static VkDescriptorSetLayout post_set_layout;
 // stencil is 1 (g_vk.smaa_stencil; dsfmt: the stencil format); 3 multiplies the target's colour by the shader's output
 // (GTAO onto the game's lit image). cfmt: the colour target's format.
 static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, VkFormat cfmt) {
-    static struct { const char *fs; int kind; VkFormat f, cf; VkPipeline p; } cache[64];
-    for (int i = 0; i < 64; i++)
+    static struct { const char *fs; int kind; VkFormat f, cf; VkPipeline p; } cache[68];
+    for (int i = 0; i < 68; i++)
         if (cache[i].p && cache[i].fs == fs && cache[i].kind == kind && cache[i].f == dsfmt && cache[i].cf == cfmt) return cache[i].p;
     if (!post_layout) {
         VkDescriptorSetLayoutBinding b[8];  // world transport includes the camera meter
@@ -11147,7 +11834,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
                                        .pColorBlendState = &cb, .pDynamicState = &dy, .layout = post_layout};
     VkPipeline p;
     VK_CHECK(vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &p));
-    for (int i = 0; i < 64; i++)
+    for (int i = 0; i < 68; i++)
         if (!cache[i].p) { cache[i].fs = fs; cache[i].kind = kind; cache[i].f = dsfmt; cache[i].cf = cfmt; cache[i].p = p; break; }
     return p;
 }
@@ -11156,7 +11843,8 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[100]; // 98-99: actor palette.
+    static TexBackend img[104]; // 102/103: LED mask and RGB adjustment. // 100: film normal, 101: nighttime glossy receiver mask.
+     // 98-99: actor palette.
     // 97: exposure stencil. 95-96: diffuse plane comparison.
     // 93-94: raw lobes. 92: daylight meter. 91: wet ground.
     // 90: rough body comparison. 88-89: actor normals and audit. 86-87: dermal controls.
@@ -12290,6 +12978,12 @@ static void sun_visibility(Prog *pr, VkFormat depth_format, VkImageView depth, V
             float rain_target=fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_RAIN_CLOUDS",0)));
             if (rain_target>0 || gtao_env("LARECOMP_WORLD_RAIN_WET",0)>0) {
                 float amount=rain_surface_step(&wet_weather,vk_frame_counter(),rain_draw_frame,portals>0);
+                ground_step(vk_frame_counter(),portals>0,&wet_weather);
+                if (rain_transfer(vk_frame_counter(),portals>0,pc+16,wet_weather.missed)) {
+                    rain_ground=(GroundRain){.frame=vk_frame_counter()};
+                    wet_weather=(RainSurface){.frame=vk_frame_counter(),.missed=6};
+                    amount=0.f;
+                }
                 if (!portals && water_path_enabled() && gtao_env("LARECOMP_WORLD_DOME",0))
                     world_cloud[0]=rain_coverage(world_cloud[0],rain_target,amount);
             }
@@ -13095,7 +13789,8 @@ static void ssgi_apply(TexBackend *tb) {
         // A single decode keeps primary shading, secondary hits and RR guides
         // consistent. Leave the guest G-buffer untouched for subsequent draws.
         VkImageView material=ssgi.material;
-        if (world_relight && material && world_stencil && gtao_env("LARECOMP_WORLD_MATERIALS",1)) {
+        bool decoded_material=world_relight && material && world_stencil && gtao_env("LARECOMP_WORLD_MATERIALS",1);
+        if (decoded_material) {
             TexBackend *decoded=post_image(65,w,h);
             VkImageView inputs[]={world_stencil,material};
             int saved_count=post_nearest_count;
@@ -13126,46 +13821,96 @@ static void ssgi_apply(TexBackend *tb) {
         bool actor_facing=world_relight && world_stencil && gtao_env("LARECOMP_WORLD_ACTOR_FACING",0);
         float skin_ior=gtao_env("LARECOMP_WORLD_SKIN_IOR",0);
         if (!world_relight || !world_stencil || !(skin_ior>=1.30f && skin_ior<=1.50f)) skin_ior=0;
-        if (actor_facing || skin_ior>0) {
+        // Optional view-facing correction. Bit 0 selects opaque terrain;
+        // bit 1 requires an existing marked lawn with matching raster depth.
+        int face_active=world_relight && !room_active && world_stencil && base && material ?
+            (int)fminf(3.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_TERRAIN_FACE",0))) : 0;
+        bool lawn_requested=(face_active&2)!=0;
+        uint64_t ff=vk_frame_counter();
+        uint64_t lawn_addr=((face_active&2) && atomic_load(&lawn_seen)==ff+1 &&
+            lamp_hits.frame==ff+1 && lamp_hits.w==w && lamp_hits.h==h) ? lamp_hits.address : 0;
+        if(!lawn_addr)face_active&=~2;
+        if (actor_facing || skin_ior>0 || face_active) {
             TexBackend *facing=post_image(88,w,h);
-            VkImageView inputs[]={gtao.depth,sss_normals,world_stencil};
+            VkImageView inputs[]={gtao.depth,sss_normals,world_stencil,
+                base ? base : sss_normals, material ? material : sss_normals};
             int saved_count=post_nearest_count;
-            post_nearest_count=3;
+            post_nearest_count=5;
             float actor_pc[32];
             memcpy(actor_pc,world_pc,sizeof actor_pc);
             actor_pc[28]=actor_facing?1.f:0.f;
             actor_pc[29]=skin_ior;
+            actor_pc[30]=(float)face_active;
+            memcpy(actor_pc+26,&lawn_addr,8);
+            if(lawn_addr)vk_full_barrier(cb);
             if (skin_ior>0 && sun_dump) LOG("[world] skin IOR %.6f\n",skin_ior);
             post_pc_big=actor_pc;
-            post_pass(cb,"world_facing.frag",inputs,3,facing,NULL,false);
+            post_pass(cb,"world_facing.frag",inputs,5,facing,NULL,false);
             post_pc_big=pc;
             post_nearest_count=saved_count;
             normal_view=post_view(facing);
         }
         float wet=fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_WET",0)));
+        float forced_wet=wet;
         float rain_scale=fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_RAIN_WET",0)));
         if (rain_scale>0 || gtao_env("LARECOMP_WORLD_RAIN_CLOUDS",0)>0) {
             uint64_t now=vk_frame_counter();
-            float rain=wet_weather.amount;
+            float rain=rain_ground.film;
             wet=fmaxf(wet,rain*rain_scale);
             if (sun_dump) LOG("[world] rain surface frame %llu last %llu streak %u amount %.3f coverage %.3f\n",
                 (unsigned long long)now,(unsigned long long)rain_draw_frame,wet_weather.streak,rain,world_cloud[0]);
         }
+        float pools=fmaxf(forced_wet,rain_ground.pool*rain_scale);
         wet_capture=wet>0 && !room_active && world_relight && base && material && world_stencil;
+        // The coverage marker is also needed on dry lawn. This flag only
+        // arms the exact draw match. It never schedules a wetness pass.
+        atomic_store(&lawn_marker_requested,(wet_capture && pools>.05f) || lawn_requested);
         if (wet_capture) {
             TexBackend *ground=post_image_f(91,w,h,VK_FORMAT_R16G16B16A16_SFLOAT);
-            VkImageView inputs[]={gtao.depth,normal_view,base,material,world_stencil};
+            VkImageView inputs[]={gtao.depth,normal_view,base,ssgi.material,world_stencil};
             float rain_pc[32];
             memcpy(rain_pc,world_pc,sizeof rain_pc);
             rain_pc[28]=wet;
+            rain_pc[29]=pools;
+            // Reuse the resolved emitter depth buffer. The low bit distinguishes
+            // grass from a lamp. Depth zero and unmarked pixels fall through.
+            uint64_t lawnFrame=vk_frame_counter()+1;
+            uint64_t lawnAddr=(atomic_load(&lawn_seen)==lawnFrame &&
+                lamp_hits.frame==lawnFrame && lamp_hits.w==w && lamp_hits.h==h) ? lamp_hits.address : 0;
+            memcpy(rain_pc+26,&lawnAddr,8);
+            if(lawnAddr)vk_full_barrier(cb);
             int saved_count=post_nearest_count;
             post_nearest_count=5;
             post_pc_big=rain_pc;
             post_pass(cb,"world_wet.frag",inputs,5,ground,NULL,false);
+            if(pools>.05f) {
+                TexBackend *coat=post_image(100,w,h);
+                VkImageView layers[]={normal_view,base,post_view(ground),gtao.depth};
+                post_nearest_count=4;
+                rain_pc[29]=fminf(1.f,rain_scale*wet_weather.amount);
+                rain_pc[28]=(float)(vk_frame_counter()%216000u)/60.f;
+                post_pass(cb,"world_film.frag",layers,4,coat,NULL,false);
+                normal_view=post_view(coat);
+            }
+
             post_pc_big=pc;
             post_nearest_count=saved_count;
             base=post_view(ground);
             if (sun_dump) LOG("[world] ground wetness %.3f\n",wet);
+        }
+        // Save upward glossy receivers before forward passes replace the depth.
+        sheen_frame=0;
+        led_stamp=0;
+        if (world_relight && !room_active && world_night_weight>.01f && world_stencil &&
+            normal_view && base && gtao_env("LARECOMP_WORLD_NIGHT_KEY",0)>0) {
+            VkImageView inputs[]={normal_view,base,world_stencil};
+            TexBackend *receiver=post_image_f(101,w,h,VK_FORMAT_R16_SFLOAT);
+            int nearest=post_nearest_count;
+            post_nearest_count=3;
+            post_pass(cb,"world_sheen_mask.frag",inputs,3,receiver,NULL,false);
+            post_nearest_count=nearest;
+            sheen_mask=post_view(receiver);
+            sheen_frame=vk_frame_counter()+1;
         }
         uint64_t pair_start=(uint64_t)gtao_env("LARECOMP_MATERIAL_PAIR",0);
         uint64_t pair_frame=vk_frame_counter();
@@ -13291,6 +14036,17 @@ static void ssgi_apply(TexBackend *tb) {
             post_pc_big=pc;
             post_nearest_count=saved_count;
             src[7]=post_view(radiance);
+            if (world_relight && !room_active && !shades && base && world_stencil && material &&
+                gtao_env("LARECOMP_WORLD_LED_SHOULDER",0)==1.f) {
+                int old_count=post_nearest_count;
+                post_nearest_count=3;
+                VkImageView views[]={src[7],base,world_stencil};
+                TexBackend *gate=post_image_f(102,w,h,VK_FORMAT_R8G8_UNORM);
+                post_pass(cb,"world_led_mask.frag",views,3,gate,NULL,false);
+                post_nearest_count=old_count;
+                led_mask=post_view(gate);
+                led_stamp=vk_frame_counter()+1;
+            }
             if (sun_dump && gtao_env("LARECOMP_WORLD_LIGHT_DUMP",0)) {
                 emission_dump=post_image(47,w,h);
                 post_pass(cb,"bounce_view.frag",&src[7],1,emission_dump,NULL,false);
@@ -13608,6 +14364,8 @@ static void ssgi_apply(TexBackend *tb) {
             // discards the destination through the kind-7 blend equation.
             pc[23]=pc[16]; pc[24]=pc[17]; pc[25]=pc[18];
             pc[19]=glossy ? 2.f : ggx ? 1.f : 0.f;
+            // Mode 3 selects the exterior rough diffuse response on decoded receivers.
+            if (glossy && decoded_material && !room_active) pc[19]=3.f;
             memcpy(pc+16,world_pc+24,3*sizeof(float));
             memcpy(pc+20,world_pc+20,3*sizeof(float));
             static bool logged_relight;
@@ -13706,7 +14464,18 @@ static void ssgi_apply(TexBackend *tb) {
             gather_pair[0]=post_image(71,tb->width,tb->height);
             post_pass(cb,"bounce_view.frag",&lit,1,gather_pair[0],NULL,false);
         }
-        post_pass_ex(cb, "world_apply.frag", a, 8, tb, NULL, false, NULL, pc[30] ? 0 : 7);
+        // Camera response only. Do not copy or change the decoded material or light transport.
+        bool lamp=frame+1<=atomic_load(&lamp_seen)+3 && lamp_hits.address && lamp_hits.frame==frame+1 && lamp_hits.w==w && lamp_hits.h==h &&
+                  w==tb->width && h==tb->height && !pair && !gather && !room_active && world_relight &&
+                  !pc[30] && pc[19]==3.f && pc[31]==.25f && pc[29]>0 && world_night_weight>.5f;
+        if(lamp) {
+            float shoulder=fminf(.15f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_LAMP_SHOULDER",0)));
+            pc[19]=3.f+shoulder;
+            memcpy(pc+26,&lamp_hits.address,8);
+            vk_full_barrier(cb);
+        }
+        post_pass_ex(cb,lamp?"world_apply_lamp.frag":"world_apply.frag",a,8,tb,NULL,false,NULL,pc[30]?0:7);
+        if(lamp){ pc[19]=3.f;pc[26]=tb->width;pc[27]=tb->height; }
         if (gather) {
             gather_pair[1]=post_image(72,tb->width,tb->height);
             post_pass(cb,"bounce_view.frag",&lit,1,gather_pair[1],NULL,false);
@@ -14227,6 +14996,56 @@ static void water_apply_pending(void) {
             // Blend in stops through dusk. The shoulder protects sunlit skin.
             float actors=room_active ? 0.f : actor_lift*night+shade*day;
             world_shadow_curve(vk_cmd(),tb,target,dnow,key,lift*night,actors,pair);
+            // Roll off bright neutral daylight sky after metering. Both
+            // pre-water and current depth must be clear. Leave geometry,
+            // transport, solar radiance and the foreground haze unchanged.
+            if (day>0.f && !room_active && gtao_env("LARECOMP_WORLD_DOME",0) &&
+                ((unsigned)water_path_pc[27]&1u) && world_cloud[0]>0.f) {
+                float pc_sky[32];
+                memcpy(pc_sky,water_path_pc,sizeof pc_sky);
+                pc_sky[29]=day;
+                pc_sky[30]=.58f;
+                pc_sky[31]=.60f;
+                const float *prev_pc=post_pc_big;
+                int saved_count=post_nearest_count;
+                post_pc_big=pc_sky;
+                post_nearest_count=3;
+                TexBackend *curve=post_image_f(73,tb->width,tb->height,VK_FORMAT_R16_SFLOAT);
+                VkImageView inputs[]={target,dnow,dpre};
+                post_pass(vk_cmd(),"world_sky_stops.frag",inputs,3,curve,NULL,false);
+                VkImageView adjustment=post_view(curve);
+                post_pass_ex(vk_cmd(),"world_gain.frag",&adjustment,1,tb,NULL,false,NULL,3);
+                post_pc_big=prev_pc;
+                post_nearest_count=saved_count;
+            }
+            // Compress only bright reflected highlights after metering. Reuse
+            // the completed shadow-curve scratch target. Path radiance is unchanged.
+            if (sheen_frame==f+1 && sheen_mask && night>.01f) {
+                float params[32]={fmaxf(.001f,28.f*night_key),night};
+                const float *previous_pc=post_pc_big;
+                int previous_count=post_nearest_count;
+                post_pc_big=params;
+                post_nearest_count=4;
+                TexBackend *curve=post_image_f(73,tb->width,tb->height,VK_FORMAT_R16_SFLOAT);
+                VkImageView inputs[]={target,dnow,dpre,sheen_mask};
+                post_pass(vk_cmd(),"world_sheen_stops.frag",inputs,4,curve,NULL,false);
+                VkImageView adjustment=post_view(curve);
+                post_pass_ex(vk_cmd(),"world_gain.frag",&adjustment,1,tb,NULL,false,NULL,3);
+                post_pc_big=previous_pc;
+                post_nearest_count=previous_count;
+            }
+            // Roll off saturated emissive signs only after metering. Masks and
+            // adjustment are independently sized. Reject changed forward depth.
+            if (led_stamp==f+1 && led_mask) {
+                int previous_count=post_nearest_count;
+                post_nearest_count=4;
+                TexBackend *curve=post_image_f(103,tb->width,tb->height,VK_FORMAT_R16G16B16A16_SFLOAT);
+                VkImageView inputs[]={target,dnow,dpre,led_mask};
+                post_pass(vk_cmd(),"world_led_rgb.frag",inputs,4,curve,NULL,false);
+                VkImageView adjustment=post_view(curve);
+                post_pass_ex(vk_cmd(),"world_led_apply.frag",&adjustment,1,tb,NULL,false,NULL,3);
+                post_nearest_count=previous_count;
+            }
             previous=f+1;
             if (pair) LOG("[world] %s meter key %.4f\n",day>0?"day":"night",key);
         }
