@@ -1516,6 +1516,19 @@ VkImageView vk_image_view(TexBackend *b, VkImageViewType type, VkFormat fmt, uin
     return v;
 }
 
+static const char *view_type_name(VkImageViewType t) {
+    switch (t) {
+    case VK_IMAGE_VIEW_TYPE_1D: return "1D";
+    case VK_IMAGE_VIEW_TYPE_2D: return "2D";
+    case VK_IMAGE_VIEW_TYPE_3D: return "3D";
+    case VK_IMAGE_VIEW_TYPE_CUBE: return "cube";
+    case VK_IMAGE_VIEW_TYPE_1D_ARRAY: return "1D_array";
+    case VK_IMAGE_VIEW_TYPE_2D_ARRAY: return "2D_array";
+    case VK_IMAGE_VIEW_TYPE_CUBE_ARRAY: return "cube_array";
+    default: return "?";
+    }
+}
+
 static VkImageViewType view_type_for(int textype) {
     switch (textype) {
     case TEXTYPE_1D: return VK_IMAGE_VIEW_TYPE_1D;
@@ -1662,9 +1675,20 @@ VkImageView vk_view(NvnTexture *t, const NvnTextureView *v, bool has_view, bool 
         return vk_image_view(b, want, fmt, lv0, nlv, ly0 + 6 <= b->layers ? ly0 : 0, 6, sw, aspect);
     if (want == VK_IMAGE_VIEW_TYPE_1D_ARRAY && have == VK_IMAGE_VIEW_TYPE_1D)
         return vk_image_view(b, want, fmt, lv0, nlv, 0, 1, sw, aspect);
-    static int nlog;
-    if (nlog++ < 30) LOG("[tex] type mismatch: want %d have %d (%ux%ux%u target %u fmt %#x layers %u)\n", want, have, t->width,
-                         t->height, t->depth, t->target, t->format, b->layers);
+    // Deduplicate by (texture address, want, have) so one repeated 3D LUT doesn't consume the entire cap.
+    static struct { uint64_t addr; uint8_t want, have; } seen[32];
+    static int nseen;
+    bool dup = false;
+    for (int k = 0; k < nseen; k++)
+        if (seen[k].addr == t->addr && seen[k].want == (uint8_t)want && seen[k].have == (uint8_t)have) { dup = true; break; }
+    if (!dup && nseen < 32) {
+        seen[nseen++] = (__typeof__(seen[0])){t->addr, (uint8_t)want, (uint8_t)have};
+        LOG("[tex] type mismatch: want %s(%d) have %s(%d) - tex %#llx %ux%ux%u target %u nvn fmt %#x vk fmt %d "
+            "lv %u ly %u samples %u view %d(mask %#x target %u fmt %#x)\n",
+            view_type_name(want), want, view_type_name(have), have, (unsigned long long)t->addr,
+            t->width, t->height, t->depth, t->target, t->format, b->format, b->levels, b->layers, b->samples,
+            v != NULL, v ? v->setmask : 0, v ? v->target : 0, v ? v->format : 0);
+    }
     return vk_dummy_view(want_textype);
 }
 
