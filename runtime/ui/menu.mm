@@ -494,32 +494,52 @@ static void tab_display(bool in_game) {
         // rate, and whether 60 falls back to 30 by itself (fps60_lock off) - that fallback is the player's own choice,
         // the recommended settings (settings.c) set 60 without it. Shown on the start screen too (saved for the next
         // start); in game only with the frame hook (a supported game version).
-        extern bool g_za_frame_hook, g_fps60_fell_back;
+        extern bool g_za_frame_hook, g_fps60_fell_back, g_fps60_uses_fallback;
         if (!in_game || g_za_frame_hook) {  // (g_game_is_la stays 1 until the boot: no help on the start screen)
             int fr = g_settings.fps60 ? 1 : 0;
             const char *rates[] = {TR("30 fps (Switch)", "30 fps (Switch)"), "60 fps"};
-            if (opt_choice(TR("Frame rate", "Taxa de quadros"), &fr, rates, 2, 0,
-                           TR("30 fps: as on the Switch. 60 fps: the game presents every refresh and steps its world 1/60 s "
-                              "a frame - smoother, but it needs a fast CPU and GPU: the game counts frames, not time, so "
-                              "below 60 fps everything moves in slow motion (see the next option).",
-                              "30 fps: como no Switch. 60 fps: o jogo mostra um quadro a cada atualização da tela e avança o "
-                              "mundo 1/60 s por quadro - mais fluido, mas pede CPU e GPU rápidas: o jogo conta quadros, não "
-                              "tempo, então abaixo de 60 fps tudo fica em câmera lenta (veja a próxima opção).")))
+            const char *fr_desc = g_fps60_uses_fallback
+                ? TR("30 fps: as on the Switch. 60 fps: the game presents every refresh and steps its world 1/60 s "
+                     "a frame - smoother, but it needs a fast CPU and GPU: the game counts frames, not time, so "
+                     "below 60 fps everything moves in slow motion (see the next option).",
+                     "30 fps: como no Switch. 60 fps: o jogo mostra um quadro a cada atualização da tela e avança o "
+                     "mundo 1/60 s por quadro - mais fluido, mas pede CPU e GPU rápidas: o jogo conta quadros, não "
+                     "tempo, então abaixo de 60 fps tudo fica em câmera lenta (veja a próxima opção).")
+                : TR("30 fps: as on the Switch. 60 fps: smoother, and Scarlet / Violet step by real frame time below "
+                     "60 fps (so 45-50 fps still runs at normal speed, without slow motion).",
+                     "30 fps: como no Switch. 60 fps: mais fluido, e Scarlet / Violet avançam pelo tempo real abaixo "
+                     "de 60 fps (então 45-50 fps ainda rodam em velocidade normal, sem câmera lenta).");
+            if (opt_choice(TR("Frame rate", "Taxa de quadros"), &fr, rates, 2, 0, fr_desc))
                 g_settings.fps60 = fr == 1;
-            bool fall = !g_settings.fps60_lock;
-            ImGui::BeginDisabled(!g_settings.fps60);
-            if (opt_toggle(TR("Drop to 30 fps when needed", "Cair para 30 fps quando preciso"), &fall, false,
-                           TR("With 60 fps: when this PC doesn't keep 60 for a few seconds, the game goes back to 30 fps by "
-                              "itself instead of running in slow motion (choose 60 fps again to retry). Off: it stays at "
-                              "60 - smoother when the PC keeps up, slow motion whenever it doesn't.",
-                              "Com 60 fps: quando este PC não segura 60 por alguns segundos, o jogo volta para 30 fps sozinho "
-                              "em vez de rodar em câmera lenta (escolha 60 fps de novo para tentar outra vez). Desligado: "
-                              "fica em 60 - mais fluido quando o PC acompanha, câmera lenta quando não acompanha.")))
-                g_settings.fps60_lock = !fall;
-            ImGui::EndDisabled();
-            if (in_game && g_settings.fps60 && g_fps60_fell_back)
-                ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
-                                   TR("Running at 30 fps: this PC didn't keep 60 fps.", "Rodando a 30 fps: este PC não segurou 60 fps."));
+            // In Z-A (g_fps60_uses_fallback), fps60_lock off falls back to 30 fps to prevent slow motion.
+            // In SV, fps60_lock off enables steady.c even-vsync pacing (default on macOS, or LARECOMP_STEADY=1).
+            bool show_fall = g_fps60_uses_fallback;
+#if defined(__APPLE__) && !defined(RT_METAL)
+            if (!show_fall) { const char *se = getenv("LARECOMP_STEADY"); show_fall = !se || atoi(se) != 0; }
+#else
+            if (!show_fall) { const char *se = getenv("LARECOMP_STEADY"); show_fall = se && atoi(se) != 0; }
+#endif
+            if (show_fall) {
+                bool fall = !g_settings.fps60_lock;
+                ImGui::BeginDisabled(!g_settings.fps60);
+                const char *fall_desc = g_fps60_uses_fallback
+                    ? TR("With 60 fps: when this PC doesn't keep 60 for a few seconds, the game goes back to 30 fps by "
+                         "itself instead of running in slow motion (choose 60 fps again to retry). Off: it stays at "
+                         "60 - smoother when the PC keeps up, slow motion whenever it doesn't.",
+                         "Com 60 fps: quando este PC não segura 60 por alguns segundos, o jogo volta para 30 fps sozinho "
+                         "em vez de rodar em câmera lenta (escolha 60 fps de novo para tentar outra vez). Desligado: "
+                         "fica em 60 - mais fluido quando o PC acompanha, câmera lenta quando não acompanha.")
+                    : TR("With 60 fps: when this PC doesn't hold 60, paces frames at an even divisor of the display "
+                         "refresh (e.g. 40 or 30 fps on 120 Hz, 30 fps on 60 Hz) to avoid micro-stutter.",
+                         "Com 60 fps: quando este PC não segura 60, mantém um ritmo constante múltiplo da taxa da tela "
+                         "(ex.: 40 ou 30 fps em 120 Hz, 30 fps em 60 Hz) para evitar micro-engasgos.");
+                if (opt_toggle(TR("Drop to 30 fps when needed", "Cair para 30 fps quando preciso"), &fall, false, fall_desc))
+                    g_settings.fps60_lock = !fall;
+                ImGui::EndDisabled();
+                if (in_game && g_settings.fps60 && g_fps60_fell_back)
+                    ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
+                                       TR("Running at 30 fps: this PC didn't keep 60 fps.", "Rodando a 30 fps: este PC não segurou 60 fps."));
+            }
         }
     }
     {   // (runtime/nvn/vulkan/textures.c vk_sampler_settings: every sampler made again, at once)
