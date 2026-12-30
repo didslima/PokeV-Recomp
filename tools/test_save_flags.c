@@ -48,7 +48,7 @@ int main(int argc, char **argv) {
     save_slot(mount, 0x33, 0x33); mount = remount(mount); read_slot(mount, 0x23, 0);
     assert(access(pending, F_OK) && access(flags_pending, F_OK));
     // Process interruption between the data and sidecar renames completes the same pair on mount.
-    save_slot(mount, 0x44, 0x44); assert(!replace_file(pending, path));
+    save_slot(mount, 0x44, 0x44); assert(!fs_replace_file(pending, path));
     mount = remount(mount); read_slot(mount, 0x44, 0x44);
     assert(access(flags_pending, F_OK));
 
@@ -65,7 +65,7 @@ int main(int argc, char **argv) {
     mount = remount(mount); read_slot(mount, 0x55, 0x55);
 
     // If recovery cannot publish the sidecar, the mount fails and preserves it for the next attempt.
-    save_slot(mount, 0x66, 0x66); assert(!replace_file(pending, path));
+    save_slot(mount, 0x66, 0x66); assert(!fs_replace_file(pending, path));
     assert(!unlink(flags) && !mkdir(flags, 0755));
     mounts_reset();  // (as a new run)
     assert(!open_host_fs("save_0") && !access(flags_pending, F_OK));

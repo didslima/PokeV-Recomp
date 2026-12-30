@@ -76,6 +76,7 @@ bool plat_self_read(uint64_t a, void *to, size_t n, size_t *got);
 enum { PLAT_PERF_GAME, PLAT_PERF_RENDER, PLAT_PERF_VSYNC };
 #ifdef _WIN32
 void plat_thread_perf_core(int role);
+void plat_switch2_connect(void);  // one asynchronous check for an unimported local Switch 2 Connect controller
 #else
 static inline void plat_thread_perf_core(int role) { (void)role; }
 #endif
@@ -134,8 +135,10 @@ void plat_fatal_notice(void);  // a fatal error is about to end the process: tel
 // the app (a terminal / test run has the log).
 void plat_notice(const char *text);
 void plat_crash_handler_install(void);  // per thread where the OS needs it (alternate signal stack)
+#if defined(_WIN32) || defined(__APPLE__)
+void plat_dump_threads(void);  // into the log: where every other thread is (a stuck game; macOS: logs/hang.txt)
+#endif
 #ifdef _WIN32
-void plat_dump_threads(void);  // into the log: where every other thread is (a stuck game)
 void plat_run_begin(void);     // the last run ended without a word: what Windows recorded, into the log
 #endif
 // What the screen shows in a window (Windows: a hash of 32x18 samples of the desktop over its client area, while it

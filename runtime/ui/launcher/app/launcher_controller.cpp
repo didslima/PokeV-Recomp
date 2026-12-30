@@ -1,4 +1,5 @@
 #include "launcher_controller.h"
+#include "../infra/install_location.h"
 
 #include <algorithm>
 #include <utility>
@@ -127,7 +128,7 @@ void LauncherController::shutdown() {
 }
 
 bool LauncherController::is_maintenance_busy() const {
-    return jobs_.is_running("delete_game_files") || jobs_.is_running("clear_build_cache") ||
+    return state_.copying_install || jobs_.is_running("delete_game_files") || jobs_.is_running("clear_build_cache") ||
            jobs_.is_running("mod_delete") || jobs_.is_running("hd_delete") ||
            (dlc_workflow_ && dlc_workflow_->is_busy()) || jobs_.is_running(DlcWorkflow::kJobKey);
 }
@@ -233,6 +234,15 @@ void LauncherController::sync_size_caches() {
 void LauncherController::tick() {
     if (!initialized_) return;
 
+    if (state_.copying_install) {
+        auto snap = jobs_.snapshot("copy_install");
+        state_.copy_progress = snap.progress;
+        if (snap.status != JobStatus::Running) {
+            state_.copying_install = state_.maintenance_busy = false;
+            if (snap.status == JobStatus::Succeeded) apply_custom_game_folder(state_.copy_slot, snap.message);
+            else notifications_.push(ToastKind::Warning, "Original installation kept", snap.message);
+        }
+    }
     state_.maintenance_busy = is_maintenance_busy();
     state_.save_op_busy = is_save_busy();
     if (dlc_workflow_) state_.dlc = dlc_workflow_->snapshot();
@@ -410,11 +420,78 @@ void LauncherController::request_choose_folder() {
     if (hooks_.open_folder_picker) hooks_.open_folder_picker();
 }
 
+void LauncherController::request_choose_game_folder(GameSlot slot, bool copy) {
+    if (is_exclusive_action_blocked()) return;
+    if (hooks_.open_change_game_folder_picker) {
+        hooks_.open_change_game_folder_picker(slot, copy);
+    } else if (hooks_.open_folder_picker) {
+        hooks_.open_folder_picker();
+    }
+}
+
+void LauncherController::copy_game_folder(GameSlot slot, const std::string &parent) {
+    if (is_exclusive_action_blocked() || !has_game_files(slot) || parent.empty()) return;
+    const auto from = state_.games[slot_index(slot)].install_dir;
+    const auto to = utf8_from_path(utf8_path(parent) / slot_key(slot));
+    const auto other = state_.games[1 - slot_index(slot)].install_dir;
+    if (jobs_.start("copy_install", [from, to, other](const JobContext &ctx) {
+            if (!other.empty() && location::overlap(utf8_path(other), utf8_path(to)))
+                return JobResult{false, false, "Choose another folder. The destination must be new and outside the installation."};
+            return location::copy_install(from, to, ctx);
+        })) {
+        state_.copy_slot = slot;
+        state_.copy_progress = -1.0f;
+        state_.copying_install = state_.maintenance_busy = true;
+    } else notifications_.push(ToastKind::Error, "Could not start copy", to);
+}
+
+bool LauncherController::apply_custom_game_folder(GameSlot slot, const std::string &path) {
+    if (is_exclusive_action_blocked() || path.empty()) return false;
+    if (!hooks_.set_custom_game_folder) return false;
+    std::string msg;
+    const bool ok = hooks_.set_custom_game_folder(slot, path, msg);
+    if (ok) {
+        size_caches_[slot_index(slot)].invalidate();
+        notifications_.push(ToastKind::Success,
+                            std::string(slot_display_name(slot)) + " folder updated",
+                            msg.empty() ? path : msg);
+        refresh_all();
+        if (hooks_.on_installations_changed) hooks_.on_installations_changed();
+    } else {
+        notifications_.push(ToastKind::Error, "Could not use selected folder",
+                            msg.empty() ? "Folder does not contain valid game files." : msg);
+    }
+    return ok;
+}
+
+void LauncherController::reset_custom_game_folder(GameSlot slot) {
+    if (is_exclusive_action_blocked() || !hooks_.set_custom_game_folder) return;
+    std::string msg;
+    if (!hooks_.set_custom_game_folder(slot, "", msg)) {
+        notifications_.push(ToastKind::Error, "Could not reset folder", msg);
+        return;
+    }
+    size_caches_[slot_index(slot)].invalidate();
+    refresh_all();
+    if (hooks_.on_installations_changed) hooks_.on_installations_changed();
+}
+
+void LauncherController::request_quit() {
+    if (is_exclusive_action_blocked()) {
+        state_.confirm_modal.kind = PendingConfirmKind::QuitLauncher;
+        state_.confirm_modal.target_slot = state_.active_game;
+        state_.confirm_modal.open_requested = true;
+        return;
+    }
+    state_.quit_requested = true;
+}
+
 bool LauncherController::request_setup(GameSlot slot) {
     if (is_exclusive_action_blocked() || state_.setup_source_dir.empty() || !build_workflow_) {
         return false;
     }
     const std::string &dir = state_.games[slot_index(slot)].install_dir;
+    if (state_.games[slot_index(slot)].unavailable) return false;
     use_external_build_ = false;
     if (!build_workflow_->start_setup(slot, state_.setup_source_dir, dir)) return false;
     if (dlc_workflow_) dlc_workflow_->clear_result(slot);
@@ -634,6 +711,10 @@ void LauncherController::confirm_pending_modal() {
 
     if (kind == PendingConfirmKind::InstallUpdate) {
         if (updater_) updater_->start_install();
+        return;
+    }
+    if (kind == PendingConfirmKind::QuitLauncher) {
+        state_.quit_requested = true;
         return;
     }
 
@@ -921,6 +1002,13 @@ void LauncherController::request_copy_diagnostics_report(bool redact_paths) {
 }
 
 void LauncherController::request_open_logs_folder() {
+    if (hooks_.reveal_file) {
+        const std::string log_path = latest_game_log_path();
+        if (!log_path.empty()) {
+            hooks_.reveal_file(log_path);
+            return;
+        }
+    }
     if (!hooks_.reveal_folder) return;
     if (state_.data_root.empty()) {
         hooks_.reveal_folder("logs");
@@ -934,23 +1022,13 @@ void LauncherController::request_open_url(const std::string &url) {
     if (!url.empty() && hooks_.open_url) hooks_.open_url(url);
 }
 
+std::string LauncherController::latest_game_log_path() const {
+    return diagnostics_find_latest_game_log(state_.data_root);
+}
+
 std::vector<std::string> LauncherController::read_recent_log_lines(size_t max_lines) const {
-    const std::string prefix = state_.data_root.empty()
-                                   ? std::string()
-                                   : ((state_.data_root.back() == '/' || state_.data_root.back() == '\\')
-                                          ? state_.data_root
-                                          : (state_.data_root + "/"));
-    const std::string candidates[4] = {
-        prefix + "logs/play.log",
-        prefix + "logs/latest.log",
-        prefix + "lasrecomp.log",
-        "logs/play.log",
-    };
-    for (const auto &p : candidates) {
-        auto lines = diagnostics_read_log_tail(p, max_lines);
-        if (!lines.empty()) return lines;
-    }
-    return {};
+    const std::string path = latest_game_log_path();
+    return path.empty() ? std::vector<std::string>{} : diagnostics_read_log_tail(path, max_lines);
 }
 
 void LauncherController::consume_focus_play_request() {

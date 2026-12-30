@@ -22,8 +22,8 @@ fetch() {  # url sha256 file
 }
 unpack() { rm -rf "$S/$2" && mkdir -p "$S/$2" && tar -xf "$S/$1" -C "$S/$2" --strip-components 1; }
 
-fetch https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/SDL3-3.4.18.tar.gz \
-      9c75cf16330322c217dedd2e0609f1124f1b54b8633e763467b4684d0f4334a3 SDL3-3.4.18.tar.gz
+fetch https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz \
+      60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427 SDL3-3.4.22.tar.gz
 fetch https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz \
       8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e ffmpeg-9.0.2.tar.xz
 fetch https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz \
@@ -33,12 +33,20 @@ fetch https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz \
 fetch "https://github.com/astral-sh/python-build-standalone/releases/download/20260924/cpython-3.12.14%2B20260924-aarch64-apple-darwin-install_only.tar.gz" \
       9763f43db2481a6af36af82ec40302aab7a73632f880129d07a6e81aec846277 cpython-3.12.14-20260924.tar.gz
 
-if [ ! -f "$P/lib/libSDL3.0.dylib" ]; then
-    unpack SDL3-3.4.18.tar.gz sdl
+# (SDL 3.4.22: the 8BitDo Ultimate 2C's L4 / R4, issue #223. The patch is SDL's own c53ff74f2, not in a release yet: without
+# it that controller's d-pad sticks. git apply as a plain patch tool: the ceiling hides this repository from it, which would
+# skip the ignored build folder's files. The marker: a deps folder with an older SDL builds it again - rename it when the
+# version or the patch changes)
+if [ ! -f "$P/lib/libSDL3.0.dylib" ] || [ ! -f "$P/.sdl-3.4.22-8bitdo" ]; then
+    unpack SDL3-3.4.22.tar.gz sdl
+    PATCH=$PWD/tools/sdl3-8bitdo-2c.patch
+    (cd "$S/sdl" && GIT_CEILING_DIRECTORIES=$S git apply "$PATCH" && grep -q "size < 10" src/joystick/hidapi/SDL_hidapi_8bitdo.c)
     cmake -S "$S/sdl" -B "$S/sdl/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$P" \
           -DCMAKE_OSX_DEPLOYMENT_TARGET="$MIN" -DCMAKE_OSX_ARCHITECTURES=arm64 -DSDL_SHARED=ON -DSDL_STATIC=OFF \
           -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_INSTALL_DOCS=OFF
-    cmake --build "$S/sdl/build" -j"$JOBS" && cmake --install "$S/sdl/build"
+    cmake --build "$S/sdl/build" -j"$JOBS"
+    cmake --install "$S/sdl/build"
+    touch "$P/.sdl-3.4.22-8bitdo"
 fi
 
 if [ ! -f "$P/lib/libavcodec.dylib" ]; then

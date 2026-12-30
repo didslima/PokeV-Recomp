@@ -215,6 +215,22 @@ static void assign(int dev, int slot, int host) {
     result(other >= 0 ? 2 : 1, dev, slot, other);
 }
 
+// (all four together: with A / B changed and X / Y not, or the other way round, a controller is half swapped)
+static const int16_t k_face[2][4] = {  // A, B, X, Y
+    [FACE_SWITCH] = {SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_WEST},
+    [FACE_XBOX] = {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH},
+};
+_Static_assert(BIND_A == 0 && BIND_Y == 3, "k_face follows the bindings");
+int bind_face_layout(void) {
+    for (int l = 0; l < 2; l++) if (!memcmp(g_bind_pad, k_face[l], sizeof k_face[l])) return l;
+    return FACE_CUSTOM;
+}
+void bind_face_layout_set(int layout) {
+    if (layout != FACE_SWITCH && layout != FACE_XBOX) return;
+    for (int i = BIND_A; i <= BIND_Y; i++)
+        if (g_bind_pad[i] != k_face[layout][i]) assign(BIND_DEV_PAD, i, k_face[layout][i]);
+}
+
 bool bind_capture_event(const SDL_Event *e) {
     int dev = cap_dev;
     if (dev < 0) return false;

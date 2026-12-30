@@ -6,7 +6,8 @@
 #include <string.h>
 
 enum { ASPECT_UNLOCKED = 0, ASPECT_ORIGINAL = 1 };
-enum { RES_MATCH = 0, /* 1..8 = 1x..8x */ RES_DYNAMIC = 9, RES_Q75 = 10, RES_Q25 = 11, RES_Q50 = 12, RES_X15 = 13 };
+enum { RES_MATCH = 0, /* 1..8 = 1x..8x */ RES_DYNAMIC = 9, RES_Q75 = 10, RES_Q25 = 11, RES_Q50 = 12, RES_X15 = 13,
+       RES_Q35 = 14, RES_Q40 = 15 };
 // (11 was 67% of the display: larecomp.ini "67%" now loads as RES_Q75)
 enum { UPSCALE_BILINEAR = 0, UPSCALE_METALFX = 1 /* macOS */, UPSCALE_FSR1 = 2 /* Windows: AMD FSR 1 */, UPSCALE_XESS = 3 /* Intel XeSS */ };
 #ifdef __APPLE__
@@ -32,6 +33,7 @@ enum { GPU_DYN_VERTEX = 0 /* LARECOMP_VK_DYN_VERTEX */, GPU_OVERLAP /* LARECOMP_
 extern unsigned g_gpu_vendor;
 bool gpu_feature_on(int feature, const char *env);
 enum { GPU_AUTO = 0, GPU_ON = 1, GPU_OFF = 2 };
+enum { FG_OFF, FG_FSR3, FG_DLSS };
 enum { TAA_GAME = 0, TAA_FSR2 = 1, TAA_DLAA = 2 };  // (Settings.taa)
 enum { TIMER_POS_LEFT = 0, TIMER_POS_RIGHT = 1 };  // the run timer's corner (bottom left / right)
 enum { CHAOS_LETTERS_OFF = 0, CHAOS_LETTERS_EXPLORED = 1, CHAOS_LETTERS_MAP = 2 /* explored, all with the Map */ };
@@ -64,6 +66,7 @@ typedef struct {
     bool reverb;         // room reverb effect
     bool movie_audio;
     bool show_fps;
+    int frame_generation;  // FG_* 2x, independent of temporal AA
     bool fps60;  // The game: its frame clock at 1/60 s per frame (runtime/hle/framepace.c)
     bool aniso16;  // Texture filtering High: 16x anisotropic and trilinear on every mipmapped sampler (runtime/nvn/vulkan/textures.c)
     bool hdr;            // HDR output when Windows has the display in HDR mode (vulkan/device.c, exec.c vk_hdr_encode)
@@ -112,6 +115,7 @@ typedef struct {
     bool mirror_mode;    // the world mirrored left to right (Gameplay tab): renderers + runtime/hle/input.c
     int language;        // LANG_AUTO or an index into g_language_codes: the game's text language
     int units;           // UNITS_*: the Pokédex's heights / weights (auto = the text language's own)
+    bool profile_asked;  // the start screen's one-time "original or Complete Edition?" question was answered (enhancements.h)
     bool units_asked;    // the start screen's one-time "metric or imperial?" question (English only) was answered
     int prompts;         // PROMPTS_*: button glyphs (auto = follow the controller SDL reports): runtime/nvn/texpatch.c
     int menu_confirm;    // MENU_CONFIRM_*: game layout (right confirms, bottom goes back) or the controller's convention
@@ -162,7 +166,9 @@ typedef struct {
     bool sv_trade_evo_level;  // Scarlet/Violet: trade evolutions by level (launcher: Cheats > Training, F1 > Cheats;
                               // runtime/hle/sv_cheats.c); off
     bool battle_tower;      // Scarlet/Violet Battle Tower (runtime/hle/sv_battle_tower.c): the academy's tournament, from the next start
+    int nuzlocke_rules_off;   // Nuzlocke rules a new run starts with turned off (bit per NuzlockeRule); start screen; 0
     bool nuzlocke_watermark;  // Scarlet/Violet Nuzlocke mode: its mark in the corner while playing (runtime/hle/sv_nuzlocke_mark.c); on
+    bool exp_share;         // Scarlet/Violet: party-wide Exp. Share (launcher: Cheats > Training, F1 > Cheats); on, forced off in Nuzlocke
     bool sv_iv_judge;       // Scarlet/Violet: the Boxes' Judge from the start, IVs as numbers (runtime/hle/sv_iv_judge.c); off
     int battle_tower_mode;  // TOWER_*: climb (UU, OU, Ubers, AG) or one tier
     int sv_shiny_rate;  // legacy/global wild shiny multiplier while on (default 64, 1..4096; runtime/hle/sv_shiny_rate.c)
@@ -170,6 +176,8 @@ typedef struct {
     int sv_shiny_rate_scarlet;  // Per-game wild shiny multiplier for Pokémon Scarlet (default 64, 1..4096)
     int ui_lang;      // UI_LANG_*: the start screen's language (runtime/ui/launcher.mm); auto = the system's
     int active_game;  // ACTIVE_GAME_*: selected game in the launcher (auto / violet / scarlet)
+    char game_dir_violet[512];   // optional custom folder for Pokémon Violet (empty = default extracted/ or games/violet)
+    char game_dir_scarlet[512];  // optional custom folder for Pokémon Scarlet (empty = default games/scarlet)
     // mods/ folders (runtime/services/fs.c layers them): '|' between names. order: first wins where two replace the
     // same file (folders not listed come after, by name); off: not loaded. Edited on the start screen's Mods page.
     char mods_order[1024];
@@ -180,6 +188,7 @@ typedef struct {
     bool net_enabled;             // false: offline state and coherent network errors; true: native sockets/DNS/TLS
     char net_redirect_host[128];  // optional hostname/endpoint redirect for NPLN/Nintendo hosts (only when net_enabled)
     char net_ca_file[512];        // optional additional CA PEM file for TLS verification (never disables verification)
+    bool online_presence;         // anonymous 1-per-machine online counter in the launcher (on by default; click pill to toggle)
 } Settings;
 
 
@@ -218,8 +227,10 @@ static inline bool settings_mod_enabled_for(const Settings *s, const char *name,
 extern Settings g_settings;
 
 void settings_load(void);
+void settings_log_active(void);  // one-line summary of active video / compat settings for play.log
 void settings_world_sync(void);  // (World detail's parts changed: world_detail, their highest, follows)
 void settings_save(void);
+bool settings_save_checked(void);
 // At device init: the defaults that depend on the GPU. integrated (Vulkan: an integrated GPU; never on macOS): plain
 // bilinear upscaling instead of the sharp upscaler, whose pass at the window's size costs as much as the game's frame
 // there (UHD 770: FSR 1 + SMAA 8 ms of GPU per frame at 1080p, 20 ms at 4K), and Dynamic resolution instead of Match
@@ -227,17 +238,28 @@ void settings_save(void);
 // treat the GPU as dedicated / integrated.
 void settings_resolve_defaults(bool integrated);
 
+// Graphics quality presets (settings.c k_gpresets): sets resolution, operation mode, DRS, upscaler, sharpening, AA,
+// frame rate, filtering, shadows, GTAO, SSGI, water effects, NPC/Pokémon detail, animation distances, far blur and
+// world detail at once. Steam Deck is always listed so players on similar APUs/handhelds can pick it too.
+// graphics_preset_current() returns -1 when g_settings matches none of them ("Custom").
+enum { GPRESET_LOW = 0, GPRESET_MEDIUM, GPRESET_HIGH, GPRESET_ULTRA, GPRESET_STEAMDECK, GPRESET_N };
+const char *graphics_preset_name(int preset, bool pt);
+int graphics_preset_current(void);
+void graphics_preset_apply(int preset);  // writes into g_settings (not saved)
+int settings_on_steam_deck(void);        // Steam Deck (DMI "Valve", SteamDeck=1, or LARECOMP_HANDHELD)
+
 // Recommended video settings for this PC (settings.c settings_video_recommend, from the GPU device setup): a profile
-// from the GPU (type, video memory, model), the CPU's threads and the RAM, setting the internal resolution, 60 fps and
-// texture filtering. larecomp.ini "video_recommended": auto (the release's file: applied at the first start), done
-// (applied or declined), none / the key missing (a settings file from before: the start screen offers it once).
+// from the GPU (type, video memory, model), the CPU's threads and the RAM (or Steam Deck when detected), applied via
+// graphics_preset_apply(). larecomp.ini "video_recommended": auto (the release's file: applied at the first start),
+// done (applied or declined), none / the key missing (a settings file from before: the start screen offers it once).
 enum { VREC_AUTO = 0, VREC_ASK = 1, VREC_DONE = 2 };
-enum { VPROF_LIGHT = 0, VPROF_MEDIUM, VPROF_HIGH, VPROF_ULTRA, VPROF_N };
+enum { VPROF_LIGHT = 0, VPROF_MEDIUM, VPROF_HIGH, VPROF_ULTRA, VPROF_STEAMDECK, VPROF_N };
 typedef struct {
     bool known;          // computed (the GPU device is set up)
     int profile;         // VPROF_*
+    int preset;          // GPRESET_*
     int res_mode;        // RES_*
-    bool fps60, aniso16;
+    bool fps60, fps60_lock, aniso16;
     char gpu[96];        // the GPU's name, for the start screen's question
 } VideoRec;
 extern VideoRec g_video_rec;

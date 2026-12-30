@@ -33,4 +33,11 @@ std::vector<std::string> diagnostics_read_log_tail(const std::string &log_path,
                                                    size_t max_lines = 120,
                                                    size_t max_bytes = 65536);
 
+// Finds the most relevant log file for bug reports and the Diagnostics viewer:
+// 1. <data_root>/logs/play.log when it already contains a game session ("[session] game started" or "(DT_INIT ").
+// 2. Otherwise the newest non-empty play-*.log in <data_root>/logs/sessions/ (ignoring launcher-only start-*.log).
+// 3. Otherwise falls back to <data_root>/logs/play.log, logs/latest.log, lasrecomp.log, or logs/play.log.
+// Returns an empty string when no non-empty log file exists.
+std::string diagnostics_find_latest_game_log(const std::string &data_root);
+
 }  // namespace launcher

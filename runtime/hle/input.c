@@ -409,6 +409,22 @@ int input_family_of_type(int type) {
     default: return 1;
     }
 }
+// 8BitDo's Ultimate 2C (310a) and Ultimate 2 (310b) in Xbox mode: they don't send L4 / R4 as buttons of their own. In
+// DInput mode they are other products (301b - 301d, 6011, 6012), whose extra buttons SDL gives as paddles. Issue #223.
+bool input_pad_hides_extra(int vendor, int product) { return vendor == 0x2dc8 && (product == 0x310a || product == 0x310b); }
+// What a player's log must say about a controller we don't have: its product (the mode is part of it) and its buttons past
+// the Switch's (no serial number, no path: issue #180)
+static void log_pad(SDL_Gamepad *g) {
+    char extra[160] = "";
+    for (int b = SDL_GAMEPAD_BUTTON_MISC1; b < SDL_GAMEPAD_BUTTON_COUNT; b++)
+        if (SDL_GamepadHasButton(g, (SDL_GamepadButton)b)) {
+            size_t n = strlen(extra);
+            snprintf(extra + n, sizeof extra - n, " %s", SDL_GetGamepadStringForButton((SDL_GamepadButton)b));
+        }
+    int v = SDL_GetGamepadVendor(g), p = SDL_GetGamepadProduct(g);
+    LOG("[input]   product %04x:%04x, extra buttons:%s%s\n", v, p, *extra ? extra : " none",
+        input_pad_hides_extra(v, p) ? " (8BitDo in Xbox mode: L4 / R4 only in DInput mode, Home + B)" : "");
+}
 static _Atomic int pad_family;
 static void note_family(void) {
     int f = pad ? input_family_of_type(SDL_GetGamepadType(pad)) : 0;
@@ -532,6 +548,7 @@ static void pad_use(SDL_Gamepad *g, const char *why) {
         nlog++;
         const char *name = g ? SDL_GetGamepadName(g) : NULL;
         LOG("[input] gamepad: %s (%s%s)\n", g ? name ? name : "unnamed" : "none", why, nlog == 100 ? "; further changes not logged" : "");
+        if (g) log_pad(g);
     }
     note_family();
     if (!g && g_settings.ff_toggle[BIND_DEV_PAD]) ff_switch_off();  // (nothing left to switch it off with)

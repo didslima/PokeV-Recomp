@@ -8,6 +8,7 @@
 #import <Metal/Metal.h>
 #import <MetalFX/MetalFX.h>
 #include "output_scale.h"
+#include "photo.h"
 #import <QuartzCore/CAMetalLayer.h>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_metal.h>
@@ -30,7 +31,7 @@ static atomic_bool ui_ready;
 static id<MTLRenderPipelineState> present_pipe;
 static id<MTLSamplerState> present_sampler;
 id<MTLBuffer> g_guest_buffer;  // wraps the guest heap so GPU addresses map to buffer offsets
-uint64_t g_guest_buffer_base;
+uint64_t g_guest_buffer_base = HEAP_BASE, g_guest_buffer_size = HEAP_MAX, g_guest_buffer_ring;
 
 // ================================================================== formats
 typedef struct { MTLPixelFormat pf; uint8_t expand_rgb; uint8_t force_alpha_one; } MtlFormat;
@@ -190,6 +191,7 @@ static void reg_add(NvnTexture *t, TexBackend *b) {
 static void reg_remove(TexBackend *b) {
     if (!b->reg) return;
     int i = b->reg - 1;
+    if (i < 0 || i >= g_reg_n) { b->reg = 0; return; }
     NvnTexture *last = g_reg[--g_reg_n];
     g_reg[i] = last;
     if (last && last->backend) ((TexBackend *)last->backend)->reg = i + 1;
@@ -824,6 +826,46 @@ static const char *present_src =
     SCREEN_FILTER_SRC("float3")  // (the screen filter: screen_filter.h)
     "  return float4(c, 1.0); }\n";
 
+// The guest memory window that GPU addresses are looked up in: the heap (SetHeapSize), or for a game on the SDK's
+// virtual address memory (Scarlet / Violet: no heap) its largest physical memory region, at most HEAP_MAX. The same
+// choice as vulkan/exec.c gwin_pick. g_guest_buffer_ring: offset of the storage copies' ring (renderer.m snap_on), 16 MB
+// right past the game's pool that kernel.c snap_reserve keeps free for it (0: none).
+static void wrap_guest_memory(void) {
+    extern uint64_t kernel_heap_size(void);
+    extern uint64_t kernel_phys_largest(uint64_t *addr);
+    extern bool kernel_range_free(uint64_t addr, uint64_t size);
+    extern void kernel_guard_range(uint64_t addr, uint64_t size);
+    const uint64_t ring = 16ull << 20;  // (renderer.m SNAP_RING)
+    uint64_t a = 0, sz = kernel_phys_largest(&a);
+    g_guest_buffer_base = HEAP_BASE;
+    g_guest_buffer_size = HEAP_MAX;
+    g_guest_buffer_ring = HEAP_MAX - ring;
+    if (sz >= (64ull << 20) && sz > kernel_heap_size()) {
+        uint64_t page = (uint64_t)getpagesize() - 1, off = a & page;  // (Metal wraps whole host pages)
+        a -= off;
+        sz = (sz + off + page) & ~page;
+        g_guest_buffer_base = a;
+        g_guest_buffer_size = sz < HEAP_MAX ? sz : HEAP_MAX;
+        g_guest_buffer_ring = 0;
+        if (sz + ring <= HEAP_MAX && kernel_range_free(a + sz, ring)) {
+            kernel_guard_range(a + sz, ring);
+            g_guest_buffer_ring = sz;
+            g_guest_buffer_size = sz + ring;
+        }
+        LOG("[metal] guest memory window: physical memory %llx +%llx, ring at +%llx (heap %llu MB)\n",
+            (unsigned long long)g_guest_buffer_base, (unsigned long long)g_guest_buffer_size,
+            (unsigned long long)g_guest_buffer_ring, (unsigned long long)kernel_heap_size() >> 20);
+    }
+    g_guest_buffer = [dev newBufferWithBytesNoCopy:(void *)(uintptr_t)g_guest_buffer_base length:g_guest_buffer_size
+                                           options:MTLResourceStorageModeShared deallocator:nil];
+    if (!g_guest_buffer) FATAL("cannot wrap guest memory in a Metal buffer (max %llu)\n", (uint64_t)dev.maxBufferLength);
+}
+
+// (after a reboot in place: the new game's memory is wrapped when it initialises NVN again, nvnDeviceInitialize)
+void backend_wrap_guest_memory(void) {
+    if (!g_guest_buffer) wrap_guest_memory();
+}
+
 void backend_init(void) {
     while (!atomic_load(&ui_ready)) usleep(1000);
     queue = [dev newCommandQueue];
@@ -839,10 +881,7 @@ void backend_init(void) {
     sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterLinear;
     present_sampler = [dev newSamplerStateWithDescriptor:sd];
     // Wrap the guest heap: memory pools live there, and GPU addresses are guest addresses.
-    g_guest_buffer_base = HEAP_BASE;
-    g_guest_buffer = [dev newBufferWithBytesNoCopy:(void *)HEAP_BASE length:HEAP_MAX
-                                           options:MTLResourceStorageModeShared deallocator:nil];
-    if (!g_guest_buffer) FATAL("cannot wrap guest heap in a Metal buffer (max %llu)\n", (uint64_t)dev.maxBufferLength);
+    wrap_guest_memory();
     renderer_init(dev);
     if (getenv("LARECOMP_ASPECT_TEST") && g_ga) {  // (g_ga: a game version selected - not on the start screen)  // experiment: widen the game's 16:9 aspect constant
         float *k = (float *)(uintptr_t)GA(ASPECT_LITERAL);
@@ -850,7 +889,7 @@ void backend_init(void) {
         LOG("[aspect] constant %f -> %f\n", *k, (float)atof(getenv("LARECOMP_ASPECT_TEST")));
         *k = (float)atof(getenv("LARECOMP_ASPECT_TEST"));
     }
-    LOG("[metal] %s, heap buffer %llu MB\n", dev.name.UTF8String, (uint64_t)HEAP_MAX >> 20);
+    LOG("[metal] %s, heap buffer %llu MB\n", dev.name.UTF8String, g_guest_buffer_size >> 20);
 }
 
 id<MTLCommandQueue> renderer_queue(void) { return queue; }
@@ -875,10 +914,7 @@ void backend_reset(void) {
 }
 
 void backend_guest_memory_reset(void) {
-    if (!queue) return;
-    g_guest_buffer = [dev newBufferWithBytesNoCopy:(void *)HEAP_BASE length:HEAP_MAX
-                                           options:MTLResourceStorageModeShared deallocator:nil];
-    if (!g_guest_buffer) FATAL("cannot wrap guest heap in a Metal buffer\n");
+    g_guest_buffer = nil;  // (backend_wrap_guest_memory, once the next game has set up its memory)
 }
 
 // The window goes black while the game is down (instead of holding its last frame).
@@ -1165,7 +1201,7 @@ static bool g_save_upright;  // (set around saves of the window image: test shot
 void renderer_save_texture(id<MTLTexture> tex, const char *path) {
     NSUInteger w = tex.width, h = tex.height;
     float shot_crop[4] = {0, 0, 1, 1};
-    if (strstr(path, "frame_")) {
+    if (strstr(path, "frame_") || strstr(path, "photos/")) {  // (the game image: the presented crop)
         memcpy(shot_crop, g_shot_crop, sizeof shot_crop);
         shot_crop[0] *= g_shot_frac[0]; shot_crop[1] *= g_shot_frac[1]; shot_crop[2] *= g_shot_frac[0]; shot_crop[3] *= g_shot_frac[1];
         w = (NSUInteger)(w * shot_crop[2]); h = (NSUInteger)(h * shot_crop[3]);
@@ -1472,6 +1508,12 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
     if (shot_every < 0) { const char *e = getenv("LARECOMP_SCREENSHOT_EVERY"); shot_every = e ? atol(e) : 0; }
     extern void rt_sv_world_detail_at(uint64_t frame);  // (hle/npc_detail.c: LARECOMP_WORLD_DETAIL_AT, a test)
     rt_sv_world_detail_at(frame);
+    if (b && b->tex && photo_take_request()) {  // the in-game camera (photo.h): the game image, no overlay
+        char path[256];
+        photo_next_path(path, sizeof path);
+        save_png(b->tex, path);
+        LOG("[photo] %s %s\n", SDL_GetPathInfo(path, NULL) ? "saved" : "could not save", path);
+    }
     if (b && b->tex) {  // LARECOMP_SHOT_AT=<frame>,<frame>,... (ascending): the game image at those frames -> build/frames/frame_N.png
         static const char *next;
         static int init;

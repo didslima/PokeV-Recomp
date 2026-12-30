@@ -13,6 +13,8 @@ extern "C" {
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -442,12 +444,46 @@ SaveSummary scan_save_summary(GameSlot slot, const std::string &save_root) {
     fs::path s0 = sr / "save_0";
     sum.slot0_path = path_to_utf8(s0);
 
+    auto read_cached_preview = [](const fs::path &main_file, std::time_t mtime, uint64_t sz,
+                                  std::vector<PartyMon> &party_out, AdventureInfo &info_out) {
+        struct Entry {
+            std::time_t mtime = 0;
+            uint64_t size = 0;
+            std::vector<PartyMon> party;
+            AdventureInfo info;
+        };
+        static std::mutex cache_mu;
+        static std::unordered_map<std::string, Entry> cache;
+        const std::string key = path_to_utf8(main_file);
+        {
+            std::lock_guard<std::mutex> lk(cache_mu);
+            auto it = cache.find(key);
+            if (it != cache.end() && it->second.mtime == mtime && it->second.size == sz) {
+                party_out = it->second.party;
+                info_out = it->second.info;
+                return;
+            }
+        }
+        std::vector<PartyMon> p;
+        AdventureInfo info;
+        if (save_read_party_and_info(key, p, info)) {
+            std::lock_guard<std::mutex> lk(cache_mu);
+            cache[key] = Entry{mtime, sz, p, info};
+            party_out = std::move(p);
+            info_out = info;
+        }
+    };
+
     std::error_code ec;
     if (fs::is_directory(s0, ec)) {
         sum.exists = true;
         sum.has_main = fs::is_regular_file(s0 / "main", ec);
         sum.has_nuzlocke = fs::is_regular_file(s0 / "nuzlocke.txt", ec);
         measure_tree(s0, sum.mtime, sum.bytes);
+        if (sum.has_main) {
+            std::vector<PartyMon> unused_party;
+            read_cached_preview(s0 / "main", sum.mtime, sum.bytes, unused_party, sum.adventure);
+        }
     }
 
     if (fs::is_directory(sr, ec)) {
@@ -475,6 +511,13 @@ SaveSummary scan_save_summary(GameSlot slot, const std::string &save_root) {
             std::time_t tree_mt = 0;
             measure_tree(it->path(), tree_mt, be.bytes);
             if (be.mtime <= 0) be.mtime = tree_mt;
+            fs::path bak_main = it->path() / "main";
+            if (!fs::is_regular_file(bak_main, eec)) {
+                bak_main = it->path() / "save_0" / "main";
+            }
+            if (fs::is_regular_file(bak_main, eec)) {
+                read_cached_preview(bak_main, tree_mt ? tree_mt : be.mtime, be.bytes, be.party, be.adventure);
+            }
             sum.backups.push_back(std::move(be));
         }
     }

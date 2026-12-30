@@ -14,7 +14,7 @@
 
 #include "imgui.h"
 #include "seed_hash.h"
-#ifdef __APPLE__
+#ifdef RT_METAL
 #import <Metal/Metal.h>
 #endif
 
@@ -27,7 +27,7 @@ int run_timer_state(uint64_t *us, bool *counting);  // runtime/hle/run_timer.c
 bool inventory_items_page_shown(void);              // inventory_overlay.mm
 int texpatch_ui_rgba_list(const char *const *names, int n, uint8_t **out, int *w, int *h);  // runtime/nvn/texpatch.c
 uint64_t renderer_present_count(void);
-#ifdef __APPLE__
+#ifdef RT_METAL
 void *ui_metal_device(void);
 #else
 uint64_t vk_imgui_texture_rgba(const void *rgba, int w, int h);
@@ -60,7 +60,7 @@ struct Icon { ImTextureID id; int w, h; int state; };  // state 0 not loaded, 1 
 static Icon g_icons[32];
 
 static ImTextureID upload(const uint8_t *rgba, int w, int h) {
-#ifdef __APPLE__
+#ifdef RT_METAL
     id<MTLDevice> dev = (__bridge id<MTLDevice>)ui_metal_device();
     if (!dev) return (ImTextureID)0;
     MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm

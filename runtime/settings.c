@@ -49,6 +49,7 @@ Settings g_settings = {
     .menu_confirm = MENU_CONFIRM_CONTROLLER,
     .show_fps = false,
     .nuzlocke_watermark = true,
+    .exp_share = true,
     .fps60_lock = true,  // ("Drop to 30 fps when needed" off unless the player turns it on)
     .ff_speed = 2,
     .ff_toggle = {true, false},  // (a controller switches it, the keyboard holds it)
@@ -82,6 +83,7 @@ Settings g_settings = {
     .bg_input = true,  // (as before the setting; on macOS it needs Input Monitoring permission, so Off there)
 #endif
     .net_enabled = false,  // opt-in: offline by default
+    .online_presence = true,  // anonymous 1-per-machine counter (click indicator to toggle)
 };
 
 // The game's own text languages: its RomFS carries these per region (regionUS/USen|USes|USfr, regionEU/EUen|EUes|...,
@@ -149,7 +151,8 @@ bool g_gpu_integrated;
 static const char *res_name(int m) {
     static char n[8];
     if (m >= 1 && m <= 8) { snprintf(n, sizeof n, "%dx", m); return n; }
-    return m == RES_X15 ? "1.5x" : m == RES_DYNAMIC ? "dynamic" : m == RES_Q75 ? "75%" : m == RES_Q50 ? "50%" : m == RES_Q25 ? "25%" : "match";
+    return m == RES_X15 ? "1.5x" : m == RES_DYNAMIC ? "dynamic" : m == RES_Q75 ? "75%" : m == RES_Q50 ? "50%" :
+           m == RES_Q40 ? "40%" : m == RES_Q35 ? "35%" : m == RES_Q25 ? "25%" : "match";
 }
 
 const char *settings_res_name(int m) { return res_name(m); }  // ("1.5x", "75%", "match"...: the ini's words)
@@ -168,20 +171,175 @@ void settings_resolve_defaults(bool integrated) {
         g_settings.antialias == AA_SMAA ? "smaa" : "off");
 }
 
+// ---- graphics quality presets (settings.h GPRESET_*)
+// Declarative table inspired by SavageWindRecomp's GPreset pattern: no extra larecomp.ini key is required because
+// graphics_preset_current() compares g_settings directly against k_gpresets (any tweak shows "Custom").
+// Personal / external-DLL options (aspect, fullscreen, volume, language, HDR, present_fifo, show_fps, tex_hd, bloom,
+// water_vivid, gtao/ssgi strengths, TAA, frame_generation, mods, cheats) are intentionally left untouched.
+typedef struct {
+    int res_mode, opmode;
+    bool game_drs;
+    int upscaler, sharpen, antialias;
+    bool fps60, fps60_lock, aniso16;
+    int shadow_res, shadow_sharp;
+    int gtao, ssgi;
+    bool water_ssr;
+    int water_mode;
+    bool water_depth, water_caustics;
+    int npc_shown, npc_detail, pokemon_detail, anim_distance, people_anim_distance;
+    int far_blur;
+    int world_parts[5];  // far objects, land, models, trees, far buildings
+} GPreset;
+
+static const GPreset k_gpresets[GPRESET_N] = {
+    // Low: integrated GPUs / weak laptops (30 fps, DRS, bilinear, switch-level detail, extras off).
+    [GPRESET_LOW] = {
+        .res_mode = RES_Q50, .opmode = 2, .game_drs = true,
+        .upscaler = UPSCALE_BILINEAR, .sharpen = SHARPEN_AUTO, .antialias = AA_OFF,
+        .fps60 = false, .fps60_lock = false, .aniso16 = false,
+        .shadow_res = 1, .shadow_sharp = 1,
+        .gtao = 0, .ssgi = 0,
+        .water_ssr = false, .water_mode = 0, .water_depth = false, .water_caustics = false,
+        .npc_shown = 0, .npc_detail = 1, .pokemon_detail = 1, .anim_distance = 1, .people_anim_distance = 1,
+        .far_blur = 1, .world_parts = {1, 1, 1, 1, 1},
+    },
+    // Medium: 30 fps at 1x with low-cost enhancements enabled (SSGI Low ~0.5 ms, water depth/caustics, sharper far
+    // hills at zero cost, trees/models 2x, shadows 2x, GTAO Low).
+    [GPRESET_MEDIUM] = {
+        .res_mode = 1, .opmode = 1, .game_drs = false,
+        .upscaler = UPSCALE_SHARP, .sharpen = SHARPEN_AUTO, .antialias = AA_OFF,
+        .fps60 = false, .fps60_lock = false, .aniso16 = true,
+        .shadow_res = 2, .shadow_sharp = 2,
+        .gtao = 1, .ssgi = 1,
+        .water_ssr = false, .water_mode = 0, .water_depth = true, .water_caustics = true,
+        .npc_shown = 24, .npc_detail = 2, .pokemon_detail = 2, .anim_distance = 2, .people_anim_distance = 2,
+        .far_blur = 2, .world_parts = {1, 1, 2, 2, 1},
+    },
+    // High: balanced 60 fps for mid-range dedicated GPUs (1x, SMAA, SSPR reflections, world detail 2x / trees 3x).
+    [GPRESET_HIGH] = {
+        .res_mode = 1, .opmode = 1, .game_drs = false,
+        .upscaler = UPSCALE_SHARP, .sharpen = SHARPEN_AUTO, .antialias = AA_SMAA,
+        .fps60 = true, .fps60_lock = true, .aniso16 = true,
+        .shadow_res = 2, .shadow_sharp = 2,
+        .gtao = 2, .ssgi = 2,
+        .water_ssr = true, .water_mode = 1, .water_depth = true, .water_caustics = true,
+        .npc_shown = 48, .npc_detail = 4, .pokemon_detail = 4, .anim_distance = 4, .people_anim_distance = 4,
+        .far_blur = 4, .world_parts = {2, 2, 2, 3, 2},
+    },
+    // Ultra: 1.5x, high lighting/shadows/detail, trees 4x (far objects/buildings capped at 3x to avoid the 4x CPU cliff).
+    [GPRESET_ULTRA] = {
+        .res_mode = RES_X15, .opmode = 1, .game_drs = false,
+        .upscaler = UPSCALE_SHARP, .sharpen = SHARPEN_AUTO, .antialias = AA_SMAA,
+        .fps60 = true, .fps60_lock = true, .aniso16 = true,
+        .shadow_res = 4, .shadow_sharp = 3,
+        .gtao = 3, .ssgi = 3,
+        .water_ssr = true, .water_mode = 1, .water_depth = true, .water_caustics = true,
+        .npc_shown = 64, .npc_detail = 6, .pokemon_detail = 6, .anim_distance = 8, .people_anim_distance = 8,
+        .far_blur = -1, .world_parts = {3, 3, 3, 4, 3},
+    },
+    // Steam Deck (always shown for handhelds and similar APUs): 60 fps with fallback + game DRS, handheld mode,
+    // native panel match, FSR 1/sharp with Auto sharpen (only runs when upscaling), and low-cost extras
+    // (SSGI Low, water depth/caustics, trees 2x).
+    [GPRESET_STEAMDECK] = {
+        .res_mode = RES_MATCH, .opmode = 2, .game_drs = true,
+        .upscaler = UPSCALE_SHARP, .sharpen = SHARPEN_AUTO, .antialias = AA_OFF,
+        .fps60 = true, .fps60_lock = false, .aniso16 = true,
+        .shadow_res = 1, .shadow_sharp = 1,
+        .gtao = 0, .ssgi = 1,
+        .water_ssr = false, .water_mode = 0, .water_depth = true, .water_caustics = true,
+        .npc_shown = 0, .npc_detail = 1, .pokemon_detail = 1, .anim_distance = 1, .people_anim_distance = 1,
+        .far_blur = 2, .world_parts = {1, 1, 1, 2, 1},
+    },
+};
+
+const char *graphics_preset_name(int preset, bool pt) {
+    static const char *const en[GPRESET_N] = {"Low", "Medium", "High", "Ultra", "Steam Deck"};
+    static const char *const ptn[GPRESET_N] = {"Baixo", "Médio", "Alto", "Ultra", "Steam Deck"};
+    return preset >= 0 && preset < GPRESET_N ? (pt ? ptn : en)[preset] : "?";
+}
+
+static bool preset_matches(const GPreset *k) {
+    int npc_shown = g_settings.npc_shown == 12 ? 0 : g_settings.npc_shown;
+    int npc_detail = g_settings.npc_detail < 1 ? 1 : g_settings.npc_detail;
+    int pokemon_detail = g_settings.pokemon_detail < 1 ? 1 : g_settings.pokemon_detail;
+    int anim_distance = g_settings.anim_distance < 1 ? 1 : g_settings.anim_distance;
+    int people_anim = g_settings.people_anim_distance < 1 ? 1 : g_settings.people_anim_distance;
+    int far_blur = g_settings.far_blur < 0 ? -1 : g_settings.far_blur < 1 ? 1 : g_settings.far_blur;
+    if (g_settings.res_mode != k->res_mode || g_settings.opmode != k->opmode || g_settings.game_drs != k->game_drs ||
+        (k->res_mode != RES_MATCH && g_settings.upscaler != k->upscaler) ||
+#ifndef __APPLE__
+        g_settings.sharpen != k->sharpen ||
+#endif
+        g_settings.antialias != k->antialias || g_settings.fps60 != k->fps60 ||
+        (k->fps60 && g_settings.fps60_lock != k->fps60_lock) || g_settings.aniso16 != k->aniso16 ||
+        g_settings.shadow_res != k->shadow_res || (k->shadow_res > 1 && g_settings.shadow_sharp != k->shadow_sharp) ||
+        g_settings.gtao != k->gtao || g_settings.ssgi != k->ssgi || g_settings.water_ssr != k->water_ssr ||
+        (k->water_ssr && g_settings.water_mode != k->water_mode) ||
+        g_settings.water_depth != k->water_depth || g_settings.water_caustics != k->water_caustics ||
+        npc_shown != k->npc_shown || npc_detail != k->npc_detail || pokemon_detail != k->pokemon_detail ||
+        anim_distance != k->anim_distance || people_anim != k->people_anim_distance || far_blur != k->far_blur)
+        return false;
+    int legacy = g_settings.world_detail < 1 ? 1 : g_settings.world_detail;
+    for (int i = 0; i < 5; i++) {
+        int wp = g_settings.world_parts[i];
+        if (wp < 1) wp = (i == 4 && g_settings.world_parts[0] >= 1) ? g_settings.world_parts[0] : legacy;
+        if (wp != k->world_parts[i]) return false;
+    }
+    return true;
+}
+
+int graphics_preset_current(void) {
+    for (int i = 0; i < GPRESET_N; i++)
+        if (preset_matches(&k_gpresets[i])) return i;
+    return -1;
+}
+
+void graphics_preset_apply(int preset) {
+    if (preset < 0 || preset >= GPRESET_N) return;
+    const GPreset *k = &k_gpresets[preset];
+    g_settings.res_mode = k->res_mode;
+    g_settings.res_auto = false;
+    g_settings.opmode = k->opmode;
+    g_settings.game_drs = k->game_drs;
+    g_settings.upscaler = k->upscaler;
+    g_settings.upscaler_auto = false;
+#ifndef __APPLE__
+    g_settings.sharpen = k->sharpen;
+#endif
+    g_settings.antialias = k->antialias;
+    g_settings.fps60 = k->fps60;
+    g_settings.fps60_lock = k->fps60_lock;
+    g_settings.aniso16 = k->aniso16;
+    g_settings.shadow_res = k->shadow_res;
+    g_settings.shadow_sharp = k->shadow_sharp;
+    g_settings.gtao = k->gtao;
+    g_settings.ssgi = k->ssgi;
+    g_settings.water_ssr = k->water_ssr;
+    g_settings.water_mode = k->water_mode;
+    g_settings.water_depth = k->water_depth;
+    g_settings.water_caustics = k->water_caustics;
+    g_settings.npc_shown = k->npc_shown;
+    g_settings.npc_detail = k->npc_detail;
+    g_settings.pokemon_detail = k->pokemon_detail;
+    g_settings.anim_distance = k->anim_distance;
+    g_settings.people_anim_distance = k->people_anim_distance;
+    g_settings.far_blur = k->far_blur;
+    for (int i = 0; i < 5; i++) g_settings.world_parts[i] = k->world_parts[i];
+    settings_world_sync();
+    LOG("[settings] graphics preset applied: %s\n", graphics_preset_name(preset, false));
+}
+
 // ---- recommended video settings (settings.h VideoRec)
 // Players with a modest PC started at the release's 1.5x and 60 fps and got a slow 30 fps game. The profile comes from
-// the GPU first (integrated or dedicated, video memory, the model number in its name), then the CPU's threads (the game
-// code's speed is what 60 fps needs) and the RAM (the game takes 6-8 GB) can only lower it. Light: 30 fps, plain texture
-// filtering, and 50% of the display where the GPU is the weak part (integrated, under 4 GB: 75% took 44 ms of GPU a
-// frame in an open field on a Radeon 610M, 50% 22-25 ms), 75% where only the CPU or the RAM is; Medium: 1x (the
-// Switch's 1080p), 30 fps; High: 1x, 60 fps; Ultra: 1.5x, 60 fps.
-// 60 fps is recommended as "60 fps (always)": the experimental mode that falls back to 30 by itself stays the player's
-// own choice (F1), not a recommendation.
-// LARECOMP_VIDEO_PROFILE=light/medium/high/ultra: that profile (tests).
+// Steam Deck detection first, else the GPU (integrated or dedicated, video memory, the model number in its name), then
+// the CPU's threads (the game code's speed is what 60 fps needs) and the RAM (the game takes 6-8 GB) can only lower it.
+// Applying a recommendation calls graphics_preset_apply() with the matching GPRESET_*.
+// LARECOMP_VIDEO_PROFILE=light/low/medium/high/ultra/steamdeck/deck: that profile (tests).
 VideoRec g_video_rec;
 
 const char *video_profile_name(int profile, bool pt) {
-    static const char *const en[VPROF_N] = {"Light", "Medium", "High", "Ultra"}, *const ptn[VPROF_N] = {"Leve", "Médio", "Alto", "Ultra"};
+    static const char *const en[VPROF_N] = {"Light", "Medium", "High", "Ultra", "Steam Deck"};
+    static const char *const ptn[VPROF_N] = {"Leve", "Médio", "Alto", "Ultra", "Steam Deck"};
     return profile >= 0 && profile < VPROF_N ? (pt ? ptn : en)[profile] : "?";
 }
 
@@ -216,25 +374,48 @@ static int gpu_profile(unsigned vendor, bool integrated, uint64_t vram, const ch
     return gb >= 8 ? VPROF_HIGH : VPROF_MEDIUM;  // (other dedicated GPUs: Intel Arc, unknown names)
 }
 
+static int profile_to_preset(int p) {
+    switch (p) {
+    case VPROF_LIGHT: return GPRESET_LOW;
+    case VPROF_MEDIUM: return GPRESET_MEDIUM;
+    case VPROF_HIGH: return GPRESET_HIGH;
+    case VPROF_ULTRA: return GPRESET_ULTRA;
+    case VPROF_STEAMDECK: return GPRESET_STEAMDECK;
+    default: return GPRESET_MEDIUM;
+    }
+}
+
 void settings_video_recommend(unsigned vendor, bool integrated, uint64_t vram, const char *gpu_name) {
     // (the settings file read first: on Linux a game started with --play makes its window before the boot reads it,
     // and the defaults' "auto" would have been applied and saved over the player's own file)
     settings_load();
     int threads = SDL_GetNumLogicalCPUCores(), ram_gb = (SDL_GetSystemRAM() + 512) / 1024;
-    int p = gpu_profile(vendor, integrated, vram, gpu_name ? gpu_name : "");
-    bool weak_gpu = p == VPROF_LIGHT;
-    if (threads < 8 && p > VPROF_MEDIUM) p = VPROF_MEDIUM;  // (60 fps needs the game code's speed)
-    if (threads < 6 || ram_gb < 12) p = VPROF_LIGHT;
-    else if (ram_gb < 16 && p > VPROF_HIGH) p = VPROF_HIGH;
+    int p;
+    if (settings_on_steam_deck()) {
+        p = VPROF_STEAMDECK;
+    } else {
+        p = gpu_profile(vendor, integrated, vram, gpu_name ? gpu_name : "");
+        if (threads < 8 && p > VPROF_MEDIUM) p = VPROF_MEDIUM;  // (60 fps needs the game code's speed)
+        if (threads < 6 || ram_gb < 12) p = VPROF_LIGHT;
+        else if (ram_gb < 16 && p > VPROF_HIGH) p = VPROF_HIGH;
+    }
     const char *e = getenv("LARECOMP_VIDEO_PROFILE");
-    if (e && *e)
-        for (int i = 0; i < VPROF_N; i++)
-            if (!strcasecmp(e, video_profile_name(i, false))) p = i;
+    if (e && *e) {
+        if (!strcasecmp(e, "low") || !strcasecmp(e, "light")) p = VPROF_LIGHT;
+        else if (!strcasecmp(e, "deck") || !strcasecmp(e, "steamdeck") || !strcasecmp(e, "steam_deck")) p = VPROF_STEAMDECK;
+        else
+            for (int i = 0; i < VPROF_N; i++)
+                if (!strcasecmp(e, video_profile_name(i, false))) p = i;
+    }
+    int preset = profile_to_preset(p);
+    const GPreset *k = &k_gpresets[preset];
     VideoRec *r = &g_video_rec;
     r->profile = p;
-    r->res_mode = p == VPROF_LIGHT ? (weak_gpu ? RES_Q50 : RES_Q75) : p == VPROF_ULTRA ? RES_X15 : 1;
-    r->fps60 = p >= VPROF_HIGH;
-    r->aniso16 = p != VPROF_LIGHT;
+    r->preset = preset;
+    r->res_mode = k->res_mode;
+    r->fps60 = k->fps60;
+    r->fps60_lock = k->fps60_lock;
+    r->aniso16 = k->aniso16;
     snprintf(r->gpu, sizeof r->gpu, "%s", gpu_name ? gpu_name : "");
     r->known = true;
     LOG("[settings] recommended video: %s (%s, %llu GB video memory, %d threads, %d GB RAM): resolution %s, %s fps%s\n",
@@ -251,15 +432,12 @@ void settings_video_recommend(unsigned vendor, bool integrated, uint64_t vram, c
 void settings_video_apply_recommended(void) {
     const VideoRec *r = &g_video_rec;
     if (!r->known) return;
-    g_settings.res_mode = r->res_mode, g_settings.res_auto = false;
-    g_settings.fps60 = g_settings.fps60_lock = r->fps60;  // (60 fps: "always", not the experimental fallback)
-    g_settings.aniso16 = r->aniso16;
+    graphics_preset_apply(r->preset);
 }
 
 bool settings_video_matches_recommended(void) {
     const VideoRec *r = &g_video_rec;
-    return r->known && g_settings.res_mode == r->res_mode && g_settings.fps60 == r->fps60 &&
-           g_settings.fps60_lock == r->fps60 && g_settings.aniso16 == r->aniso16;
+    return r->known && preset_matches(&k_gpresets[r->preset]);
 }
 
 // World detail is five settings, its parts (world_detail_far_objects / _land / _models / _trees / _buildings; 2026-12-01 -
@@ -302,6 +480,7 @@ void settings_load(void) {
         if (!strcmp(key, "mods_violet_off")) { strlcpy(g_settings.mods_violet_off, val, sizeof g_settings.mods_violet_off); continue; }
         if (!strcmp(key, "mods_scarlet_off")) { strlcpy(g_settings.mods_scarlet_off, val, sizeof g_settings.mods_scarlet_off); continue; }
         if (!strcmp(key, "net_enabled")) { __atomic_store_n(&g_settings.net_enabled, atoi(val) != 0, __ATOMIC_RELEASE); continue; }
+        if (!strcmp(key, "online_presence")) { g_settings.online_presence = atoi(val) != 0; continue; }
         if (!strcmp(key, "net_redirect_host")) { strlcpy(g_settings.net_redirect_host, val, sizeof g_settings.net_redirect_host); continue; }
         if (!strcmp(key, "net_ca_file")) { strlcpy(g_settings.net_ca_file, val, sizeof g_settings.net_ca_file); continue; }
         if (!strcmp(key, "launcher_language")) {
@@ -312,6 +491,14 @@ void settings_load(void) {
         if (!strcmp(key, "active_game")) {
             g_settings.active_game = !strcmp(val, "violet") ? ACTIVE_GAME_VIOLET
                                    : !strcmp(val, "scarlet") ? ACTIVE_GAME_SCARLET : ACTIVE_GAME_AUTO;
+            continue;
+        }
+        if (!strcmp(key, "game_dir_violet")) {
+            snprintf(g_settings.game_dir_violet, sizeof g_settings.game_dir_violet, "%s", val);
+            continue;
+        }
+        if (!strcmp(key, "game_dir_scarlet")) {
+            snprintf(g_settings.game_dir_scarlet, sizeof g_settings.game_dir_scarlet, "%s", val);
             continue;
         }
         if (fields != 2) continue;
@@ -332,7 +519,9 @@ void settings_load(void) {
         else if (!strcmp(key, "sv_tera_raid_shiny")) g_settings.sv_tera_raid_shiny = atoi(val) != 0;
         else if (!strcmp(key, "sv_trade_evo_level")) g_settings.sv_trade_evo_level = atoi(val) != 0;
         else if (!strcmp(key, "battle_tower")) g_settings.battle_tower = atoi(val) != 0;
+        else if (!strcmp(key, "nuzlocke_rules_off")) g_settings.nuzlocke_rules_off = atoi(val);
         else if (!strcmp(key, "nuzlocke_watermark")) g_settings.nuzlocke_watermark = atoi(val) != 0;
+        else if (!strcmp(key, "exp_share")) g_settings.exp_share = atoi(val) != 0;
         else if (!strcmp(key, "sv_iv_judge")) g_settings.sv_iv_judge = atoi(val) != 0;
         else if (!strcmp(key, "battle_tower_mode")) { int n = atoi(val); g_settings.battle_tower_mode = n < 0 || n > 4 ? 0 : n; }
         else if (!strcmp(key, "sv_shiny_rate")) { int n = atoi(val); g_settings.sv_shiny_rate = n < 1 ? 1 : n > 4096 ? 4096 : n; }
@@ -384,7 +573,8 @@ void settings_load(void) {
             if (g_settings.res_auto) { g_settings.res_mode = g_default_res_mode; continue; }
             g_settings.res_mode = !strcmp(val, "1.5x") ? RES_X15 :
                                   !strcmp(val, "dynamic") ? RES_DYNAMIC : (!strcmp(val, "75%") || !strcmp(val, "67%")) ? RES_Q75 :
-                                  !strcmp(val, "50%") ? RES_Q50 : !strcmp(val, "25%") ? RES_Q25 :
+                                  !strcmp(val, "50%") ? RES_Q50 : !strcmp(val, "40%") ? RES_Q40 :
+                                  !strcmp(val, "35%") ? RES_Q35 : !strcmp(val, "25%") ? RES_Q25 :
                                   (n >= 1 && n <= 4) ? n : n > 4 ? 4 : RES_MATCH;  // (5x-8x were removed)
         }
         else if (!strcmp(key, "upscaler")) {  // (metalfx / fsr1 / xess: this OS's; auto: never chosen, the GPU's default)
@@ -398,6 +588,8 @@ void settings_load(void) {
         else if (!strcmp(key, "sharpening")) {
             for (int i = 0; i < SHARPEN_N; i++) if (!strcmp(val, sharpen_names[i])) g_settings.sharpen = i;
         }
+        else if (!strcmp(key, "frame_generation")) g_settings.frame_generation = !strcmp(val, "dlss") ? FG_DLSS :
+            (!strcmp(val, "fsr3") || !strcmp(val, "1")) ? FG_FSR3 : FG_OFF;
         else if (!strcmp(key, "temporal_aa")) g_settings.taa = !strcmp(val, "fsr2") ? TAA_FSR2 : !strcmp(val, "dlaa") ? TAA_DLAA : TAA_GAME;
         else if (!strcmp(key, "inv_keys")) g_settings.inv_keys = atoi(val) != 0;
         else if (!strcmp(key, "dpad_move")) g_settings.dpad_move = atoi(val) != 0;
@@ -428,6 +620,7 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "units")) g_settings.units = !strcmp(val, "imperial") ? UNITS_IMPERIAL
                                                        : !strcmp(val, "metric") ? UNITS_METRIC : UNITS_AUTO;
+        else if (!strcmp(key, "profile_asked")) g_settings.profile_asked = atoi(val) != 0;
         else if (!strcmp(key, "units_asked")) g_settings.units_asked = atoi(val) != 0;
         else if (!strcmp(key, "tracker")) g_settings.tracker = atoi(val) != 0;
         else if (!strcmp(key, "tracker_filters")) g_settings.tracker_filters = atoi(val);
@@ -487,9 +680,45 @@ void settings_load(void) {
     LOG("[settings] loaded %s\n", SETTINGS_FILE);
 }
 
-void settings_save(void) {
-    FILE *f = fopen(SETTINGS_FILE, "w");
-    if (!f) { LOG("[settings] cannot write %s\n", SETTINGS_FILE); return; }
+// One-line snapshot of the active video / compatibility settings at boot, so bug reports don't need follow-up questions
+// about what was turned on when the session started.
+void settings_log_active(void) {
+    static const char *const up_names[] = {"bilinear", "metalfx", "fsr1", "xess"};
+    static const char *const compat_names[GPU_COMPAT_N] = {
+        "dyn_vertex", "overlap", "straight", "xfb_mirror", "robust2", "tex_prefetch", "shader_prep", "pages_outside"};
+    int up = g_settings.upscaler >= 0 && g_settings.upscaler <= UPSCALE_XESS ? g_settings.upscaler : 0;
+    int sh = g_settings.sharpen >= 0 && g_settings.sharpen < SHARPEN_N ? g_settings.sharpen : 0;
+    char hdr[48] = "off", gtao[24] = "off", ssgi[24] = "off", water[24] = "off", compat[192] = "";
+    if (g_settings.hdr) snprintf(hdr, sizeof hdr, "on(%d/%d)", g_settings.hdr_peak, g_settings.hdr_paper);
+    if (g_settings.gtao) snprintf(gtao, sizeof gtao, "%d(%d%%)", g_settings.gtao, g_settings.gtao_strength);
+    if (g_settings.ssgi) snprintf(ssgi, sizeof ssgi, "%d(%d%%)", g_settings.ssgi, g_settings.ssgi_strength);
+    if (g_settings.water_ssr) snprintf(water, sizeof water, "on(m%d)", g_settings.water_mode);
+    size_t cl = 0;
+    for (int i = 0; i < GPU_COMPAT_N && cl + 24 < sizeof compat; i++) {
+        if (g_settings.gpu_compat[i] == GPU_AUTO) continue;
+        cl += (size_t)snprintf(compat + cl, sizeof compat - cl, "%s%s=%s", cl ? "," : "", compat_names[i],
+                               g_settings.gpu_compat[i] == GPU_ON ? "on" : "off");
+    }
+    LOG("[settings] active: res=%s%s up=%s%s aa=%s taa=%s fg=%s sharp=%s hdr=%s fps60=%d(lock=%d) pace=%s op=%s drs=%d "
+        "aspect=%s aniso16=%d tex_hd=%d gtao=%s ssgi=%s water=%s bloom=%d far_blur=%d shadow=%dx%d npc=%d "
+        "world=%d/%d/%d/%d/%d compat=[%s]\n",
+        res_name(g_settings.res_mode), g_settings.res_auto ? "(auto)" : "", up_names[up],
+        g_settings.upscaler_auto ? "(auto)" : "", g_settings.antialias == AA_SMAA ? "smaa" : "off",
+        g_settings.taa == TAA_FSR2 ? "fsr2" : g_settings.taa == TAA_DLAA ? "dlaa" : "game",
+        g_settings.frame_generation == FG_DLSS ? "dlss" : g_settings.frame_generation == FG_FSR3 ? "fsr3" : "off",
+        sharpen_names[sh], hdr, g_settings.fps60 ? 1 : 0, g_settings.fps60_lock ? 1 : 0,
+        g_settings.present_fifo ? "fifo" : "mailbox",
+        g_settings.opmode == 2 ? "handheld" : g_settings.opmode == 1 ? "docked" : "auto",
+        g_settings.game_drs ? 1 : 0, g_settings.aspect == ASPECT_ORIGINAL ? "16:9" : "unlocked",
+        g_settings.aniso16 ? 1 : 0, g_settings.tex_hd ? 1 : 0, gtao, ssgi, water,
+        g_settings.bloom < 0 ? 0 : g_settings.bloom == 0 ? 100 : g_settings.bloom,
+        g_settings.far_blur < 0 ? -1 : g_settings.far_blur < 1 ? 1 : g_settings.far_blur,
+        g_settings.shadow_res, g_settings.shadow_sharp, g_settings.npc_shown,
+        g_settings.world_parts[0], g_settings.world_parts[1], g_settings.world_parts[2],
+        g_settings.world_parts[3], g_settings.world_parts[4], compat[0] ? compat : "auto");
+}
+
+static bool write_settings(FILE *f) {
     fprintf(f, "# PokeV-Recomp settings (edited from the in-game menu: F1, Esc, or Minus+Plus on a controller)\n");
     fprintf(f, "aspect = %s\n", g_settings.aspect == ASPECT_ORIGINAL ? "original" : "unlocked");
     fprintf(f, "fullscreen = %d\n", g_settings.fullscreen);
@@ -509,7 +738,9 @@ void settings_save(void) {
     fprintf(f, "sv_shiny_rate_violet = %d\n", g_settings.sv_shiny_rate_violet);
     fprintf(f, "sv_shiny_rate_scarlet = %d\n", g_settings.sv_shiny_rate_scarlet);
     fprintf(f, "battle_tower = %d\n", g_settings.battle_tower);
+    fprintf(f, "nuzlocke_rules_off = %d\n", g_settings.nuzlocke_rules_off);
     fprintf(f, "nuzlocke_watermark = %d\n", g_settings.nuzlocke_watermark);
+    fprintf(f, "exp_share = %d\n", g_settings.exp_share);
     fprintf(f, "sv_iv_judge = %d\n", g_settings.sv_iv_judge);
     fprintf(f, "battle_tower_mode = %d\n", g_settings.battle_tower_mode);
     fprintf(f, "sv_tera_raid_shiny = %d\n", g_settings.sv_tera_raid_shiny);
@@ -560,6 +791,7 @@ void settings_save(void) {
     fprintf(f, "xess_quality = %d\n", g_settings.xess_quality);
     fprintf(f, "antialias = %s\n", g_settings.antialias == AA_SMAA ? "smaa" : "off");
     fprintf(f, "sharpening = %s\n", sharpen_names[g_settings.sharpen >= 0 && g_settings.sharpen < SHARPEN_N ? g_settings.sharpen : 0]);
+    fprintf(f, "frame_generation = %s\n", g_settings.frame_generation == FG_DLSS ? "dlss" : g_settings.frame_generation == FG_FSR3 ? "fsr3" : "off");
     fprintf(f, "temporal_aa = %s\n", g_settings.taa == TAA_FSR2 ? "fsr2" : g_settings.taa == TAA_DLAA ? "dlaa" : "game");
     fprintf(f, "resolution = %s\n", g_settings.res_auto ? "auto" : res_name(g_settings.res_mode));
     fprintf(f, "inv_keys = %d\n", g_settings.inv_keys);
@@ -584,6 +816,7 @@ void settings_save(void) {
     fprintf(f, "language = %s\n", g_language_codes[g_settings.language > LANG_AUTO && g_settings.language < N_LANGUAGES
                                                      ? g_settings.language : LANG_AUTO]);
     fprintf(f, "units = %s\n", g_settings.units == UNITS_IMPERIAL ? "imperial" : g_settings.units == UNITS_METRIC ? "metric" : "auto");
+    fprintf(f, "profile_asked = %d\n", g_settings.profile_asked);
     fprintf(f, "units_asked = %d\n", g_settings.units_asked);
     fprintf(f, "tracker = %d\n", g_settings.tracker);
     if (g_settings.tracker_filters >= 0) fprintf(f, "tracker_filters = %d\n", g_settings.tracker_filters);
@@ -623,11 +856,32 @@ void settings_save(void) {
     fprintf(f, "launcher_language = %s\n", ui_lang[g_settings.ui_lang <= UI_LANG_ES ? g_settings.ui_lang : 0]);
     static const char *const active_game[] = {"auto", "violet", "scarlet"};
     fprintf(f, "active_game = %s\n", active_game[g_settings.active_game <= ACTIVE_GAME_SCARLET ? g_settings.active_game : 0]);
+    if (g_settings.game_dir_violet[0]) fprintf(f, "game_dir_violet = %s\n", g_settings.game_dir_violet);
+    if (g_settings.game_dir_scarlet[0]) fprintf(f, "game_dir_scarlet = %s\n", g_settings.game_dir_scarlet);
     fprintf(f, "mods_order = %s\nmods_off = %s\nmods_violet_off = %s\nmods_scarlet_off = %s\n",
             g_settings.mods_order, g_settings.mods_off, g_settings.mods_violet_off, g_settings.mods_scarlet_off);
-    fprintf(f, "net_enabled = %d\nnet_redirect_host = %s\nnet_ca_file = %s\n",
-            g_settings.net_enabled, g_settings.net_redirect_host, g_settings.net_ca_file);
-    fclose(f);
+    fprintf(f, "net_enabled = %d\nnet_redirect_host = %s\nnet_ca_file = %s\nonline_presence = %d\n",
+            g_settings.net_enabled, g_settings.net_redirect_host, g_settings.net_ca_file, g_settings.online_presence);
+    bool ok = !ferror(f);
+    return fclose(f) == 0 && ok;
+}
+
+void settings_save(void) {
+    FILE *f = fopen(SETTINGS_FILE, "w");
+    if (!f || !write_settings(f)) LOG("[settings] cannot write %s\n", SETTINGS_FILE);
+}
+
+// A folder switch must not truncate the old settings when the drive fills up during a copy.
+bool settings_save_checked(void) {
+    const char *path = SETTINGS_FILE;
+    char tmp[1200];
+    if ((size_t)snprintf(tmp, sizeof tmp, "%s.%llu.tmp", path, (unsigned long long)SDL_GetTicksNS()) >= sizeof tmp)
+        return false;
+    FILE *f = fopen(tmp, "wx");
+    if (!f) return false;
+    if (write_settings(f) && SDL_RenamePath(tmp, path)) return true;
+    remove(tmp);  // only our exclusively created scratch file
+    return false;
 }
 
 #ifdef _WIN32
@@ -740,14 +994,20 @@ bool settings_list_has(const char *list, const char *name) {
     return false;
 }
 
-/// True on a Steam Deck (DMI vendor "Valve"): "Auto" button icons then use the Deck's own names (L1 R1 L2 R2 L3 R3).
+/// True on a Steam Deck (DMI vendor "Valve", SteamOS's SteamDeck=1, or LARECOMP_HANDHELD=1/deck for tests).
 int settings_on_steam_deck(void) {
     static int deck = -1;
     if (deck < 0) {
-        char v[32] = "";
-        FILE *f = fopen("/sys/class/dmi/id/sys_vendor", "r");
-        if (f) { if (!fgets(v, sizeof v, f)) v[0] = 0; fclose(f); }
-        deck = !strncmp(v, "Valve", 5);
+        const char *e = getenv("LARECOMP_HANDHELD");
+        if (e && *e) {
+            deck = atoi(e) != 0 || !strcasecmp(e, "deck");
+        } else {
+            char v[32] = "";
+            FILE *f = fopen("/sys/class/dmi/id/sys_vendor", "r");
+            if (f) { if (!fgets(v, sizeof v, f)) v[0] = 0; fclose(f); }
+            e = getenv("SteamDeck");  // (Steam's own, in Gaming Mode)
+            deck = !strncmp(v, "Valve", 5) || (e && atoi(e) != 0);
+        }
     }
     return deck;
 }

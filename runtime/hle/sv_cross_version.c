@@ -19,6 +19,7 @@
 // where the moved person stands (below).
 #include "../hle.h"
 #include "../rt.h"
+#include "enhancements.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -35,10 +36,7 @@ static uint64_t rd64(uint64_t a) { return *(const uint64_t *)(uintptr_t)a; }
 static uint32_t rd32(uint64_t a) { return *(const uint32_t *)(uintptr_t)a; }
 static uint8_t rd8(uint64_t a) { return *(const uint8_t *)(uintptr_t)a; }
 
-static bool on(const char *env) {  // exactly "1"
-    const char *e = getenv(env);  // (not ENV(): that keeps the first answer)
-    return e && !strcmp(e, "1");
-}
+static bool on(const char *env) { return rt_enhancement_on(env); }  // (the Enhancements page, or the variable)
 
 // t[i] of a table, NULL: it has none (Table: flags 0xa, lsizenode 0xb, alimit 0xc, array 0x10, node 0x18; a node: value 0,
 // its tag 8, key tag 9, key 16, 24 bytes; an integer key's tag is 3). flags bit 7: alimit is only a hint, the array goes
@@ -178,6 +176,11 @@ void rt_sv_cross_version_script(uint64_t L, uint64_t globals) {
     *(uint64_t *)(uintptr_t)(L + 0x10) = rd64(L + 0x30) + off;  // (the stack may have been moved)
 }
 
+// Area Zero's second legendary (sv_opposite_legendary.c): the battle and all around it, and the words afterwards
+int sv_opposite_version(int own, bool begins);
+static int legendary(uint64_t ci, int own) { (void)ci; return sv_opposite_version(own, true); }
+static int legendary_words(uint64_t ci, int own) { (void)ci; return sv_opposite_version(own, false); }
+
 // ---- who may be told otherwise. answer(ci, own): the version to say to the function of this CallInfo; own: the game's
 static const struct {
     const char *name;
@@ -186,6 +189,8 @@ static const struct {
     int (*answer)(uint64_t ci, int own);
 } ASKERS[] = {
     {"the armor exchange", 140876, 176, 17, exchange},  // C2B2312516D5F0A2E.FD8D5F3745B4B5174 (main_dynamic)
+    {"the second legendary", 140598, 589, 5, legendary},  // C2B2685516D62036E.FD8D5F3745B4B5174 (main_dynamic)
+    {"the second legendary's words", 140718, 21, 2, legendary_words},  // C2B2685516D62036E.F8CA794A024772373 (main_dynamic)
 };
 
 static void version_asked(uint64_t L, uint64_t ci) {

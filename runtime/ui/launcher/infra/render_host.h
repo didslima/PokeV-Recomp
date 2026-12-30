@@ -58,7 +58,7 @@ private:
     bool frame_active_ = false;
     uint64_t next_frame_ns_ = 0;
 
-#ifdef __APPLE__
+#ifdef RT_METAL
     void *metal_layer_ = nullptr;
     void *metal_device_ = nullptr;
     void *metal_queue_ = nullptr;

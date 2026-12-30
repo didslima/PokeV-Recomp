@@ -220,15 +220,15 @@ int main(int argc, char **argv) {
     // Window sizes (render_host.mm): the design size times the scale, never larger than the screen, never too small
     {
         const WindowFit a = launcher_window_fit(1.0f, 1920, 1040);
-        assert(a.w == 1280 && a.h == 720 && a.min_w == 640 && a.min_h == 360);
+        assert(a.w == 1400 && a.h == 820 && a.min_w == 640 && a.min_h == 360);
         const WindowFit b = launcher_window_fit(2.0f, 3840, 2080);
-        assert(b.w == 2560 && b.h == 1440 && b.min_w == 1280 && b.min_h == 720);
+        assert(b.w == 2800 && b.h == 1640 && b.min_w == 1280 && b.min_h == 720);
         const WindowFit c = launcher_window_fit(2.0f, 1920, 1040);  // 200% on a full HD laptop
         assert(c.w <= 1920 && c.h <= 1040 && c.w >= c.min_w && c.h >= c.min_h && c.min_w == 1280 && c.min_h == 720);
         const WindowFit d = launcher_window_fit(2.5f, 1280, 680);   // (a minimum never larger than the screen)
         assert(d.min_w <= 1280 && d.min_h <= 680 && d.w >= d.min_w && d.h >= d.min_h);
         const WindowFit e = launcher_window_fit(0.0f, 0, 0);        // (SDL couldn't tell)
-        assert(e.w == 1280 && e.h == 720 && e.min_w == 640 && e.min_h == 360);
+        assert(e.w == 1400 && e.h == 820 && e.min_w == 640 && e.min_h == 360);
     }
 
     ImGui::CreateContext();
@@ -246,7 +246,7 @@ int main(int argc, char **argv) {
         auto add = [&](const char *f, float sz) {
             ImFont *r = io.Fonts->AddFontFromFileTTF((fonts_dir / "DejaVu" / f).u8string().c_str(), sz * 2.0f);
             ImFontConfig m; m.MergeMode = true; m.OversampleH = 1;
-            io.Fonts->AddFontFromFileTTF((fonts_dir / "NotoSansSC/NotoSansSC-Medium.otf").u8string().c_str(), sz * 2.0f, &m, cjk);
+            io.Fonts->AddFontFromFileTTF((fonts_dir / "NotoSansSC/NotoSansSC-Medium.otf").u8string().c_str(), sz * 2.0f * ui_design::CJK_SIZE, &m, cjk);
             return r;
         };
         fonts.body = add("DejaVuSans.ttf", ui_design::TYPE_BODY);

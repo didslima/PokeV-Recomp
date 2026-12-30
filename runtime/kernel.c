@@ -1455,6 +1455,9 @@ void kernel_reset(void) {
     memset(handles, 0, sizeof handles);
     nregions = 0;
     drv_lo = drv_hi = 0;  // (vk_exec_reset gave the pool back)
+    phys_mapped = 0;
+    guard_lo = guard_hi = 0;
+    kernel_guard_hit = 0;
     heap_size = 0;
     tls_next = TLS_BASE;
     next_thread_id = 0x50;
@@ -1463,31 +1466,37 @@ void kernel_reset(void) {
 }
 
 // LARECOMP_WAIT_DUMP=<seconds>: every so often, what each guest thread waits on (hangs: who holds what)
+// (trylock: the hang's own dump must not hang on the kernel's lock too)
+void kernel_wait_dump(void) {
+    int got = -1;
+    for (int i = 0; i < 100 && (got = pthread_mutex_trylock(&g_klock)); i++) usleep(10000);
+    if (got) { LOG("[wait] the kernel's lock is held: no thread list\n"); return; }
+    LOG("[wait] ---- threads\n");
+    static const char *kinds[] = {"run", "mutex", "condvar", "arbiter"};
+    for (KThread *t = g_threads; t; t = t->anext) {
+        if (t->finished) continue;
+        const char *k = t->in_sync_wait ? "sync" : kinds[t->wait_kind];
+        uint64_t a = t->wait_addr;
+        LOG("[wait] %x prio %d %-7s addr %llx (=%x) mutex %llx (=%x) tag %x  pc %llx lr %llx\n", t->handle, t->prio, k,
+            (unsigned long long)a, a ? LD32(a) : 0, (unsigned long long)t->wait_mutex,
+            t->wait_mutex ? LD32(t->wait_mutex) : 0, t->wait_tag, (unsigned long long)t->cpu.pc,
+            (unsigned long long)t->cpu.x[30]);
+        if (t->in_sync_wait) {
+            char hl[128] = "";
+            for (int i = 0, n = 0; i < t->sync_n && i < 16; i++)
+                n += snprintf(hl + n, sizeof hl - n, " %x", t->sync_hs[i]);
+            LOG("[wait]     handles%s\n", hl);
+        }
+    }
+    pthread_mutex_unlock(&g_klock);
+    extern void audio_wait_dump(void);
+    audio_wait_dump();
+}
 static void *wait_dump_main(void *arg) {
     unsigned iv = (unsigned)(uintptr_t)arg;
     for (;;) {
         sleep(iv);
-        klock();
-        LOG("[wait] ---- threads\n");
-        static const char *kinds[] = {"run", "mutex", "condvar", "arbiter"};
-        for (KThread *t = g_threads; t; t = t->anext) {
-            if (t->finished) continue;
-            const char *k = t->in_sync_wait ? "sync" : kinds[t->wait_kind];
-            uint64_t a = t->wait_addr;
-            LOG("[wait] %x prio %d %-7s addr %llx (=%x) mutex %llx (=%x) tag %x  pc %llx lr %llx\n", t->handle, t->prio, k,
-                (unsigned long long)a, a ? LD32(a) : 0, (unsigned long long)t->wait_mutex,
-                t->wait_mutex ? LD32(t->wait_mutex) : 0, t->wait_tag, (unsigned long long)t->cpu.pc,
-                (unsigned long long)t->cpu.x[30]);
-            if (t->in_sync_wait) {
-                char hl[128] = "";
-                for (int i = 0, n = 0; i < t->sync_n && i < 16; i++)
-                    n += snprintf(hl + n, sizeof hl - n, " %x", t->sync_hs[i]);
-                LOG("[wait]     handles%s\n", hl);
-            }
-        }
-        pthread_mutex_unlock(&g_klock);
-        extern void audio_wait_dump(void);
-        audio_wait_dump();
+        kernel_wait_dump();
     }
     return NULL;
 }

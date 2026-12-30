@@ -140,9 +140,9 @@ static void test_domain_game_slot() {
 
 static void test_domain_cheats() {
     auto cat = default_cheat_catalog();
-    assert(cat.size() == 15);
+    assert(cat.size() == 17);
     auto batch_all = cheat_batch_indices(cat, CHEAT_CAT_ALL, "");
-    // 15 total - 1 shiny_charm toggle - 3 runtime cheats = 11 quantity cheats
+    // 17 total - 1 shiny_charm toggle - 5 runtime cheats = 11 quantity cheats
     assert(batch_all.size() == 11);
     for (int idx : batch_all) {
         assert(!cat[(size_t)idx].toggle && !cat[(size_t)idx].runtime);
@@ -269,6 +269,21 @@ static void test_domain_nuzlocke_and_diagnostics(const fs::path &tmp) {
 
     auto over = nuzlocke_parse_text("nuzlocke 2\nstarted\nover\n");
     assert(over.state == NuzlockeState::GameOver);
+
+    // the one thing written: rules turned off, with the check line the game reads
+    const std::string rec = (tmp / "nuzlocke.txt").string();
+    const auto put = [&](const std::string &text) { std::ofstream(rec, std::ios::binary) << text; };
+    put(body + chk);
+    assert(nuzlocke_set_rule(rec, 4, false) && nuzlocke_set_rule(rec, 3, false) && nuzlocke_set_rule(rec, 3, false));
+    auto off = nuzlocke_read_file(rec);
+    assert(off.checksum_valid && off.rules_off == (1u << 3 | 1u << 4) && off.dead.size() == 1 && off.areas.size() == 1);
+    assert(nuzlocke_set_rule(rec, 3, true) && nuzlocke_set_rule(rec, 4, true));
+    std::ostringstream whole;
+    whole << std::ifstream(rec, std::ios::binary).rdbuf();
+    assert(whole.str() == body + chk);  // as it was
+    put(body + "check 00000000\n");  // damaged: left for the game
+    assert(!nuzlocke_set_rule(rec, 4, false) && nuzlocke_read_file(rec).rules_off == 0);
+    assert(!nuzlocke_set_rule((tmp / "none.txt").string(), 4, false) && !nuzlocke_set_rule(rec, 99, false));
 
     DiagnosticsSummary d;
     d.app_version = "v0.25.0";

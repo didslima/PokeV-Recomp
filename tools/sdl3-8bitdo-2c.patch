@@ -1,0 +1,38 @@
+From c53ff74f24a450f4e6526499673426ab78b2f15d Mon Sep 17 00:00:00 2001
+From: Sam Lantinga <slouken@libsdl.org>
+Date: Mon, 7 Dec 2026 09:57:52 -0800
+Subject: [PATCH] Fixed handling the report for the 8BitDo 2C Wired Controller
+ on Linux
+
+Fixes https://github.com/libsdl-org/SDL/issues/16909
+---
+ src/joystick/hidapi/SDL_hidapi_8bitdo.c | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/src/joystick/hidapi/SDL_hidapi_8bitdo.c b/src/joystick/hidapi/SDL_hidapi_8bitdo.c
+index c54cc45cd8898..4eff7f69743d0 100644
+--- a/src/joystick/hidapi/SDL_hidapi_8bitdo.c
++++ b/src/joystick/hidapi/SDL_hidapi_8bitdo.c
+@@ -725,6 +725,10 @@ static void HIDAPI_Driver8BitDo_Handle2CStatePacket(SDL_Joystick *joystick, SDL_
+     Sint16 axis;
+     Uint64 timestamp = SDL_GetTicksNS();
+ 
++    if (size < 10) {
++        return;
++    }
++
+     if (ctx->last_state[3] != data[3]) {
+         Uint8 hat;
+         switch (data[3]) {
+@@ -804,9 +808,8 @@ static bool HIDAPI_Driver8BitDo_UpdateDevice(SDL_HIDAPI_Device *device)
+             continue;
+         }
+ 
+-        if (size == 64 &&
+-            (device->product_id == USB_PRODUCT_8BITDO_ULTIMATE2C_WIRED ||
+-             device->product_id == USB_PRODUCT_8BITDO_ULTIMATE2C_WIRELESS_2_4G)) {
++        if (device->product_id == USB_PRODUCT_8BITDO_ULTIMATE2C_WIRED ||
++            device->product_id == USB_PRODUCT_8BITDO_ULTIMATE2C_WIRELESS_2_4G) {
+             HIDAPI_Driver8BitDo_Handle2CStatePacket(joystick, ctx, data, size);
+         } else if (size == 9) {
+             // Old firmware USB report for the SF30 Pro and SN30 Pro controllers

@@ -8,7 +8,9 @@ id<MTLTexture> renderer_texture(NvnTexture *t, id<MTLBlitCommandEncoder> blit, b
 MTLPixelFormat renderer_pixel_format(uint32_t nvn_format);
 bool renderer_format_alpha_one(uint32_t nvn_format);
 extern id<MTLBuffer> g_guest_buffer;
-extern uint64_t g_guest_buffer_base;
+extern uint64_t g_guest_buffer_base, g_guest_buffer_size, g_guest_buffer_ring;  // (metal.m wrap_guest_memory)
+#define GWIN_BASE g_guest_buffer_base
+#define GWIN_SIZE g_guest_buffer_size
 #endif
 #include <SDL3/SDL_events.h>
 

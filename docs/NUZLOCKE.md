@@ -1,7 +1,8 @@
 # Nuzlocke mode (Pokémon Scarlet / Violet 4.0.0)
 
 Code: `runtime/hle/sv_nuzlocke.c` (rules, record), `sv_battle_tower.c` (switch question, bag), `services/ldn.c` (local
-play), `ui/menu.mm` (questions, game over, F1 > Nuzlocke), `tools/sv_patches.py` (`_sv_nuzlocke_hp`, `_sv_nuzlocke_exp`:
+play), `ui/menu.mm` (questions, game over, F1 > Nuzlocke),
+`ui/nuzlocke_rules_text.h` (the rules in words), `ui/launcher/views/tools_view.cpp` (Tools > Nuzlocke), `tools/sv_patches.py` (`_sv_nuzlocke_hp`, `_sv_nuzlocke_exp`:
 changing either makes every player recompile the game). Tests: `tools/test_sv_nuzlocke.py`, `test_sv_battle_tower_c.py`,
 `test_net_services.py`, `test_sv_prologue.py`; `tools/za/sv_nuzlocke_data.py` checks the families and the bosses' levels against the
 player's own game files (not in CI: it needs the game).
@@ -10,6 +11,27 @@ player's own game files (not in CI: it needs the game).
 
 Picked on the "Enrollment complete!" screen of a new adventure, for that adventure; it can't be turned on later. They begin
 with the first Poké Ball in the bag.
+
+Every rule but permanent death (with the game over) and no Link Play can be turned off and on again for that save, in F1 > Nuzlocke or in the
+start screen's Tools > Nuzlocke (issue #280). Both explain the rules as well (the start screen: an (i) on each rule's
+card, and a show / hide button for how they work together). With no run under way there, the start screen's toggles set what new runs start with (`nuzlocke_rules_off` in
+`larecomp.ini`).
+
+| Toggle | Record | Turned off |
+|---|---|---|
+| One catch per area | `off areas` | any number of catches; a shiny one's line on the screen goes too |
+| No duplicates | `off dupes` | a family can be caught again |
+| Level cap | `off cap` | experience as in the game |
+| No switching between opponents | `off set` | the game asks "switch Pokémon?" (its Switch style) |
+| No items in battle | `off bag` | the bag is in the battle menu; the items that revive still do nothing |
+| Exp. Share off | `off expshare` | the player's own Exp. Share setting applies |
+
+Areas and families are written down whether their rule is on or not, so a rule turned on again knows of the catches made
+meanwhile. A change during a battle may only show from the next one. The start screen writes only a whole record (version 2,
+check line right); a run that is over or given up can't be changed.
+
+No Link Play is locked for the first release: in a room no rule applies (the game's data can't be changed on one side only),
+so a run that could open one would get around permanent death.
 
 | Rule | How it is told |
 |---|---|
@@ -55,7 +77,7 @@ count; the player is still inside the academy then, where there are no wild Pok�
 ## The record
 
 `save_0/nuzlocke.txt`, in the save's folder (backups carry it). Version 2: `nuzlocke 2`, `started`, `<EC> Lv.<n> <name>`,
-`area <label>`, `family <species> <name>`, `event <time> <kind> <text>`, `over`, `given up`, `check <FNV-1a of what is before it>`. It is written to
+`area <label>`, `family <species> <name>`, `event <time> <kind> <text>`, `off <rule>`, `over`, `given up`, `check <FNV-1a of what is before it>`. It is written to
 `nuzlocke.txt.new`, synced and renamed. On loading: a damaged file gives way to a whole `.new`; without one, every line that can
 be read counts and the file is kept as `nuzlocke.txt.damaged`, once the new one is whole on the disk. Version 1 (test builds) had no first number and no check: its
 dead are kept, its areas are not (any battle used them up).

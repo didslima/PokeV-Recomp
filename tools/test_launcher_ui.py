@@ -88,6 +88,10 @@ int settings_sv_shiny_rate_for(const Settings *s, const char *slot) {
     return (slot && std::strcmp(slot, "scarlet") == 0) ? s->sv_shiny_rate_scarlet : s->sv_shiny_rate_violet;
 }
 void bind_capture_cancel(void) {}
+#include "ui/online_presence.h"
+void online_presence_set_state(const char *, const char *) {}
+void online_presence_set_enabled(bool) {}
+void online_presence_snapshot(OnlinePresenceSnapshot *out) { if (out) *out = {}; }
 }
 
 int g_tab_request_ext = -1;
@@ -115,6 +119,8 @@ void pokev_ui_test_record_button(const char *id, ImVec2 min, ImVec2 max) {
 
 bool cjk_can_draw(const std::string &s) { return !s.empty(); }
 void cjk_want_name(const char *) {}
+static std::string g_cjk_wanted;
+void cjk_want(const char *s, const ImFont *, int) { g_cjk_wanted += s; }
 
 // ---- Controllable OSK / ui_input_text harness (faithfully mimics osk.mm async buffer storage!) ----
 struct MockOsk {
@@ -802,24 +808,26 @@ static void test_uat_navigation_and_isolation(const fs::path &tmp) {
         assert(std::fabs((nr.max.y - nr.min.y) - (lr.max.y - lr.min.y)) < 0.5f);
         assert(nr.max.x < lr.min.x);
         assert(lr.max.x < vp.x);
-        // Verify the real 4-column ##pk_row1 ImGuiTable was created & stretched properly
+        // Verify the real 5-column ##pk_row1 ImGuiTable was created & stretched properly
         bool found_pk_row1 = false;
         for (int ti = 0; ti < GImGui->Tables.GetBufSize(); ti++) {
             ImGuiTable *tbl = GImGui->Tables.GetByIndex(ti);
-            if (!tbl || tbl->ColumnsCount != 4 || !tbl->OuterWindow || !tbl->OuterWindow->Name) continue;
+            if (!tbl || tbl->ColumnsCount != 5 || !tbl->OuterWindow || !tbl->OuterWindow->Name) continue;
             if (std::strstr(tbl->OuterWindow->Name, "##pk_form_scroll")) {
                 found_pk_row1 = true;
                 assert(tbl->Columns[0].WidthGiven > 80.0f);   // Nickname stretched
-                assert(tbl->Columns[1].WidthGiven > 80.0f);   // Held item stretched
+                assert(tbl->Columns[1].WidthGiven >= 30.0f);  // Gender fixed
+                assert(tbl->Columns[2].WidthGiven > 80.0f);   // Held item stretched
                 assert(tbl->Columns[2].WidthGiven >= 72.0f);  // Level fixed
                 assert(tbl->Columns[3].WidthGiven >= 52.0f);  // Shiny fixed
                 assert(tbl->OuterRect.Max.x <= vp.x);
             }
         }
         assert(found_pk_row1);
-        // Verify separate 6-column IV row (##iv0..##iv5) stays aligned on one baseline and within viewport
+        // Verify vertical IV column (##iv0..##iv5) inside Stats, IVs & EVs stays aligned on one X axis and within viewport
         assert(g_recorded_inputs["##iv0"].seen && g_recorded_inputs["##iv5"].seen);
-        assert(std::fabs(g_recorded_inputs["##iv0"].min.y - g_recorded_inputs["##iv5"].min.y) < 0.5f);
+        assert(std::fabs(g_recorded_inputs["##iv0"].min.x - g_recorded_inputs["##iv5"].min.x) < 0.5f);
+        assert(g_recorded_inputs["##iv0"].min.y < g_recorded_inputs["##iv5"].min.y);
         assert(g_recorded_inputs["##iv5"].max.x < vp.x);
     }
     // Rendering the Smogon EV slider must NOT silently round or dirty existing non-multiple-of-4 EVs (101 HP)
@@ -890,7 +898,7 @@ static void test_uat_navigation_and_isolation(const fs::path &tmp) {
         const bool collapsed = w < ui_design::SIDEBAR_COLLAPSE_BREAKPOINT;
         const float sb_w = collapsed ? ui_design::SIDEBAR_COLLAPSED_WIDTH : ui_design::SIDEBAR_WIDTH;
         const float main_h = h - ui_design::STATUS_BAR_HEIGHT;
-        click_at(sb_w * 0.5f, main_h - 48.0f + 17.0f, w, h);
+        click_at(sb_w * 0.5f, main_h - 88.0f + 17.0f, w, h);
     };
     const struct { int row_idx; int expected_lang; } kPickOrder[4] = {
         {1, UI_LANG_PT},
@@ -976,7 +984,7 @@ static void test_uat_navigation_and_isolation(const fs::path &tmp) {
     const float more_x = cheats_list->Pos.x + cheats_list->Size.x - 20.0f - 16.0f - 16.0f;
     const float less_x = cheats_list->Pos.x + cheats_list->Size.x - 20.0f - 16.0f - 160.0f + 16.0f;
     float higher_row_y = -1.0f;
-    for (float dy = 120.0f; dy <= 240.0f; dy += 20.0f) {
+    for (float dy = 120.0f; dy <= 520.0f; dy += 20.0f) {
         const float cand_y = cheats_list->Pos.y + cheats_list->Size.y - dy;
         click_at(more_x, cand_y, 1600.0f, 900.0f);
         if (rt_rate[0] == 2u) {
@@ -1021,6 +1029,36 @@ static void test_uat_navigation_and_isolation(const fs::path &tmp) {
     ctrl.shutdown();
 }
 
+// ------------------------------------------------------------------ Test 5a: the player's own text is asked of the Chinese
+// font by the first frame that shows it, no other page needed: the party on Home, a mod's name (#165)
+static void test_player_text_wanted(const fs::path &tmp) {
+    NullUpdater upd;
+    LauncherBackendHooks hooks;
+    hooks.probe_installation = [&](GameSlot s) {
+        GameInstallation i; i.slot = s; i.readiness = GameReadiness::Ready; i.install_dir = tmp.u8string() + "/\xe6\xb8\xb8\xe6\x88\x8f";
+        return i;
+    };
+    hooks.load_party = [](GameSlot) { PartyMon m; m.species = 448; m.level = 29; m.name = "\xe8\xb7\xaf\xe5\x8d\xa1\xe5\x88\xa9\xe6\xac\xa7"; return std::vector<PartyMon>{m}; };
+    LauncherController ctrl(std::move(hooks), &upd);
+    ctrl.initialize("v0", tmp.u8string(), "Vulkan", GameSlot::Violet, UI_LANG_ZH, false);
+    views::AppShellCallbacks cb;
+    ui_design::FontSet fonts{};
+    cb.tools.get_mods = [] { ModEntry m; m.name = "\xe7\x99\xbe\xe5\x8f\x98"; return std::vector<ModEntry>{m}; };
+    g_cjk_wanted.clear();
+    for (NavSection page : {NavSection::Home, NavSection::Tools}) {
+        ctrl.set_tools_subtab(ToolsSubTab::Mods);
+        ctrl.navigate_to(page);
+        ctrl.tick();
+        begin_headless_frame(1600.0f, 1000.0f);
+        views::render_app_shell(ctrl, fonts, cb, false);
+        end_headless_frame();
+        if (page == NavSection::Home) assert(g_cjk_wanted.find("\xe8\xb7\xaf\xe5\x8d\xa1") != std::string::npos);
+    }
+    for (const char *s : {"\xe8\xb7\xaf\xe5\x8d\xa1\xe5\x88\xa9\xe6\xac\xa7", "\xe7\x99\xbe\xe5\x8f\x98", "/\xe6\xb8\xb8\xe6\x88\x8f"})
+        assert(g_cjk_wanted.find(s) != std::string::npos);
+    ctrl.shutdown();
+}
+
 // ------------------------------------------------------------------ Test 5b: Add DLC, clicked where it is drawn: Home (the
 // active game) and each game's card on the Games page start the one workflow, for the game whose button it is.
 static void test_dlc_entry_points(const fs::path &tmp) {
@@ -1036,6 +1074,7 @@ static void test_dlc_entry_points(const fs::path &tmp) {
         i.slot = s;
         i.readiness = GameReadiness::Ready;
         i.install_dir = tmp.u8string();
+        i.build_cache_present = true;
         i.dlc_count = dlc[slot_index(s)];
         i.has_dlc = i.dlc_count > 0;
         return i;
@@ -1088,6 +1127,16 @@ static void test_dlc_entry_points(const fs::path &tmp) {
 
     // Games: one button for both games, none on the cards; Violet has its DLC and Ryujinx nothing: the file dialog
     games();
+    assert(drawn("##gc_clear_cache"));
+    const auto &open = g_recorded_buttons.at("##gc_open_dir");
+    const auto &recompile = g_recorded_buttons.at("##gc_recompile");
+    const auto &files = g_recorded_buttons.at("##gc_change_dir");
+    const auto &move = g_recorded_buttons.at("##copy_install");
+    const auto &clear = g_recorded_buttons.at("##gc_clear_cache");
+    assert(open.min.y == move.min.y && clear.min.y > move.max.y);
+    assert(open.max.x < move.min.x);
+    assert(recompile.min.y == files.min.y && recompile.max.x < files.min.x);
+    assert(std::abs(clear.max.x - move.max.x) <= 2.0f);
     assert(!drawn("##gc_dlc_add_scarlet") && !drawn("##gc_dlc_add_violet"));
     click("##games_dlc_add");
     assert(dialogs[0] + dialogs[1] == 2 && imports == 1 && ctrl.state().active_game == GameSlot::Violet);
@@ -1100,7 +1149,7 @@ static void test_dlc_entry_points(const fs::path &tmp) {
     click("##games_dlc_add");
     assert(ctrl.state().dlc.busy && ctrl.state().dlc.target_slot == GameSlot::Scarlet);
     assert(drawn("##games_dlc_cancel") && !drawn("##games_dlc_add"));
-    click("##gc_delete");
+    assert(!drawn("##gc_delete"));
     click("##gc_clear_cache");
     click("##gc_recompile");
     assert(ctrl.state().confirm_modal.kind == PendingConfirmKind::None && !ctrl.state().build.busy);
@@ -1447,6 +1496,7 @@ int main(int argc, char **argv) {
     test_all_views_responsive_and_i18n(tmp);
     test_pokemon_error_headings_and_states(tmp);
     test_uat_navigation_and_isolation(tmp);
+    test_player_text_wanted(tmp);
     test_dlc_entry_points(tmp);
     test_hidpi_geometry_and_i18n_layout(tmp, font_dir);
 

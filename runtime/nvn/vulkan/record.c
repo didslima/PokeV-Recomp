@@ -140,7 +140,7 @@ void rec_queue_shared(bool on_) { q_shared = on_; }
 static inline void q_lock(void) {
     if (!q_shared) return;
     while (atomic_exchange_explicit(&q_mx, 1, memory_order_acquire))
-        while (atomic_load_explicit(&q_mx, memory_order_relaxed)) __builtin_ia32_pause();
+        while (atomic_load_explicit(&q_mx, memory_order_relaxed)) cpu_relax();
 }
 static inline void q_unlock(void) { if (q_shared) atomic_store_explicit(&q_mx, 0, memory_order_release); }
 
@@ -203,11 +203,7 @@ static void *run(void *arg) {
             if (spin_ns) {
                 uint64_t s0 = NOW();
                 for (int k = 0; (h = atomic_load_explicit(&head, memory_order_acquire)) == t; k++) {
-#if defined(__x86_64__) || defined(_M_X64)
-                    __builtin_ia32_pause();
-#elif defined(__aarch64__)
-                    __asm__ volatile("yield");
-#endif
+                    cpu_relax();
                     if ((k & 63) == 63 && NOW() - s0 >= (uint64_t)spin_ns) break;
                 }
             }
@@ -672,11 +668,24 @@ void rec_QueueSubmit2(const VkSubmitInfo2 *si, uint64_t seq) {
     ENQ_END();
 }
 
-typedef struct { VkSemaphore wait; VkSwapchainKHR swapchain; uint32_t image; uint64_t id, lat[4]; } PresentArgs;
+typedef struct { VkSemaphore wait; VkSwapchainKHR swapchain; uint32_t image; uint64_t id, lat[4]; bool generated; uint64_t delay_ns; } PresentArgs;
 void vk_present_watch(uint64_t id);  // (device.c)
 void vk_present_shown(uint64_t id, VkSwapchainKHR sc, const uint64_t lat[4]);
+// Publish both rates from the same sample so the overlay cannot mix two intervals.
+static _Atomic uint64_t present_fps;
+unsigned vk_present_fps(unsigned *generated) {
+    uint64_t snapshot = atomic_load_explicit(&present_fps, memory_order_relaxed);
+    *generated = (unsigned)(snapshot >> 32);
+    return (unsigned)snapshot;
+}
 static void present_run(const void *p) {
     const PresentArgs *a = p;
+    static uint64_t first_ns;
+    if (a->generated) first_ns = NOW();
+    else {
+        if (a->delay_ns && first_ns) plat_sleep_until_ns(first_ns + a->delay_ns);
+        first_ns = 0;
+    }
     VkPresentIdKHR pid = {.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .swapchainCount = 1, .pPresentIds = &a->id};
     VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .pNext = a->id ? &pid : NULL,
                            .waitSemaphoreCount = 1, .pWaitSemaphores = &a->wait,
@@ -695,7 +704,21 @@ static void present_run(const void *p) {
     __atomic_fetch_add(&g_vk_frame_waits[3], 1, __ATOMIC_RELAXED);
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) atomic_store_explicit(&present_recreate, 1, memory_order_release);
     else if (r == VK_SUCCESS) {
-        vk_present_shown(a->id, a->swapchain, a->lat);  // (device.c: the 30 fps display lock's measure and "[pc] latency", on a thread of its own)
+        static uint64_t since;
+        static unsigned real, extra;
+        if (!since) since = t0;
+        else if (a->generated) extra++;
+        else real++;
+        if (t0 - since >= 1000000000ull) {
+            double elapsed = (t0 - since) * 1e-9;
+            unsigned total_fps = (unsigned)((real + extra) / elapsed + 0.5);
+            unsigned generated_fps = (unsigned)(extra / elapsed + 0.5);
+            atomic_store_explicit(&present_fps, ((uint64_t)generated_fps << 32) | total_fps, memory_order_relaxed);
+            if (extra && getenv("LARECOMP_FG_LOG"))
+                LOG("[fg] %.1f rendered, %.1f generated, %.1f presented fps\n", real / elapsed, extra / elapsed, (real + extra) / elapsed);
+            since = t0; real = extra = 0;
+        }
+        if (!a->generated) vk_present_shown(a->id, a->swapchain, a->lat);  // (device.c: the 30 fps display lock's measure and "[pc] latency", on a thread of its own)
     }
     else {
         static int n;
@@ -709,8 +732,8 @@ static void present_run(const void *p) {
         pthread_mutex_unlock(&mu);
     }
 }
-void rec_QueuePresentKHR(VkSemaphore wait, VkSwapchainKHR swapchain, uint32_t image, uint64_t present_id, const uint64_t lat[4]) {
-    PresentArgs a = {wait, swapchain, image, present_id, {lat[0], lat[1], lat[2], lat[3]}};
+void rec_QueuePresentKHR(VkSemaphore wait, VkSwapchainKHR swapchain, uint32_t image, uint64_t present_id, const uint64_t lat[4], bool generated, uint64_t delay_ns) {
+    PresentArgs a = {wait, swapchain, image, present_id, {lat[0], lat[1], lat[2], lat[3]}, generated, delay_ns};
     presents_queued++;
     if (on <= 0) {  // (the wait is this thread's: idle for the pacer, as before)
         uint64_t t0 = NOW();
@@ -982,7 +1005,7 @@ typedef struct { VkCommandBuffer cb; _Atomic int *left; const VkCommandBuffer *c
 static void exec_wait_run(const void *p) {
     const ExecWaitArgs *a = p;
     for (uint32_t k = 0; atomic_load_explicit(a->left, memory_order_acquire) > 0; k++) {
-        if (k < 4000) __builtin_ia32_pause();
+        if (k < 4000) cpu_relax();
         else sched_yield();
     }
     VkCommandBuffer v[16];

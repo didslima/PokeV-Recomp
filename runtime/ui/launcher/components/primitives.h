@@ -96,7 +96,7 @@ bool empty_state(const char *id, ui_design::Icon icon, const char *title, const 
 
 // Two-column key/value metadata row (muted label left, right-aligned value, optional bottom hairline).
 void kv_row(const char *label, const char *value,
-            std::optional<ImVec4> value_color = std::nullopt, bool bottom_divider = true);
+            std::optional<ImVec4> value_color = std::nullopt, bool bottom_divider = true, float trailing_width = 0.0f);
 
 // Horizontal underline sub-tab bar (keyboard & controller navigable, optional per-tab icons).
 // Returns true when selection changes.

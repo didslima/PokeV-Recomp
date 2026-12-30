@@ -137,6 +137,10 @@ void rt_crash_explain(char *out, size_t n, const char *log_path) {
         snprintf(head, sizeof head, "Graphics driver error");
         snprintf(what, sizeof what, "%s needs a graphics driver with Vulkan 1.3: install the latest driver for "
                  "your GPU (NVIDIA, AMD or Intel). If it keeps happening, please report it with the log file below.", app);
+    } else if (has("guest address range")) {
+        snprintf(head, sizeof head, "Could not reserve memory for the game");
+        snprintf(what, sizeof what, "The system placed other allocations inside the fixed address range %s needs. "
+                 "Restarting your computer or closing other programs may help. %s", app, report);
     } else if (has("out of memory") || has("cannot allocate") || has("alloc failed")) {
         snprintf(head, sizeof head, "Out of memory");
         snprintf(what, sizeof what, "Close other programs and try again.");

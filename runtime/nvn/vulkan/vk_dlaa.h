@@ -22,7 +22,7 @@ bool vk_rr_available(void);
 bool vk_rr_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f, VkRrGuides *guides);
 // The instance / device extensions NGX asks for, added to ext (n of them so far, room for max)
 void vk_dlaa_instance_exts(const char **ext, uint32_t *n, uint32_t max);
-void vk_dlaa_device_exts(const VkExtensionProperties *have, uint32_t nhave, const char **ext, uint32_t *n, uint32_t max);
+void vk_dlaa_device_exts(VkInstance inst, VkPhysicalDevice phys, const VkExtensionProperties *have, uint32_t nhave, const char **ext, uint32_t *n, uint32_t max);
 // After the device is made: NGX brought up on it (logged)
 void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev);
 // NGX is up and DLSS can run on this GPU
@@ -37,3 +37,16 @@ bool vk_dlaa_scene_available(void);
 // Records DLAA into cmd (a command buffer the caller records itself): f->color resolved with its history into f->out
 // (f->reactive unused); false: not done (logged)
 bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f);
+typedef struct { VkImage image; VkImageView view; } VkNgxPic;
+typedef struct {
+    VkNgxPic shown, hudless, depth, mv, out;
+    uint32_t w, h;
+    uint64_t frame;
+    float vp[16], to_prev[16], to_cur[16], jx, jy;
+    bool reset;
+} VkDlssgFrame;
+bool vk_dlssg_wanted(void);
+bool vk_dlssg_available(void);
+// With the previous use idle: -1 = failure, 0 = warmup, 1 = interpolated output.
+int vk_dlssg_record(VkCommandBuffer cmd, const VkDlssgFrame *frame);
+void vk_dlssg_drop(void);

@@ -97,6 +97,30 @@ int main(int argc, char **argv) {
     for (const char *name : {"main", "gen_main.log", "main_000.log", "link.rsp", "zig-cache", "main.generation"})
         assert(!fs::exists(work / name));
     assert(!fs::exists(fs::u8path(game) / ".zigcache") && !build_cache_resumable(game.c_str()));
+    // Content-addressed local reuse when a chunk shifts index, plus orphan pruning on publish.
+    assert(build_cache_prepare_generation(cache, "generator 3", inputs, 1, why, sizeof why));
+    write(work / "main/main_001.c", "int shifted_chunk;");
+    write(work / "main/main_table.c", "int table;");
+    auto shifted_src = (work / "main/main_001.c").u8string();
+    char obj_out[1100] = "";
+    assert(build_cache_object_ex(cache, "main_001", shifted_src.c_str(), true, hash, obj_out) == 0);
+    write(work / "main_001.o.tmp", "compiled shifted chunk");
+    assert(build_cache_save_object_ex(cache, "main_001", shifted_src.c_str(), hash, true, obj_out, why, sizeof why));
+    build_cache_close(cache);
+    cache = open();
+    assert(cache);
+    assert(build_cache_prepare_generation(cache, "generator 4", inputs, 1, why, sizeof why));
+    write(work / "main/main_002.c", "int shifted_chunk;");
+    write(work / "main/main_table.c", "int table;");
+    auto moved_src = (work / "main/main_002.c").u8string();
+    obj_out[0] = 0;
+    assert(build_cache_object_ex(cache, "main_002", moved_src.c_str(), true, hash, obj_out) == 1);
+    assert(read(work / "main_002.o") == "compiled shifted chunk");
+    write(work / "lasgame.dll.tmp", "new library 2");
+    assert(build_cache_publish(cache, "lasgame.dll", "new-runtime-2", why, sizeof why));
+    assert(fs::exists(work / "main_002.o") && fs::exists(work / "main_002.receipt"));
+    assert(!fs::exists(work / "main_001.o") && !fs::exists(work / "main_001.receipt"));
+    assert(!fs::exists(work / "main_000.o") && !fs::exists(work / "main_000.receipt"));
     // Simulate a crash between installing the library and its metadata, then restart.
     write(work / "previous-library", "old library");
     write(work / "previous-id", "old id");

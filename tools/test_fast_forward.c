@@ -109,6 +109,19 @@ int main(void) {
     bind_reset(BIND_DEV_PAD), bind_reset(BIND_DEV_KEY);
     assert(bind_is_default(BIND_DEV_PAD) && bind_is_default(BIND_DEV_KEY) && g_bind_ff[BIND_DEV_KEY] == SDL_SCANCODE_TAB);
     // an older file with a game input on Tab: fast forward leaves it; one that chose to share keeps both
+    // the face buttons' layout: all four at once, from a half swapped set, and an input on one of them keeps a button
+    assert(bind_face_layout() == FACE_SWITCH);
+    bind_settings_load("bind_pad_x", "west"), bind_settings_load("bind_pad_y", "north");
+    assert(bind_face_layout() == FACE_CUSTOM);
+    bind_face_layout_set(FACE_SWITCH);
+    assert(bind_face_layout() == FACE_SWITCH && bind_is_default(BIND_DEV_PAD));
+    bind_settings_load("bind_pad_a", "lshoulder"), bind_settings_load("bind_pad_l", "south"), bind_settings_load("bind_pad_b", "east");
+    bind_face_layout_set(FACE_XBOX);
+    assert(bind_face_layout() == FACE_XBOX && g_bind_pad[BIND_A] == SDL_GAMEPAD_BUTTON_SOUTH &&
+           g_bind_pad[BIND_X] == SDL_GAMEPAD_BUTTON_WEST && g_bind_pad[BIND_L] == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
+    bind_face_layout_set(FACE_CUSTOM);
+    assert(bind_face_layout() == FACE_XBOX);
+    bind_reset(BIND_DEV_PAD);
     bind_settings_load("bind_key_a", "Tab");
     assert(g_bind_key[BIND_A] == SDL_SCANCODE_TAB && g_bind_ff[BIND_DEV_KEY] == 0);
     bind_settings_load("bind_key_ff", "Tab");

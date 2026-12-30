@@ -523,6 +523,8 @@ IMPORT_HEAD = COMMON + r'''
 #include <sys/stat.h>
 #include "launcher/app/dlc_workflow.h"
 #include "launcher/infra/dialog_paths.h"
+#include "launcher/infra/install_location.h"
+static struct { std::string game_dir_scarlet, game_dir_violet; } g_settings;
 #include "launcher/domain/dlc_model.h"
 extern "C" {
 #include "log_private.h"
@@ -814,6 +816,24 @@ static void test_setup_step(const fs::path &tmp) {
     g_find_packages.clear();     // no DLC there: nothing to say, not the last setup's words either
     assert(import_game_files_step(target, src) && g_procs.empty() && g_dlc_msg.empty() && !g_dlc_failed && g_dlc_pick.empty());
 
+    const auto custom = tmp / "other drive";
+    g_settings.game_dir_scarlet = custom.u8string();
+    assert(!import_game_files_step(custom.u8string(), src));  // offline
+    fs::create_directory(custom);
+    reset();
+    assert(import_game_files_step(custom.u8string(), src));
+    assert(get(custom / "romfs/a") == "data");
+    put(custom / "keep", "untouched");
+    assert(!import_game_files_step(custom.u8string(), src) && get(custom / "keep") == "untouched");
+    const auto wrong = tmp / "wrong game";
+    fs::create_directory(wrong);
+    g_settings.game_dir_violet = wrong.u8string();
+    assert(!import_game_files_step(wrong.u8string(), src) && g_fail == FAIL_VERSION);
+    const auto nested = tmp / "dl/romfs/nested";
+    fs::create_directory(nested);
+    g_settings.game_dir_scarlet = nested.u8string();
+    assert(!import_game_files_step(nested.u8string(), src) && fs::is_empty(nested));
+
     reset();                     // cancelled while the DLC is read: the setup stops, the game's files are in
     g_find_packages = {src + "/teal.nsp"};
     std::atomic<bool> cancel{false};
@@ -852,7 +872,7 @@ SUITES = {
         "launcher/app/launcher_controller.cpp", "launcher/app/build_workflow.cpp", "launcher/app/save_workflow.cpp",
         "launcher/app/notifications.cpp", "launcher/domain/cheats_model.cpp", "launcher/domain/diagnostics_model.cpp",
         "launcher/domain/gameplay_profile.cpp", "launcher/domain/saves_model.cpp", "launcher/infra/file_size_cache.cpp",
-        "launcher/infra/font_store.cpp", "win_zip.cpp"]),
+        "launcher/infra/font_store.cpp", "launcher/domain/party_reader.cpp", "win_zip.cpp"]),
     "import": (None, DLC),
 }
 

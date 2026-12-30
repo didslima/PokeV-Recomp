@@ -93,6 +93,7 @@ struct Rig {
     fs::path dir;
     std::atomic<int> imports{0};
     std::atomic<int> dlc_count{0};
+    std::string destination;
     int font_imports = 0;
     Names packages, fonts;
     std::string keys;
@@ -112,6 +113,11 @@ struct Rig {
         h.import_fonts = [this](const Names &p) { font_imports++, fonts = p; return FontImportResult{}; };
         h.save_hooks.resolve_save_root = [this](GameSlot s) { return (dir / "save" / slot_key(s)).u8string(); };
         production_hooks(h);
+        h.set_custom_game_folder = [this](GameSlot s, const std::string &path, std::string &) {
+            assert(s == GameSlot::Scarlet);
+            destination = path;
+            return true;
+        };
         h.dlc_hooks.import_packages = [this](GameSlot, const std::string &, const Names &p, const std::string &k, const JobContext &) {
             packages = p, keys = k, imports++;
             DlcImportResult r;
@@ -222,6 +228,9 @@ static void test_fonts_and_folder(const fs::path &tmp, How closed) {
         r.settle();
         r.c->request_choose_folder();
         r.settle();
+        r.c->request_choose_game_folder(GameSlot::Scarlet);
+        r.settle();
+        assert(r.destination.empty());
         assert(r.font_imports == 0 && r.c->state().setup_source_dir == "/games/dump");  // (the folder chosen before stays)
         r.assert_untouched(files, 0);
     }
@@ -232,21 +241,25 @@ static void test_fonts_and_folder(const fs::path &tmp, How closed) {
     sdl_answers(open, {"/games/other"});
     r.c->request_choose_folder();
     r.settle();
+    sdl_answers(open, {"/ssd/destination"});
+    r.c->request_choose_game_folder(GameSlot::Scarlet);
+    r.settle();
+    assert(r.destination == "/ssd/destination");
     assert(r.c->state().setup_source_dir == "/games/other");
 }
 
 // A closed dialog leaves the callbacks' inboxes as they were: what was picked before, and not taken yet, stays
 static void test_inboxes(How closed) {
     auto ask = [](SDL_DialogFileCallback cb) { SDL_ShowOpenFileDialog(cb, NULL, NULL, NULL, 0, NULL, true); answered(); };
-    std::string *const one[] = {&g_src, &g_picked_dir, &g_save_pick, &g_export_pick, &g_shell_save_import_pick, &g_shell_save_export_pick, &g_shell_dlc_keys_pick};
+    std::string *const one[] = {&g_src, &g_shell_game_folder_pick, &g_picked_dir, &g_save_pick, &g_export_pick, &g_shell_save_import_pick, &g_shell_save_export_pick, &g_shell_dlc_keys_pick};
     Names *const many[] = {&g_font_picks, &g_shell_font_picks, &g_shell_dlc_pick};
-    GameSlot *const slots[] = {&g_shell_save_import_slot, &g_shell_save_export_slot, &g_shell_dlc_slot, &g_shell_dlc_keys_slot};
+    GameSlot *const slots[] = {&g_shell_game_folder_slot, &g_shell_save_import_slot, &g_shell_save_export_slot, &g_shell_dlc_slot, &g_shell_dlc_keys_slot};
     for (auto *p : one) *p = "/before";
     for (auto *p : many) *p = {"/before"};
     for (auto *p : slots) *p = GameSlot::Scarlet;
     sdl_answers(closed, {});
     for (auto cb : {picked, picked_save, picked_export, picked_fonts, picked_save_shell, picked_export_shell, picked_fonts_shell,
-                    picked_dlc_shell, picked_dlc_keys_shell}) ask(cb);
+                    picked_game_folder_shell, picked_dlc_shell, picked_dlc_keys_shell}) ask(cb);
     for (auto *p : one) assert(*p == "/before");
     for (auto *p : many) assert(*p == Names{"/before"});
     for (auto *p : slots) assert(*p == GameSlot::Scarlet);
@@ -326,13 +339,14 @@ def harness():
     old = ["picked_dlc", "picked_dlc_keys", "picked", "picked_save", "picked_fonts", "picked_mod", "picked_export"]
     new = cut("// One-shot picker inboxes", "// DlcWorkflow's import (worker thread)")
     # (a dialog added later belongs in here)
-    known = {*old, "picked_save_shell", "picked_export_shell", "picked_fonts_shell", "picked_dlc_shell", "picked_dlc_keys_shell"}
+    known = {*old, "picked_game_folder_shell", "picked_save_shell", "picked_export_shell", "picked_fonts_shell", "picked_dlc_shell", "picked_dlc_keys_shell"}
     found = {ln.split("(")[0].split()[-1] for ln in s.splitlines() if ln.startswith("static void SDLCALL ")}
     if found != known:
         sys.exit(f"FAIL: dialog callbacks not covered here: {sorted(found ^ known)}")
     return (HEAD + "".join(cut(f"static void SDLCALL {n}(", "\n}\n") + "}\n" for n in old) + new +
             "static void production_hooks(launcher::LauncherBackendHooks &ctrl_hooks) {\n    SDL_Window *win = NULL;\n" +
-            cut("ctrl_hooks.open_folder_picker = ", "ctrl_hooks.dlc_hooks.find_ryujinx_packages = ") +
+            cut("ctrl_hooks.open_folder_picker = ", "ctrl_hooks.set_custom_game_folder = ") +
+            cut("ctrl_hooks.open_save_import_picker = ", "ctrl_hooks.dlc_hooks.find_ryujinx_packages = ") +
             cut("ctrl_hooks.dlc_hooks.open_package_picker = ", "ctrl_hooks.persist_active_game = ") + "}\n" +
             "static void production_frame(launcher::LauncherController &controller) {\n    const bool use_legacy_shell = false;\n"
             "    pthread_mutex_lock(&g_lock);\n" + cut("std::string fresh_pick;", "std::string cur_job = g_job;") +

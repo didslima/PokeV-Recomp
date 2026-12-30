@@ -23,14 +23,14 @@ HLE_H = '''#pragma once
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         os.makedirs(os.path.join(tmp, 'hle'))
-        for f in ('sv_cross_version.c', 'sv_move_arrival.c'):
+        for f in ('sv_cross_version.c', 'sv_move_arrival.c', 'enhancements.c', 'enhancements.h'):
             shutil.copy(os.path.join(HLE, f), os.path.join(tmp, 'hle', f))
         open(os.path.join(tmp, 'rt.h'), 'w').write(RT_H)
         open(os.path.join(tmp, 'hle.h'), 'w').write(HLE_H)
         exe = os.path.join(tmp, 'test')
         subprocess.run([os.environ.get('CC', 'gcc'), '-std=gnu11', '-D_GNU_SOURCE', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-UNDEBUG', '-I', tmp,
                         os.path.join(HERE, 'test_sv_cross_version.c'), os.path.join(tmp, 'hle', 'sv_cross_version.c'),
-                        os.path.join(tmp, 'hle', 'sv_move_arrival.c'), '-o', exe, '-lpthread', *os.environ.get('TEST_CFLAGS', '').split()], check=True)
+                        os.path.join(tmp, 'hle', 'sv_move_arrival.c'), os.path.join(tmp, 'hle', 'enhancements.c'), '-o', exe, '-lpthread', *os.environ.get('TEST_CFLAGS', '').split()], check=True)
         env = {k: v for k, v in os.environ.items() if not k.startswith('LARECOMP_')}
         subprocess.run([exe], check=True, env=env)
 

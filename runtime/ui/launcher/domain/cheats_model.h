@@ -13,7 +13,8 @@ enum CheatCategory {
     CHEAT_CAT_TRAINING = 2,
     CHEAT_CAT_TMS = 3,
     CHEAT_CAT_SHINY = 4,
-    N_CHEAT_CATS = 5,
+    CHEAT_CAT_GAMEPLAY = 5,
+    N_CHEAT_CATS = 6,
 };
 
 struct CheatEntry {

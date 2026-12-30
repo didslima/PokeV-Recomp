@@ -145,7 +145,7 @@ static void stick_mouse_rows() {
 
 // Devices: each connected controller by name (they share one set of bindings; the name picks the button names), or
 // "Controller" when none is connected (bindings for one connected later), then the keyboard.
-struct Device { SDL_JoystickID id; char name[64]; int fam; bool pad; };
+struct Device { SDL_JoystickID id; char name[64]; int fam; bool pad, hides; };  // hides: input_pad_hides_extra
 static int pad_fam(SDL_JoystickID id) {
     if (!id || getenv("LARECOMP_PAD_TYPE")) return bind_label_family();  // (none / a test pretending one)
     return input_family_of_type(SDL_GetGamepadTypeForID(id));
@@ -156,6 +156,7 @@ static int list_devices(Device *d, int cap) {
     for (int i = 0; i < np && n < cap - 1; i++) {
         const char *nm = SDL_GetGamepadNameForID(ids[i]);
         d[n].id = ids[i], d[n].pad = true, d[n].fam = pad_fam(ids[i]);
+        d[n].hides = input_pad_hides_extra(SDL_GetGamepadVendorForID(ids[i]), SDL_GetGamepadProductForID(ids[i]));
         snprintf(d[n].name, sizeof d[n].name, "%s", nm && *nm ? nm : TR("Controller", "Controle"));
         if (strlen(d[n].name) > 30) strcpy(d[n].name + 27, "...");  // (fits beside DEVICE)
         n++;
@@ -223,7 +224,7 @@ static void watch_results(int fam, char *msg, size_t cap) {
 static bool nav_on_item(void) { return ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible; }
 
 static void configure_inputs(float scale) {
-    Device devs[9];
+    Device devs[9] = {};
     int nd = list_devices(devs, 9), di = -1;
     for (int i = 0; i < nd; i++)
         if (devs[i].pad == g_dev_pad && (!g_dev_pad || devs[i].id == g_dev_id)) di = i;
@@ -321,6 +322,17 @@ static void configure_inputs(float scale) {
                                          "usa o botão, e os dois acontecem."));
             ImGui::PopTextWrapPos();
         }
+        if (devs[di].hides) {  // (a press of L4 does nothing at all there: nothing else would tell the player why)
+            ImGui::Spacing();
+            ImGui::PushTextWrapPos(0);
+            ImGui::TextUnformatted(TR("L4 and R4: this 8BitDo controller is in Xbox mode, which doesn't send them. To use them, hold "
+                                      "Home + B until it turns off, then hold Home + B again to turn it on (with a cable: hold B "
+                                      "while plugging it in). Home + X goes back to Xbox mode.",
+                                      "L4 e R4: este controle 8BitDo está no modo Xbox, que não envia esses botões. Para usá-los, "
+                                      "segure Home + B até ele desligar e segure Home + B de novo para ligar (com cabo: segure B ao "
+                                      "conectar). Home + X volta ao modo Xbox."));
+            ImGui::PopTextWrapPos();
+        }
     }
     opt_split_end();
 }
@@ -402,6 +414,22 @@ extern "C" void controls_tab_draw(float scale) {
                       "Applies from the next start.",
                       "Os ícones de botões que o jogo mostra. Auto: os do controle conectado (os do teclado se não houver "
                       "controle). Vale a partir do próximo início."));
+    }
+    {
+        const char *const names[] = {TR("Nintendo (A on the right)", "Nintendo (A à direita)"),
+                                     TR("Xbox (A at the bottom)", "Xbox (A embaixo)"), TR("Custom", "Personalizado")};
+        int v = bind_face_layout();
+        if (opt_choice(TR("A / B / X / Y layout", "Layout de A / B / X / Y"), &v, names, v == FACE_CUSTOM ? 3 : 2, FACE_SWITCH,
+                       TR("Where the controller's A, B, X and Y are, all four at once. Nintendo: also for a controller with "
+                          "Nintendo's letters that the system takes for an Xbox one (8BitDo). Button icons only chooses the "
+                          "drawings.",
+                          "Onde ficam o A, B, X e Y do controle, os quatro de uma vez. Nintendo: também para um controle com as "
+                          "letras da Nintendo que o sistema toma por um de Xbox (8BitDo). Ícones dos botões só escolhe os "
+                          "desenhos."))) {
+            bind_face_layout_set(v);
+            settings_save();
+            launcher_prompts_refresh();  // (the icons name what the bindings press: as after a capture)
+        }
     }
     opt_toggle(TR("Battle moves by position", "Golpes por posição"), &g_settings.battle_abxy_position, false,
                TR("While ZL is held, the controller's A / B / X / Y go by position (the Switch's A on the right), so each "

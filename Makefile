@@ -51,7 +51,7 @@ GEN_OBJ  := $(patsubst %.c,$(B)/obj/%.o,$(patsubst $(GEN)/%,%,$(GEN_SRC))) $(B)/
 RT_SRC   := $(wildcard runtime/*.c runtime/*.cpp) $(wildcard runtime/hle/*.c) $(wildcard runtime/services/*.c) \
             $(wildcard runtime/nvn/*.c) $(wildcard runtime/nvn/maxwell/*.c) runtime/platform/$(PLATFORM).c
 RT_HDRS  := $(wildcard runtime/*.h runtime/game_addresses/*.h runtime/services/*.h) $(wildcard runtime/platform/*.h) $(wildcard runtime/nvn/*.h) \
-            $(wildcard runtime/nvn/maxwell/*.h) $(wildcard runtime/nvn/vulkan/*.h) \
+            $(wildcard runtime/hle/*.h) $(wildcard runtime/nvn/maxwell/*.h) $(wildcard runtime/nvn/vulkan/*.h) \
             $(wildcard runtime/ui/*.h runtime/ui/design/*.h runtime/ui/launcher/*/*.h)
 UI_MM    := $(wildcard runtime/ui/*.mm runtime/ui/launcher/infra/*.mm)
 UI_CPP   := $(wildcard runtime/ui/*.cpp runtime/ui/design/*.cpp runtime/ui/launcher/*/*.cpp)
@@ -70,10 +70,30 @@ DEPINC   := -I$(SDL)/include -I$(FFMPEG)/include -I$(OPUS)/include
 LDFLAGS  := -L$(SDL)/lib -lSDL3 -Wl,-rpath,$(SDL)/lib -L$(FFMPEG)/lib -lavformat -lavcodec -lavutil -lswscale -Wl,-rpath,$(FFMPEG)/lib \
             $(if $(wildcard $(OPUS)/lib/libopus.a),$(OPUS)/lib/libopus.a,-L$(OPUS)/lib -lopus) \
             -framework CoreFoundation -framework Foundation -framework Metal -framework MetalFX -framework QuartzCore -framework AppKit -framework ImageIO -framework CoreGraphics -framework UniformTypeIdentifiers
+# RENDERER=vulkan: the Vulkan renderer of Windows / Linux, on a Vulkan driver for Metal (KosmicKrisp, macOS 26+). VKDEPS:
+# prefix with the Vulkan headers and loader, and shaderc. Default: the Metal renderer
+RENDERER ?= metal
+ifeq ($(RENDERER),vulkan)
+VKDEPS   ?= /opt/homebrew
+DEPINC   += -I$(VKDEPS)/include
+LDFLAGS  += -L$(VKDEPS)/lib -lvulkan.1 -lshaderc_shared.1 -Wl,-rpath,$(VKDEPS)/lib -Wl,-U,___llvm_profile_write_file
+OSFLAGS  := -Wno-format
+BACKEND_SRC := $(wildcard runtime/nvn/vulkan/*.c) $(wildcard runtime/nvn/vulkan/*.cpp)
+BACKEND_OBJ := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/%.o,$(BACKEND_SRC)))
+IMGUI_OBJ += $(B)/imgui/imgui_impl_vulkan.o
+UIFLAGS  := -x c++
+else
+OSFLAGS  := -DRT_METAL
 BACKEND_SRC := $(wildcard runtime/nvn/*.m)
 BACKEND_OBJ := $(patsubst runtime/%.m,$(B)/rt/%.o,$(BACKEND_SRC))
 IMGUI_OBJ += $(B)/imgui/imgui_impl_metal.o
-UIFLAGS  := -fobjc-arc
+UIFLAGS  := -fobjc-arc -DRT_METAL
+endif
+# Record SDK 11.0 in the executable: with 13.0 or newer, macOS 27 puts malloc's reservations into the guest window
+# [GUEST_LO, GUEST_HI) and the app exits at start ("guest address range ... is not free"; issue #270).
+# Override with MACOS_SDK= (empty: linker default) when testing newer macOS / SDK behavior.
+MACOS_SDK ?= 11.0
+LDFLAGS  += $(if $(MACOS_SDK),-Wl$(comma)-platform_version$(comma)macos$(comma)$(or $(MACOS_MIN),$(shell sw_vers -productVersion))$(comma)$(MACOS_SDK))
 GAMELIB  := $(B)/lasgame.dylib
 GAMELIB_LDFLAGS := -dynamiclib -undefined dynamic_lookup  # (the runtime functions it calls: the app's own)
 GAMELIB_SHARED := -shared -Wl,-undefined,dynamic_lookup  # (the same, for the start screen's build: zig cc)
@@ -111,6 +131,7 @@ LDFLAGS  := -fuse-ld=lld -Wl,--stack,16777216 $(if $(DEPS),-L$(DEPS)/lib) -lSDL3
             $(if $(RELEASE),-Wl$(comma)--subsystem$(comma)windows)  # release: no console window (log -> lasrecomp.log + lasrecomp-backup-*.log)
 BACKEND_SRC := $(wildcard runtime/nvn/vulkan/*.c) $(wildcard runtime/nvn/vulkan/*.cpp)
 BACKEND_OBJ := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/%.o,$(BACKEND_SRC)))
+RT_SRC   += runtime/platform/switch2_usbip.c
 BACKEND_OBJ += $(B)/rt/platform/windows_rc.o  # the .exe's icon (Explorer, taskbar)
 WINDRES  ?= windres
 IMGUI_OBJ += $(B)/imgui/imgui_impl_vulkan.o
@@ -124,7 +145,7 @@ endif
 
 # GAMELIB_ID: what the game code library is built from (the generator, the headers it is compiled against, the
 # flags). A library with another id is rebuilt by the start screen, never loaded.
-GAMELIB_SRCS := tools/game_addresses.py runtime/game_addresses/versions.h $(wildcard runtime/game_addresses/patches_v*.h) tools/gen.py tools/lifter.py tools/analyze.py tools/nso.py tools/passes.py tools/patches.py \
+GAMELIB_SRCS := tools/game_addresses.py runtime/game_addresses/versions.h $(wildcard runtime/game_addresses/patches_v*.h) tools/gen.py tools/chunk_bounds.py tools/lifter.py tools/analyze.py tools/nso.py tools/patches.py \
                 tools/simd_c.py tools/flagfuse.py tools/regpromote.py tools/scratchpromote.py tools/za_patches.py tools/pla_patches.py tools/sv_patches.py tools/rando/patch_variants.json tools/gamelib_entry.c runtime/hle/hle_symbols.txt \
                 runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h
 GAMELIB_ID := $(shell (cat $(GAMELIB_SRCS); echo '$(GENFLAGS)') | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
@@ -191,27 +212,50 @@ $(B)/tp/pokopia-coop/%.o: third_party/pokopia-coop/%.c $(wildcard third_party/po
 	@mkdir -p $(dir $@)
 	$(CC) -std=c11 -O2 -g -D_GNU_SOURCE -D_CRT_SECURE_NO_WARNINGS -DWIN32_LEAN_AND_MEAN -Wno-format-truncation -c $< -o $@
 
+PYTHON ?= $(shell command -v python3 >/dev/null 2>&1 && echo python3 || echo python)
+
 # SMAA (third_party/smaa, MIT): the reference shader as a C string for runtime/nvn/smaa_data.c (both backends build
 # their passes from it); the non-ASCII bytes in its comments become '?', and its CRLF line ends plain LF (a CR left in
 # the string literals ends them early on macOS clang)
 $(B)/inc/smaa_hlsl.inc: third_party/smaa/SMAA.hlsl tools/file_to_c_string.py
 	@mkdir -p $(dir $@)
-	python tools/file_to_c_string.py smaa $< $@
+	$(PYTHON) tools/file_to_c_string.py smaa $< $@
 $(B)/rt/nvn/smaa_data.o: $(B)/inc/smaa_hlsl.inc
 $(B)/rt/nvn/smaa_data.o: RTFLAGS += -I$(B)/inc -Ithird_party/smaa/Textures
+
+# AMD FSR 3 frame generation (Vulkan, MIT)
+FFX      := third_party/FidelityFX
+FFX_SRC  := $(FFX)/sdk/src/components/frameinterpolation/ffx_frameinterpolation.cpp \
+            $(FFX)/sdk/src/components/opticalflow/ffx_opticalflow.cpp \
+            $(FFX)/sdk/src/backends/vk/ffx_vk.cpp \
+            $(wildcard $(FFX)/sdk/src/shared/*.cpp)
+FFX_OBJ  := $(patsubst $(FFX)/sdk/src/%.cpp,$(B)/ffx/%.o,$(FFX_SRC))
+FFX_INC  := -I$(FFX)/sdk/include -I$(FFX)/sdk/src/components -I$(FFX)/sdk/src/shared -I$(FFX)/sdk/src/backends/shared
+$(B)/ffx/%.o: $(FFX)/sdk/src/%.cpp $(FFX)/ffx_compat.h
+	@mkdir -p $(dir $@)
+	$(CXX) -O2 -g -std=c++17 -w $(FFX_FLAGS) -I$(FFX)/sdk/include/FidelityFX/gpu $(DEPINC) -c $< -o $@
+# FSR 2 exports a different ABI under some of the same names.
+FFX_FLAGS := -include $(FFX)/ffx_compat.h $(FFX_INC) -I$(FFX)/spirv \
+    $(addprefix -D,ffxGetDeviceVK=fgGetDeviceVK ffxGetCommandListVK=fgGetCommandListVK \
+    ffxAssertReport=fgAssertReport ffxAssertSetPrintingCallback=fgAssertSetPrintingCallback)
+$(B)/rt/nvn/vulkan/framegen.o: CXXFLAGS += $(FFX_FLAGS)
+$(B)/rt/nvn/vulkan/framegen.o: $(FFX)/spirv/ffx_shaders_vk.h $(FFX)/ffx_compat.h
+ifneq ($(filter %vulkan/exec.o,$(BACKEND_OBJ)),)
+BACKEND_OBJ += $(FFX_OBJ)
+endif
 
 # AMD FSR 2 (third_party/fsr2, MIT): its API and Vulkan backend, and its GLSL shaders as {name, text} pairs for
 # runtime/nvn/vulkan/fsr2_shaders.cpp (compiled at run time with shaderc: no precompiled permutations)
 FSR2_SHADERS := $(wildcard third_party/fsr2/shaders/*.h third_party/fsr2/shaders/*.glsl)
 $(B)/inc/fsr2_shaders.inc: $(FSR2_SHADERS) tools/file_to_c_string.py
 	@mkdir -p $(dir $@)
-	python tools/file_to_c_string.py fsr2 $@ $(FSR2_SHADERS)
+	$(PYTHON) tools/file_to_c_string.py fsr2 $@ $(FSR2_SHADERS)
 $(B)/rt/nvn/vulkan/fsr2_shaders.o: $(B)/inc/fsr2_shaders.inc
 $(B)/rt/nvn/vulkan/fsr2_shaders.o: CXXFLAGS += -I$(B)/inc
 FSR2_OBJ := $(B)/fsr2/ffx_fsr2.o $(B)/fsr2/ffx_assert.o $(B)/fsr2/vk/ffx_fsr2_vk.o
 # (FFX_GCC: FidelityFX's own switch for an empty FFX_API - without it every API function is __declspec(dllexport),
 # which only Windows' clang accepts; Linux: "'__declspec' attributes are not enabled")
-ifeq ($(PLATFORM),linux)
+ifneq ($(PLATFORM),windows)
 $(FSR2_OBJ) $(B)/rt/nvn/vulkan/fsr2.o $(B)/rt/nvn/vulkan/fsr2_shaders.o: CXXFLAGS += -DFFX_GCC
 endif
 $(B)/fsr2/%.o: third_party/fsr2/%.cpp
@@ -222,7 +266,7 @@ $(B)/fsr2/%.o: third_party/fsr2/%.cpp
 # as a C string for runtime/nvn/shader_prep.c
 $(B)/inc/shader_variants.inc: runtime/nvn/shader_variants.txt tools/file_to_c_string.py
 	@mkdir -p $(dir $@)
-	python tools/file_to_c_string.py variants $< $@
+	$(PYTHON) tools/file_to_c_string.py variants $< $@
 $(B)/rt/nvn/shader_prep.o: $(B)/inc/shader_variants.inc
 $(B)/rt/nvn/shader_prep.o: RTFLAGS += -I$(B)/inc
 # the shader translator's id: part of the shader caches' tag (shader_cache_tag), so a changed translator rebuilds them
@@ -333,7 +377,7 @@ WIN_B    := build/win-release
 deps-windows:
 	tools/build_deps_windows.sh
 dist:
-	@[ -f build/deps-win/lib/libavcodec.dll.a ] || { echo "make deps-windows first (LGPL FFmpeg)"; exit 1; }
+	@[ -f build/deps-win/lib/libavcodec.dll.a ] && [ -f build/deps-win/bin/SDL3.dll ] || { echo "make deps-windows first (SDL3 and LGPL FFmpeg)"; exit 1; }
 	@[ -d build/helper/rando-gen ] || { echo "make rando-helper first (the seed generator)"; exit 1; }
 	@[ -d build/helper/lasgen ] || { echo "make gen-helper first (the game code generator)"; exit 1; }
 	@[ -x build/zig/zig.exe ] || { echo "tools/fetch_zig.sh first (the compiler)"; exit 1; }
@@ -353,10 +397,14 @@ dist:
 	cp third_party/fonts/NotoSansSC/OFL.txt "$(DIST)/NotoSansSC-OFL.txt"
 	cp third_party/fonts/DejaVu/DejaVuSans.ttf third_party/fonts/DejaVu/DejaVuSans-Bold.ttf "$(DIST)/"  # (last-resort fonts, free license)
 	cp third_party/fonts/DejaVu/LICENSE "$(DIST)/DejaVu-LICENSE.txt"
+	cp third_party/FidelityFX/LICENSE.txt "$(DIST)/FidelityFX-LICENSE.txt"
+	cp third_party/FidelityFX/SavageWind-LICENSE.txt "$(DIST)/"
+	cp DLSSG-NOTICES.txt "$(DIST)/"
 	cp README.md LICENSE "$(DIST)/"  # (licenses and source links of the bundled components: README "License")
 	cp -R build/helper/rando-gen "$(DIST)/"
 	PATH="$(CURDIR)/build/deps-win/bin:$$PATH" ldd $(WIN_B)/PokeV-Recomp.exe | awk '(/ucrt64/ || /deps-win/) && !/vulkan-1/ {print $$3}' | sort -u | \
 	    xargs -I{} cp -u {} "$(DIST)/"
+	cp build/deps-win/bin/SDL3.dll build/deps-win/bin/libusb-1.0.dll build/deps-win/SDL3-LICENSE.txt build/deps-win/libusb-COPYING.txt "$(DIST)/"
 	! ls "$(DIST)" | grep -iE 'x264|x265|xvid|postproc'  # (no GPL codec libraries in the release)
 	cd build/dist && if command -v zip >/dev/null; then zip -qr "PokeV-Recomp-$(VERSION)-windows.zip" "PokeV-Recomp"; \
 	    else /c/Windows/System32/tar.exe -a -cf "PokeV-Recomp-$(VERSION)-windows.zip" "PokeV-Recomp"; fi

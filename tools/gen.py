@@ -17,6 +17,7 @@ from collections import Counter
 import unicorn as uc
 from unicorn import arm64_const as A
 
+import chunk_bounds
 import flagfuse
 import regpromote
 import scratchpromote
@@ -642,9 +643,13 @@ def main():
     ap.add_argument('base', type=lambda s: int(s, 0))
     ap.add_argument('outdir')
     ap.add_argument('--hle')
-    ap.add_argument('--chunk', type=int, default=1500)  # functions per file at most
+    ap.add_argument('--chunk', type=int, default=1500)  # functions per file at most (size-based / --new-chunk-bounds)
     ap.add_argument('--chunk-bytes', type=int, default=1500000)  # and about this much C (even compile times)
-    ap.add_argument('--big-fn', type=int, default=100000)  # bytes of C from which a function gets its own file
+    ap.add_argument('--big-fn', type=int, default=100000)  # bytes of C from which a function gets its own file (size-based)
+    ap.add_argument('--addr-stride', type=lambda s: int(s, 0), default=0x18000)  # fixed .text bytes per file without saved bounds (0: by size)
+    ap.add_argument('--big-fn-insns', type=int, default=1500)  # ARM64 insns for solo file under --addr-stride (keeps giant count balanced)
+    ap.add_argument('--new-chunk-bounds', action='store_true',
+                    help='cut the files by size and save the cuts for this module build (tools/chunk_bounds.py)')
     ap.add_argument('--limit', type=int, default=0)
     ap.add_argument('--simd', choices=('asm', 'c'),
                     default='asm' if platform.machine().lower() in ('arm64', 'aarch64') else 'c')
@@ -760,43 +765,112 @@ def main():
     order = sorted(entries)
     if args.limit:
         order = order[:args.limit]
-    nchunks = 0
-    ci = 0
-    pending = None  # (address, lines, refs) of a big function that starts the next file
-    while ci < len(order) or pending:
-        body, refs, size, fns = [], set(), 0, []
-        while (pending or ci < len(order)) and len(fns) < args.chunk and size < args.chunk_bytes:
-            if pending:
-                a, lines, r = pending
-                pending = None
-            else:
-                a = order[ci]
-                ci += 1
-                end, labels, tables = entries[a]
-                lines = m.emit_function(a, end, labels, tables, hle)
-                r = getattr(m, '_refs', set())
-                m._refs = set()
-            n = sum(len(l) + 1 for l in lines)
-            if n > args.big_fn and fns:  # (a big function gets a file of its own: they compile in parallel)
-                pending = (a, lines, r)
-                break
+
+    def render(a):
+        end, labels, tables = entries[a]
+        lines = m.emit_function(a, end, labels, tables, hle)
+        r = getattr(m, '_refs', set())
+        m._refs = set()
+        return a, lines, r
+
+    def by_size():
+        """Files of at most --chunk functions and about --chunk-bytes of C; a big function gets a file of its own
+        (they compile in parallel). Used for --plugin, --addr-stride 0, and --new-chunk-bounds."""
+        ci, pending = 0, None
+        while ci < len(order) or pending:
+            fns, size = [], 0
+            while (pending or ci < len(order)) and len(fns) < args.chunk and size < args.chunk_bytes:
+                if pending:
+                    f, pending = pending, None
+                else:
+                    f = render(order[ci])
+                    ci += 1
+                n = sum(len(l) + 1 for l in f[1])
+                if n > args.big_fn and fns:
+                    pending = f
+                    break
+                fns.append(f)
+                size += n
+                if n > args.big_fn:
+                    break
+            yield fns
+
+    def by_bounds(starts):
+        """File k holds the functions from starts[k] up to starts[k + 1] (the first file also anything before
+        starts[0]): a changed function changes only its own file, whatever happens before it."""
+        k, fns = 0, []
+        for a in order:
+            j = max(bisect.bisect_right(starts, a) - 1, 0)
+            while j > k:
+                yield fns
+                fns, k = [], k + 1
+            fns.append(render(a))
+        while k < len(starts):
+            yield fns
+            fns, k = [], k + 1
+
+    def by_addr_stride(stride, big_insns):
+        """Deterministic fixed-address buckets (stride bytes of .text) with giant functions (>= big_insns) isolated
+        in their own file so runtime/gamebuild.c cold_giant() keeps defs == 1. Boundaries depend only on the NSO's
+        immutable function addresses, so a patch or lifter change never shifts later files."""
+        big_bytes = big_insns * 4 if big_insns > 0 else 0
+        fns, cur_bucket = [], None
+        for a in order:
+            end = entries[a][0]
+            if big_bytes and (end - a) >= big_bytes:
+                if fns:
+                    yield fns
+                    fns, cur_bucket = [], None
+                yield [render(a)]
+                continue
+            bucket = (a - args.base) // stride
+            if fns and bucket != cur_bucket:
+                yield fns
+                fns = []
+            cur_bucket = bucket
+            fns.append(render(a))
+        if fns:
+            yield fns
+
+    key = m.nso.build_id[:16]
+    saved = None if (args.new_chunk_bounds or args.plugin or args.limit) else chunk_bounds.BOUNDS.get(key)
+    if saved:
+        chunks = by_bounds([args.base + o for o in saved[1]])
+    elif args.new_chunk_bounds or args.plugin or args.addr_stride <= 0:
+        chunks = by_size()
+    else:
+        chunks = by_addr_stride(args.addr_stride, args.big_fn_insns)
+
+    nchunks = done = 0
+    firsts = []
+    for fns in chunks:
+        body, refs = [], set()
+        for a, lines, r in fns:
             body += lines
-            size += n
-            fns.append(a)
             refs |= r
-            if n > args.big_fn:
-                break
+        firsts.append(fns[0][0] if fns else None)
+        done += len(fns)
         path = os.path.join(args.outdir, f'{args.name}_{nchunks:03d}.c')
         text = ['#include "cpu.h"\n' + ('#include "simd.h"\n' if m.lifter.sc else '')]
         text += [f'void {fname(r)}(Cpu *c);\n' for r in sorted(refs)]
-        text += [f'void {sanitize(hle[a])}(Cpu *c);\n' for a in sorted(set(hle) & set(fns))]
+        text += [f'void {sanitize(hle[a])}(Cpu *c);\n' for a in sorted(set(hle) & {a for a, _, _ in fns})]
         text += ['\n'.join(body), '\n']
         write_if_changed(path, ''.join(text))
         nchunks += 1
         # (the start screen's setup reads these for its progress bar: runtime/gamebuild.c)
-        print(f'{args.name}: progress {ci}/{len(order)} files {nchunks}', file=sys.stderr, flush=True)
+        print(f'{args.name}: progress {done}/{len(order)} files {nchunks}', file=sys.stderr, flush=True)
+    if args.new_chunk_bounds:
+        what = args.name
+        if args.name == 'main' and main_build in SV_BUILDS:
+            what = f'{args.name} SV {SV_BUILDS[main_build]}'
+        elif args.name == 'main' and main_build in ZA_BUILDS:
+            what = f'{args.name} ZA'
+        elif args.name == 'main' and main_build in PLA_BUILDS:
+            what = f'{args.name} PLA {PLA_BUILDS[main_build]}'
+        chunk_bounds.save(key, what, [a - args.base for a in firsts if a is not None])
+        print(f'{args.name}: saved {nchunks} file cuts for build {key} to tools/chunk_bounds.py', file=sys.stderr)
     for fn in os.listdir(args.outdir):  # an earlier run's extra chunks
-        mm = re.fullmatch(re.escape(args.name) + r'_(\d{3})\.c', fn)
+        mm = re.fullmatch(re.escape(args.name) + r'_(\d{3,})\.c', fn)
         if mm and int(mm.group(1)) >= nchunks:
             os.remove(os.path.join(args.outdir, fn))
     import io

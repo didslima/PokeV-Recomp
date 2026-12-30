@@ -49,11 +49,17 @@ const char *bind_pad_label(int host, int fam); // controller button in the pad f
 const char *bind_key_label(int scancode);
 int bind_label_family(void);                   // the connected controller's family (also on the start screen)
 int bind_prompts_auto(void);                   // what "Auto" button icons are now (PROMPTS_*)
+bool input_pad_hides_extra(int vendor, int product); // runtime/hle/input.c: an 8BitDo in Xbox mode, L4 / R4 not sent (issue #223)
 int input_family_of_type(int sdl_gamepad_type); // runtime/hle/input.c: 0 Nintendo, 1 Xbox (or labelled like one), 2 PS
 int input_menu_family(uint32_t sdl_joystick_id); // runtime/hle/input.c: our menus' layout for that pad (0: any)
 void bind_reset(int dev);
 bool bind_is_default(int dev);
 bool bind_is_default_slot(int dev, int slot);
+// The controller's A / B / X / Y as a whole: the Switch's places (A on the right; Nintendo controllers and those with
+// Nintendo's letters), an Xbox controller's letters (A at the bottom, X and Y the other way round too), or neither.
+enum { FACE_SWITCH, FACE_XBOX, FACE_CUSTOM };
+int bind_face_layout(void);
+void bind_face_layout_set(int layout);         // all four at once; another input on one of them swaps (as a capture)
 
 // "Click a binding, then press": begun from the UI; the next press (any thread's SDL event) is taken. Escape cancels,
 // as does BIND_CAPTURE_MS without a press. On a conflict the two inputs swap.

@@ -19,6 +19,7 @@
 #include "kernel.h"
 #include "rando.h"
 #include "platform.h"
+#include "hle/enhancements.h"
 #include "gamebuild.h"  // (gamelib_old_cpu)
 #include <stdio.h>
 #if defined(__x86_64__) || defined(__i386__)
@@ -117,7 +118,11 @@ __attribute__((constructor(101))) static void reserve_guest_space(void) {
     const char *tries = getenv("LARECOMP_REEXEC");
     int n = tries ? atoi(tries) : 0;
     if (n >= 20) {
-        fprintf(stderr, "FATAL: guest address range %llx-%llx is not free\n", GUEST_LO, GUEST_HI);
+        plat_init();  // (sets up the session log when started without a terminal, so the failure isn't silent)
+        const char *why = getenv("LARECOMP_REEXEC_WHY");
+        rt_fatal_msg("guest address range %llx-%llx is not free%s%s\n", GUEST_LO, GUEST_HI,
+                     why && *why ? ": " : "", why && *why ? why : "");
+        plat_fatal_notice();
         exit(1);
     }
     char buf[16];
@@ -263,6 +268,8 @@ static void boot(const char *root) {
         const GameIdentity *gid = game_identity_for_dir(root);
         fs_set_save_root(game_identity_save_root(gid, save_root, sizeof save_root));
         fs_set_game_slot(gid && gid->slot ? gid->slot : "violet");
+        rt_enhancements_clear();
+        if (gid && gid->slot) rt_enhancements_load(gid->slot);
         if (gid) LOG("[main] game: %s %s (save root: %s)\n", gid->game, gid->version, save_root);
         // the save folder is in use from here until teardown() returns to the start screen (F1) or the process ends; an
         // in-place game restart keeps it. The start screen of another copy won't edit, import or restore over it
@@ -287,7 +294,7 @@ static void boot(const char *root) {
     }
     loader_load(exefs);
     rando_boot();  // the chosen seed's data patches go into the freshly loaded module
-    { extern void settings_load(void); settings_load(); }
+    { extern void settings_load(void); extern void settings_log_active(void); settings_load(); settings_log_active(); }
     {
         extern const char *fs_game_slot(void);
         extern void rt_sv_shiny_rate_set_slot(const char *slot);
@@ -418,7 +425,15 @@ int main(int argc, char **argv) {
     const char *prep_dlcs[MAX_PREP_DLCS] = {0};
     int prep_dlc_count = 0;
     for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--play")) skip_launcher = true;
+        if (!strcmp(argv[i], "--play")) {  // (--play [scarlet|violet]: that game, whatever larecomp.ini says - issue #217)
+            skip_launcher = true;
+            const char *next = i + 1 < argc ? argv[i + 1] : "-";
+            // (a game folder may follow instead, as before; a word that is neither is a misspelt game, refused below)
+            if (game_identity_slot_arg(next) ||
+                (next[0] != '-' && strcmp(next, "extracted") && !strpbrk(next, "/\\") && !realpath(next, arg_root)))
+                cli_game_slot = argv[++i];
+        }
+        else if (!strncmp(argv[i], "--play=", 7)) skip_launcher = true, cli_game_slot = argv[i] + 7;
         else if (!strcmp(argv[i], "--prepare")) prepare = true;
         else if (take_flag_value(argc, argv, &i, "--game", &v))
             prep_game = resolve_cli_path(v, prep_game_buf, sizeof prep_game_buf);
@@ -450,6 +465,7 @@ int main(int argc, char **argv) {
         else if (take_flag_value(argc, argv, &i, "--title-keys", &v))
             prep_tkeys = resolve_cli_path(v, prep_tkeys_buf, sizeof prep_tkeys_buf);
         else if (take_flag_value(argc, argv, &i, "--game-slot", &cli_game_slot)) {}
+        else if (!strcmp(argv[i], "--game-slot")) cli_game_slot = "";  // (nothing after it)
         else if (take_flag_value(argc, argv, &i, "--data", &v)) {
 #ifdef _WIN32
             _putenv_s("LARECOMP_DATA_ROOT", v);
@@ -459,6 +475,19 @@ int main(int argc, char **argv) {
         }
         else if (argv[i][0] != '-' && !realpath(argv[i], arg_root)) { root = argv[i]; explicit_root = true; }  // (relative to where we started)
         else if (argv[i][0] != '-') { root = arg_root; explicit_root = true; }
+    }
+    if (cli_game_slot) {  // (a misspelt game used to start the settings' one without a word)
+        const char *slot = game_identity_slot_arg(cli_game_slot);
+        if (!slot) {
+            char msg[256];
+            snprintf(msg, sizeof msg, "Unknown game \"%.64s\" on the command line: use scarlet or violet, "
+                     "as in --play scarlet.", cli_game_slot);
+            fprintf(stderr, "%s\n", msg);
+            if (!prepare && !no_launcher)  // (a shortcut has no console to read it in; scripts have no one to click OK)
+                SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "PokeV-Recomp", msg, NULL);
+            return 1;
+        }
+        cli_game_slot = slot;
     }
     rt_paths_init();  // the data root becomes the working directory (runtime/paths.h)
     static char resolved_root[1024];
@@ -471,7 +500,8 @@ int main(int argc, char **argv) {
         } else {
             settings_load();
             const char *slot = game_identity_active_slot(g_settings.active_game, cli_game_slot);
-            game_identity_resolve_dir(slot, resolved_root, sizeof resolved_root);
+            const char *custom_dir = !strcmp(slot, "scarlet") ? g_settings.game_dir_scarlet : g_settings.game_dir_violet;
+            game_identity_resolve_dir_custom(slot, custom_dir, resolved_root, sizeof resolved_root);
             root = resolved_root;
         }
     }
@@ -531,8 +561,23 @@ int main(int argc, char **argv) {
             extern void launcher_run(char *root, size_t root_cap);
             launcher_run(active_root, sizeof active_root);
         }
+        {
+            extern void online_presence_start(const char *data_root, bool enabled);
+            extern void online_presence_set_state(const char *state, const char *game_slot);
+            const GameIdentity *pgid = game_identity_for_dir(active_root);
+            const char *pslot = (pgid && pgid->slot) ? pgid->slot : "violet";
+            online_presence_start(rt_data_root(), g_settings.online_presence);
+            online_presence_set_state("game", pslot);
+        }
         boot(active_root);
         int kind = ui_run();  // window and input on the main thread; returns when a reboot is requested
+        if (kind == RT_REBOOT_TITLE) {
+            extern void online_presence_set_state(const char *state, const char *game_slot);
+            online_presence_set_state("launcher", "violet");
+        } else {
+            extern void online_presence_stop(void);
+            online_presence_stop();
+        }
         teardown(kind == RT_REBOOT_TITLE);
         title = kind == RT_REBOOT_TITLE;
     }

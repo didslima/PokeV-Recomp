@@ -48,6 +48,9 @@ static void refused(const char *dir, const char *name, const uint8_t id[8], cons
 int main(int argc, char **argv) {
     if (argc != 2) { fprintf(stderr, "usage: %s <scratch dir>\n", argv[0]); return 2; }
     const char *dir = argv[1];
+    char resolved[1100];
+    CHECK(!strcmp(game_identity_resolve_dir_custom("violet", dir, resolved, sizeof resolved), dir));
+    CHECK(!strcmp(game_identity_resolve_dir_custom("scarlet", "offline/ssd", resolved, sizeof resolved), "offline/ssd"));
     char p[1100], desc[160];
     uint8_t id[8];
 
@@ -99,6 +102,11 @@ int main(int argc, char **argv) {
         }
     CHECK(supported == 2);
 
+    // a game named on the command line (--play scarlet, --game-slot violet: issue #217)
+    CHECK(game_identity_slot_arg("scarlet") && !strcmp(game_identity_slot_arg("scarlet"), "scarlet"));
+    CHECK(game_identity_slot_arg("Violet") && !strcmp(game_identity_slot_arg("Violet"), "violet"));
+    CHECK(!game_identity_slot_arg("scarlett") && !game_identity_slot_arg("scarle") && !game_identity_slot_arg(""));
+    CHECK(!game_identity_slot_arg(NULL) && !game_identity_slot_arg("extracted"));
     if (failures) { fprintf(stderr, "%d check(s) failed\n", failures); return 1; }
     printf("all checks passed\n");
     return 0;

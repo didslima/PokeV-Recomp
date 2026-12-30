@@ -31,6 +31,9 @@
 #include "ray_scene.h"
 #include "ray_view.h"
 #include "vk_fsr2.h"
+#include "framegen.h"
+#include "fg_timing.h"
+#include "../../ui/menu.h"
 #include "vk_dlaa.h"
 #include "vk_xess.h"
 #include "../renderer.h"
@@ -84,6 +87,7 @@ static uint32_t skip_why[4096];
 static uint64_t stat_xfb_sessions;  // vertex stream bytes bound from the vertex cache / from host memory
 static uint64_t stat_scene_wait_ns;  // (wait_scene)
 static uint64_t stat_passes, stat_dispatches, stat_wait_ns, stat_flushes, stat_feedback_copies;
+static uint64_t stat_fb_snap_reused, stat_fb_snap_depth, stat_fb_snap_compute;  // (feedback snapshot hits, depth copies, compute-invalidated)
 // (the guest heap for shaders in chunks: with the heap import below)
 static uint32_t gc_shift;
 static uint32_t gmem_chunk_shift(void);
@@ -156,6 +160,13 @@ static int passes_in_sub;  // render passes in the submission being recorded (LA
 // (cq_resolve keeps it host side and no longer writes the game's memory late - the game may have reused the slot).
 // LARECOMP_GPU_OVERLAP=0: off (the wait on the fence's own submission, as before); =1: on.
 #define VK_OVERLAP_DEFAULT 1  // on where the write watch can run (overlap_on: off by itself without page write tracking)
+#ifndef VK_OVERLAP_UNTRACKED  // macOS: on without page write tracking too, as the Metal backend's (tests set it)
+#ifdef __APPLE__
+#define VK_OVERLAP_UNTRACKED 1
+#else
+#define VK_OVERLAP_UNTRACKED 0
+#endif
+#endif
 static uint64_t deferred_seq;   // (seq_lock) the fence the game was told is done but whose submission wasn't waited for
 static uint64_t stat_deferred;  // SyncWaits returned without waiting (stats)
 static uint64_t stat_snap_bytes, stat_snap_copies;  // storage copies made (snap_storage; stats, per period)
@@ -163,8 +174,11 @@ static uint64_t stat_snap_bytes, stat_snap_copies;  // storage copies made (snap
 // the game rewriting its light lists with the same bytes while the GPU reads them. Where the OS gives no tracking
 // (Linux over a userptr or dma-buf heap - AMD, the Steam Deck -, a kernel before 6.7 without PAGEMAP_SCAN, a
 // container without userfaultfd, a Windows window reserved without write watch) the overlap turns itself off: the
-// full fence wait as before. LARECOMP_GPU_OVERLAP=1 forces it on anyway (tests; the hash probe stands in for the
-// watch then), =0 turns it off.
+// full fence wait as before. Not on macOS (VK_OVERLAP_UNTRACKED): there is no tracking there at all, and in series the
+// GPU idled for the CPU's ~5 ms of every frame, after which macOS took its clock down for good (M2 Pro: 18 -> 43 ms of
+// GPU time a frame after 45 s, 19 fps; with the overlap 40, no drop in 3.5 minutes). The hash probe stands in for the
+// watch, and the Metal backend overlaps without one as well. LARECOMP_GPU_OVERLAP=1 forces it on anyway (tests; the
+// hash probe stands in for the watch then), =0 turns it off.
 static int pages_cpu_written(uint64_t addr, uint64_t size, uint32_t since, uint32_t *now);  // (the page tables below)
 static const char *heap_tracking_reason(void);  // (why the heap has no page write tracking, for the log)
 static bool overlap_on(void) {
@@ -174,22 +188,30 @@ static bool overlap_on(void) {
         uint32_t g;
         bool tracked = (!w || atoi(w) != 0) && pages_cpu_written(HEAP_BASE, 4096, 0, &g) >= 0;
         int cs = g_settings.gpu_compat[GPU_OVERLAP];  // (F1 > Compatibility)
+        // Steam Deck (RADV VANGOGH integrated APU): verified in issue #264 (v0.31.2-test.1) to double FPS
+        // (23-28 -> 45-56 fps, 1% lows 19-22 -> 31-40 fps) with no device loss over 3,594 frames.
+        bool steam_deck = g_vk.props.vendorID == 0x1002 &&
+                          g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU &&
+                          strstr(g_vk.props.deviceName, "RADV VANGOGH") != NULL;
         if (e) on = atoi(e) != 0;
         else if (cs != GPU_AUTO) on = cs == GPU_ON;
-        else if (VK_OVERLAP_DEFAULT && g_vk.props.vendorID == 0x1002) {
+        else if (VK_OVERLAP_DEFAULT && steam_deck && (!w || atoi(w) != 0)) {
+            on = 1;
+            LOG("[vk] GPU overlap on for Steam Deck (RADV VANGOGH, #264; F1 > Compatibility or LARECOMP_GPU_OVERLAP=0: off)\n");
+        } else if (VK_OVERLAP_DEFAULT && g_vk.props.vendorID == 0x1002) {
             // AMD: off by default - new in v0.1.10 with the dynamic vertex input (device.c), and AMD GPUs lose the device
             // there at the first frames in the world, "read invalid 0xbeefdeadc000" (#39, #54)
             on = 0;
             LOG("[vk] GPU overlap off on this AMD GPU (#39; F1 > Compatibility or LARECOMP_GPU_OVERLAP=1: on)\n");
             return on;
-        } else if (VK_OVERLAP_DEFAULT && !tracked) {
+        } else if (VK_OVERLAP_DEFAULT && !tracked && (!VK_OVERLAP_UNTRACKED || (w && atoi(w) == 0))) {
             on = 0;
             LOG("[vk] GPU overlap off: no page write tracking on this system (%s); LARECOMP_GPU_OVERLAP=1 forces it on\n",
                 w && atoi(w) == 0 ? "LARECOMP_OVERLAP_WATCH=0" : heap_tracking_reason());
             return on;
         } else on = VK_OVERLAP_DEFAULT;
         LOG("[vk] GPU overlap %s (the game's frame fence waited one frame late; LARECOMP_GPU_OVERLAP=%d: %s%s)\n", on ? "on" : "off",
-            !on, on ? "off" : "on", on && !tracked ? "; forced without page write tracking: the hash probe instead of the write watch" : "");
+            !on, on ? "off" : "on", on && !tracked ? "; without page write tracking: the hash probe instead of the write watch" : "");
     }
     return on;
 }
@@ -465,7 +487,7 @@ static inline void SWL(void) {
     if (!atomic_exchange_explicit(&sw_mx, 1, memory_order_acquire)) return;
     for (int k = 0;; k++) {
         if (!atomic_load_explicit(&sw_mx, memory_order_relaxed) && !atomic_exchange_explicit(&sw_mx, 1, memory_order_acquire)) return;
-        __builtin_ia32_pause();
+        cpu_relax();
         if ((k & 1023) == 1023) SDL_Delay(0);
     }
 }
@@ -1113,6 +1135,7 @@ static pthread_cond_t jobs_cond = PTHREAD_COND_INITIALIZER;
 #define MAX_WORKERS 16
 static _Atomic uint64_t worker_t0[MAX_WORKERS], translator_t0;
 static _Atomic int nworkers;
+static _Atomic bool shaders_quitting;  // (vk_shader_workers_quit: stop accepting/running queued shader builds on shutdown)
 static _Atomic uint64_t builds_done;  // (shaders / pipelines built, all session: renderer_shader_builds)
 // Shader work for runtime/hle/framepace.c (seconds spent building shaders don't count against 60 fps): the builds
 // done so far, top bit set while one is being built
@@ -1128,12 +1151,13 @@ static void *worker(void *a) {
     int me = (int)(intptr_t)a;
     for (;;) {
         pthread_mutex_lock(&jobs_lock);
-        while (!jobs_head) pthread_cond_wait(&jobs_cond, &jobs_lock);
+        while (!jobs_head && !atomic_load(&shaders_quitting)) pthread_cond_wait(&jobs_cond, &jobs_lock);
+        if (atomic_load(&shaders_quitting)) { pthread_mutex_unlock(&jobs_lock); break; }
         Job *j = jobs_head;
         jobs_head = j->next;
         if (!jobs_head) jobs_tail = NULL;
+        atomic_store(&worker_t0[me], SDL_GetTicksNS());  // (set under lock so vk_shader_workers_quit can't miss it)
         pthread_mutex_unlock(&jobs_lock);
-        atomic_store(&worker_t0[me], SDL_GetTicksNS());
         j->fn(j->arg);
         atomic_store(&worker_t0[me], 0);
         free(j);
@@ -1158,12 +1182,13 @@ static void *translator(void *a) {
     (void)a;
     for (;;) {
         pthread_mutex_lock(&tjobs_lock);
-        while (!tjobs_head) pthread_cond_wait(&tjobs_cond, &tjobs_lock);
+        while (!tjobs_head && !atomic_load(&shaders_quitting)) pthread_cond_wait(&tjobs_cond, &tjobs_lock);
+        if (atomic_load(&shaders_quitting)) { pthread_mutex_unlock(&tjobs_lock); break; }
         Job *j = tjobs_head;
         tjobs_head = j->next;
         if (!tjobs_head) tjobs_tail = NULL;
+        atomic_store(&translator_t0, SDL_GetTicksNS());  // (set under lock so vk_shader_workers_quit can't miss it)
         pthread_mutex_unlock(&tjobs_lock);
-        atomic_store(&translator_t0, SDL_GetTicksNS());
         j->fn(j->arg);
         atomic_store(&translator_t0, 0);
         free(j);
@@ -1172,12 +1197,14 @@ static void *translator(void *a) {
 }
 static bool sync_shaders(void);
 static void run_translate(void (*fn)(void *), void *arg, _Atomic int *state) {
+    if (atomic_load(&shaders_quitting)) return;
     if (sync_shaders()) { fn(arg); return; }
     static bool started;
     if (!started) { started = true; pthread_t t; pthread_create(&t, NULL, translator, NULL); }
     Job *j = malloc(sizeof *j);
     j->fn = fn; j->arg = arg; j->state = state; j->next = NULL;
     pthread_mutex_lock(&tjobs_lock);
+    if (atomic_load(&shaders_quitting)) { pthread_mutex_unlock(&tjobs_lock); free(j); return; }
     if (tjobs_tail) tjobs_tail->next = j; else tjobs_head = j;
     tjobs_tail = j;
     pthread_cond_signal(&tjobs_cond);
@@ -1185,6 +1212,7 @@ static void run_translate(void (*fn)(void *), void *arg, _Atomic int *state) {
 }
 
 static void run_job(void (*fn)(void *), void *arg, _Atomic int *state) {
+    if (atomic_load(&shaders_quitting)) return;
     if (sync_shaders()) { fn(arg); return; }
     static bool started;
     if (!started) {
@@ -1201,6 +1229,7 @@ static void run_job(void (*fn)(void *), void *arg, _Atomic int *state) {
     Job *j = malloc(sizeof *j);
     j->fn = fn; j->arg = arg; j->state = state; j->next = NULL;
     pthread_mutex_lock(&jobs_lock);
+    if (atomic_load(&shaders_quitting)) { pthread_mutex_unlock(&jobs_lock); free(j); return; }
     if (jobs_tail) jobs_tail->next = j; else jobs_head = j;
     jobs_tail = j;
     pthread_cond_signal(&jobs_cond);
@@ -1411,6 +1440,49 @@ static void builds_check(void) {
     pthread_mutex_unlock(&builds_lock);
 }
 
+// Quitting (device.c backend_quit): stop accepting or starting new shader/pipeline jobs, drop queued ones, wake
+// idle threads to exit, and wait up to timeout_ms for in-flight builds to finish. Returns false if any build is
+// still stuck inside the driver (so backend_quit can skip vk_pipeline_cache_save instead of racing it).
+bool vk_shader_workers_quit(uint64_t timeout_ms) {
+    atomic_store(&shaders_quitting, true);
+    pthread_mutex_lock(&tjobs_lock);
+    for (Job *j = tjobs_head, *next; j; j = next) { next = j->next; free(j); }
+    tjobs_head = tjobs_tail = NULL;
+    pthread_cond_broadcast(&tjobs_cond);
+    pthread_mutex_unlock(&tjobs_lock);
+
+    pthread_mutex_lock(&jobs_lock);
+    for (Job *j = jobs_head, *next; j; j = next) { next = j->next; free(j); }
+    jobs_head = jobs_tail = NULL;
+    pthread_cond_broadcast(&jobs_cond);
+    pthread_mutex_unlock(&jobs_lock);
+
+    uint64_t start = SDL_GetTicksNS(), limit = timeout_ms * 1000000ull;
+    for (;;) {
+        bool busy = atomic_load(&translator_t0) != 0;
+        int nw = atomic_load(&nworkers);
+        for (int i = 0; i < nw && !busy; i++)
+            if (atomic_load(&worker_t0[i]) != 0) busy = true;
+        if (!busy) {
+            pthread_mutex_lock(&builds_lock);
+            for (int s = 0; s < BUILDS_MAX; s++)
+                if (builds[s].what) { busy = true; break; }
+            pthread_mutex_unlock(&builds_lock);
+        }
+        if (!busy) return true;
+        if (SDL_GetTicksNS() - start >= limit) {
+            pthread_mutex_lock(&builds_lock);
+            for (int s = 0; s < BUILDS_MAX; s++)
+                if (builds[s].what)
+                    LOG("[shader] quit: still building %s %llx %llx\n", builds[s].what,
+                        (unsigned long long)builds[s].c0, (unsigned long long)builds[s].c1);
+            pthread_mutex_unlock(&builds_lock);
+            return false;
+        }
+        SDL_Delay(10);
+    }
+}
+
 const char *renderer_stats(void) {
     skip_log();
     builds_check();
@@ -1422,15 +1494,19 @@ const char *renderer_stats(void) {
     }
     snprintf(stats_text, sizeof stats_text,
              "%llu draws, %llu skipped, %llu passes, %llu dispatches, %llu flushes, wait %.0fms, compile %d, fbcopy %llu, upload %.1fMB, "
-             "vertices %.0fMB cached %.0fMB host, xfb sessions %llu, scene waits %.0fms, deferred %llu, snap %lluKB/%llu",
+             "vertices %.0fMB cached %.0fMB host, xfb sessions %llu, scene waits %.0fms, deferred %llu, snap %lluKB/%llu, "
+             "fbsnap %llu/%llu (d %llu, cs %llu)",
              (unsigned long long)stat_draws, (unsigned long long)stat_skipped, (unsigned long long)stat_passes,
              (unsigned long long)stat_dispatches, (unsigned long long)stat_flushes, (double)stat_wait_ns / 1e6,
              atomic_exchange(&stat_compiles, 0), (unsigned long long)stat_feedback_copies, (double)stat_upload_bytes / 1048576.0,
              (double)stat_vtx_cached / 1048576.0, (double)stat_vtx_host / 1048576.0, (unsigned long long)stat_xfb_sessions,
              (double)stat_scene_wait_ns / 1e6, (unsigned long long)__atomic_exchange_n(&stat_deferred, 0, __ATOMIC_RELAXED),
-             (unsigned long long)(stat_snap_bytes >> 10), (unsigned long long)stat_snap_copies);  // (overlap: SyncWaits returned early; storage copies made)
+             (unsigned long long)(stat_snap_bytes >> 10), (unsigned long long)stat_snap_copies,
+             (unsigned long long)stat_feedback_copies, (unsigned long long)stat_fb_snap_reused,
+             (unsigned long long)stat_fb_snap_depth,
+             (unsigned long long)stat_fb_snap_compute);  // (overlap: SyncWaits returned early; storage copies made)
     stat_scene_wait_ns = 0;
-    stat_feedback_copies = stat_upload_bytes = stat_snap_bytes = stat_snap_copies = 0;
+    stat_feedback_copies = stat_fb_snap_reused = stat_fb_snap_depth = stat_fb_snap_compute = stat_upload_bytes = stat_snap_bytes = stat_snap_copies = 0;
     stat_vtx_cached = stat_vtx_host = stat_xfb_sessions = 0;
     if (ENV("LARECOMP_SKIP_WHY")) {
         LOG("[vk] skipped by line:");
@@ -1571,8 +1647,50 @@ static void st_defaults(void) {
     for (int i = 0; i < 8; i++) { st.blend[i][1] = 2; st.blend[i][2] = 1; st.blend[i][3] = 2; st.blend[i][4] = 1; st.blend[i][5] = 1; st.blend[i][6] = 1; }
 }
 
+static void vk_maxwell_diag_log(const char *line) { LOG("%s", line); }
+
+static bool diag_env_is_private(const char *name, size_t len) {
+    static const char *const keys[] = {"INPUT", "LOG_READS", "DIR", "PATH", "ROOT", "SAVE", "SETTINGS", "TOKEN", "KEY", "SECRET", "HOST", "MOD"};
+    for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++) {
+        size_t kl = strlen(keys[i]);
+        for (size_t j = 0; j + kl <= len; j++)
+            if (!memcmp(name + j, keys[i], kl)) return true;
+    }
+    return false;
+}
+
+static void vk_log_diag(int fcs) {
+    const char *flat_src = getenv("LARECOMP_SHADER_FLAT") ? "env" : fcs != GPU_AUTO ? "compat" : "default";
+    const char *flat_e = getenv("LARECOMP_SHADER_FLAT");
+    int flat_on = flat_e ? atoi(flat_e) != 0 : maxwell_flat_default;
+    int exact_h2f = getenv("LARECOMP_VK_EXACT_H2F") && atoi(getenv("LARECOMP_VK_EXACT_H2F")) != 0;
+    int warp_emu = !getenv("LARECOMP_WARP_EMU") || atoi(getenv("LARECOMP_WARP_EMU")) != 0;
+    char envbuf[512] = "";
+    size_t el = 0;
+#ifdef _WIN32
+    char **envp = _environ;
+#else
+    extern char **environ;
+    char **envp = environ;
+#endif
+    for (int i = 0; envp && envp[i] && el + 24 < sizeof envbuf; i++) {
+        if (strncmp(envp[i], "LARECOMP_", 9) != 0) continue;
+        const char *eq = strchr(envp[i], '=');
+        if (!eq) continue;
+        size_t nl = (size_t)(eq - envp[i]);
+        const char *val = eq + 1;
+        if (diag_env_is_private(envp[i], nl))
+            el += (size_t)snprintf(envbuf + el, sizeof envbuf - el, "%s%.*s=<set>", el ? " " : "", (int)nl, envp[i]);
+        else
+            el += (size_t)snprintf(envbuf + el, sizeof envbuf - el, "%s%.*s=%.24s", el ? " " : "", (int)nl, envp[i], val);
+    }
+    LOG("[vk] diag: translator=%s flat=%d(%s) exact_h2f=%d warp_emu=%d gather_bias=%u env=[%s]\n",
+        maxwell_translator_id(), flat_on, flat_src, exact_h2f, warp_emu, maxwell_gather_bias_bits, envbuf[0] ? envbuf : "none");
+}
+
 static VkPipeline pipe_resolve(void *obj, bool wait);
 void vk_exec_init(void) {
+    maxwell_diag_log = vk_maxwell_diag_log;
     maxwell_disk_cache = true;  // (translate.c: the game's translations kept in cache/maxwell)
     // The straight-line shader form (translate.c glsl_flatten, v0.1.10) off on AMD GPUs: an RX 7600 and an RX 9070 XT
     // (AMD 26.10.1) both lost the device on v0.1.10 at the first frames in the world, "read invalid 0xbeefdeadc000"
@@ -1603,6 +1721,7 @@ void vk_exec_init(void) {
                       e ? "LARECOMP_GATHER_BIAS" : "this AMD / Intel GPU; LARECOMP_GATHER_BIAS=0: off");
         else LOG("[vk] gather coordinates as written%s\n", e ? " (LARECOMP_GATHER_BIAS=0)" : "");
     }
+    vk_log_diag(fcs);
     prof = getenv("LARECOMP_VK_PROF") != NULL;
     if (prof) prof_up_ns = 0;
     // the GPU timer (LARECOMP_VK_GPU_TIMER=0: off - dynamic resolution then goes by the frame times)
@@ -1973,6 +2092,17 @@ static void begin_pass_(void) {
         ca[i] = (VkRenderingAttachmentInfo){.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         pass_color[i] = VK_FORMAT_UNDEFINED;
         if (!t) continue;
+#ifdef __APPLE__
+        // A target the game let go of, its NvnTexture already another texture's (the title screen -> the game: seen as BC7):
+        // nothing can draw into a compressed one. Other drivers refuse the pipeline, Metal ends the process
+        // ("MTLPixelFormatBC7_RGBAUnorm is not color renderable") - so no attachment, and the draws' output is dropped
+        const FormatInfo *tfi = nvn_format_info(t->format);
+        if (tfi && (tfi->bw > 1 || tfi->bh > 1)) {
+            static int nstale;
+            if (nstale++ < 20) LOG("[vk] colour target %d is a compressed texture (%ux%u fmt %#x): left out\n", i, t->width, t->height, t->format);
+            continue;
+        }
+#endif
         renderer_mark_gpu_owned(t);
         uint32_t nly;
         VkImageView v = vk_render_view(t, &st.rt.cview[i], st.rt.has_cview[i], &nly);
@@ -2016,6 +2146,14 @@ static void begin_pass_(void) {
         uint32_t nly;
         VkImageView v = vk_render_view(st.rt.depth, &st.rt.dview, st.rt.has_dview, &nly);
         TexBackend *b = st.rt.depth->backend;
+        // (colour at the game's size, the scene's depth drawn below it: a depth of its own - vk_own_depth_view)
+        bool own_depth = false;
+        if (v && w && b->scalable && pass_sx == 1 && pass_sy == 1 && b->samples == 1 && pass_samples == 1 && nly == 1 &&
+            (b->width < minw || b->height < minh) && st.rt.depth->width >= minw && st.rt.depth->height >= minh &&
+            !(st.rt.has_dview && (st.rt.dview.setmask & 1) && st.rt.dview.base_level)) {
+            VkImageView o = vk_own_depth_view(b->format, b->aspect, minw, minh);
+            if (o) v = o, own_depth = true;
+        }
         if (v && renderer_format_is_depth(st.rt.depth->format)) {
             if (nly < layers) layers = nly;
             VkRenderingAttachmentInfo a = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = v,
@@ -2026,8 +2164,8 @@ static void begin_pass_(void) {
             uint32_t lv = st.rt.has_dview && (st.rt.dview.setmask & 1) ? st.rt.dview.base_level : 0;
             uint32_t ew = level_extent(b->width, lv), eh = level_extent(b->height, lv);
             if (!w) { renderer_texture_scale(st.rt.depth, &pass_sx, &pass_sy); w = ew; }
-            if (ew < minw) minw = ew;
-            if (eh < minh) minh = eh;
+            if (ew < minw && !own_depth) minw = ew;
+            if (eh < minh && !own_depth) minh = eh;
             if (!pass_ncolor) pass_samples = b->samples;
         }
     }
@@ -2148,7 +2286,7 @@ static void pass_size(int *w, int *h) {
 #undef sw_ctx
 }
 
-static VkRect2D scissor_rect(void) {
+static VkRect2D scissor_rect_for(bool ui_frustum) {
     TLS_LOCALS();
 #define st_cur() st_l_
 #define ss_cur() ss_l_
@@ -2158,9 +2296,19 @@ static VkRect2D scissor_rect(void) {
     pass_size(&w, &h);
     if (!w) return (VkRect2D){{0, 0}, {pass_w, pass_h}};
     int x = st.scissor[0][0], y = st.scissor[0][1], sw = st.scissor[0][2], sh = st.scissor[0][3];
-    if (vp_sx != 1 || vp_sy != 1 || vp_ox != 0 || vp_oy != 0) {
-        double x0 = floor(x * (double)vp_sx + vp_ox), y0 = floor(y * (double)vp_sy + vp_oy);
-        double x1 = ceil(((double)x + sw) * vp_sx + vp_ox), y1 = ceil(((double)y + sh) * vp_sy + vp_oy);
+    double sx = vp_sx, sy = vp_sy, ox = vp_ox, oy = vp_oy;
+    if (ui_frustum && st.rt.ncolor && st.rt.color[0]) {
+        // Full-width UI frustum: a full-target guest scissor opens to the whole reshaped pass (so ultrawide
+        // speech bubbles etc. are not clipped at the 16:9 edges), while a partial guest scissor (Bag/Pokédex/Map
+        // scroll regions) stays mapped to the centred 16:9 box where those panels sit.
+        int rt_w = (int)st.rt.color[0]->width, rt_h = (int)st.rt.color[0]->height;
+        double u = fmin((double)pass_sx, (double)pass_sy);
+        if (sw < 16384 && (x > 0 || x + sw < rt_w)) { sx = u; ox = (w - rt_w * u) * 0.5; }
+        if (sh < 16384 && (y > 0 || y + sh < rt_h)) { sy = u; oy = (h - rt_h * u) * 0.5; }
+    }
+    if (sx != 1 || sy != 1 || ox != 0 || oy != 0) {
+        double x0 = floor(x * sx + ox), y0 = floor(y * sy + oy);
+        double x1 = ceil(((double)x + sw) * sx + ox), y1 = ceil(((double)y + sh) * sy + oy);
         if (sw >= 16384) x1 = 1e9;
         if (sh >= 16384) y1 = 1e9;
         if (x1 > 1e9) x1 = 1e9;
@@ -2183,13 +2331,15 @@ static VkRect2D scissor_rect(void) {
 #undef sw_ctx
 }
 
-static void apply_scissor(void) {
+static VkRect2D scissor_rect(void) { return scissor_rect_for(false); }
+
+static void apply_scissor_for(bool ui_frustum) {
     TLS_LOCALS();
 #define st_cur() st_l_
 #define ss_cur() ss_l_
 #define pass_cur() pass_l_
 #define sw_ctx() ctx_l_
-    VkRect2D r = scissor_rect();
+    VkRect2D r = scissor_rect_for(ui_frustum);
     if (!ss_need(SS_SC, !memcmp(&r, &ss.sc, sizeof r))) return;
     ss.sc = r;
     rec_CmdSetScissor(vk_cmd(), 0, 1, &r);
@@ -3240,6 +3390,28 @@ static void glsl_override(ShaderInfo *si, uint64_t addr, const char *ext) {
 
 static void gmem_window_get(uint64_t *lo, uint64_t *len);  // (the guest-heap import window, below)
 static void far_blur_find(ShaderInfo *si);  // (the distance blur's pass, below)
+#include "late_discard.h"
+static void late_discard_apply(ShaderInfo *si, uint64_t code, size_t size) {  // (translate_lock held)
+    static int on = -1;
+    if (on < 0) { const char *e = ENV("LARECOMP_LATE_DISCARD"); on = e ? atoi(e) != 0 : strstr(g_vk.props.deviceName, "RADV") != NULL; }
+    if (!on || !si || !si->msl || !late_discard_is_light((const uint8_t *)(uintptr_t)code, size)) return;
+    char *o = late_discard(si->msl);
+    if (o) si->msl = o;  // (the translation's text stays allocated: a cached ShaderInfo may share it)
+    static bool logged;
+    if (!logged) LOG("[shader] local lights: %s (issue #191)\n", o ? "the discard at the end, for RADV" : "not of the expected form, left as they are");
+    logged = true;
+}
+#include "sky_moon.h"
+static void sky_moon_apply(ShaderInfo *si, uint64_t code, size_t size) {  // (translate_lock held)
+    static int on = -1;
+    if (on < 0) { const char *e = ENV("LARECOMP_SKY_MOON"); on = e ? atoi(e) != 0 : 1; }
+    if (!on || !si || !si->msl || !sky_moon_is_vs((const uint8_t *)(uintptr_t)code, size)) return;
+    char *o = sky_moon_aspect(si->msl);
+    if (o) si->msl = o;  // (the translation's text stays allocated: a cached ShaderInfo may share it)
+    static bool logged;
+    if (!logged) LOG("[shader] the Moon: %s\n", o ? "its width from the projection" : "not of the expected form, left as it is");
+    logged = true;
+}
 // Translates both stages (false: failed, logged). Holds the translator for the whole program.
 static bool translate_program_now(Prog *p) {
     uint64_t wl, wn;
@@ -3256,6 +3428,8 @@ static bool translate_program_now(Prog *p) {
     glsl_override(p->vi, p->code[0], "vert");
     if (p->code[1]) glsl_override(p->fi, p->code[1], "frag");
     if (p->code[1]) far_blur_find(p->fi);
+    if (p->code[1]) late_discard_apply(p->fi, p->code[1], p->cmax[1]);
+    sky_moon_apply(p->vi, p->code[0], p->cmax[0]);
     if (ENV("LARECOMP_DUMP_GLSL")) {  // (debug) build/glsl/<code address>.{vert,frag}[.asm]: source and disassembly
         mkdir("build/glsl", 0755);
         for (int sg = 0; sg < 2; sg++) {
@@ -4169,6 +4343,14 @@ static void build_pipeline(void *arg) {
     PipeKey *k = &pp->k;
     PipeCI c;
     pipe_ci_fill(&c, k);
+#ifdef __APPLE__
+    for (uint32_t i = 0; i < 8; i++)  // (as in the pass's begin: Metal would end the process)
+        if (k->color[i] >= VK_FORMAT_BC1_RGB_UNORM_BLOCK && k->color[i] <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK) {
+            LOG("[vk] pipeline for a compressed colour target (format %d): not built\n", (int)k->color[i]);
+            atomic_store(&pp->state, 2);
+            return;
+        }
+#endif
     uint64_t t0 = SDL_GetTicksNS();
     int bs = build_begin("pipeline vs/fs", k->prog->code[0] ? k->prog->code[0] : k->prog->prep_vh,
                          k->prog->code[1] ? k->prog->code[1] : k->prog->prep_fh);
@@ -4544,6 +4726,19 @@ static NvnTexture *fsr2_scol;  // the scene's light: the HDR image drawn with th
 // fsr2_scol, and only compares the pointer - as for fsr2_pic - never reads the texture it names)
 static uint32_t fsr2_scol_w, fsr2_scol_h;
 static uint32_t fsr2_scene_w, fsr2_scene_h;  // (the scene depth's size: mv_note_draw)
+// Keep this independent of fsr2_wanted: game AA must not inherit FSR 2's camera jitter.
+// The render thread publishes the switch to the shadow workers at the boundary between frames.
+static _Atomic bool fg_enabled;
+static bool fg_failed;
+static int fg_backend;  // render thread only
+static bool fg_on(void) { return atomic_load_explicit(&fg_enabled, memory_order_relaxed); }
+static struct {
+    FgFrame inputs;
+    float vp[16], prev_vp[16], jx, jy;
+    TexBackend *picture;
+    uint64_t frame;
+    bool valid;
+} fg_scene;
 static bool fsr2_wanted(void) {  // (F1 > Video > Temporal anti-aliasing; LARECOMP_FSR2=0 / 1 overrides it)
     static int env = -2;
     if (env == -2) env = ENV("LARECOMP_FSR2") ? atoi(ENV("LARECOMP_FSR2")) != 0 : -1;
@@ -4690,6 +4885,10 @@ uint32_t nvn_window_origin(void);
 // a crash in live_remove when the game freed textures walking into a new area of the city.
 void vk_exec_texture_destroyed(NvnTexture *t) {
     bool rt = false;
+    if (!t->backend) for (int i = 0; i < 9; i++) if ((i < 8 ? st.rt.color[i] : st.rt.depth) == t) {
+        static int nlog;
+        if (nlog++ < 8) LOG("[vk] texture %ux%u fmt %#x freed while bound as target %d, never drawn to: unbound\n", t->width, t->height, t->format, i);
+    }
     for (int i = 0; i < 8; i++) if (st.rt.color[i] == t) st.rt.color[i] = NULL, rt = true;
     if (st.rt.depth == t) st.rt.depth = NULL, rt = true;
     if (rt) st.rt_dirty = true;  // (an open pass keeps its views: they are destroyed once the GPU is done)
@@ -4823,12 +5022,15 @@ static void resolve_feedback_(Prog *pr) {
             VkImageAspectFlags sa = src->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : src->aspect;
             static const VkComponentMapping id = {0};
             if (!nosnap && si >= 0 && (snap_ok[si] || self_write) && existing) {
+                stat_fb_snap_reused++;
                 feedback_tex[nfeedback] = t;
                 feedback_img[nfeedback] = &existing->copy;
                 feedback_view[nfeedback++] = vk_image_view(&existing->copy, VK_IMAGE_VIEW_TYPE_2D, src->format, 0, 1, 0, 1, id, sa);
                 continue;
             }
             stat_feedback_copies++;
+            if (src->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) stat_fb_snap_depth++;
+            if (si >= 0 && snap_why[si] && !strcmp(snap_why[si], "compute")) stat_fb_snap_compute++;
             if (ct_on()) LOG("[ct] snapshot %p %ux%u (was %s, si %d)\n", (void *)t, src->width, src->height, si >= 0 ? snap_why[si] : "new", si);
             vk_end_pass();
             TexBackend *dst = snapshot_image(t, src);
@@ -5597,6 +5799,11 @@ static VkSpan far_blur_copy(ShaderInfo *si, Range r, uint64_t *sizep) {
 // One-based frame stamp. Only the enclosed, fixture-lit PT path sets it.
 static uint64_t hall_grade_frame;
 
+// Full-width UI frustum (runtime/hle/widescreen.c): during a vertex-set rebuild for a reshaped UI pane/text draw,
+// cbuf 3 (st.ubuf[0][0]) reads the rescaled projection copy via vk_transient_copy instead of guest_copy.
+static _Thread_local const float *ui_ubo_ov;
+static _Thread_local uint64_t ui_ubo_ov_sz;
+
 static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32_t gx, uint32_t gy, uint32_t gz) {
     TLS_LOCALS();
 #define st_cur() st_l_
@@ -5677,6 +5884,8 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
     // and drops the shared copies).
     // (lazy heap chunks) pointers in it import their chunks: scanned once per shared copy (LARECOMP_VK_NO_SCAN_ONCE=1:
     // at every draw, as before)
+    if (stage == 0 && k == 3 && ui_ubo_ov && ui_ubo_ov_sz >= size)
+        return ubo_span(vk_transient_copy(ui_ubo_ov, size, 256), size);
     if (stage == 1 && k == 3 && pp_n) {
         // The native display pass adds an outdoor night bias after tracing.
         // Neutralize only this blue translation on the draw-local copy.
@@ -6241,6 +6450,7 @@ void backend_guest_heap_prepare(void) {
 }
 
 static uint64_t gmem_tried;  // heap size the import was last attempted for (gmem_info imports / re-imports)
+static int gmem_off = -1, gmem_nlog;  // (reset on reboot in vk_exec_reset)
 
 // (the shadow workers, the render thread with async runs: a storage buffer binding on most draws took the lock for
 // it) the import as it is, read without the lock (gmem_seq: odd while gmem_import replaces it), when it covers the
@@ -6259,19 +6469,17 @@ static bool gmem_info_quick(VkDescriptorBufferInfo *o) {
     return true;
 }
 static VkDescriptorBufferInfo gmem_info(void) {
-    static int off = -1;
-    if (off < 0) off = ENV("LARECOMP_VK_NO_GMEM") != NULL || !g_vk.host_import || gc_lazy;  // (lazy: chunks instead)
+    if (gmem_off < 0) gmem_off = ENV("LARECOMP_VK_NO_GMEM") != NULL || !g_vk.host_import || gc_lazy;  // (lazy: chunks instead)
     uint64_t want = (gwin_want() + 0xFFFF) & ~0xFFFFull;
     if (want > gwin_max) want = gwin_max;
     uint64_t wlo, wlen;
     gmem_window_get(&wlo, &wlen);
     if (!gmem_window) wlo = 0;
-    static int nlog;
-    if (!off) pool_adopt();
-    if (!nlog++) LOG("[vk] gmem: window %llu MB, import %s\n", (unsigned long long)(want >> 20), off ? "off" : "on");
-    if (!off && !pool_window(&wlo, &wlen) && want > gmem_lo + gmem_size && !gmem_import(wlo, want - wlo)) {
+    if (!gmem_off) pool_adopt();
+    if (!gmem_nlog++) LOG("[vk] gmem: window %llu MB, import %s\n", (unsigned long long)(want >> 20), gmem_off ? "off" : "on");
+    if (!gmem_off && !pool_window(&wlo, &wlen) && want > gmem_lo + gmem_size && !gmem_import(wlo, want - wlo)) {
         LOG("[vk] guest heap import failed (%llu MB): shader global memory reads return zero\n", (unsigned long long)(want >> 20));
-        off = 1;
+        gmem_off = 1;
     }
     if (gmem_buf) return (VkDescriptorBufferInfo){gmem_buf, 0, gmem_size};
     static uint32_t zero[1024];
@@ -7984,6 +8192,12 @@ void vk_exec_reset(void) {
     }
     gmem_size = gmem_tried = 0;
     gmem_lo = 0;
+    gmem_off = -1;
+    gmem_nlog = 0;
+    {
+        extern uint64_t g_gmem_va, g_gmem_guest, g_gmem_va_size;
+        g_gmem_va = g_gmem_guest = g_gmem_va_size = 0;
+    }
     xm_lo = 0, xm_back_n = 0, xm_moves++;  // (the transform feedback mirror: placed again, nothing written yet)
     memset(xm_written, 0, sizeof xm_written);
     for (int k = 0; k < gc_n; k++) {  // (lazy chunks: their pages are replaced too)
@@ -7999,8 +8213,13 @@ void vk_exec_reset(void) {
     vc_npend = 0;
     vc_free_dead(true);
     vc_bytes = 0;
-    if (vc_page_gpu) memset(vc_page_gpu, 0, gwin_max / VC_PAGE * sizeof *vc_page_gpu);
+    if (vc_page_gpu) memset(vc_page_gpu, 0, HEAP_MAX / VC_PAGE * sizeof *vc_page_gpu);
     vc_epoch++;
+    // The next boot maps its physical memory pool at a fresh ASLR address and plat_reset_guest decommits the old
+    // window (including GWIN_RING): pick and commit the window again on the next boot's first use (issue #239).
+    gwin_ = (GWin){HEAP_BASE, HEAP_MAX, false};
+    gwin_ring = 0;
+    atomic_store_explicit(&gwin_done, false, memory_order_release);
     lighting_views_reset();
     snap_reset();  // (overlap: the storage copies' ring follows the heap, decided again once it is set up)
     st_defaults();
@@ -8053,6 +8272,35 @@ static void shadow_slot_check(int stage, const ShaderTexture *st_, int i, uint64
                 verbose ? "" : " (once per cause)");
     }
     *view = vk_dummy_depth_view(st_->type);
+}
+
+// Non-shadow slot where a bound texture fell back to the 1x1 black dummy (type mismatch, multisample, etc.).
+// Deduplicated by (fs_hash, stage, slot, texture address, want type) so future reports identify the exact shader
+// and binding without repeating the same line every frame. LARECOMP_TEX_DUMMY_LOG=1 logs up to 200 distinct pairs.
+static void tex_dummy_log(uint64_t fs_hash, uint64_t frame, int stage, const ShaderTexture *st_, int i, uint64_t h,
+                          uint32_t tic, const NvnTexEntry *e, NvnTexture *t) {
+    static int verbose = -1;
+    if (verbose < 0) verbose = getenv("LARECOMP_TEX_DUMMY_LOG") != NULL;
+    static struct { uint64_t fs, addr; uint8_t stage, slot, want; } seen[200];
+    static _Atomic int nseen;
+    int cap = verbose ? 200 : 32;
+    int cur = atomic_load_explicit(&nseen, memory_order_relaxed);
+    int n = cur < cap ? cur : cap;
+    for (int k = 0; k < n; k++)
+        if (seen[k].fs == fs_hash && seen[k].addr == t->addr && seen[k].stage == (uint8_t)stage &&
+            seen[k].slot == (uint8_t)i && seen[k].want == st_->type)
+            return;
+    int idx = atomic_fetch_add_explicit(&nseen, 1, memory_order_relaxed);
+    if (idx >= cap) return;
+    seen[idx] = (__typeof__(seen[0])){fs_hash, t->addr, (uint8_t)stage, (uint8_t)i, st_->type};
+    TexBackend *b = (TexBackend *)t->backend;
+    LOG("[tex] dummy slot t%d (stage %d, c[%#x], want %d) f%llu fs %016llx: handle %#llx tic %u, tex %#llx %ux%ux%u "
+        "target %u nvn fmt %#x vk fmt %d lv %u ly %u samples %u view %d(mask %#x target %u fmt %#x) - 1x1 black dummy%s\n",
+        i, stage, st_->handle_offset, st_->type, (unsigned long long)frame, (unsigned long long)fs_hash,
+        (unsigned long long)h, tic, (unsigned long long)t->addr, t->width, t->height, t->depth, t->target, t->format,
+        b ? b->format : 0, b ? b->levels : 0, b ? b->layers : 0, b ? b->samples : 0,
+        e && e->has_view, e && e->has_view ? e->view.setmask : 0, e && e->has_view ? e->view.target : 0,
+        e && e->has_view ? e->view.format : 0, verbose ? "" : " (deduped)");
 }
 
 static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo *out, float sc[2], uint32_t wh[2], float fr[2]) {
@@ -8208,6 +8456,11 @@ static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo
     }
     if (st_->shadow)
         shadow_slot_check(stage, st_, i, h, tic, ent, ent && ent->tex ? (naliases ? alias_read(ent->tex) : ent->tex) : NULL, &view);
+    else if (ent && ent->tex && view && view == vk_dummy_view(st_->type)) {
+        extern uint64_t vk_frame_counter(void);
+        tex_dummy_log(g_cur_fs_hash, vk_frame_counter(), stage, st_, i, h, tic, ent,
+                      naliases ? alias_read(ent->tex) : ent->tex);
+    }
     if (!view) view = vk_dummy_view(st_->type);
     if (!smp) smp = vk_default_sampler(!st_->stencil && !st_->sint);
     *out = (VkDescriptorImageInfo){smp, view, VK_IMAGE_LAYOUT_GENERAL};
@@ -9917,10 +10170,28 @@ static void draw_(CmdRec *r, bool indexed) {
             st.stream[0][0] = 12;
         }
         if (on && st.nattrib <= 1 && (pr->vi->attr_mask & ~1u)) {
-            static uint64_t nskip;
-            if (nskip++ < 20) LOG("[vtxstate] skipped draw: vs %llx reads attribs %#x, %d bound (vb0 %llx)\n",
-                                  (unsigned long long)st.program->stages[0].code_addr, pr->vi->attr_mask, st.nattrib,
-                                  (unsigned long long)st.vbuf[0].addr);
+            static struct { uint64_t vs, fs; uint32_t mask; uint8_t nattrib; } seen[20];
+            static _Atomic int nseen;
+            uint64_t vs_addr = st.program->stages[0].code_addr;
+            uint64_t fs_hash = g_cur_fs_hash;
+            int cur = atomic_load_explicit(&nseen, memory_order_relaxed);
+            int n = cur < 20 ? cur : 20;
+            bool dup = false;
+            for (int k = 0; k < n; k++)
+                if (seen[k].vs == vs_addr && seen[k].fs == fs_hash && seen[k].mask == pr->vi->attr_mask &&
+                    seen[k].nattrib == (uint8_t)st.nattrib) { dup = true; break; }
+            if (!dup) {
+                int idx = atomic_fetch_add_explicit(&nseen, 1, memory_order_relaxed);
+                if (idx < 20) {
+                    extern uint64_t vk_frame_counter(void);
+                    seen[idx] = (__typeof__(seen[0])){vs_addr, fs_hash, pr->vi->attr_mask, (uint8_t)st.nattrib};
+                    LOG("[vtxstate] skipped draw f%llu: vs %llx fs %016llx reads attribs %#x, %d bound "
+                        "(vb0 %llx stride %u attr0 %#x)\n",
+                        (unsigned long long)vk_frame_counter(), (unsigned long long)vs_addr, (unsigned long long)fs_hash,
+                        pr->vi->attr_mask, st.nattrib, (unsigned long long)st.vbuf[0].addr,
+                        st.nstream ? st.stream[0][0] : 0, st.nattrib ? st.attrib[0] : 0);
+                }
+            }
             SKIP(SK_HIDDEN);
             return;
         }
@@ -10013,7 +10284,7 @@ static void draw_(CmdRec *r, bool indexed) {
         if (st.ubuf[0][5].addr) widescreen_scene_ubo((const float *)(uintptr_t)st.ubuf[0][5].addr, st.ubuf[0][5].size);
     }
     mv_note_draw(pr);
-    if (fsr2_wanted() && fsr2_copy(pr)) return;  // (FSR 2 resolved the frame in place of the game's copy)
+    if ((fsr2_wanted() || fg_on()) && fsr2_copy(pr)) return;  // (FSR 2 resolved the frame in place of the game's copy)
     if (g_debug_frame) debug_draw(pr, r, indexed);
     if (ct_on()) ct_draw(pr, "draw");
     alias_draw_check();
@@ -10757,6 +11028,7 @@ static void draw_(CmdRec *r, bool indexed) {
         movie_boxed = movie_draw_apply(cb, (TexBackend *)st.rt.color[0]->backend, st.rt.ncolor, ntex, ftbs, tex_wh[1],
                                        quad_full_vp, video_draw_ok, reshaped);
     }
+    bool ui_frustum = false;
     if (!movie_boxed && fabsf(pass_sx - pass_sy) > 0.01f * pass_sy && st.rt.ncolor && renderer_texture_presented(st.rt.color[0])) {
         // Draws into the swapchain image (see renderer.m): composites fill the window, UI goes in a centred 16:9 box.
         bool reads_scene = false;
@@ -10783,10 +11055,16 @@ static void draw_(CmdRec *r, bool indexed) {
         if (!composite) wide_frame = ~0ull;
         if (!composite) vp_box_16_9();
     } else if (!movie_boxed && fabsf(pass_sx - pass_sy) > 0.01f * pass_sy && st.rt.ncolor && st.ubuf[0][0].addr) {
-        // HUD layout panes and font text drawn into a reshaped intermediate composite target: centred 16:9 box.
+        // HUD layout panes and font text drawn into a reshaped intermediate composite target: partial panes (560 B)
+        // and font text (128 B) use a full-width UI frustum (projection X/Y rows divided by the reshape ratio,
+        // full-pass viewport) so world-projected UI outside the 16:9 box (e.g. ultrawide NPC speech bubbles, issue #229)
+        // draws unclipped while elements inside [-960, +960] land on the exact same pixels as vp_box_16_9().
+        // Static 16:9 fullscreen artwork (Title Screen, DLC art) stays boxed via vp_box_16_9().
+        // LARECOMP_WIDE_UI_FRUSTUM=0 reverts all boxed UI draws to vp_box_16_9().
         extern bool widescreen_ui_boxed_draw(const float *u, uint64_t size, int ntex,
                                              const float (*sc_)[2], const uint32_t (*wh_)[2],
                                              const bool *tex_gpu);
+        extern bool widescreen_ui_frustum_ubo(const float *u, uint64_t size, float k, float ky, float *out);
         const float *u = (const float *)(uintptr_t)st.ubuf[0][0].addr;
         int ntex = pr->fi->ntex < 64 ? pr->fi->ntex : 64;
         bool tex_gpu[64];
@@ -10796,10 +11074,29 @@ static void draw_(CmdRec *r, bool indexed) {
             tex_gpu[i] = b && b->gpu_owned;
         }
         bool boxed = widescreen_ui_boxed_draw(u, st.ubuf[0][0].size, ntex, tex_sc[1], tex_wh[1], tex_gpu);
-        if (boxed) vp_box_16_9();
+        if (boxed) {
+            float sc_min = fminf(pass_sx, pass_sy);
+            float fk = pass_sx / sc_min, fky = pass_sy / sc_min;
+            float ui_ubo[140];
+            if (st.ubuf[0][0].size <= sizeof ui_ubo &&
+                widescreen_ui_frustum_ubo(u, st.ubuf[0][0].size, fk, fky, ui_ubo)) {
+                ui_frustum = true;
+                ui_ubo_ov = ui_ubo;
+                ui_ubo_ov_sz = st.ubuf[0][0].size;
+                uint64_t prof_tf_ = prof ? SDL_GetTicksNS() : 0;
+                ndyn = 0;
+                vset = stage_set(pr, pr->set_layout[0], 0, 0, pr->vi, vertex_row, NULL, 0, 0, 0, NULL, dyn, &ndyn, NULL);
+                nv_dyn = ndyn;
+                if (prof) prof_sets += SDL_GetTicksNS() - prof_tf_;
+                ui_ubo_ov = NULL;
+                ui_ubo_ov_sz = 0;
+            } else {
+                vp_box_16_9();
+            }
+        }
         if (g_debug_frame && (st.ubuf[0][0].size == 128 || st.ubuf[0][0].size == 560)) {
             LOG("[draw]   ui %s %s: proj %g %g %g %g / %g %g %g %g", st.ubuf[0][0].size == 560 ? "pane" : "text",
-                boxed ? "boxed" : "not boxed", u[0], u[3], u[5], u[7], u[12], u[13], u[14], u[15]);
+                ui_frustum ? "frustum" : boxed ? "boxed" : "not boxed", u[0], u[3], u[5], u[7], u[12], u[13], u[14], u[15]);
             if (st.ubuf[0][0].size == 560) LOG(", rect %g %g %g %g", u[132], u[133], u[134], u[135]);
             LOG("\n");
         }
@@ -10839,14 +11136,14 @@ static void draw_(CmdRec *r, bool indexed) {
         pvao_note();  // (the clothing screen's character: its ambient occlusion, when the menu leaves its image)
         set_viewport(vx, vy, vw, vp[3] * vp_sy, zn, zf);
         if (g_debug_frame) {
-            VkRect2D sr = scissor_rect();
+            VkRect2D sr = scissor_rect_for(ui_frustum);
             LOG("[draw]   vp %.2f %.2f %.2f %.2f (stretch %.3f, fs hash %016llx) scissor %d %d %u %u | guest sc %d %d %d %d | pass %ux%u s %.4f %.4f\n",
                 vx, vp[1] * vp_sy + vp_oy, vw, vp[3] * vp_sy, k, (unsigned long long)g_cur_fs_hash, sr.offset.x, sr.offset.y,
                 sr.extent.width, sr.extent.height, st.scissor[0][0], st.scissor[0][1], st.scissor[0][2], st.scissor[0][3], pass_w, pass_h,
                 vp_sx, vp_sy);
         }
     }
-    apply_scissor();
+    apply_scissor_for(ui_frustum);
     float rs0[4] = {vp_sx, vp_sy, vp_ox, vp_oy};
     if (pr->starter_eyes) {
         NvnTexture *iris = shader_texture_object(1, &pr->fi->tex[0]);
@@ -11487,6 +11784,25 @@ static void draw_indirect(CmdRec *r) {
         uint64_t pa = ind + (uint64_t)i * stride;
         gmem_info();  // (the import, made on first use)
         bool gpu = GM_IN(pa, 20) && !(pa & 3);
+#ifdef __APPLE__
+        // macOS never stops a GPU that is busy with one endless draw: the whole Mac freezes. So the GPU does not read
+        // the parameters itself here: a checked copy is made as the list is translated and drawn directly (an instance
+        // count the culling compute writes is the last finished one). Seen on KosmicKrisp in Violet's first scene: an
+        // instance count of 0x3f800000, the bits of 1.0f - a billion instances. Drawn as the one it most likely means
+        uint32_t safe[5];
+        memcpy(safe, p, stride < sizeof safe ? 16 : sizeof safe);
+        if (stride < sizeof safe) safe[4] = 0;
+        p = safe;
+        gpu = false;
+        if (safe[1] == 0x3f800000u) safe[1] = 1;
+        if (safe[1] > (1u << 16) || (uint64_t)safe[0] * safe[1] > (1ull << 26)) {
+            static int nbig;
+            if (nbig++ < 40) LOG("[ibguard] skipped draw: args %llx = %u %u %u %d %u\n", (unsigned long long)pa, safe[0], safe[1],
+                                 safe[2], (int)safe[3], safe[4]);
+            continue;
+        }
+        if (safe[0] && safe[1] && (ind_args_bad(p, pa, elements) || (elements && ib_overrun(r, p, pa)))) continue;
+#endif
         if (gpu) {
             // The GPU fills in parts of the parameters (the instance count: the game's culling compute), so the
             // draw reads them there; the CPU side covers the index range from the buffer's start (the first index
@@ -11553,9 +11869,9 @@ static void copy_region_dims(NvnTexture *t, const TexRefRec *ref, const FormatIn
 }
 
 static void copy_buffer_to_texture(uint64_t src, const TexRefRec *dst) {
-    snap_reason = "buf2tex"; snapshots_invalidate(NULL);
     NvnTexture *t = (NvnTexture *)(uintptr_t)dst->tex;
     if (!t || !src) return;
+    snap_reason = "buf2tex"; snapshots_invalidate(t);
     alias_before_write(t, 0, "upload");
     vk_end_pass();
     const FormatInfo *fi;
@@ -11765,9 +12081,9 @@ static void copy_texture(const TexRefRec *src, const TexRefRec *dst, uint64_t fl
 }
 
 static void copy_texture_gpu(const TexRefRec *src, const TexRefRec *dst, uint64_t flags) {
-    snap_reason = "tex2tex"; snapshots_invalidate(NULL);
     NvnTexture *st_ = (NvnTexture *)(uintptr_t)src->tex, *dt = (NvnTexture *)(uintptr_t)dst->tex;
     if (!st_ || !dt) return;
+    snap_reason = "tex2tex"; snapshots_invalidate(dt);
     vk_end_pass();
     if (dl_on == 2) renderer_flush();  // (LARECOMP_VK_DEVLOST_TRACE=2: each copy its own submission, waited on)
     gp_mark(vk_cmd(), "copy texture %ux%u -> %ux%u", st_->width, st_->height, dt->width, dt->height);
@@ -12318,9 +12634,12 @@ static VkImageView paint_earth_view(uint64_t frame) {
 
 // Its images (kept until the size changes): 0 motion vectors (RG16F), 1 reactive mask (R8), 2 FSR 2's output (RGBA8)
 // (3: DLAA's output as sRGB, dlaa_raw_in; 4: its output of the scene's light, fsr2_scene_on; 5-8 pv_resolve's)
+// Frame generation owns 9 (depth), 10 (picture), 11-14 (display) and 15 (debug).
+// Its backend switch releases only that range, never the optional SDR passes.
+enum { FG_IMAGE_FIRST = 9, FG_IMAGE_END = 16, NR_OUTPUT = FG_IMAGE_END, PASTEL_OUTPUT, TEMPORAL_IMAGE_COUNT };
+static TexBackend temporal_images[TEMPORAL_IMAGE_COUNT];
 static TexBackend *fsr2_image(int i, VkFormat f, uint32_t w, uint32_t h, VkImageUsageFlags usage) {
-    static TexBackend img[11];  // 9: neural output, 10: optional SDR palette pass
-    TexBackend *d = &img[i];
+    TexBackend *d = &temporal_images[i];
     // (the format too: slot 4's follows the scene's light - B10G11R11 and RGBA16F aren't copy-compatible, and the
     // views and NGX's resource description are made from d->format)
     if (d->image && (d->width != w || d->height != h || d->format != f)) {
@@ -12417,7 +12736,7 @@ static bool fsr2_copy_(Prog *pr, NvnTexture *early);
 static bool fsr2_early_on(void) {
     static int on = -1;
     if (on < 0) on = !ENV("LARECOMP_DLAA_EARLY") || atoi(ENV("LARECOMP_DLAA_EARLY")) != 0;
-    return on && g_settings.taa == TAA_DLAA && vk_dlaa_available();
+    return fg_on() || (on && g_settings.taa == TAA_DLAA && vk_dlaa_available());
 }
 // DLAA before the game's post-processing. Resolved at the picture, DLSS got the scene after the game's depth of field
 // and bloom: in a cutscene's close-up the background is blurred and a face glows, both spread over the character's
@@ -12433,7 +12752,8 @@ static float pastel_strength(void);
 static bool fsr2_scene_on(void) {
     static int on = -1;
     if (on < 0) on = !ENV("LARECOMP_DLAA_SCENE") || atoi(ENV("LARECOMP_DLAA_SCENE")) != 0;
-    return on && g_settings.taa == TAA_DLAA && !vk_nr_available() && !pastel_strength() && vk_dlaa_scene_available();  // (not once its HDR feature failed: the picture's resolve)
+    return !fg_on() && on && g_settings.taa == TAA_DLAA && !vk_nr_available() &&
+           !pastel_strength() && vk_dlaa_scene_available();
 }
 // The smaller reads of the scene's light. Resolved at the post-processing pass, the bloom's chain before it (a
 // quarter-size copy of the light, then smaller ones, each blurred) still read the jittered light: at a quarter size
@@ -12565,6 +12885,9 @@ static bool fsr2_copy_(Prog *pr, NvnTexture *early) {
         return false;
     if (sb->scalable && (sb->ax != sb->sx || sb->ay != sb->sy)) return false;  // (Dynamic: the picture in part of the image)
     uint32_t w = sb->width, h = sb->height;
+    bool temporal = fsr2_wanted();
+    // With the game's AA the first copy only teaches us which picture to capture before the HUD next frame.
+    if (!temporal && !early) { fsr2_pic = src; return false; }
     vk_end_pass();
     TexBackend *mvb = fsr2_image(0, VK_FORMAT_R16G16_SFLOAT, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
     TexBackend *rb = fsr2_image(1, VK_FORMAT_R8_UNORM, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
@@ -12601,8 +12924,12 @@ static bool fsr2_copy_(Prog *pr, NvnTexture *early) {
     // ---- the motion vectors and the reactive mask
     static VkPipelineLayout layout;
     static VkDescriptorSetLayout dsl;
-    static VkPipeline pipe;
-    if (!pipe) {
+    // Copy depth while the scene is live. The game can reuse its depth target before presentation.
+    TexBackend *depth = fg_on() && early && !hdr ? fsr2_image(9, VK_FORMAT_R32_SFLOAT, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) : NULL;
+    static VkPipeline pipes[2];
+    VkPipeline pipe = pipes[depth != NULL];
+    uint32_t attachments = depth ? 3 : 2;
+    if (!layout) {
         VkDescriptorSetLayoutBinding bd[3] = {
             {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
             {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
@@ -12611,6 +12938,8 @@ static bool fsr2_copy_(Prog *pr, NvnTexture *early) {
         VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &dsl));
         VkPipelineLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &dsl};
         VK_CHECK(vkCreatePipelineLayout(g_vk.dev, &ci, NULL, &layout));
+    }
+    if (!pipe) {
         VkPipelineShaderStageCreateInfo stages[2] = {
             {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT,
              .module = vk_builtin_shader("post.vert"), .pName = "main"},
@@ -12624,15 +12953,15 @@ static bool fsr2_copy_(Prog *pr, NvnTexture *early) {
                                                      .polygonMode = VK_POLYGON_MODE_FILL, .lineWidth = 1};
         VkPipelineMultisampleStateCreateInfo ms = {.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
                                                    .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};
-        VkPipelineColorBlendAttachmentState cba[2] = {{.colorWriteMask = 0xF}, {.colorWriteMask = 0xF}};
-        VkPipelineColorBlendStateCreateInfo cbs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 2,
+        VkPipelineColorBlendAttachmentState cba[3] = {{.colorWriteMask = 0xF}, {.colorWriteMask = 0xF}, {.colorWriteMask = 0xF}};
+        VkPipelineColorBlendStateCreateInfo cbs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = attachments,
                                                    .pAttachments = cba};
         VkDynamicState dyn[3] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
         uint32_t ndyn = 2;
         fullscreen_vertex_dyn(dyn, &ndyn, 3);
         VkPipelineDynamicStateCreateInfo dy = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = ndyn, .pDynamicStates = dyn};
-        VkFormat fmts[2] = {VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_R8_UNORM};
-        VkPipelineRenderingCreateInfo ri = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .colorAttachmentCount = 2,
+        VkFormat fmts[3] = {VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_R8_UNORM, VK_FORMAT_R32_SFLOAT};
+        VkPipelineRenderingCreateInfo ri = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .colorAttachmentCount = attachments,
                                             .pColorAttachmentFormats = fmts};
         VkPipelineDepthStencilStateCreateInfo ds = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
         VkGraphicsPipelineCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &ri, .stageCount = 2,
@@ -12640,6 +12969,7 @@ static bool fsr2_copy_(Prog *pr, NvnTexture *early) {
                                            .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &ds,
                                            .pColorBlendState = &cbs, .pDynamicState = &dy, .layout = layout};
         VK_CHECK(vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &pipe));
+        pipes[depth != NULL] = pipe;
     }
     // camera cuts (another view: a scene change, a cutscene's cut) start FSR 2's history again
     bool reset = mv_frame[1] + 1 != f || fsr2_ok_frame + 1 != f;
@@ -12672,13 +13002,14 @@ static bool fsr2_copy_(Prog *pr, NvnTexture *early) {
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = 2, .descriptorCount = 1,
          .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .pBufferInfo = &bi}};
     rec_UpdateDescriptorSets(3, wr);
-    VkRenderingAttachmentInfo ca[2] = {
+    VkRenderingAttachmentInfo ca[3] = {
         {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = post_view(mvb), .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
          .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, .storeOp = VK_ATTACHMENT_STORE_OP_STORE},
         {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = post_view(rb), .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
          .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, .storeOp = VK_ATTACHMENT_STORE_OP_STORE}};
+    if (depth) { ca[2] = ca[1]; ca[2].imageView = post_view(depth); }
     VkRenderingInfo rinfo = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {w, h}}, .layerCount = 1,
-                             .colorAttachmentCount = 2, .pColorAttachments = ca};
+                             .colorAttachmentCount = attachments, .pColorAttachments = ca};
     rec_CmdBeginRendering(cb, &rinfo);
     rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, NULL);
@@ -12706,6 +13037,7 @@ static bool fsr2_copy_(Prog *pr, NvnTexture *early) {
                       .color_format = cfmt, .depth_format = zb->format, .out_format = ofmt, .hdr = hdr,
                       .w = w, .h = h, .ow = w, .oh = h, .jx = fsr2_jx, .jy = fsr2_jy, .dt_ms = fminf(fmaxf(dt, 1), 100),
                       .near_z = m[14] > 0 ? m[14] : 0.1f, .fov_y = p11 > 0 ? 2 * atanf(1 / p11) : 1.0f, .sharpness = 0, .reset = reset};
+    if (!temporal) goto capture_scene;
     VkCommandBuffer sec = fsr2_cmd();
     bool dlaa = g_settings.taa == TAA_DLAA && vk_dlaa_available();  // (NVIDIA DLAA: the same inputs - dlaa.c)
     bool ok = dlaa ? vk_dlaa_record(g_vk.dev, sec, &fr) : vk_fsr2_record(g_vk.phys, g_vk.dev, sec, &fr);
@@ -12718,7 +13050,7 @@ static bool fsr2_copy_(Prog *pr, NvnTexture *early) {
     // Send the resolved SDR picture to neural rendering before the HUD.
     // Keep DLAA intact until the model has recorded a successful evaluation.
     if (early && !hdr && dlaa && vk_nr_available()) {
-        TexBackend *nr = fsr2_image(9, VK_FORMAT_R16G16B16A16_SFLOAT, w, h,
+        TexBackend *nr = fsr2_image(NR_OUTPUT, VK_FORMAT_R16G16B16A16_SFLOAT, w, h,
             VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
         if (nr) {
             VkFsr2Frame input = fr;
@@ -12777,9 +13109,198 @@ static bool fsr2_copy_(Prog *pr, NvnTexture *early) {
             (unsigned long long)f, w, h, fsr2_jx, fsr2_jy, reset ? ", reset" : "", (int)sb->format, (int)db->format,
             hdr ? "; the scene's light, before the game's post-processing" : early ? "; resolved before the interface drawn over it" : "");
     if (early && !hdr) fsr2_logged_early = true;
+capture_scene:
+    if (depth && sb->samples <= 1 && (sb->format == VK_FORMAT_R8G8B8A8_SRGB || sb->format == VK_FORMAT_R8G8B8A8_UNORM)) {
+        TexBackend *pic = fsr2_image(10, sb->format, w, h, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        if (pic) {
+            VkImageCopy copy = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .extent = {w,h,1}};
+            vk_full_barrier(cb);
+            rec_CmdCopyImage(cb, sb->image, VK_IMAGE_LAYOUT_GENERAL, pic->image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+            vk_full_barrier(cb);
+            memcpy(fg_scene.vp, mv_vp[0], sizeof fg_scene.vp);
+            memcpy(fg_scene.prev_vp, mv_vp[1], sizeof fg_scene.prev_vp);
+            fg_scene.jx = fsr2_jx;
+            fg_scene.jy = fsr2_jy;
+            fg_scene.frame = f;
+            fg_scene.picture = pic;
+            fg_scene.valid = true;
+            fg_scene.inputs = (FgFrame){.depth = {depth->image, depth->format, w,h}, .motion = {mvb->image, mvb->format, w,h},
+                                        .motion_scale = {1,1}, .near_ = fr.near_z, .far_ = 10000.f, .fovy = fr.fov_y,
+                                        .frame_id = f, .frame_ms = fr.dt_ms, .reset = reset};
+            // Inverse view-projection times (0,0,1,0) gives the eye in homogeneous coordinates.
+            // The first two rows of the view-projection include the projection scale.
+            FgFrame *in = &fg_scene.inputs;
+            float x = sqrtf(m[0]*m[0] + m[4]*m[4] + m[8]*m[8]);
+            float z = sqrtf(m[3]*m[3] + m[7]*m[7] + m[11]*m[11]);
+            if (x > 0 && p11 > 0 && z > 0 && fabsf(u[11]) > 1e-8f) {
+                for (int i = 0; i < 3; ++i) {
+                    in->cam_pos[i] = u[8+i] / u[11];
+                    in->cam_right[i] = m[4*i] / x;
+                    in->cam_up[i] = m[4*i+1] / p11;
+                    in->cam_fwd[i] = m[4*i+3] / z;
+                }
+            } else fg_scene.valid = false;
+        }
+    }
     fsr2_ok_frame = f;
     if (!hdr) fsr2_pic = src;  // (the scene's light isn't the picture: an unresolved frame's picture is still found)
-    return true;
+    return temporal;
+}
+
+// The CPU passes row-vector matrices to NGX. For clip-to-clip transforms this is
+// the same memory order as the shader's column-vector matrices. Flip clip Y on
+// both sides because the game's viewport uses Y-up and the input images are Y-down.
+static void fg_clip_reproject(const float *from, const float *to, float *out) {
+    float inv[16];
+    inv4(from, inv);
+    for (int c = 0; c < 4; c++) for (int r = 0; r < 4; r++) {
+        float value = 0;
+        for (int k = 0; k < 4; k++) value += to[k * 4 + r] * inv[c * 4 + k];
+        out[c * 4 + r] = (r == 1) != (c == 1) ? -value : value;
+    }
+}
+
+// Only older submissions can reference an old context. Do not submit the primary being built.
+static void fg_wait_previous(void) { vk_wait_seq(submit_seq); }
+
+// Called once per real present, outside the window render pass. Only the output goes to the swapchain.
+// Keep the picture and the final image in the same encoding: the SDK treats differences as HUD.
+TexBackend *vk_fg_generate(TexBackend *b, uint64_t frame, uint64_t *half_ns) {
+    static FgTiming timing;
+    static uint64_t last_dispatch;
+    const char *override = ENV("LARECOMP_FG");
+    int backend = g_settings.frame_generation;
+    if (override) backend = !strcmp(override, "dlss") ? FG_DLSS :
+                           (!strcmp(override, "fsr3") || atoi(override) == 1) ? FG_FSR3 : FG_OFF;
+    if (g_game_is_la || g_vkc.api < VK_API_VERSION_1_3 || g_settings.res_mode == RES_DYNAMIC ||
+        g_vk.hdr || g_settings.hdr || (backend == FG_FSR3 && fg_failed) ||
+        (backend == FG_DLSS && !vk_dlssg_available()))
+        backend = FG_OFF;
+    bool wanted = backend != FG_OFF;
+    bool valid = fg_scene.valid && fg_scene.frame == frame;
+    fg_scene.valid = false;
+    if (fg_backend != backend) {
+        valid = false;
+        timing = (FgTiming){0};
+        if (fg_backend != FG_OFF) {
+            fg_wait_previous();
+            if (fg_backend == FG_DLSS) vk_dlssg_drop(); else fg_destroy();
+            last_dispatch = 0;
+            for (int i = FG_IMAGE_FIRST; i < FG_IMAGE_END; ++i) {
+                TexBackend *d = &temporal_images[i];
+                if (!d->image) continue;
+                vk_views_forget(d);
+                vk_defer_image(d->image, d->mem);
+                *d = (TexBackend){0};
+            }
+            g_fg_vk = (FgVk){0};
+        }
+        fg_backend = backend;
+        atomic_store_explicit(&fg_enabled, wanted, memory_order_relaxed);
+        LOG("[fg] %s\n", backend == FG_DLSS ? "DLSS 2x enabled" : backend == FG_FSR3 ? "FSR 3 2x enabled" : "off");
+    }
+    FgFrame in = fg_scene.inputs;
+    uint32_t w = b->width, h = b->height;
+    if (wanted && frame % 120 == 0 && ENV("LARECOMP_FG_LOG"))
+        LOG("[fg] frame %llu capture %llu valid %d target %ux%u fmt %d, depth %ux%u reset %d\n",
+            (unsigned long long)frame, (unsigned long long)fg_scene.frame, valid, w,h,b->format,in.depth.w,in.depth.h,in.reset);
+    if (!wanted || !valid || menu_is_open() || b->is_movie || w != in.depth.w || h != in.depth.h ||
+        b->samples > 1 || (b->format != VK_FORMAT_R8G8B8A8_UNORM && b->format != VK_FORMAT_R8G8B8A8_SRGB)) {
+        timing = (FgTiming){0};
+        return NULL;
+    }
+    VkFormat fmt = VK_FORMAT_R8G8B8A8_UNORM;
+    TexBackend *hud = fsr2_image(11, fmt, w, h, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    TexBackend *color = fsr2_image(12, fmt, w, h, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    TexBackend *out = fsr2_image(13, fmt, w, h, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    if (!hud || !color || !out) {
+        LOG("[fg] image allocation failed, disabling for this session\n");
+        fg_failed = true;
+        return NULL;
+    }
+    VkCommandBuffer cb = vk_cmd();
+    vk_full_barrier(cb);
+    VkImageCopy copy = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT,0,0,1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},
+                        .extent = {w,h,1}};
+    TexBackend *pic = fg_scene.picture;
+    if (pic->format == b->format) {
+        rec_CmdCopyImage(cb, pic->image, VK_IMAGE_LAYOUT_GENERAL, hud->image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+    } else {
+        // Same conversion as fsr2_copy's final blit, then raw bytes as read by raw_view.
+        TexBackend *target = b->format == fmt ? hud : fsr2_image(14, b->format, w, h,
+                                            VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        if (!target) return NULL;
+        VkImageBlit bl = {.srcSubresource = copy.srcSubresource, .dstSubresource = copy.dstSubresource,
+                          .srcOffsets = {{0,0,0},{(int)w,(int)h,1}}, .dstOffsets = {{0,0,0},{(int)w,(int)h,1}}};
+        rec_CmdBlitImage(cb, pic->image, VK_IMAGE_LAYOUT_GENERAL, target->image, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_NEAREST);
+        if (target != hud) {
+            vk_full_barrier(cb);
+            rec_CmdCopyImage(cb, target->image, VK_IMAGE_LAYOUT_GENERAL, hud->image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+        }
+    }
+    rec_CmdCopyImage(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, color->image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+    vk_full_barrier(cb);
+    in.hudless = (FgImage){hud->image,fmt,w,h};
+    in.color = (FgImage){color->image,fmt,w,h};
+    in.out = (FgImage){out->image,fmt,w,h};
+    *half_ns = fg_half_interval(&timing, frame, plat_now_ns(), w,h, in.reset);
+    in.reset = !*half_ns;
+    FgConfig cfg = {w,h,w,h,fmt,fmt,true};
+    g_fg_vk = (FgVk){g_vk.phys, g_vk.dev, fg_wait_previous};
+    // The SDK owns this secondary only. The primary and its barriers stay on the recorder.
+    VkCommandBuffer sec = fsr2_cmd();
+    // FidelityFX has four dynamic view slots. Prepare and Dispatch each advance one and destroy
+    // the next slot's views, so finishing Dispatch N can already free Prepare N-1's views.
+    if (last_dispatch > vk_completed_seq()) vk_wait_seq(last_dispatch);
+    int result;
+    if (backend == FG_DLSS) {
+        VkDlssgFrame f = {.shown = {color->image, post_view(color)}, .hudless = {hud->image, post_view(hud)},
+                          .depth = {in.depth.image, post_view(&temporal_images[9])},
+                          .mv = {in.motion.image, post_view(&temporal_images[0])}, .out = {out->image, post_view(out)},
+                          .w = w, .h = h, .frame = frame, .jx = fg_scene.jx, .jy = fg_scene.jy, .reset = in.reset};
+        memcpy(f.vp, fg_scene.vp, sizeof f.vp);
+        fg_clip_reproject(fg_scene.vp, in.reset ? fg_scene.vp : fg_scene.prev_vp, f.to_prev);
+        fg_clip_reproject(in.reset ? fg_scene.vp : fg_scene.prev_vp, fg_scene.vp, f.to_cur);
+        result = vk_dlssg_record(sec, &f);
+    } else {
+        result = fg_dispatch(sec, &cfg, &in) ? 1 : -1;
+    }
+    VK_CHECK(vkEndCommandBuffer(sec));
+    if (result < 0) {
+        if (backend == FG_FSR3) {
+            LOG("[fg] FidelityFX dispatch failed, disabling for this session\n");
+            fg_failed = true;
+        }
+        return NULL;
+    }
+    rec_CmdExecuteCommands(cb, 1, &sec);
+    vk_full_barrier(cb);
+    last_dispatch = vk_pending_seq();
+    if (!result) return NULL;
+    // LARECOMP_FG_DUMP=N: retain N-1 without a readback stall (it would itself reset interpolation).
+    static uint64_t dump;
+    static bool checked;
+    static TexBackend *previous;
+    if (!checked) {
+        const char *e = ENV("LARECOMP_FG_DUMP");
+        if (e) dump = strtoull(e, NULL, 10);
+        checked = true;
+    }
+    if (dump && frame + 1 == dump) {
+        previous = fsr2_image(15, fmt, w, h, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        if (previous) {
+            rec_CmdCopyImage(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, previous->image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+            vk_full_barrier(cb);
+        }
+    }
+    if (dump && frame == dump && previous && previous->image && !in.reset) {
+        renderer_save_texture_tex(previous, "build/fg_previous.png");
+        renderer_save_texture_tex(out, "build/fg_generated.png");
+        renderer_save_texture_tex(color, "build/fg_current.png");
+        renderer_save_texture_tex(hud, "build/fg_hudless.png");
+    }
+    return in.reset ? NULL : out;
 }
 
 // A full-screen pipeline of pv_resolve: frag (a built-in shader) reading nimg sampled images (+ a uniform buffer at
@@ -13066,7 +13587,7 @@ static int post_nearest_count;  // leading depth and integer inputs require poin
 // Only grade the resolved, encoded scene. Its later copy still receives the
 // untouched interface. A separate target avoids sampling the current attachment.
 static TexBackend *pastel_pass(VkCommandBuffer cb, TexBackend *color, VkImageView depth, VkImageView stencil, float near_z) {
-    TexBackend *dst = fsr2_image(10, VK_FORMAT_R8G8B8A8_UNORM, color->width, color->height,
+    TexBackend *dst = fsr2_image(PASTEL_OUTPUT, VK_FORMAT_R8G8B8A8_UNORM, color->width, color->height,
                                  VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     if (!dst) return color;
     static int wash = -1;
@@ -13233,11 +13754,12 @@ static int gtao_depth_i = 1;  // (the last lighting variant matched: its depth t
 static bool gtao_is_lighting_(Prog *pr);
 static bool gtao_is_lighting(Prog *pr) {
     if (g_cur_fs_hash == GTAO_LIGHTING) return gtao_depth_i = 1, true;
-    if (!(gtao_on() || ssgi_on() || water_on() || sss_strength() || vk_ray_sun) || !pr || !pr->fi || pr->fi->ntex < 10 || !st.program) return false;
+    if (!pr || !pr->fi || pr->fi->ntex < 10 || !st.program) return false;
+    bool want = gtao_on() || ssgi_on() || water_on() || sss_strength() || vk_ray_sun;
     SWL_AT(9186);
     bool r = gtao_is_lighting_(pr);
     SWU();
-    return r;
+    return want && r;
 }
 static bool gtao_is_lighting_(Prog *pr) {
     static uint64_t known[64]; static int8_t verdict[64]; static int nk;  // (verdict: the depth's index, -1 = not lighting)
@@ -13245,6 +13767,7 @@ static bool gtao_is_lighting_(Prog *pr) {
     for (int i = 0; i < nk; i++)
         if (known[i] == fs) return verdict[i] >= 0 ? (gtao_depth_i = verdict[i], true) : false;
     int d = -1;
+    uint32_t dfmt = 0, t1fmt = 0, rt0fmt = 0;
     if (st.ubuf[1][2].addr && st.ubuf[1][2].size >= 22 * 16) {
         NvnTexEntry *e[4];
         for (int i = 0; i < 4; i++) e[i] = gtao_tex_entry(pr->fi, i);
@@ -13258,10 +13781,35 @@ static bool gtao_is_lighting_(Prog *pr) {
             // stencil's, an unsigned sampler)
             if (twice && !pr->fi->tex[i].stencil) d = i;
         }
+        if (d >= 0) {
+            dfmt = e[d] && e[d]->tex ? e[d]->tex->format : 0;
+            t1fmt = e[1] && e[1]->tex ? e[1]->tex->format : 0;
+            rt0fmt = st.rt.ncolor && st.rt.color[0] ? st.rt.color[0]->format : 0;
+        }
     }
     if (nk < 64) { known[nk] = fs; verdict[nk++] = (int8_t)d; }
-    if (d >= 0) LOG("[gtao] lighting variant fs %016llx (%d textures, the depth as texture %d)\n", (unsigned long long)g_cur_fs_hash,
-                    pr->fi->ntex, d);
+    if (d >= 0) {
+        LOG("[gtao] lighting variant fs %016llx (%d textures, the depth as texture %d fmt %#x, tex1 fmt %#x, rt0 fmt %#x)\n",
+            (unsigned long long)g_cur_fs_hash, pr->fi->ntex, d, dfmt, t1fmt, rt0fmt);
+        static const char *const tnames[] = {"1d", "2d", "3d", "cube", "2da", "ca", "1da"};
+        char tbuf[1024] = "";
+        size_t tl = 0;
+        for (int i = 0; i < pr->fi->ntex && tl + 40 < sizeof tbuf; i++) {
+            const ShaderTexture *stx = &pr->fi->tex[i];
+            NvnTexEntry *te = gtao_tex_entry(pr->fi, i);
+            const char *tn = stx->type <= TEXTYPE_1D_ARRAY ? tnames[stx->type] : "?";
+            if (!te || !te->tex) {
+                tl += (size_t)snprintf(tbuf + tl, sizeof tbuf - tl, "%s%d:%s:none", tl ? " " : "", i, tn);
+                continue;
+            }
+            const char *kind = stx->stencil ? "/S" : stx->sint ? "/I" : "";
+            int ds = te->has_view && (te->view.setmask & 16) ? te->view.ds_mode : te->tex->ds_mode;
+            tl += (size_t)snprintf(tbuf + tl, sizeof tbuf - tl, "%s%d:%s:%#x%s(%ux%u%s)",
+                                   tl ? " " : "", i, tn, te->tex->format, kind,
+                                   te->tex->width, te->tex->height, ds == 1 ? ",ds1" : "");
+        }
+        LOG("[gtao] lighting variant fs %016llx tex: %s\n", (unsigned long long)g_cur_fs_hash, tbuf);
+    }
     if (d >= 0) gtao_depth_i = d;
     return d >= 0;
 }
@@ -16568,6 +17116,10 @@ void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, floa
     float pc[12];
     memcpy(pc, pv, 32);
     screen_filter_params(pc + 8);
+    {   // Boot splash dark mode (device.c): invert the Game Freak white-on-black splash on SV.
+        extern bool vk_boot_splash_invert_active(void);
+        if (!g_game_is_la && vk_boot_splash_invert_active()) pc[9] = 1.0f;
+    }
     rec_CmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48, pc);
     VkRect2D movie_sc;
     bool has_movie_sc = movie_boxed_present_scissor(b, vx, vy, vw, vh, g_vk.sc_extent.width, g_vk.sc_extent.height, &movie_sc);
@@ -16776,17 +17328,27 @@ void renderer_save_texture_tex(TexBackend *b, const char *path) {
 }
 
 static void exec_list(uint64_t handle, int depth);
+// The game still sets targets whose texture it has finalized (Violet: loading the world, closing a clothing shop's
+// menu). Their NvnTexture is freed memory: clears and draws read and wrote whatever was allocated there since
+static NvnTexture *rt_alive(uint64_t p, int i) {
+    extern bool nvn_texture_exists(NvnTexture *t);
+    NvnTexture *t = (NvnTexture *)(uintptr_t)p;
+    if (!t || nvn_texture_exists(t)) return t;
+    static int nlog;
+    if (nlog++ < 8) LOG("[vk] render target %d (%p) was freed: left out\n", i, (void *)t);
+    return NULL;
+}
 static void rt_from_rec(const CmdRec *r, RtState *o) {  // (CMD_SET_RENDER_TARGETS)
     const struct { uint64_t tex[8]; NvnTextureView views[8]; uint8_t has_view[8]; uint64_t depth;
                    NvnTextureView dview; uint8_t has_dview; } *rt = (const void *)r->extra;
     memset(o, 0, sizeof *o);
     o->ncolor = (int)r->x[0] > 8 ? 8 : (int)r->x[0];
     for (int i = 0; i < o->ncolor; i++) {
-        o->color[i] = (NvnTexture *)(uintptr_t)rt->tex[i];
+        o->color[i] = rt_alive(rt->tex[i], i);
         o->cview[i] = rt->views[i];
         o->has_cview[i] = rt->has_view[i];
     }
-    o->depth = (NvnTexture *)(uintptr_t)rt->depth;
+    o->depth = rt_alive(rt->depth, 8);
     o->dview = rt->dview;
     o->has_dview = rt->has_dview;
 }
@@ -17013,11 +17575,11 @@ static void sw_async_sync(void) {
             pthread_mutex_unlock(&sw_mu);
         }
         if (a) { sw_async_job(0, a); k = 0; continue; }
-        if (k < 20000) __builtin_ia32_pause();
+        if (k < 20000) cpu_relax();
         else SDL_Delay(0);
     }
     if (held) {
-        while (atomic_exchange_explicit(&sw_mx, 1, memory_order_acquire)) __builtin_ia32_pause();
+        while (atomic_exchange_explicit(&sw_mx, 1, memory_order_acquire)) cpu_relax();
         sw_mx_depth = held;
     }
     for (int w = 1; w <= sw_n && w < 8; w++) ctr_fold(w);
@@ -17159,7 +17721,7 @@ static bool sw_walk_risky_(void) {
     // fast travel the map's first ~5 interface draws went into a worker's part and through DLSS with the scene (the
     // interface smeared with the camera's motion, as before the early resolve); the resolve waited for the first one
     // back on the render thread)
-    if (fsr2_wanted() && fsr2_ok_frame != vk_frame_counter() && st.rt.ncolor && st.rt.color[0] && !st.rt.depth) {
+    if ((fsr2_wanted() || fg_on()) && fsr2_ok_frame != vk_frame_counter() && st.rt.ncolor && st.rt.color[0] && !st.rt.depth) {
         NvnTexture *r0 = st.rt.color[0];
         if (r0 == fsr2_pic && (st.color_state[0] & 1) && fsr2_early_on()) return true;
         // (and the scene's light's resolve - fsr2_scene_on: a full-size draw without depth target into another image)
@@ -17616,7 +18178,7 @@ static void sw_async_dispatch(const uint64_t *h, uint64_t n, int depth, const Cm
     SwRunRec *rr = &sw_ar[sw_ar_next];
     sw_ar_next = (sw_ar_next + 1) % SW_AR;
     if (rr->used) {  // (the recorder has executed it long ago: 16 runs back)
-        for (uint32_t k = 0; !atomic_load_explicit(&rr->consumed, memory_order_acquire); k++) { if (k < 20000) __builtin_ia32_pause(); else SDL_Delay(0); }
+        for (uint32_t k = 0; !atomic_load_explicit(&rr->consumed, memory_order_acquire); k++) { if (k < 20000) cpu_relax(); else SDL_Delay(0); }
     }
     rr->used = true;
     rr->aborted = false;
@@ -17632,7 +18194,7 @@ static void sw_async_dispatch(const uint64_t *h, uint64_t n, int depth, const Cm
     for (int k = 0; k < parts; k++) {
         SwAJob *a = &sw_aj[sw_aj_head % SW_AJ];
         for (uint32_t q = 0; sw_aj_head >= SW_AJ && !atomic_load_explicit(&a->done, memory_order_acquire); q++) {  // (a free job)
-            if (q < 20000) __builtin_ia32_pause(); else SDL_Delay(0);
+            if (q < 20000) cpu_relax(); else SDL_Delay(0);
         }
         SwJob *j = &sw_jobs[k];
         a->j = *j;
@@ -17870,8 +18432,11 @@ static void exec_list(uint64_t handle, int depth) {
         case CMD_SET_PRIMITIVE_RESTART: st.prim_restart = r->x[0] != 0; st.restart_index = (uint32_t)r->x[1]; break;
         case CMD_SET_COPY_STRIDES: st.copy_row_stride = r->x[0]; st.copy_image_stride = r->x[1]; break;
         case CMD_CLEAR_COLOR: {
-            snap_reason = "clear-color"; snapshots_invalidate(NULL);
             int index = (int)r->x[0];
+            if (index < st.rt.ncolor && st.rt.color[index]) {
+                snap_reason = "clear-color";
+                snapshots_invalidate(st.rt.color[index]);
+            }
             if (ENV("LARECOMP_LOG_CLEARS") && index < st.rt.ncolor && st.rt.color[index])
                 LOG("[cclear] frame %llu idx %d %ux%u f%#x mask %#x\n", (unsigned long long)renderer_present_count(), index,
                     st.rt.color[index]->width, st.rt.color[index]->height, st.rt.color[index]->format, (uint32_t)r->x[2]);
@@ -17887,7 +18452,7 @@ static void exec_list(uint64_t handle, int depth) {
             const struct { uint64_t tex; NvnTextureView view; uint8_t has_view; int32_t region[6]; float color[4]; } *ct = x;
             NvnTexture *t = (NvnTexture *)(uintptr_t)ct->tex;
             if (!t) break;
-            snap_reason = "clear-texture"; snapshots_invalidate(NULL);
+            snap_reason = "clear-texture"; snapshots_invalidate(t);
             alias_before_write(t, 0, "clear");
             RtState saved = st.rt;
             int32_t sc[4];
@@ -17909,7 +18474,7 @@ static void exec_list(uint64_t handle, int depth) {
             break;
         }
         case CMD_CLEAR_DEPTH_STENCIL:
-            snap_reason = "clear-depth"; snapshots_invalidate(NULL);
+            if (st.rt.depth) { snap_reason = "clear-depth"; snapshots_invalidate(st.rt.depth); }
             if (ct_on() && st.rt.depth)
                 LOG("[ct] clear-depth %p d%d s%d sc %d %d %d %d\n", (void *)st.rt.depth, r->x[0] != 0, r->x[2] != 0, st.scissor[0][0],
                     st.scissor[0][1], st.scissor[0][2], st.scissor[0][3]);
@@ -18235,7 +18800,7 @@ void backend_texture_read(NvnTexture *t, const void *view, const int32_t region[
 // smeared with the history under DLAA (the grass a dark blur where the AO darkens it, 2026-12-05). They are drawn again
 // with this frame's vertices and last frame's constant buffers (time and camera), except the ones rebuilt each frame
 // in another order (the visible instances' list) or that place this frame's textures (the interaction maps)
-// With DLAA only (FSR 2 reads the same motion image but wasn't tried with it); LARECOMP_OBJMV=0: off.
+// With DLAA or frame generation (FSR 2 reads the same motion image); LARECOMP_OBJMV=0: off.
 // LARECOMP_OBJMV_EPS: the depth match (relative, default 1e-4).
 typedef struct {
     Prog *pr;
@@ -18338,7 +18903,7 @@ static bool objmv_on(void) {
         v = !e || atoi(e) != 0;
         atomic_store_explicit(&on, v, memory_order_relaxed);
     }
-    return v != 0 && g_settings.taa == TAA_DLAA && vk_dlaa_available();
+    return v != 0 && (fg_on() || (g_settings.taa == TAA_DLAA && vk_dlaa_available()));
 }
 
 // An entry not drawn in the last 2 frames is taken for a new mesh (without that the table fills up after travelling

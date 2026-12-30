@@ -442,9 +442,10 @@ bool empty_state(const char *id, ui_design::Icon icon, const char *title, const 
 }
 
 void kv_row(const char *label, const char *value,
-            std::optional<ImVec4> value_color, bool bottom_divider) {
+            std::optional<ImVec4> value_color, bool bottom_divider, float trailing_width) {
     const auto &t = ui_design::tokens();
-    const float avail_w = ImGui::GetContentRegionAvail().x;
+    const float full_width = ImGui::GetContentRegionAvail().x;
+    const float avail_w = std::max(0.0f, full_width - trailing_width);
     const float line_h = ImGui::GetTextLineHeight();
     const float row_h = line_h + ui_design::sc(10.0f);
 
@@ -478,7 +479,7 @@ void kv_row(const char *label, const char *value,
         }
     }
     if (bottom_divider) {
-        dl->AddLine(ImVec2(pos.x, pos.y + row_h), ImVec2(pos.x + avail_w, pos.y + row_h),
+        dl->AddLine(ImVec2(pos.x, pos.y + row_h), ImVec2(pos.x + full_width, pos.y + row_h),
                     ui_design::to_u32(t.border_subtle), 1.0f);
     }
 }

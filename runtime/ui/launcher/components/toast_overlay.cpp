@@ -1,6 +1,7 @@
 #include "toast_overlay.h"
 
 #include "primitives.h"
+#include "../../cjk_font.h"
 #include "../../design/icons.h"
 #include "../../design/theme.h"
 
@@ -172,6 +173,29 @@ static const struct { const char *en, *pt; } kMessages[] = {
      "Não foi possível salvar o perfil de jogo"},
     {"Could not save enhancement setting",
      "Não foi possível salvar o aprimoramento"},
+    {"%s folder updated",
+     "Pasta de %s atualizada"},
+    {"Original installation kept", "Instalação original mantida"},
+    {"Could not start copy", "Não foi possível iniciar a cópia"},
+    {"Could not reset folder", "Não foi possível restaurar a pasta"},
+    {"Choose another folder. The destination must be new and outside the installation.", "Escolha outra pasta. O destino deve ser novo e ficar fora da instalação."},
+    {"An unfinished copy already exists. Choose another folder.", "Já existe uma cópia incompleta. Escolha outra pasta."},
+    {"Cannot copy links or special files.", "Não foi possível copiar links ou arquivos especiais."},
+    {"Missing game files or insufficient free space.", "Faltam arquivos do jogo ou espaço livre."},
+    {"Cannot create the destination.", "Não foi possível criar o destino."},
+    {"Destination changed during copy.", "O destino mudou durante a cópia."},
+    {"Copy failed.", "Falha na cópia."},
+    {"Cannot open files for verification.", "Não foi possível abrir os arquivos para verificação."},
+    {"Verification failed. The original is unchanged.", "Falha na verificação. O original permanece intacto."},
+    {"Installation changed during copy.", "A instalação mudou durante a cópia."},
+    {"Could not use selected folder",
+     "Não foi possível usar a pasta selecionada"},
+    {"Folder does not contain valid game files.",
+     "A pasta não contém arquivos válidos do jogo."},
+    {"%s folder reset",
+     "Pasta de %s redefinida"},
+    {"Using the default installation folder.",
+     "Usando a pasta de instalação padrão."},
     {"Gameplay profile: %s",
      "Perfil de jogo: %s"},
     {"Saved independently of game files and cheats.",
@@ -336,11 +360,13 @@ void draw_toast_overlay(NotificationCenter &center, float bottom_inset) {
                 ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ui_design::sc(26.0f));
                 ImGui::BeginGroup();
                 const std::string title_loc = localize_toast_text(it.title);
+                cjk_want(title_loc.c_str(), nullptr);  // (a mod's or a folder's name in it)
                 ImGui::PushStyleColor(ImGuiCol_Text, t.text_primary);
                 ImGui::TextWrapped("%s", title_loc.c_str());
                 ImGui::PopStyleColor();
                 if (!it.detail.empty()) {
                     const std::string detail_loc = localize_toast_text(it.detail);
+                    cjk_want(detail_loc.c_str(), nullptr);
                     ImGui::PushStyleColor(ImGuiCol_Text, t.text_secondary);
                     ImGui::TextWrapped("%s", detail_loc.c_str());
                     ImGui::PopStyleColor();

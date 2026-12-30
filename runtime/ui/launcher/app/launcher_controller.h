@@ -63,7 +63,11 @@ struct LauncherBackendHooks {
 
     // OS / UI callbacks (invoked on UI thread).
     std::function<void(const std::string &dir)> reveal_folder;
+    std::function<void(const std::string &file_path)> reveal_file;
     std::function<void()> open_folder_picker;
+    std::function<void(GameSlot, bool copy)> open_change_game_folder_picker;
+    std::function<bool(GameSlot, const std::string &path, std::string &out_msg)> set_custom_game_folder;
+
     std::function<void(GameSlot)> open_save_import_picker;
     std::function<void(GameSlot)> open_save_export_picker;
     std::function<void()> open_font_picker;
@@ -119,6 +123,7 @@ public:
     bool register_enhancement(EnhancementDescriptor desc);
     bool select_gameplay_profile(GameplayProfileKind kind);
     bool toggle_custom_enhancement(const std::string &id, bool enabled);
+    void set_opposite_scene(GameSlot slot, LauncherAppState::ScenePrep prep) { state_.opposite_scene[slot_index(slot)] = prep; }
 
     // Language
     void set_ui_language(int ui_lang);
@@ -136,6 +141,12 @@ public:
     void set_setup_source_dir(const std::string &path);
     void set_changing_game_folder(bool changing);
     void request_choose_folder();
+    void request_choose_game_folder(GameSlot slot, bool copy = false);
+    void copy_game_folder(GameSlot slot, const std::string &parent);
+    void cancel_copy() { jobs_.cancel("copy_install"); }
+    bool apply_custom_game_folder(GameSlot slot, const std::string &path);
+    void reset_custom_game_folder(GameSlot slot);
+    void request_quit();
     bool request_setup(GameSlot slot);
     bool request_compile_only(GameSlot slot);
     bool request_recompile(GameSlot slot);
@@ -192,6 +203,7 @@ public:
     void request_copy_diagnostics_report(bool redact_paths = true);
     void request_open_logs_folder();
     void request_open_url(const std::string &url);
+    std::string latest_game_log_path() const;
     std::vector<std::string> read_recent_log_lines(size_t max_lines = 120) const;
     void consume_focus_play_request();
     bool consume_exit_for_updater_request();

@@ -24,6 +24,7 @@ SITE_B1_HFOV = 0x7000cf1168
 SITE_B1_ASP  = 0x7000cf11e8
 SITE_B2_HFOV = 0x7000cf182c
 SITE_B2_ASP  = 0x7000cf18a4
+SITE_LUA_PROJ = 0x700236e4b4
 
 WORDS = {
     SITE_B1_HFOV - 0x2c: 0xbd418e60,  # ldr s0, [x19, #0x18c]
@@ -34,6 +35,9 @@ WORDS = {
     SITE_B2_HFOV - 0x28: 0x1e2c1001,  # fmov s1, #0.5
     SITE_B2_HFOV:        0x1e210800,  # fmul s0, s0, s1
     SITE_B2_ASP:         0xbd419264,  # ldr s4, [x19, #0x190]
+    SITE_LUA_PROJ - 0x4: 0xd63f0020,  # blr x1 (Camera::GetProjMatrix)
+    SITE_LUA_PROJ:       0x52800028,  # mov w8, #1
+    SITE_LUA_PROJ + 0xc: 0xad0187e0,  # stp q0, q1, [sp, #48]
 }
 failed = 0
 
@@ -75,6 +79,7 @@ with tempfile.TemporaryDirectory() as d:
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "settings.h"
 #include "rt.h"
@@ -98,6 +103,8 @@ extern bool widescreen_ui_boxed(const float *u, uint64_t size);
 extern bool widescreen_ui_boxed_draw(const float *u, uint64_t size, int ntex,
                                      const float (*tex_sc)[2], const uint32_t (*tex_wh)[2],
                                      const bool *tex_gpu);
+extern bool widescreen_ui_frustum_ubo(const float *u, uint64_t size, float k, float ky, float *out);
+extern void rt_sv_lua_proj_matrix(float col0[4], float col1[4], const float col2[4]);
 extern bool widescreen_ui_pane_partial(const float *u, uint64_t size);
 extern void widescreen_set_factor(float f);
 extern float rt_sv_proj_aspect(float aspect);
@@ -235,11 +242,98 @@ int main(void) {
     ok = ok && !widescreen_ui_boxed(mat3d, sizeof mat3d);
     ok = ok && !widescreen_ui_boxed(NULL, 560) && !widescreen_ui_boxed(pane, 64);
 
-    /* Link's Awakening (g_game_is_la == 1): widescreen_ui_boxed() stays off */
-    g_game_is_la = 1;
+    /* widescreen_ui_frustum_ubo(): 560-byte partial pane & 128-byte text in full-width UI frustum */
+    g_game_is_la = 0;
+    float out_pane[140] = {0}, out_text[32] = {0};
     pane[19] = 780.0f; pane[23] = -360.0f;
     pane[132] = 340.0f; pane[133] = 340.0f; pane[134] = -170.0f; pane[135] = 170.0f;
+    if (getenv("TEST_FRUSTUM_OFF")) {
+        ok = ok && !widescreen_ui_frustum_ubo(pane, sizeof pane, 2.0f, 1.0f, out_pane);
+        ok = ok && !widescreen_ui_frustum_ubo(text, sizeof text, 2.0f, 1.0f, out_text);
+        return !ok;
+    }
+
+    /* 32:9 (k = 2.0, ky = 1.0): pixel equivalence with vp_box_16_9 inside [-960, +960] */
+    ok = ok && widescreen_ui_frustum_ubo(pane, sizeof pane, 2.0f, 1.0f, out_pane);
+    float orig_ndc_x = pane[0] * 780.0f + pane[3];
+    float frus_ndc_x = out_pane[0] * 780.0f + out_pane[3];
+    float px_boxed = 3840.0f * 0.5f + orig_ndc_x * (1920.0f * 0.5f);
+    float px_frus  = 3840.0f * 0.5f + frus_ndc_x * (3840.0f * 0.5f);
+    ok = ok && fabsf(px_boxed - px_frus) < 1e-4f && fabsf(out_pane[5] - pane[5]) < 1e-6f;
+    ok = ok && out_pane[132] == pane[132] && out_pane[19] == pane[19];
+
+    /* Unclipped ultrawide projection for a speech bubble placed outside [-960, +960] (e.g. x = -1440 at 32:9) */
+    float bubble_ndc_x = out_pane[0] * (-1440.0f) + out_pane[3];
+    ok = ok && fabsf(bubble_ndc_x - (-0.75f)) < 1e-6f && fabsf(bubble_ndc_x) < 1.0f;
+
+    /* 21:9 (3440x1440 -> k = 1.34375, ky = 1.0) and taller-than-16:9 (k = 1.0, ky = 4/3) */
+    ok = ok && widescreen_ui_frustum_ubo(pane, sizeof pane, 1.34375f, 1.0f, out_pane);
+    ok = ok && fabsf(out_pane[0] * (-1200.0f) - (-1200.0f / (960.0f * 1.34375f))) < 1e-6f;
+    ok = ok && widescreen_ui_frustum_ubo(pane, sizeof pane, 1.0f, 4.0f / 3.0f, out_pane);
+    ok = ok && fabsf(out_pane[0] - pane[0]) < 1e-6f && fabsf(out_pane[5] - pane[5] * 0.75f) < 1e-6f;
+
+    /* 128-byte font text (unrotated and rotated 90-degree Pokédex) */
+    ok = ok && widescreen_ui_frustum_ubo(text, sizeof text, 2.0f, 1.0f, out_text);
+    ok = ok && fabsf(out_text[0] - text[0] * 0.5f) < 1e-6f && fabsf(out_text[3] - text[3] * 0.5f) < 1e-6f &&
+         fabsf(out_text[5] - text[5]) < 1e-6f && fabsf(out_text[7] - text[7]) < 1e-6f;
+    ok = ok && widescreen_ui_frustum_ubo(pokedex90, sizeof pokedex90, 2.0f, 1.0f, out_text);
+    ok = ok && fabsf(out_text[1] - pokedex90[1] * 0.5f) < 1e-6f && fabsf(out_text[3] - pokedex90[3] * 0.5f) < 1e-6f &&
+         fabsf(out_text[4] - pokedex90[4]) < 1e-6f && fabsf(out_text[7] - pokedex90[7]) < 1e-6f;
+
+    /* Fullscreen 560-byte pane (including static 16:9 artwork) must return false so it stays in vp_box_16_9() */
+    pane[19] = 0.0f; pane[23] = 0.0f;
+    pane[132] = 1920.0f; pane[133] = 1080.0f; pane[134] = -960.0f; pane[135] = 540.0f;
+    ok = ok && !widescreen_ui_frustum_ubo(pane, sizeof pane, 2.0f, 1.0f, out_pane);
+
+    /* Invalid inputs and Link's Awakening must return false */
+    pane[19] = 780.0f; pane[23] = -360.0f;
+    pane[132] = 340.0f; pane[133] = 340.0f; pane[134] = -170.0f; pane[135] = 170.0f;
+    ok = ok && !widescreen_ui_frustum_ubo(pane, sizeof pane, 0.0f, 1.0f, out_pane);
+    ok = ok && !widescreen_ui_frustum_ubo(pane, sizeof pane, NAN, 1.0f, out_pane);
+    ok = ok && !widescreen_ui_frustum_ubo(pane, sizeof pane, 2.0f, INFINITY, out_pane);
+    ok = ok && !widescreen_ui_frustum_ubo(NULL, sizeof pane, 2.0f, 1.0f, out_pane);
+    ok = ok && !widescreen_ui_frustum_ubo(pane, sizeof pane, 2.0f, 1.0f, NULL);
+
+    /* rt_sv_lua_proj_matrix(): end-to-end 3D -> Lua World-to-Screen -> full-width UI frustum alignment */
+    g_game_is_la = 0;
+    if (getenv("TEST_LUA_PROJ_OFF")) {
+        widescreen_set_factor(2.0f);
+        float c0[4] = {0.5f, 0, 0, 0}, c1[4] = {0, 1.8f, 0, 0}, c2[4] = {0, 0, -1.0f, -1.0f};
+        rt_sv_lua_proj_matrix(c0, c1, c2);
+        return !(fabsf(c0[0] - 0.5f) < 1e-6f && fabsf(c1[1] - 1.8f) < 1e-6f);
+    }
+    /* 32:9 (wide = 2.0): NPC at camera-space (X=1.5, Y=0.3, Z=-1.0), 16:9 P00=1.0, P11=1.8 */
+    widescreen_set_factor(2.0f);
+    float c0_32[4] = {1.0f / 2.0f, 0, 0, 0}, c1_32[4] = {0, 1.8f, 0, 0}, c2_32[4] = {0, 0, -1.0f, -1.0f};
+    float ndc3d_x = c0_32[0] * 1.5f;  /* +0.75 on 32:9 screen */
+    rt_sv_lua_proj_matrix(c0_32, c1_32, c2_32);
+    ok = ok && fabsf(c0_32[0] - 1.0f) < 1e-6f && fabsf(c1_32[1] - 1.8f) < 1e-6f;
+    float ui_x_32 = 960.0f * (c0_32[0] * 1.5f);  /* +1440 in ui2d space */
+    ok = ok && widescreen_ui_frustum_ubo(pane, sizeof pane, 2.0f, 1.0f, out_pane);
+    float ndc_ui_x = out_pane[0] * ui_x_32;      /* +0.75 -> exact match with 3D NPC! */
+    ok = ok && fabsf(ndc_ui_x - ndc3d_x) < 1e-6f;
+
+    /* 4:3 (wide = 0.75, Vert+): P11 was multiplied by 0.75, Lua un-reshapes P11 /= 0.75 */
+    widescreen_set_factor(0.75f);
+    float c0_43[4] = {1.0f, 0, 0, 0}, c1_43[4] = {0, 1.8f * 0.75f, 0, 0}, c2_43[4] = {0, 0, -1.0f, -1.0f};
+    float ndc3d_y = c1_43[1] * 0.5f;
+    rt_sv_lua_proj_matrix(c0_43, c1_43, c2_43);
+    ok = ok && fabsf(c0_43[0] - 1.0f) < 1e-6f && fabsf(c1_43[1] - 1.8f) < 1e-6f;
+    float ui_y_43 = 540.0f * (c1_43[1] * 0.5f);
+    ok = ok && widescreen_ui_frustum_ubo(pane, sizeof pane, 1.0f, 1.0f / 0.75f, out_pane);
+    ok = ok && fabsf(out_pane[5] * ui_y_43 - ndc3d_y) < 1e-6f;
+
+    /* Orthographic matrix (c2[3] == 0) and 16:9 (wide = 1.0) must be untouched */
+    widescreen_set_factor(2.0f);
+    float oc0[4] = {1.0f / 960.0f, 0, 0, 0}, oc1[4] = {0, 1.0f / 540.0f, 0, 0}, oc2[4] = {0, 0, -0.001f, 0.0f};
+    rt_sv_lua_proj_matrix(oc0, oc1, oc2);
+    ok = ok && fabsf(oc0[0] - 1.0f / 960.0f) < 1e-6f;
+    widescreen_set_factor(1.0f);
+
+    /* Link's Awakening (g_game_is_la == 1): widescreen_ui_boxed() and widescreen_ui_frustum_ubo() stay off */
+    g_game_is_la = 1;
     ok = ok && !widescreen_ui_boxed(pane, sizeof pane) && !widescreen_ui_boxed(text, sizeof text);
+    ok = ok && !widescreen_ui_frustum_ubo(pane, sizeof pane, 2.0f, 1.0f, out_pane);
 
     return !ok;
 }
@@ -251,7 +345,13 @@ int main(void) {
                    ['runtime/hle/widescreen.c', str(box_src), '-lm', '-o', str(box_exe)],
                    cwd=ROOT, check=True)
     r = subprocess.run([str(box_exe)], capture_output=True, text=True)
-    check(r.returncode == 0, 'runtime/hle/widescreen.c: widescreen_frame_boxed() and rt_sv_proj_*')
+    check(r.returncode == 0, 'runtime/hle/widescreen.c: widescreen_frame_boxed(), rt_sv_proj_*, widescreen_ui_frustum_ubo() and rt_sv_lua_proj_matrix()')
+    env_off = dict(os.environ, LARECOMP_WIDE_UI_FRUSTUM='0', TEST_FRUSTUM_OFF='1')
+    r_off = subprocess.run([str(box_exe)], capture_output=True, text=True, env=env_off)
+    check(r_off.returncode == 0, 'runtime/hle/widescreen.c: LARECOMP_WIDE_UI_FRUSTUM=0 kill switch')
+    env_lua_off = dict(os.environ, LARECOMP_SV_LUA_PROJ='0', TEST_LUA_PROJ_OFF='1')
+    r_lua_off = subprocess.run([str(box_exe)], capture_output=True, text=True, env=env_lua_off)
+    check(r_lua_off.returncode == 0, 'runtime/hle/widescreen.c: LARECOMP_SV_LUA_PROJ=0 kill switch')
 
     # 3. the generator patches: in the table for 3.0.1, emitted C behaves like the instructions
     table = sv_patches.sv_patches('709bfd6611529864')
@@ -259,25 +359,30 @@ int main(void) {
     check(table.get(SITE_B1_ASP) is sv_patches._sv_proj_aspect_s16, f'{SITE_B1_ASP:#x} patched for 3.0.1')
     check(table.get(SITE_B2_HFOV) is sv_patches._sv_proj_half_fovy, f'{SITE_B2_HFOV:#x} patched for 3.0.1')
     check(table.get(SITE_B2_ASP) is sv_patches._sv_proj_aspect_s4, f'{SITE_B2_ASP:#x} patched for 3.0.1')
+    check(table.get(SITE_LUA_PROJ) is sv_patches._sv_lua_proj_matrix, f'{SITE_LUA_PROJ:#x} patched for 3.0.1')
 
     gen = FakeGen(WORDS)
     s_b1_hfov = sv_patches._sv_proj_half_fovy(gen, SITE_B1_HFOV)
     s_b1_asp  = sv_patches._sv_proj_aspect_s16(gen, SITE_B1_ASP)
     s_b2_hfov = sv_patches._sv_proj_half_fovy(gen, SITE_B2_HFOV)
     s_b2_asp  = sv_patches._sv_proj_aspect_s4(gen, SITE_B2_ASP)
+    s_lua_prj = sv_patches._sv_lua_proj_matrix(gen, SITE_LUA_PROJ)
 
     psrc = d / 'patch_test.c'
     psrc.write_text(f'''#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 typedef struct {{ uint64_t x[32]; __uint128_t v[32]; }} Cpu;
 static float seen_hfov, seen_hfov_asp, seen_asp;
 float rt_sv_proj_half_fovy(float h, float a) {{ seen_hfov = h; seen_hfov_asp = a; return h + 0.1f; }}
 float rt_sv_proj_aspect(float a) {{ seen_asp = a; return a * 2.0f; }}
+void rt_sv_lua_proj_matrix(float *c0, float *c1, const float *c2) {{ if (c2[3] < -0.5f) c0[0] *= 2.0f; (void)c1; }}
 static void site_b1_hfov(Cpu *c) {{ {s_b1_hfov} }}
 static void site_b1_asp(Cpu *c)  {{ {s_b1_asp} }}
 static void site_b2_hfov(Cpu *c) {{ {s_b2_hfov} }}
 static void site_b2_asp(Cpu *c)  {{ {s_b2_asp} }}
+static void site_lua_prj(Cpu *c) {{ {s_lua_prj} }}
 int main(void) {{
     static float cam[0x200 / 4];
     cam[0x190 / 4] = 16.0f / 9.0f;
@@ -312,21 +417,34 @@ int main(void) {{
     ok = ok && seen_asp == 16.0f / 9.0f && v4 == 32.0f / 9.0f && (c.v[4] >> 32) == 0 &&
          cam[0x190 / 4] == 16.0f / 9.0f;
 
+    /* Lua Camera:GetProjMatrix */
+    memset(&c, 0, sizeof c);
+    float lc0[4] = {{0.5f, 0, 0, 0}}, lc1[4] = {{0, 1.8f, 0, 0}}, lc2[4] = {{0, 0, -1.0f, -1.0f}};
+    memcpy(&c.v[0], lc0, 16); memcpy(&c.v[1], lc1, 16); memcpy(&c.v[2], lc2, 16);
+    site_lua_prj(&c);
+    memcpy(lc0, &c.v[0], 16); memcpy(lc1, &c.v[1], 16);
+    ok = ok && lc0[0] == 1.0f && lc1[1] == 1.8f && c.x[8] == 1u;
+
     return !ok;
 }}
 ''')
     pexe = d / 'patch-test'
     subprocess.run(CC + ['-std=gnu11', '-O1', str(psrc), '-o', str(pexe)], check=True)
     r = subprocess.run([str(pexe)], capture_output=True, text=True)
-    check(r.returncode == 0, 'emitted C: all 4 sites read [x19+0x190]/s0/s1, write s0/s16/s4 (upper bits 0), guest mem kept')
+    check(r.returncode == 0, 'emitted C: all 5 sites (4 proj + Lua GetProjMatrix) behave as expected')
 
     for at in WORDS:
         bad = dict(WORDS)
         bad[at] ^= 1
-        fn = sv_patches._sv_proj_aspect_s16 if at == SITE_B1_ASP else (
-             sv_patches._sv_proj_aspect_s4 if at == SITE_B2_ASP else sv_patches._sv_proj_half_fovy)
-        site = at if at in (SITE_B1_ASP, SITE_B2_ASP) else (
-               SITE_B1_HFOV if at <= SITE_B1_HFOV else SITE_B2_HFOV)
+        if at >= SITE_LUA_PROJ - 0x4:
+            fn, site = sv_patches._sv_lua_proj_matrix, SITE_LUA_PROJ
+        elif at == SITE_B1_ASP:
+            fn, site = sv_patches._sv_proj_aspect_s16, SITE_B1_ASP
+        elif at == SITE_B2_ASP:
+            fn, site = sv_patches._sv_proj_aspect_s4, SITE_B2_ASP
+        else:
+            fn = sv_patches._sv_proj_half_fovy
+            site = SITE_B1_HFOV if at <= SITE_B1_HFOV else SITE_B2_HFOV
         try:
             fn(FakeGen(bad), site)
             check(False, f'a different word at {at:#x} is refused')
@@ -344,7 +462,7 @@ int main(void) {{
             nso, base = n, BASE
 
         for site, fn in table.items():
-            if site in (SITE_B1_HFOV, SITE_B1_ASP, SITE_B2_HFOV, SITE_B2_ASP):
+            if site in (SITE_B1_HFOV, SITE_B1_ASP, SITE_B2_HFOV, SITE_B2_ASP, SITE_LUA_PROJ):
                 try:
                     fn(G, site)
                     check(True, f'{site:#x} words match the real executable')

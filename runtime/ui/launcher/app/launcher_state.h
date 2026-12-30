@@ -44,6 +44,7 @@ enum class ToolsSubTab {
     BattleTower,
     HdTextures,
     Nuzlocke,
+    LinkPlay,
 };
 
 enum class SettingsCategory {
@@ -93,6 +94,7 @@ enum class PendingConfirmKind {
     RestoreBackup,
     NewGame,
     InstallUpdate,
+    QuitLauncher,
 };
 
 struct PendingConfirmModal {
@@ -127,6 +129,8 @@ struct LauncherAppState {
     // Gameplay Profiles & Enhancements (independent of game installation state and cheats)
     GameplayProfileConfig gameplay_profile;
     ResolvedGameplayProfile resolved_profile[kGameSlotCount];
+    // The other version's legendary (kOppositeLegendaryId) needs a file made from the player's game files first
+    enum class ScenePrep { None, Making, Ready, Failed } opposite_scene[kGameSlotCount] = {};
 
     BuildStateSnapshot build;
     DlcSnapshot dlc;                                         // "Add DLC": the running import, how each game's last one went
@@ -140,6 +144,9 @@ struct LauncherAppState {
     std::string data_root;
     std::string backend_name;
     std::string setup_source_dir;
+    bool copying_install = false;
+    GameSlot copy_slot = GameSlot::Violet;
+    float copy_progress = -1.0f;
     bool changing_game_folder = false;
     bool battle_tower_enabled = false;
     bool fps60_enabled = false;
@@ -162,6 +169,7 @@ struct LauncherAppState {
     bool plugin_preparing = false;  // Upstream PR #196: mod plugin code (e.g. Pokémon Compass) compiling before boot
     std::string plugin_mod_name;
     bool exit_for_updater_requested = false;
+    bool quit_requested = false;
     bool restart_requested = false;
     bool focus_play_requested = false;
     PendingConfirmModal confirm_modal;

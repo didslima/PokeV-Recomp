@@ -570,7 +570,8 @@ void draw_mon_cell(PokemonWorkflow &wf, const PokemonViewCallbacks &cb, int box,
             dl->AddImage(static_cast<ImTextureID>(tex), ia, ib);
         }
     }
-    if (e != st.edits.end()) dl->AddCircleFilled(ImVec2(b.x - ui_design::sc(9.0f), b.y - ui_design::sc(9.0f)), ui_design::scf(3.8f), ui_design::to_u32(slot_accent));
+    // Distinct cool info blue for unsaved edits so Scarlet's crimson accent never looks like the red illegal dot.
+    if (e != st.edits.end()) dl->AddCircleFilled(ImVec2(b.x - ui_design::sc(9.0f), b.y - ui_design::sc(9.0f)), ui_design::scf(3.8f), ui_design::to_u32(t.status_info));
 
     if (hov) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
@@ -766,7 +767,8 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
         const float col_gap = ui_design::sc(12.0f);
         const float c2 = std::max(ui_design::sc(120.0f), (fcw - col_gap) * 0.5f);
 
-        // Row 1: Nickname | Held item | Level | Shiny (aligned label baseline + matched control midline at every resolution)
+        // Row 1: Nickname | Gender | Held item | Level | Shiny (aligned label baseline + matched control midline)
+        const float gender_w = ui_design::sc(38.0f);
         const float lvl_w = ui_design::sc((fcw < ui_design::sc(420.0f)) ? 72.0f : 88.0f);
         const char *shiny_lbl = UI_TR("Shiny", "Shiny");
         float shiny_lbl_w = 0.0f;
@@ -778,8 +780,9 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
         const float toggle_off_y = std::max(0.0f, std::floor((ctrl_h - ui_design::sc(20.0f)) * 0.5f));
 
         ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(col_gap * 0.5f, ui_design::sc(2.0f)));
-        if (ImGui::BeginTable("##pk_row1", 4, ImGuiTableFlags_NoPadOuterX | ImGuiTableFlags_SizingFixedFit)) {
+        if (ImGui::BeginTable("##pk_row1", 5, ImGuiTableFlags_NoPadOuterX | ImGuiTableFlags_SizingFixedFit)) {
             ImGui::TableSetupColumn("##pk_c_nick", ImGuiTableColumnFlags_WidthStretch, 0.42f);
+            ImGui::TableSetupColumn("##pk_c_gender", ImGuiTableColumnFlags_WidthFixed, gender_w);
             ImGui::TableSetupColumn("##pk_c_item", ImGuiTableColumnFlags_WidthStretch, 0.58f);  // (a TM's has its move's name)
             ImGui::TableSetupColumn("##pk_c_lvl", ImGuiTableColumnFlags_WidthFixed, lvl_w);
             ImGui::TableSetupColumn("##pk_c_shiny", ImGuiTableColumnFlags_WidthFixed, shiny_w);
@@ -793,10 +796,12 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
                 ImGui::SetTooltip("%s", UI_TR("Nickname (empty: the species' name)", "Apelido (vazio: nome da espécie)"));
             }
             ImGui::TableSetColumnIndex(1);
-            ImGui::TextColored(t.text_muted, "%s", UI_TR("Held item", "Item"));
+            ImGui::TextColored(t.text_muted, "%s", UI_TR("Sex", "Gên."));
             ImGui::TableSetColumnIndex(2);
-            ImGui::TextColored(t.text_muted, "%s", UI_TR("Level", "Nível"));
+            ImGui::TextColored(t.text_muted, "%s", UI_TR("Held item", "Item"));
             ImGui::TableSetColumnIndex(3);
+            ImGui::TextColored(t.text_muted, "%s", UI_TR("Level", "Nível"));
+            ImGui::TableSetColumnIndex(4);
             ImGui::TextColored(t.text_muted, "%s", shiny_lbl);
             if (fonts.caption) ImGui::PopFont();
 
@@ -809,11 +814,69 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
                 v.nickname = nick;
             }
             ImGui::TableSetColumnIndex(1);
+            {
+                const bool can_gender = en && base->gender_editable;
+                const int g = (v.gender == 0 || v.gender == 1) ? v.gender : base->gender;
+                const ImVec2 gp = ImGui::GetCursorScreenPos();
+                const ImVec2 gb(gp.x + gender_w, gp.y + ctrl_h);
+                ImGui::BeginDisabled(!can_gender);
+                const bool g_click = ui_invisible_button("##pk_gender_btn", ImVec2(gender_w, ctrl_h), ImGuiButtonFlags_EnableNav);
+                const bool g_hov = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+                const bool g_foc = can_gender && ImGui::IsItemFocused();
+                ImGui::EndDisabled();
+                ImDrawList *gdl = ImGui::GetWindowDrawList();
+                const ImVec4 g_col = (g == 0) ? ImVec4(0.36f, 0.68f, 1.00f, can_gender ? 1.0f : 0.45f)
+                                   : (g == 1) ? ImVec4(0.96f, 0.45f, 0.71f, can_gender ? 1.0f : 0.45f)
+                                              : ImVec4(t.text_muted.x, t.text_muted.y, t.text_muted.z, 0.55f);
+                const ImVec4 g_bg = !can_gender ? t.surface_1 : (g_hov ? t.surface_hover : t.bg_sidebar);
+                const ImVec4 g_bdr = !can_gender ? t.border_subtle : (g_hov ? g_col : t.border_subtle);
+                gdl->AddRectFilled(gp, gb, ui_design::to_u32(g_bg), ui_design::sc(ui_design::RAD_SM));
+                gdl->AddRect(gp, gb, ui_design::to_u32(g_bdr), ui_design::sc(ui_design::RAD_SM), 0, 1.0f);
+                if (g_foc) ui::draw_focus_ring(gdl, gp, gb, ui_design::sc(ui_design::RAD_SM));
+                const ImVec2 gc(gp.x + gender_w * 0.5f, gp.y + ctrl_h * 0.5f);
+                const float sw = std::max(1.5f, ui_design::sc(1.8f));
+                const ImU32 gu32 = ui_design::to_u32(g_col);
+                if (g == 0) {
+                    // Male symbol (♂) vector
+                    const float r = ui_design::sc(4.4f);
+                    const ImVec2 cc(gc.x - ui_design::sc(1.8f), gc.y + ui_design::sc(1.8f));
+                    gdl->AddCircle(cc, r, gu32, 18, sw);
+                    const ImVec2 tip(cc.x + r * 0.72f + ui_design::sc(4.2f), cc.y - r * 0.72f - ui_design::sc(4.2f));
+                    gdl->AddLine(ImVec2(cc.x + r * 0.70f, cc.y - r * 0.70f), tip, gu32, sw);
+                    gdl->AddLine(tip, ImVec2(tip.x - ui_design::sc(4.0f), tip.y), gu32, sw);
+                    gdl->AddLine(tip, ImVec2(tip.x, tip.y + ui_design::sc(4.0f)), gu32, sw);
+                } else if (g == 1) {
+                    // Female symbol (♀) vector
+                    const float r = ui_design::sc(4.4f);
+                    const ImVec2 cc(gc.x, gc.y - ui_design::sc(2.6f));
+                    gdl->AddCircle(cc, r, gu32, 18, sw);
+                    gdl->AddLine(ImVec2(cc.x, cc.y + r), ImVec2(cc.x, cc.y + r + ui_design::sc(6.0f)), gu32, sw);
+                    gdl->AddLine(ImVec2(cc.x - ui_design::sc(3.2f), cc.y + r + ui_design::sc(3.4f)),
+                                 ImVec2(cc.x + ui_design::sc(3.2f), cc.y + r + ui_design::sc(3.4f)), gu32, sw);
+                } else {
+                    // Genderless dash
+                    gdl->AddLine(ImVec2(gc.x - ui_design::sc(4.5f), gc.y), ImVec2(gc.x + ui_design::sc(4.5f), gc.y), gu32, sw);
+                }
+                if (g_click && can_gender) {
+                    v.gender = (g == 0) ? 1 : 0;
+                }
+                if (g_hov) {
+                    if (can_gender) {
+                        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                        ImGui::SetTooltip("%s", g == 0 ? UI_TR("Male — click to change to Female", "Macho — clique para mudar para Fêmea")
+                                                       : UI_TR("Female — click to change to Male", "Fêmea — clique para mudar para Macho"));
+                    } else {
+                        ImGui::SetTooltip("%s", UI_TR("This Pokémon's gender cannot be changed (fixed gender or species with gender-specific form/stats).",
+                                                      "O gênero deste Pokémon não pode ser alterado (gênero fixo ou espécie com forma/stats diferentes por gênero)."));
+                    }
+                }
+            }
+            ImGui::TableSetColumnIndex(2);
             pk_dropdown("item", nullptr, ImGui::GetContentRegionAvail().x, &v.item, st.cat.items, st.cat, UI_TR("None", "Nenhum"),
                         en, fonts, nullptr, false, ctrl_h);
-            ImGui::TableSetColumnIndex(2);
-            pk_number_field("##level", -FLT_MIN, &v.level, 1, 100, en, UI_TR("Level", "Nível"));
             ImGui::TableSetColumnIndex(3);
+            pk_number_field("##level", -FLT_MIN, &v.level, 1, 100, en, UI_TR("Level", "Nível"));
+            ImGui::TableSetColumnIndex(4);
             if (toggle_off_y > 0.0f) ImGui::SetCursorPosY(ImGui::GetCursorPosY() + toggle_off_y);
             ui::toggle_switch("##shiny", &v.shiny, en);
 
@@ -900,7 +963,10 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
 
         ImGui::Dummy(ImVec2(0.0f, compact_v ? ui_design::sc(ui_design::SP_1) : ui_design::sc(ui_design::SP_3)));
 
-        // ---- Row 5: Separate IVs section (0..31 per stat + Max action)
+        // ---- Row 5: Unified Stats, IVs & EVs distribution panel
+        // Columns: Stat (+Nature) | Base | IV | EV Allocation | EV | Final
+        // Slider scale: 0..63 units (step 1 = 4 EVs, max effective distributable budget 127 units = 508 EVs).
+        // Non-multiple-of-4 existing EVs are preserved untouched until the user adjusts that stat's slider.
         const bool compact_grid = (fcw < ui_design::sc(430.0f));
         const int nat_up = pk::nature_up(v.stat_nature);
         const int nat_down = pk::nature_down(v.stat_nature);
@@ -910,66 +976,6 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
         ImFont *bf = fonts.body_bold ? fonts.body_bold : ImGui::GetFont();
         const float bfsz = bf->FontSize * ImGui::GetIO().FontGlobalScale;
 
-        {
-            const float iv_pad_x = ui_design::sc(12.0f);
-            const float iv_pad_y = compact_v ? ui_design::sc(7.0f) : ui_design::sc(10.0f);
-            const float iv_lab_w = compact_grid ? ui_design::sc(34.0f) : ui_design::sc(42.0f);
-            const float iv_act_w = compact_grid ? ui_design::sc(52.0f) : ui_design::sc(62.0f);
-            const float iv_inner_w = std::max(ui_design::sc(180.0f), fcw - iv_pad_x * 2.0f);
-            const float iv_col_w = std::max(ui_design::sc(34.0f), (iv_inner_w - iv_lab_w - iv_act_w - ui_design::sc(6.0f)) / 6.0f);
-            const float iv_card_h = iv_pad_y * 2.0f + ui_design::sc(44.0f);
-            const ImVec2 iv_p = ImGui::GetCursorScreenPos();
-            const ImVec2 iv_b(iv_p.x + fcw, iv_p.y + iv_card_h);
-
-            gdl->AddRectFilled(iv_p, iv_b, ui_design::to_u32(t.surface_1), ui_design::sc(ui_design::RAD_MD));
-            gdl->AddRect(iv_p, iv_b, ui_design::to_u32(t.border_subtle), ui_design::sc(ui_design::RAD_MD), 0, 1.0f);
-
-            gdl->AddText(cf, cfsz, ImVec2(iv_p.x + iv_pad_x, iv_p.y + iv_pad_y + ui_design::sc(23.0f)),
-                         ui_design::to_u32(t.text_secondary), UI_TR("IVs", "IVs"));
-
-            for (int k = 0; k < 6; k++) {
-                const float sx = iv_p.x + iv_pad_x + iv_lab_w + k * iv_col_w;
-                // (its name, as in the stats below: left click raises it to the most, right click lowers it to nothing)
-                const ImVec2 la(sx, iv_p.y + iv_pad_y - ui_design::sc(2.0f));
-                const ImVec2 lb(sx + iv_col_w - ui_design::sc(6.0f), iv_p.y + iv_pad_y + ui_design::sc(15.0f));
-                bool lhot = false;
-                if (en) {
-                    char lid[12];
-                    std::snprintf(lid, sizeof lid, "##ivn%d", k);
-                    ImGui::SetCursorScreenPos(la);
-                    if (ui_invisible_button(lid, ImVec2(lb.x - la.x, lb.y - la.y),
-                                            ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_EnableNav)) {
-                        v.ivs[k] = ImGui::IsMouseReleased(ImGuiMouseButton_Right) ? 0 : 31;
-                    }
-                    lhot = ImGui::IsItemHovered();
-                    if (lhot) {
-                        gdl->AddRectFilled(la, lb, ui_design::to_u32(t.surface_hover), ui_design::sc(ui_design::RAD_SM));
-                        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                        ImGui::SetTooltip("%s", UI_TR("Left click: 31 · right click: 0", "Botão esquerdo: 31 · direito: 0"));
-                    }
-                    if (ImGui::IsItemFocused()) ui::draw_focus_ring(gdl, la, lb, ui_design::sc(ui_design::RAD_SM));
-                }
-                gdl->AddText(cf, cfsz, ImVec2(sx + ui_design::sc(2.0f), iv_p.y + iv_pad_y),
-                             ui_design::to_u32(lhot ? t.text_primary : t.text_muted), pk_stat_tr(k));
-
-                char iv_id[12];
-                std::snprintf(iv_id, sizeof iv_id, "##iv%d", k);
-                ImGui::SetCursorScreenPos(ImVec2(sx, iv_p.y + iv_pad_y + ui_design::sc(17.0f)));
-                pk_number_field(iv_id, iv_col_w - ui_design::sc(6.0f), &v.ivs[k], 0, 31, en, "IV");
-            }
-
-            ImGui::SetCursorScreenPos(ImVec2(iv_b.x - iv_pad_x - iv_act_w, iv_p.y + iv_pad_y + ui_design::sc(17.0f)));
-            if (ui::button("##max_ivs", UI_TR("Max", "Máx"), ui::ButtonVariant::Secondary, en, std::nullopt, iv_act_w, ui_design::sc(26.0f))) {
-                for (int &iv : v.ivs) iv = 31;
-            }
-
-            ImGui::SetCursorScreenPos(ImVec2(iv_p.x, iv_b.y));
-            ImGui::Dummy(ImVec2(1.0f, compact_v ? ui_design::sc(ui_design::SP_2) : ui_design::sc(ui_design::SP_3)));
-        }
-
-        // ---- Row 6: Smogon-inspired Stats & EVs distribution panel
-        // Slider scale: 0..63 units (step 1 = 4 EVs, max effective distributable budget 127 units = 508 EVs).
-        // Non-multiple-of-4 existing EVs are preserved untouched until the user adjusts that stat's slider.
         {
             const int total_evs = pk::ev_total(v.evs);
             const int rem_eff = pk::ev_remaining_effective(v.evs);
@@ -981,7 +987,8 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
             const float hdr_h = std::max(ui_design::sc(24.0f), bfsz + ui_design::sc(8.0f));
             const float bar_h = ui_design::sc(4.0f);
             const float col_hdr_h = std::max(ui_design::sc(15.0f), cfsz + ui_design::sc(2.0f));
-            const float row_h = std::max(ui_design::sc(compact_v ? 22.0f : 27.0f), bfsz + ui_design::sc(8.0f));
+            const float iv_field_h = ImGui::GetTextLineHeight() + ui_design::sc(10.0f);
+            const float row_h = std::max({ui_design::sc(compact_v ? 28.0f : 32.0f), iv_field_h + ui_design::sc(4.0f), bfsz + ui_design::sc(8.0f)});
             const float panel_h = pad_y * 2.0f + hdr_h + ui_design::sc(5.0f) + bar_h + ui_design::sc(6.0f) +
                                   col_hdr_h + ui_design::sc(3.0f) + 6.0f * row_h;
 
@@ -992,14 +999,20 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
                          ui_design::sc(ui_design::RAD_MD), 0, 1.0f);
 
             const float inner_x = sp.x + pad_x;
-            const float inner_w = std::max(ui_design::sc(220.0f), fcw - pad_x * 2.0f);
+            const float inner_w = std::max(ui_design::sc(240.0f), fcw - pad_x * 2.0f);
+            const char *max_iv_lbl = UI_TR("Max IVs", "Máx IVs");
             const char *clear_lbl = UI_TR("Clear", "Zerar");
-            const float clear_w = std::max(ui_design::sc(compact_grid ? 54.0f : 62.0f),
-                                           ImGui::CalcTextSize(clear_lbl).x + ui_design::sc(24.0f));
+            const float max_iv_w = std::max(ui_design::sc(compact_grid ? 58.0f : 68.0f),
+                                            ImGui::CalcTextSize(max_iv_lbl).x + ui_design::sc(20.0f));
+            const float clear_w = std::max(ui_design::sc(compact_grid ? 52.0f : 60.0f),
+                                           ImGui::CalcTextSize(clear_lbl).x + ui_design::sc(20.0f));
+            const float btn_gap = ui_design::sc(6.0f);
+            const float btns_total_w = max_iv_w + btn_gap + clear_w;
 
-            // Header: title left | compact EV budget indicator | Clear right
+            // Header: title left | compact EV budget indicator | Max IVs + Clear right
+            const char *panel_title = UI_TR("Stats, IVs & EVs", "Status, IVs e EVs");
             gdl->AddText(bf, bfsz, ImVec2(inner_x, sp.y + pad_y + ui_design::sc(4.0f)),
-                         ui_design::to_u32(t.text_primary), UI_TR("Stats & EVs", "Status e EVs"));
+                         ui_design::to_u32(t.text_primary), panel_title);
 
             char budget_txt[96];
             if (!ev_valid) {
@@ -1022,9 +1035,9 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
             const float pill_pad = ui_design::sc(8.0f);
             const float pill_w = btsz.x + pill_pad * 2.0f;
             const float pill_h = ui_design::sc(20.0f);
-            const float pill_x = sp.x + fcw - pad_x - clear_w - ui_design::sc(8.0f) - pill_w;
+            const float pill_x = sp.x + fcw - pad_x - btns_total_w - ui_design::sc(8.0f) - pill_w;
             const float pill_y = sp.y + pad_y + ui_design::sc(2.0f);
-            const float title_end = inner_x + bf->CalcTextSizeA(bfsz, FLT_MAX, 0.0f, UI_TR("Stats & EVs", "Status e EVs")).x + ui_design::sc(8.0f);
+            const float title_end = inner_x + bf->CalcTextSizeA(bfsz, FLT_MAX, 0.0f, panel_title).x + ui_design::sc(8.0f);
             if (pill_x > title_end) {
                 gdl->AddRectFilled(ImVec2(pill_x, pill_y), ImVec2(pill_x + pill_w, pill_y + pill_h),
                                    ui_design::to_u32(ui_design::with_alpha(budget_col, 0.14f)), pill_h * 0.5f);
@@ -1033,14 +1046,20 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
                 gdl->AddText(cf, cfsz, ImVec2(pill_x + pill_pad, pill_y + (pill_h - btsz.y) * 0.5f),
                              ui_design::to_u32(budget_col), budget_txt);
             } else {
-                // Ultra-narrow fallback: compact numeric total right before Clear
                 char short_b[32];
                 std::snprintf(short_b, sizeof short_b, "%d/%d", total_evs, has_exact ? 510 : 508);
                 const ImVec2 sbsz = cf->CalcTextSizeA(cfsz, FLT_MAX, 0.0f, short_b);
-                gdl->AddText(cf, cfsz, ImVec2(sp.x + fcw - pad_x - clear_w - ui_design::sc(8.0f) - sbsz.x, pill_y + ui_design::sc(3.0f)),
-                             ui_design::to_u32(budget_col), short_b);
+                const float sx_b = sp.x + fcw - pad_x - btns_total_w - ui_design::sc(8.0f) - sbsz.x;
+                if (sx_b > title_end) {
+                    gdl->AddText(cf, cfsz, ImVec2(sx_b, pill_y + ui_design::sc(3.0f)),
+                                 ui_design::to_u32(budget_col), short_b);
+                }
             }
 
+            ImGui::SetCursorScreenPos(ImVec2(sp.x + fcw - pad_x - btns_total_w, sp.y + pad_y));
+            if (ui::button("##max_ivs", max_iv_lbl, ui::ButtonVariant::Secondary, en, std::nullopt, max_iv_w, hdr_h)) {
+                for (int &iv : v.ivs) iv = 31;
+            }
             ImGui::SetCursorScreenPos(ImVec2(sp.x + fcw - pad_x - clear_w, sp.y + pad_y));
             if (ui::button("##clear_evs", clear_lbl, ui::ButtonVariant::Secondary,
                            en && total_evs > 0, std::nullopt, clear_w, hdr_h)) {
@@ -1059,40 +1078,42 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
                                    ui_design::to_u32(bcol), bar_h * 0.5f);
             }
 
-            // Column geometry: Stat (+Nature) | Base | EV Slider | EV | Final
-            // Measure max localized stat label width dynamically so EN/PT/ES/ZH never collide with +/- or Base.
+            // Column geometry: Stat (+Nature) | Base | IV | EV Allocation | EV | Final
             float max_stat_txt_w = 0.0f;
             for (int k = 0; k < 6; k++) {
                 const float tw = cf->CalcTextSizeA(cfsz, FLT_MAX, 0.0f, pk_stat_tr(k)).x;
                 if (tw > max_stat_txt_w) max_stat_txt_w = tw;
             }
             const float plus_w = bf->CalcTextSizeA(bfsz, FLT_MAX, 0.0f, "+").x;
-            const float stat_col_w = std::max(ui_design::sc(compact_grid ? 58.0f : 68.0f),
+            const float stat_col_w = std::max(ui_design::sc(compact_grid ? 56.0f : 68.0f),
                                               std::ceil(max_stat_txt_w + plus_w + ui_design::sc(18.0f)));
             const float base_col_w = ui_design::sc(compact_grid ? 36.0f : 44.0f);
+            const float iv_col_w = ui_design::sc(compact_grid ? 44.0f : 52.0f);
             const float ev_col_w = ui_design::sc(compact_grid ? 36.0f : 44.0f);
             const float final_col_w = ui_design::sc(compact_grid ? 40.0f : 48.0f);
             const float cg = ui_design::sc(compact_grid ? 6.0f : 10.0f);
-            const float slider_col_w = std::max(ui_design::sc(68.0f), inner_w - stat_col_w - base_col_w - ev_col_w - final_col_w - cg * 4.0f);
+            const float slider_col_w = std::max(ui_design::sc(60.0f),
+                                                inner_w - stat_col_w - base_col_w - iv_col_w - ev_col_w - final_col_w - cg * 5.0f);
 
             const float x_stat = inner_x;
             const float x_base = x_stat + stat_col_w + cg;
-            const float x_slider = x_base + base_col_w + cg;
+            const float x_iv = x_base + base_col_w + cg;
+            const float x_slider = x_iv + iv_col_w + cg;
             const float x_ev = x_slider + slider_col_w + cg;
             const float x_final = x_ev + ev_col_w + cg;
 
             const float ch_y = bar_y + bar_h + ui_design::sc(6.0f);
-            auto draw_col_hdr_right = [&](float x0, float col_w, const char *txt) {
+            auto draw_col_hdr_center = [&](float x0, float col_w, const char *txt) {
                 const ImVec2 sz = cf->CalcTextSizeA(cfsz, FLT_MAX, 0.0f, txt);
-                gdl->AddText(cf, cfsz, ImVec2(x0 + std::max(0.0f, col_w - sz.x), ch_y),
+                gdl->AddText(cf, cfsz, ImVec2(x0 + std::max(0.0f, (col_w - sz.x) * 0.5f), ch_y),
                              ui_design::to_u32(t.text_muted), txt);
             };
-            gdl->AddText(cf, cfsz, ImVec2(x_stat + ui_design::sc(2.0f), ch_y), ui_design::to_u32(t.text_muted), UI_TR("Stat", "Status"));
-            draw_col_hdr_right(x_base, base_col_w, UI_TR("Base", "Base"));
-            gdl->AddText(cf, cfsz, ImVec2(x_slider + ui_design::sc(6.0f), ch_y), ui_design::to_u32(t.text_muted),
-                         compact_grid ? UI_TR("EVs", "EVs") : UI_TR("EV Allocation", "Alocação de EV"));
-            draw_col_hdr_right(x_ev, ev_col_w, UI_TR("EV", "EV"));
-            draw_col_hdr_right(x_final, final_col_w, UI_TR("Final", "Final"));
+            gdl->AddText(cf, cfsz, ImVec2(x_stat + ui_design::sc(4.0f), ch_y), ui_design::to_u32(t.text_muted), UI_TR("Stat", "Status"));
+            draw_col_hdr_center(x_base, base_col_w, UI_TR("Base", "Base"));
+            draw_col_hdr_center(x_iv, iv_col_w, UI_TR("IV", "IV"));
+            draw_col_hdr_center(x_slider, slider_col_w, compact_grid ? UI_TR("EVs", "EVs") : UI_TR("EV Allocation", "Alocação de EV"));
+            draw_col_hdr_center(x_ev, ev_col_w, UI_TR("EV", "EV"));
+            draw_col_hdr_center(x_final, final_col_w, UI_TR("Final", "Final"));
 
             const float rows_y0 = ch_y + col_hdr_h + ui_design::sc(3.0f);
             gdl->AddLine(ImVec2(inner_x, rows_y0 - ui_design::sc(2.0f)), ImVec2(inner_x + inner_w, rows_y0 - ui_design::sc(2.0f)),
@@ -1162,7 +1183,7 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
                                  ui_design::to_u32(ncol), sym);
                 }
 
-                // 2) Base Stat (authoritative species+form value from PKHeX.Core)
+                // 2) Base Stat (centered)
                 char bbuf[16];
                 if (now.has_base_stats && now.base_stats[k] > 0) {
                     std::snprintf(bbuf, sizeof bbuf, "%d", now.base_stats[k]);
@@ -1170,10 +1191,19 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
                     std::snprintf(bbuf, sizeof bbuf, "—");
                 }
                 const ImVec2 bsz = cf->CalcTextSizeA(cfsz, FLT_MAX, 0.0f, bbuf);
-                gdl->AddText(cf, cfsz, ImVec2(x_base + base_col_w - bsz.x, ry + (row_h - bsz.y) * 0.5f),
+                gdl->AddText(cf, cfsz, ImVec2(x_base + (base_col_w - bsz.x) * 0.5f, ry + (row_h - bsz.y) * 0.5f),
                              ui_design::to_u32(t.text_secondary), bbuf);
 
-                // 3) Smogon-style EV Slider (0..63 step = 4 EVs, clamped to remaining budget)
+                // 3) IV (0..31 input right between Base and EV Allocation; right-click sets 0)
+                char iv_id[12];
+                std::snprintf(iv_id, sizeof iv_id, "##iv%d", k);
+                ImGui::SetCursorScreenPos(ImVec2(x_iv, ry + std::max(ui_design::sc(2.0f), (row_h - iv_field_h) * 0.5f)));
+                pk_number_field(iv_id, iv_col_w, &v.ivs[k], 0, 31, en, "IV");
+                if (en && ImGui::IsItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+                    v.ivs[k] = 0;
+                }
+
+                // 4) Smogon-style EV Slider (0..63 step = 4 EVs, clamped to remaining budget)
                 char ev_id[12];
                 std::snprintf(ev_id, sizeof ev_id, "##ev%d", k);
                 int step = pk::ev_to_slider(v.evs[k]);
@@ -1193,12 +1223,11 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
                     }
                 }
 
-                // 4) Effective EV readout (exact saved value, with * marker if non-multiple-of-4). As the IVs' names: a left click
-                // gives it all that is left, a right click takes it all away
+                // 5) Effective EV readout (centered)
                 bool ev_hot = false;
                 if (en) {
-                    const ImVec2 ea(x_ev - ui_design::sc(2.0f), ry + ui_design::sc(3.0f));
-                    const ImVec2 eb(x_ev + ev_col_w + ui_design::sc(4.0f), ry + row_h - ui_design::sc(3.0f));
+                    const ImVec2 ea(x_ev, ry + ui_design::sc(3.0f));
+                    const ImVec2 eb(x_ev + ev_col_w, ry + row_h - ui_design::sc(3.0f));
                     char nid[12];
                     std::snprintf(nid, sizeof nid, "##evn%d", k);
                     ImGui::SetCursorScreenPos(ea);
@@ -1221,15 +1250,15 @@ void render_editor_pane(PokemonWorkflow &wf, const ui_design::FontSet &fonts,
                 else std::snprintf(evbuf, sizeof evbuf, "%d", v.evs[k]);
                 const ImVec2 evsz = cf->CalcTextSizeA(cfsz, FLT_MAX, 0.0f, evbuf);
                 const ImVec4 ev_txt_col = (v.evs[k] > 0 || ev_hot) ? t.text_primary : t.text_muted;
-                gdl->AddText(cf, cfsz, ImVec2(x_ev + ev_col_w - evsz.x, ry + (row_h - evsz.y) * 0.5f),
+                gdl->AddText(cf, cfsz, ImVec2(x_ev + (ev_col_w - evsz.x) * 0.5f, ry + (row_h - evsz.y) * 0.5f),
                              ui_design::to_u32(ev_txt_col), evbuf);
 
-                // 5) Final Calculated Stat (authoritative PKHeX.Core LoadStats result)
+                // 6) Final Calculated Stat (centered)
                 char sbuf[16];
                 std::snprintf(sbuf, sizeof sbuf, "%d", now.stats[k]);
                 const ImVec2 fsz = bf->CalcTextSizeA(bfsz, FLT_MAX, 0.0f, sbuf);
-                gdl->AddText(bf, bfsz, ImVec2(x_final + final_col_w - fsz.x, ry + (row_h - fsz.y) * 0.5f),
-                             ui_design::to_u32(t.text_primary), sbuf);  // (one colour: the nature is told by the + and - beside the names)
+                gdl->AddText(bf, bfsz, ImVec2(x_final + (final_col_w - fsz.x) * 0.5f, ry + (row_h - fsz.y) * 0.5f),
+                             ui_design::to_u32(t.text_primary), sbuf);
             }
 
             ImGui::SetCursorScreenPos(ImVec2(sp.x, sb.y));

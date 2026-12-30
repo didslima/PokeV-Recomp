@@ -16,15 +16,11 @@
 
 // ---- address space layout (guest addresses == host addresses)
 // macOS reserves 0x2_0000_0000-0x70_0000_0000, and guest addresses must fit in 39 bits, so the
-// guest lives in a 12.5 GB window at 0x70_0000_0000 claimed at startup (see main.c).
+// guest lives in a 64 GB window at 0x70_0000_0000 claimed at startup (see main.c). It has room for an SDK's virtual
+// address memory too (Scarlet / Violet reserve 12 GB in one piece for their main StandardAllocator, others 32 GB, in the
+// alias region below; only address space, pages are backed when touched). The top of the Switch's 39-bit address space.
 #define GUEST_LO     0x7000000000ull
-#ifdef __APPLE__
-#define GUEST_HI     0x7320000000ull
-#else  // room for an SDK's virtual address memory too (a game can reserve
-       // 32 GB in one piece for its main StandardAllocator, in the alias region below; MAP_NORESERVE). The top of the
-       // Switch's 39-bit address space.
 #define GUEST_HI     0x8000000000ull
-#endif
 #define MAIN_BASE    0x7000000000ull
 #define SDK_BASE     0x7008000000ull   // (128 MB for main)
 #define SUBSDK_BASE  0x700a000000ull   // subsdk0, then one every SUBSDK_STEP (Scarlet / Violet: subsdk0)
@@ -35,13 +31,9 @@
 #define TLS_SIZE     0x0000400000ull   // 4 MB (1024 threads at 4KB TLS)
 #define HLE_HEAP     0x7092000000ull   // guest-visible memory owned by host code
 #define HLE_HEAP_SIZE 0x000E000000ull
-#ifdef __APPLE__
-#define ALIAS_BASE   0x7100000000ull   // alias region (svcMapMemory targets)
-#define ALIAS_SIZE   0x0100000000ull
-#else  // alias region (svcMapMemory targets; an SDK's virtual address memory reserves its address regions here)
+// alias region (svcMapMemory targets; an SDK's virtual address memory reserves its address regions here)
 #define ALIAS_BASE   0x7400000000ull
 #define ALIAS_SIZE   0x0C00000000ull   // 48 GB, up to GUEST_HI (a game may reserve 32 GB in one piece)
-#endif
 #define HEAP_BASE    0x7240000000ull
 #define HEAP_MAX     0x00FF800000ull   // 4088 MB (3.25 GB + kernel.c extra_memory for Scarlet / Violet: under 4 GB)
 

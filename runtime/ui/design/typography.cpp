@@ -53,7 +53,7 @@ ImFont *load_slot(ImFontAtlas *atlas, const std::string &path, float logical_px,
         f = atlas->AddFontDefault(&cfg);
     }
     if (cjk_sets != 0) {
-        cjk_merge(atlas, px, cjk_sets, keep, extra_chars);
+        cjk_merge(atlas, std::round(px * CJK_SIZE), cjk_sets, keep, extra_chars, 0.0f);
     }
     return f;
 }

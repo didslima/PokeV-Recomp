@@ -89,7 +89,10 @@ jobs:
             mingw-w64-ucrt-x86_64-lld
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-binutils
-            mingw-w64-ucrt-x86_64-sdl3
+            patch
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-libusb
             mingw-w64-ucrt-x86_64-vulkan-devel
             mingw-w64-ucrt-x86_64-shaderc
             mingw-w64-ucrt-x86_64-spirv-tools
@@ -137,7 +140,7 @@ jobs:
           path: |
             build/deps-win
             !build/deps-win/src
-          key: win-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/build_deps_windows.sh') }}
+          key: win-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/build_deps_windows.sh', 'tools/sdl3-8bitdo-2c.patch') }}
 
       # ---- macOS (Apple Silicon) Dependencies ----
       - name: Configure Homebrew Cache
@@ -180,7 +183,7 @@ jobs:
           if [ "${{ matrix.platform }}" = "windows" ]; then
             unset INCLUDE LIB LIBPATH
             CLEAN_PATH=$(echo "$PATH" | tr ':' '\n' | grep -v -i "Program Files/LLVM" | grep -v -i "Windows Kits" | tr '\n' ':')
-            export PATH="$CLEAN_PATH"
+            export PATH="$PWD/build/deps-win/bin:$CLEAN_PATH"  # (SDL3.dll + libusb-1.0.dll built by build_deps_windows.sh, PR #271)
             CCACHE_DIR="$(cygpath -m "$PWD/build/ccache")"
             CCACHE_BASEDIR="$(cygpath -m "$PWD")"
           else
@@ -244,6 +247,9 @@ jobs:
           bash tools/build_deps_windows.sh
           make -j"$(nproc)" B=build/win DEPS="$PWD/build/deps-win" RELEASE=1 build/win/PokeV-Recomp.exe build/win/PokeV-Recomp-updater.exe
           ! nm build/win/PokeV-Recomp.exe | grep -q ' f_70'
+          clang -std=gnu11 -DWIN32_LEAN_AND_MEAN -D_CRT_RAND_S -Ibuild/deps-win/include tools/test_switch2_usbip.c \
+            -Lbuild/deps-win/lib -lSDL3 -liphlpapi -lws2_32 -lshell32 -o build/win/test_switch2_usbip.exe
+          PATH="$PWD/build/deps-win/bin:$PATH" build/win/test_switch2_usbip.exe
 
       - name: Build macOS Executable
         if: matrix.platform == 'macos'
@@ -277,7 +283,7 @@ jobs:
           if [ "${{ matrix.platform }}" = "windows" ]; then
             unset INCLUDE LIB LIBPATH
             CLEAN_PATH=$(echo "$PATH" | tr ':' '\n' | grep -v -i "Program Files/LLVM" | grep -v -i "Windows Kits" | tr '\n' ':')
-            export PATH="$CLEAN_PATH"
+            export PATH="$PWD/build/deps-win/bin:$CLEAN_PATH"  # (SDL3.dll + libusb-1.0.dll built by build_deps_windows.sh, PR #271)
             which clang
             clang --version
           fi
@@ -317,6 +323,7 @@ jobs:
             tools/test_present_lock.py
             tools/test_present_wait.py
             tools/test_queue60.py
+            tools/test_steady.py
             tools/test_vcache.py
             tools/test_recomplauncher.py
             tools/test_regpromote.py
@@ -343,10 +350,12 @@ jobs:
             tools/test_edit_lock.py
             tools/test_launcher_foundation.py
             tools/test_launcher_m2.py
+            tools/test_enhancements.py
             tools/test_launcher_ui.py
             tools/test_launcher_dpi.py
             tools/test_launcher_dlc.py
             tools/test_launcher_pickers.py
+            tools/test_cjk_font.py
             tools/test_launcher_mod_archive.py
           )
           if [ "${{ matrix.platform }}" = "linux" ]; then
@@ -354,12 +363,18 @@ jobs:
               tools/test_bcat.py
               tools/test_data_dir.py
               tools/test_issue22_fix.py
+              tools/test_late_discard.py
+              tools/test_sky_moon.py
               tools/test_linkplay_invite.py
               tools/test_net_services.py
               tools/test_sv_indoor_camera.py
               tools/test_sv_move_arrival.py
               tools/test_sv_encounters.py
               tools/test_sv_cross_version.py
+              tools/test_sv_opposite_legendary.py
+              tools/test_sv_opposite_save.py
+              tools/test_sv_starter_raids.py
+              tools/test_sv_save_edit.py
               tools/test_sv_event_wait.py
               tools/test_sv_timeline.py
               tools/test_sv_turn_steps.py
@@ -486,6 +501,7 @@ jobs:
           if [ -x "$RUNNER_TEMP/hd-venv/Scripts/python.exe" ]; then HDPY="$RUNNER_TEMP/hd-venv/Scripts/python.exe"; else HDPY="$RUNNER_TEMP/hd-venv/bin/python"; fi
           "$HDPY" -m pip install -q pillow==13.0.0 numpy==2.5.4
           REQUIRE_HD_PACK_PIL=1 "$HDPY" tools/test_hd_pack.py
+          "$HDPY" tools/test_sv_button_icons.py  # (the button icons: numpy too)
 
       # The generator's own packages (pinned as in the Makefile / tools/za scripts) in a venv of their own: the jump-table
       # test imports tools/gen.py, and it fails (never skips) without them.

@@ -49,6 +49,10 @@ NVN(nvnDeviceInitialize) {
         extern void shader_prep_boot(const char *romfs);
         shader_prep_boot(g_romfs_dir);  // (LARECOMP_SHADER_PREP=1, tests: what the start screen's setup does)
     }
+#ifdef RT_METAL
+    extern void backend_wrap_guest_memory(void);
+    backend_wrap_guest_memory();
+#endif
     LOG("[nvn] device initialized\n");
     RET(1);
 }
@@ -520,6 +524,20 @@ static int tex_set_get(NvnTexture *t) {
     pthread_mutex_unlock(&tex_lock);
     return s;
 }
+// Atomic 1 -> 2 transition under tex_lock so concurrent nvnTextureFinalize calls cannot double-enqueue rq_destroy_texture.
+static bool tex_set_mark_finalized(NvnTexture *t) {
+    pthread_mutex_lock(&tex_lock);
+    bool ok = false;
+    if (tex_cap) {
+        uint32_t h = tex_slot(t);
+        if (tex_set[h].t == t && tex_set[h].state == 1) {
+            tex_set[h].state = 2;
+            ok = true;
+        }
+    }
+    pthread_mutex_unlock(&tex_lock);
+    return ok;
+}
 static void tex_set_drop(NvnTexture *t) {
     pthread_mutex_lock(&tex_lock);
     if (tex_cap) { uint32_t h = tex_slot(t); if (tex_set[h].t == t && tex_set[h].state) { tex_set[h].state = 0; tex_n--; } }
@@ -551,13 +569,12 @@ void nvn_texture_destroy(NvnTexture *t) {
 }
 NVN(nvnTextureFinalize) {
     NvnTexture *t = HOST(NvnTexture, A(0));
-    if (t && tex_set_get(t) != 1) {  // (finalized already, or never ours: its memory may be gone - not touched)
+    if (t && !tex_set_mark_finalized(t)) {  // (finalized already, or never ours: its memory may be gone - not touched)
         static int nlog;
         if (nlog++ < 20) LOG("[nvn] texture %p finalized again (or not one of ours): ignored\n", (void *)t);
         t = NULL;
     }
     if (t) {
-        tex_set_put(t, 2);
         if (rq_on()) rq_destroy_texture(t);  // after the queued lists that refer to it
         else { exec_lock_take(); nvn_texture_destroy(t); exec_lock_give(); }  // (not while a list on another thread reads it)
     }
@@ -1093,13 +1110,64 @@ static int low_latency(void) {
     return on;
 }
 
-#ifndef __APPLE__
+#ifndef RT_METAL
 extern _Atomic int64_t g_q60_move;  // (vulkan/device.c)
 extern _Atomic bool g_q60_on;
 #else
 static _Atomic int64_t g_q60_move;
 static _Atomic bool g_q60_on;
 #endif
+// (steady.c: 60 fps not held - an even 40 or 30, not 45 at an uneven beat. On by default on macOS, where it was tested;
+// LARECOMP_STEADY=1: on elsewhere, =0: as before)
+#include "steady.h"
+_Atomic uint32_t g_display_mhz;     // (vulkan/device.c: the display's refresh, mHz; 0: not known, off)
+_Atomic uint64_t g_steady_vsync;    // (the display's vsync while the images' phase is steered, ns; 0: not)
+_Atomic int64_t g_steady_move;      // (device.c: the timer's next moves)
+#if defined(__APPLE__) && !defined(RT_METAL)
+extern _Atomic uint64_t g_steady_min_ns;  // (steady_macos.c: the least time an image stays up)
+#define STEADY_MIN(ns) atomic_store_explicit(&g_steady_min_ns, (ns), memory_order_relaxed)
+#define STEADY_DEFAULT 1
+#else
+#define STEADY_MIN(ns) ((void)0)
+#define STEADY_DEFAULT 0
+#endif
+static void steady_off(void) {
+    atomic_store_explicit(&g_steady_vsync, 0, memory_order_relaxed);
+    STEADY_MIN(0);
+}
+static bool steady_pace(uint64_t *next, uint64_t now) {  // true: waited
+    static Steady st;
+    static uint32_t mhz;
+    static int on = -1;
+    extern int ff_factor(void);
+    if (on < 0) on = ENV("LARECOMP_STEADY") ? atoi(ENV("LARECOMP_STEADY")) != 0 : STEADY_DEFAULT;
+    uint32_t hz = atomic_load_explicit(&g_display_mhz, memory_order_relaxed);
+    if (hz != mhz) mhz = hz, st_init(&st, hz / 1000.0);
+    if (!on || !st.vsync || g_settings.fps60_lock || ff_factor() > 1) {
+        steady_off();
+        if (st.vsync) st_init(&st, hz / 1000.0);
+        return false;
+    }
+    static int64_t gpu0;
+    extern int64_t pace_gpu_ns(void);
+    int64_t gpu = pace_gpu_ns();
+    double g = gpu0 > 0 && gpu > gpu0 ? (double)(gpu - gpu0) : 0;
+    gpu0 = gpu;
+    if (st_frame(&st, now, *next, g))
+        LOG("[pace] even frame rate: %.0f fps (%d vsyncs of a %.0f Hz display an image)\n", 1e9 / st_period(&st), st.k[st.tier], hz / 1000.0);
+    if (st.vsync > 12e6 && !st.tier) { STEADY_MIN(0); atomic_store_explicit(&g_steady_vsync, 0, memory_order_relaxed); return false; }  // (60 on 60 Hz: queue60.c's)
+    atomic_store_explicit(&g_steady_vsync, (uint64_t)st.vsync, memory_order_relaxed);
+    uint64_t period = (uint64_t)st_period(&st);
+    STEADY_MIN(period - 1000000);  // (a ms of room: the vsync's own, not the one after)
+    int64_t mv = atomic_exchange_explicit(&g_steady_move, 0, memory_order_relaxed);
+    if (*next) *next += (uint64_t)mv;
+    if (*next > now && *next - now <= period + 1000000) plat_sleep_until_ns(*next);
+    else if (*next && *next <= now && now - *next < period) *next += (now - *next) / 16;  // (a late frame: the beat goes on)
+    else *next = now;
+    *next += period;
+    return true;
+}
+
 static void present_pace(int interval) {
     static int forced = -2;
     static uint64_t next;
@@ -1111,10 +1179,12 @@ static void present_pace(int interval) {
     if (interval != logged) { logged = interval; LOG("[nvn] present interval %d\n", interval); }
     extern int g_out_present_interval;  // (output_scale.c: dynamic resolution's frame budget)
     g_out_present_interval = interval;
-    if (interval <= 0) return;
+    if (interval <= 0) { steady_off(); return; }
     if (interval > 4) interval = 1;  // (not a sane interval: the console's default)
+    if (interval != 1) steady_off();
     uint64_t period = 16666667ull * (uint64_t)interval, now = plat_now_ns();
     if (interval == 2) { uint64_t p = plock_period30(); if (p) period = p; }
+    if (interval == 1 && steady_pace(&next, now)) return;
     // (the 60 fps display queue: queue60.c, by device.c - a hair later or earlier a frame, or a period left out)
     uint64_t room = period;
     if (interval == 1 && next) {

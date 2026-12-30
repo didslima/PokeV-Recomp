@@ -20,14 +20,24 @@
 
 ---
 
-Volte a Paldea a 60 fps, em um monitor ultrawide, com amigos de outras cidades. O PokeV-Recomp transforma a sua própria
-cópia do jogo em um programa de PC. Nenhum emulador roda enquanto você joga.
+Jogue Pokémon Scarlet ou Violet no PC e escolha como quer explorar Paldea: **Vanilla**, o jogo original, ou **Edição
+Completa**, com Pokémon exclusivos das duas versões em uma só aventura. Aproveite o suporte a ultrawide, até 60 fps e
+jogue pela internet com amigos. O PokeV-Recomp prepara uma versão para PC a partir da sua cópia do jogo; nenhum emulador
+roda enquanto você joga.
 
 > [!IMPORTANT]
 > **Você precisa ter a sua própria cópia do jogo.** Não há arquivos da Nintendo aqui nem nos downloads: nada de código do
 > jogo, ROMs, arte, música, fontes ou chaves. Tudo é feito no seu PC, a partir do jogo que você tem.
 
 ## Destaques
+
+### ✨ Edição Completa: as duas versões em uma aventura
+Encontre os Pokémon selvagens exclusivos da outra versão em Paldea, Kitakami e na Blueberry Academy. A Edição Completa
+também traz os Pokémon Paradoxo do passado e do futuro para a Área Zero, permite trocar pelas duas armaduras de
+Charcadet em Zapapico e adiciona Sprigatito, Fuecoco e Quaxly às Tera Raids. Um só jogo pode ter Armarouge e Ceruledge.
+
+Prefere o jogo original? Escolha **Vanilla**. Você pode mudar a opção ou selecionar recursos individuais em
+**Aprimoramentos**, na tela inicial. Os Pokémon capturados continuam no seu save se você voltar para Vanilla.
 
 ### 🏆 Battle Tower
 O Torneio da Academia (Academy Ace Tournament) vira um verdadeiro desafio de fim de jogo. Os oponentes trazem seis Pokémon de nível 100
@@ -120,6 +130,18 @@ aqui. Um `.nup` que já tem a DLC não precisa de mais nada.
 
 **4. Clique em Jogar.** Pressione **F1** a qualquer momento para abrir as configurações.
 
+**Geração de quadros (2x, experimental)** fica em **F1 > Vídeo**, desligada por padrão. Escolha AMD FSR 3 ou NVIDIA DLSS.
+A geração de quadros DLSS exige uma GeForce RTX série 40 ou mais recente compatível e um reinício após a seleção.
+Obtenha a biblioteca de modelo no [SDK NVIDIA DLSS](https://github.com/NVIDIA/DLSS/releases).
+No Windows, coloque `nvngx_dlssg.dll` ao lado do executável. No Linux x86-64, coloque a versão de
+`libnvidia-ngx-dlssg.so.*` na pasta de dados do PokeV-Recomp ou aponte `LARECOMP_DLSS_PATH` para a pasta da biblioteca.
+Com Vulkan 1.3, SDR e resolução fixa, insere um quadro intermediário quando há dados válidos de dois quadros consecutivos.
+Com a geração ativa, o contador mostra FPS apresentados/renderizados, por exemplo `120/60`. O recurso aumenta a latência e o custo de GPU.
+O jogo continua na taxa de simulação selecionada. Abrir o F1 pausa a interpolação.
+
+**Direto no jogo (a partir da v0.28.1).** Para pular a tela inicial, em um atalho ou em outro launcher, abra com `--play scarlet` ou
+`--play violet` (Windows: `PokeV-Recomp.exe --play scarlet`). Só com `--play`, abre o último jogo escolhido na tela inicial.
+
 ### Vai rodar no meu PC?
 
 | | Mínimo esperado |
@@ -141,8 +163,17 @@ São estimativas. Vídeo integrado consegue rodar o jogo em resolução menor: u
 | **F10** | Painel de desempenho |
 | **F11** | Tela cheia |
 | **F12** | Captura de tela, salva em `screenshots/` |
+| Câmera do jogo | Fotos, salvas em `photos/` |
 
 Você anda com **W A S D** e olha em volta com o mouse. Mude qualquer controle do jogo em **F1 > Controles**.
+
+### Onde instalar cada jogo
+
+Em **Início** ou **Jogos**, use **Escolher origem** para indicar os arquivos de entrada e **Escolher destino** para selecionar uma pasta vazia separada por jogo. Sem alteração, vale o destino padrão.
+
+Em **Jogos**, **Arquivos do jogo** também aceita uma instalação existente do mesmo jogo. Para transferir uma instalação, escolha **Mover cache** e indique a pasta que receberá a nova subpasta `violet` ou `scarlet`. O launcher copia os dados, DLCs, código compilado e cache local, verifica os arquivos e troca de pasta. O original permanece no disco. Saves, configurações e caches compartilhados continuam na pasta de dados.
+
+Se a cópia for interrompida, o original continua ativo. A pasta `.partial` pode ocupar espaço. Escolha outro destino para tentar novamente. **Pasta padrão** restaura o caminho sem mover arquivos.
 
 ## Jogue com amigos
 
@@ -194,6 +225,15 @@ Lá, **Novo jogo** começa do zero e guarda o seu save como backup.
 
 Não, mas você precisa ter liberado o Torneio da Academia (Academy Ace Tournament) e levar um time de nível 100. Ligue em
 **F1 > Battle Tower** e inicie o jogo de novo. Os outros treinadores não mudam.
+
+</details>
+
+<details>
+<summary><strong>Posso capturar os Pokémon da outra versão?</strong></summary>
+
+Sim, a partir da v0.28.0. Escolha **Edição Completa** em **Aprimoramentos**, na tela inicial: os Pokémon selvagens e os Pokémon
+Paradoxo da outra versão também aparecem, e dá para trocar pelas duas armaduras do Charcadet. A partir da v0.29.0, Sprigatito,
+Fuecoco e Quaxly também estão nas Tera Raids. **Vanilla** é o jogo original.
 
 </details>
 
@@ -326,7 +366,7 @@ mantenha o aviso de copyright. Essa licença não cobre os jogos nem os componen
 | `zaprompts` e `zahd`, os auxiliares de ícones de botão e texturas HD, com [ooz](https://github.com/powzix/ooz) ([código](tools/za), [ooz](third_party/ooz)) | GPL v3 ou posterior |
 | [FFmpeg](https://ffmpeg.org) | LGPL |
 | [Intel XeSS](third_party/xess) | [Intel Simplified Software License](third_party/xess/LICENSE.txt) (só binário) |
-| [AMD FSR 2](third_party/fsr2), [Dear ImGui](third_party/imgui), [SMAA](third_party/smaa), [pokopia-coop](third_party/pokopia-coop), [partes do Ryujinx](third_party/ryujinx) | MIT ou similar, em cada pasta |
+| [AMD FSR 2](third_party/fsr2), [FidelityFX FSR 3](third_party/FidelityFX), [Dear ImGui](third_party/imgui), [SMAA](third_party/smaa), [pokopia-coop](third_party/pokopia-coop), [partes do Ryujinx](third_party/ryujinx) | MIT ou similar, em cada pasta |
 | [Fontes](third_party/fonts): Baloo 2, BIZ UDPGothic, Noto Sans SC, DejaVu | SIL OFL 1.1; a DejaVu tem a sua própria |
 
 Os auxiliares GPL são programas separados que a tela inicial executa. O código completo deles está neste repositório. As

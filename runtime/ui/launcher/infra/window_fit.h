@@ -22,8 +22,8 @@ inline WindowFit launcher_window_fit(float ui_scale, int usable_w, int usable_h)
         return usable > 0 ? std::min(v, usable * 94 / 100) : v;
     };
     WindowFit f;
-    f.w = fit(1280.0f * s, usable_w);
-    f.h = fit(720.0f * s, usable_h);
+    f.w = fit(1400.0f * s, usable_w);
+    f.h = fit(820.0f * s, usable_h);
     f.min_w = std::min(f.w, fit(640.0f * s, usable_w));
     f.min_h = std::min(f.h, fit(360.0f * s, usable_h));
     return f;

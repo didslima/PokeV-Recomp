@@ -67,6 +67,7 @@ static SDL_JoystickID attach(const char *name) {
 static void axis(SDL_JoystickID id, int a, int v) { assert(SDL_SetJoystickVirtualAxis(SDL_GetJoystickFromID(id), a, (Sint16)v)); }
 static void button(SDL_JoystickID id, int b, bool on) { assert(SDL_SetJoystickVirtualButton(SDL_GetJoystickFromID(id), b, on)); }
 static void game_events(void) { SDL_Event e; while (SDL_PollEvent(&e)) input_handle_event(&e); }
+static bool fast(void) { ff_frame(); return ff_factor() == 2; }
 static void start_screen_events(void) {  // (launcher_pad_event: opens what comes, lets REMOVED pass)
     SDL_Event e;
     while (SDL_PollEvent(&e)) if (e.type == SDL_EVENT_GAMEPAD_ADDED) SDL_OpenGamepad(e.gdevice.which);
@@ -153,6 +154,37 @@ int main(void) {
     button(b, SDL_GAMEPAD_BUTTON_EAST, false), game_events();
     read_pad();
     assert(HELD(BTN_A));
+
+    puts("-- 8BitDo Ultimate 2C (issue #223): in DInput mode R4 can be bound to fast forward; in Xbox mode it isn't sent");
+    SDL_VirtualJoystickDesc d;
+    SDL_INIT_INTERFACE(&d);
+    d.type = SDL_JOYSTICK_TYPE_GAMEPAD, d.naxes = 6, d.axis_mask = 0x3f, d.vendor_id = 0x2dc8, d.product_id = 0x301c;
+    d.button_mask = 0x7fff | 1u << SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1 | 1u << SDL_GAMEPAD_BUTTON_LEFT_PADDLE1, d.nbuttons = 17;
+    d.name = "8BitDo";
+    SDL_JoystickID u = SDL_AttachVirtualJoystick(&d);
+    assert(u && SDL_OpenJoystick(u));
+    game_events();
+    SDL_Gamepad *g = SDL_GetGamepadFromID(u);
+    assert(g && SDL_GamepadHasButton(g, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1) && SDL_GamepadHasButton(g, SDL_GAMEPAD_BUTTON_LEFT_PADDLE1));
+    int r4 = 15;  // (R4 is the raw button SDL gave the right paddle: this one or the next)
+    button(u, r4, true), SDL_UpdateJoysticks();
+    if (!SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1)) button(u, r4, false), r4 = 16;
+    else button(u, r4, false);
+    game_events();
+    bind_capture_begin(BIND_DEV_PAD, BIND_FF);
+    button(u, r4, true);
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) if (!bind_capture_event(&e)) input_handle_event(&e);
+    assert(g_bind_ff[BIND_DEV_PAD] == SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1);
+    button(u, r4, false), game_events();
+    g_settings.ff_speed = 2;
+    assert(!fast());
+    button(u, r4, true), game_events();
+    assert(input_active_pad() == u && fast());
+    button(u, r4, false), game_events();
+    assert(!fast());
+    assert(!input_pad_hides_extra(0x2dc8, 0x301c) && !input_pad_hides_extra(0x2dc8, 0x6012));
+    assert(input_pad_hides_extra(0x2dc8, 0x310a) && input_pad_hides_extra(0x2dc8, 0x310b) && !input_pad_hides_extra(0x045e, 0x310a));
     puts("controllers that come, go and change: the game reads the one in use");
     return 0;
 }

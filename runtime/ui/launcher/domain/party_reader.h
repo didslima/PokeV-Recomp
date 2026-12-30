@@ -19,6 +19,22 @@ struct PartyMon {
     std::string name;
 };
 
+struct AdventureInfo {
+    bool valid = false;
+    std::string trainer_name;
+    bool has_playtime = false;
+    int play_hours = 0;
+    int play_minutes = 0;
+    bool has_pokedex = false;
+    int dex_seen = 0;
+    int dex_caught = 0;
+    bool has_badges = false;
+    int gym_badges = 0;    // Victory Road (0..8)
+    int titan_badges = 0;  // Path of Legends (0..5)
+    int star_badges = 0;   // Starfall Street (0..5)
+    int total_badges() const { return gym_badges + titan_badges + star_badges; }
+};
+
 struct PartySpeciesEntry {
     int species = 0;  // National Dex
     int form = 0;
@@ -44,6 +60,14 @@ std::vector<PartyMon> party_parse_buffer(std::vector<uint8_t> save_bytes);
 
 // Reads and parses up to 6 party Pokémon from `<save_0>/main` (read-only). Returns false if file unreadable.
 bool party_read_save_file(const std::string &main_path, std::vector<PartyMon> &out_party);
+
+// Single-pass parser for both party Pokémon and adventure summary (playtime, Pokédex seen/caught, badges).
+void save_parse_party_and_info(std::vector<uint8_t> save_bytes, std::vector<PartyMon> &out_party,
+                               AdventureInfo &out_info);
+
+// Reads `<save_0>/main` once and parses both party and adventure summary. Returns false if file unreadable.
+bool save_read_party_and_info(const std::string &main_path, std::vector<PartyMon> &out_party,
+                              AdventureInfo &out_info);
 
 // Loads `cache/party_icons/species_map.txt` (or custom path) into `entries`.
 bool party_load_species_map(const std::string &map_path, std::vector<PartySpeciesEntry> &entries);

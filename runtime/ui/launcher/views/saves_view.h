@@ -6,8 +6,12 @@
 #include "../../design/typography.h"
 #include "../app/launcher_controller.h"
 
+#include <cstdint>
+#include <functional>
+
 namespace launcher::views {
 
-void render_saves_view(LauncherController &ctrl, const ui_design::FontSet &fonts);
+void render_saves_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
+                       const std::function<uint64_t(int, int, bool, bool)> &lookup_party_icon = {});
 
 }  // namespace launcher::views

@@ -1529,7 +1529,7 @@ ssize_t pread(int fd, void *buf, size_t n, off_t off) { return prw(fd, buf, n, o
 ssize_t pwrite(int fd, const void *buf, size_t n, off_t off) { return prw(fd, (void *)buf, n, off, true); }
 
 // ---- child processes
-typedef struct { HANDLE process, job; } WinProcess;
+typedef struct { HANDLE process, job; char prog[64]; } WinProcess;
 
 PlatProc plat_spawn(const char *const argv[], const char *log_path, bool append_log) {
     static __thread char cmd[32768];
@@ -1575,6 +1575,11 @@ PlatProc plat_spawn(const char *const argv[], const char *log_path, bool append_
         job = NULL;
     }
     child->process = pi.hProcess, child->job = job;
+    {
+        const char *s = strrchr(argv[0], '/'), *b = strrchr(argv[0], '\\');
+        const char *base = (b > s ? b : s);
+        snprintf(child->prog, sizeof child->prog, "%s", base ? base + 1 : argv[0]);
+    }
     ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
     return (PlatProc)child;
@@ -1596,6 +1601,10 @@ int plat_proc_wait(PlatProc p, bool block) {
     if (w == WAIT_TIMEOUT) return -1;
     DWORD code = 255;
     if (w == WAIT_OBJECT_0) GetExitCodeProcess(child->process, &code);
+    // Keep the real NTSTATUS / exit code in the log before clamping (0xC0000409 CFG, 0xC0000005 AV, 0xFFFFFFFF -1)
+    if (code > 255)
+        log_err("[plat] %s exited with raw code 0x%08lX (clamped to 255)\n",
+                child->prog[0] ? child->prog : "child", (unsigned long)code);
     CloseHandle(child->process);
     if (child->job) CloseHandle(child->job);
     free(child);
@@ -1787,4 +1796,25 @@ bool plat_window_screen_hash(void *hwnd, uint32_t *out) {
     if (mdc) DeleteDC(mdc);
     ReleaseDC(NULL, sdc);
     return ok;
+}
+
+// Open Explorer with `path` pre-selected (used by the start screen's Diagnostics log button so players don't
+// have to dig into logs/sessions/ to find their latest game log).
+bool plat_reveal_file(const char *path) {
+    if (!path || !*path) return false;
+    int n = MultiByteToWideChar(CP_UTF8, 0, path, -1, NULL, 0);
+    if (n <= 1) return false;
+    wchar_t *wpath = (wchar_t *)malloc((size_t)n * sizeof(wchar_t));
+    size_t arg_cap = (size_t)n + 16;
+    wchar_t *arg = (wchar_t *)malloc(arg_cap * sizeof(wchar_t));
+    if (!wpath || !arg) { free(wpath); free(arg); return false; }
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, n);
+    for (int i = 0; wpath[i]; i++) if (wpath[i] == L'/') wpath[i] = L'\\';
+    wcscpy(arg, L"/select,\"");
+    wcscat(arg, wpath);
+    wcscat(arg, L"\"");
+    HINSTANCE r = ShellExecuteW(NULL, L"open", L"explorer.exe", arg, NULL, SW_SHOWNORMAL);
+    free(arg);
+    free(wpath);
+    return (INT_PTR)r > 32;
 }

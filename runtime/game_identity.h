@@ -116,6 +116,28 @@ static inline const char *game_identity_resolve_dir(const char *slot, char *out,
     return out;
 }
 
+// Resolves a slot's game directory, honoring an optional user-configured custom folder (e.g., moved to an SSD)
+// even when offline. Never silently set up a second installation on the default drive.
+static inline const char *game_identity_resolve_dir_custom(const char *slot, const char *custom_dir,
+                                                           char *out, size_t n) {
+    if (custom_dir && *custom_dir) {
+        snprintf(out, n, "%s", custom_dir);
+        return out;
+    }
+    return game_identity_resolve_dir(slot, out, n);
+}
+
+// A game named on the command line ("scarlet", "Violet"...): its slot, or NULL when it isn't one.
+static inline const char *game_identity_slot_arg(const char *s) {
+    static const char *const slots[2] = {"violet", "scarlet"};
+    for (int i = 0; s && i < 2; i++) {
+        size_t k = 0;
+        while (slots[i][k] && (s[k] | 0x20) == slots[i][k]) k++;
+        if (!slots[i][k] && !s[k]) return slots[i];
+    }
+    return NULL;
+}
+
 // Determine the active game slot ("violet" or "scarlet") from CLI/env/settings, falling back to auto-detection.
 static inline const char *game_identity_active_slot(int active_game_setting, const char *cli_slot) {
     if (cli_slot && (!strcmp(cli_slot, "violet") || !strcmp(cli_slot, "scarlet"))) return cli_slot;

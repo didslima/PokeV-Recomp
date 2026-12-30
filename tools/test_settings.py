@@ -45,6 +45,10 @@ with tempfile.TemporaryDirectory() as directory:
                    ['runtime/settings.c', 'runtime/cosmetic_colour.c', 'tools/test_settings.c', '-o', str(exe), '-lm'] +
                    sdl_ldflags,
                    cwd=ROOT, check=True)
+    paths = directory / 'folders.ini'
+    paths.write_text("game_dir_violet = /SSD A/Violet\ngame_dir_scarlet = /SSD B/Scarlet\n")
+    for _ in range(2):
+        subprocess.run([str(exe), 'install-dirs'], env=dict(os.environ, LARECOMP_SETTINGS=str(paths)), check=True)
     cases = [(setting, {}, code) for setting, code in
              [('zh-CN', 'zh-Hans'), ('zh-TW', 'zh-Hant'), ('zh-Hans', 'zh-Hans'),
               ('zh-Hant', 'zh-Hant'), ('en-US', 'en-US'), ('ja', 'ja'), ('unknown', 'en-US')]]
@@ -139,6 +143,15 @@ with tempfile.TemporaryDirectory() as directory:
             for p, v in zip(parts, want):
                 assert f'world_detail_{p} = {v}\n' in saved, (p, v, saved)
             count += 1
+    ini = directory / 'fg.ini'
+    env = dict(os.environ, LARECOMP_SETTINGS=str(ini))
+    for value, before, after in [('', '0', '1'), ('fsr3', '1', '0'), ('1', '1', '0'), ('dlss', '2', '1'), ('off', '0', '2'), ('unknown', '0', '0')]:
+        ini.write_text('temporal_aa = fsr2\n' + (f'frame_generation = {value}\n' if value else ''))
+        subprocess.run([str(exe), 'fg-toggle', before, after], env=env, check=True)
+        saved = ini.read_text()
+        assert 'temporal_aa = fsr2\n' in saved
+        assert 'frame_generation = ' + ('off', 'fsr3', 'dlss')[int(after)] + '\n' in saved
+        count += 1
     # Generic networking toggle persistence: fresh install defaults to net_enabled = 0, toggles 1 -> 0 cleanly,
     # and never persists auth tokens/credentials into larecomp.ini.
     ini = directory / 'net_toggle.ini'

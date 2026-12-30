@@ -16,7 +16,7 @@
 #include <string.h>
 
 #include "imgui.h"
-#ifdef __APPLE__
+#ifdef RT_METAL
 #import <Metal/Metal.h>
 #endif
 
@@ -26,7 +26,7 @@ bool silent_pickup_next(int *item, int *count, int *held);  // runtime/hle/silen
 int silent_seashell_total(void);
 bool inventory_items_page_shown(void);  // inventory_overlay.mm
 int texpatch_ui_rgba_list(const char *const *names, int n, uint8_t **out, int *w, int *h);  // runtime/nvn/texpatch.c
-#ifdef __APPLE__
+#ifdef RT_METAL
 void *ui_metal_device(void);
 #else
 uint64_t vk_imgui_texture_rgba(const void *rgba, int w, int h);
@@ -44,7 +44,7 @@ static Icon g_icon[IC_N];
 static int g_icons_state;  // 0 not loaded, 1 loaded (one missing: drawn shapes / left out)
 
 static ImTextureID upload(const uint8_t *rgba, int w, int h) {
-#ifdef __APPLE__
+#ifdef RT_METAL
     id<MTLDevice> dev = (__bridge id<MTLDevice>)ui_metal_device();
     if (!dev) return (ImTextureID)0;
     MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm

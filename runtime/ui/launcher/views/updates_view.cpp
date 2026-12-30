@@ -1,5 +1,6 @@
 #include "updates_view.h"
 
+#include "../../cjk_font.h"
 #include "../../design/icons.h"
 #include "../../design/theme.h"
 #include "../../design/tokens.h"
@@ -409,8 +410,8 @@ void render_diagnostics_subtab(LauncherController &ctrl, const ui_design::FontSe
                        ui::ButtonVariant::Primary, true, ui_design::Icon::Copy, 0.0f, btn_h)) {
             ctrl.request_copy_diagnostics_report(true);
         }
-        ui::same_row(ui::button_width(UI_TR("Open Logs Folder", "Abrir pasta de logs"), true), ui_design::sc(ui_design::SP_2));
-        if (ui::button("##diag_logs_btn", UI_TR("Open Logs Folder", "Abrir pasta de logs"),
+        ui::same_row(ui::button_width(UI_TR("Locate Game Log", "Localizar log do jogo"), true), ui_design::sc(ui_design::SP_2));
+        if (ui::button("##diag_logs_btn", UI_TR("Locate Game Log", "Localizar log do jogo"),
                        ui::ButtonVariant::Secondary, true, ui_design::Icon::Folder, 0.0f, btn_h)) {
             ctrl.request_open_logs_folder();
         }
@@ -426,12 +427,19 @@ void render_diagnostics_subtab(LauncherController &ctrl, const ui_design::FontSe
 
     // ---- 2. Recent Log Tail Viewer Card (auto-refreshes on tab entry AND after in-place reboot / fresh ImGuiContext)
     static std::vector<std::string> log_lines;
+    static std::string log_name;
     static int last_diag_frame = -100;
     static const ImGuiContext *last_diag_ctx = nullptr;
+    auto refresh_log = [&]() {
+        log_lines = ctrl.read_recent_log_lines(120);
+        const std::string p = ctrl.latest_game_log_path();
+        const size_t sep = p.find_last_of("/\\");
+        log_name = (sep == std::string::npos) ? p : p.substr(sep + 1);
+    };
     const ImGuiContext *cur_ctx = ImGui::GetCurrentContext();
     const int cur_frame = ImGui::GetFrameCount();
     if (cur_ctx != last_diag_ctx || cur_frame < last_diag_frame || cur_frame - last_diag_frame > 2 || last_diag_frame < 0) {
-        log_lines = ctrl.read_recent_log_lines(120);
+        refresh_log();
         last_diag_ctx = cur_ctx;
     }
     last_diag_frame = cur_frame;
@@ -446,6 +454,10 @@ void render_diagnostics_subtab(LauncherController &ctrl, const ui_design::FontSe
             char lbuf[24];
             std::snprintf(lbuf, sizeof lbuf, "%zu", log_lines.size());
             ui::badge(lbuf, ui::SemanticTone::Neutral);
+            if (!log_name.empty()) {
+                ImGui::SameLine(0.0f, ui_design::sc(ui_design::SP_2));
+                ImGui::TextColored(t.text_muted, "%s", log_name.c_str());
+            }
         }
 
         const char *ref_lbl = UI_TR("Refresh", "Atualizar");
@@ -453,7 +465,7 @@ void render_diagnostics_subtab(LauncherController &ctrl, const ui_design::FontSe
         ui::align_right(btn_w);
         if (ui::button("##diag_log_refresh", ref_lbl, ui::ButtonVariant::Secondary, true,
                        ui_design::Icon::Refresh, 0.0f, ui_design::sc(30.0f))) {
-            log_lines = ctrl.read_recent_log_lines(120);
+            refresh_log();
         }
 
         ui::divider(ui_design::SP_3);
@@ -479,6 +491,7 @@ void render_diagnostics_subtab(LauncherController &ctrl, const ui_design::FontSe
                     } else if (line.find("WARN") != std::string::npos || line.find("[slow]") != std::string::npos) {
                         col = t.status_warning;
                     }
+                    cjk_want(line.c_str(), nullptr);  // (folder and mod names)
                     ImGui::TextColored(col, "%s", line.c_str());
                 }
                 if (fonts.caption) ImGui::PopFont();
@@ -569,8 +582,8 @@ void render_about_subtab(LauncherController &ctrl, const ui_design::FontSet &fon
                        ui::ButtonVariant::Secondary, true, ui_design::Icon::ExternalLink, 0.0f, btn_h)) {
             ctrl.request_open_url("https://github.com/didslima/PokeV-Recomp/issues");
         }
-        ui::same_row(ui::button_width(UI_TR("Open Logs Folder", "Abrir pasta de logs"), true), ui_design::sc(ui_design::SP_2));
-        if (ui::button("##about_logs", UI_TR("Open Logs Folder", "Abrir pasta de logs"),
+        ui::same_row(ui::button_width(UI_TR("Locate Game Log", "Localizar log do jogo"), true), ui_design::sc(ui_design::SP_2));
+        if (ui::button("##about_logs", UI_TR("Locate Game Log", "Localizar log do jogo"),
                        ui::ButtonVariant::Secondary, true, ui_design::Icon::Folder, 0.0f, btn_h)) {
             ctrl.request_open_logs_folder();
         }

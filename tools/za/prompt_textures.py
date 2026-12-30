@@ -10,7 +10,8 @@
 #   playstation  - the same in PlayStation's: cross circle square triangle, L1 R1 L2 R2, Options Share
 #   nintendo     - a Nintendo controller: only inputs moved off their own button get a new label
 #
-# The icons are BC5 masks: green = the button's shape, red = white with the label cut out. A relabel keeps the shape
+# The icons are BC5 masks: green = the button's shape, red = white with the label cut out (Scarlet / Violet's come in
+# two more kinds, and under other names: sv_button_icons.py). A relabel keeps the shape
 # (the keyboard's keys get a key cap) and redraws the label, at 4x the game's size.
 # The icons inside message text are glyphs of the game's own icon fonts (or_font, or_font_eng): relabelled the same
 # way, in their pack rebuilt, they go to textures/prompts/<style>/romfs.patch, which runtime/services/fs.c lays over
@@ -44,6 +45,8 @@ ap.add_argument('--raid-tables', metavar='FILE', help="Scarlet / Violet's Paldea
                 'Raid Shiny Cheat: runtime/hle/sv_tera_raid_shiny.c; then make nothing else)')
 ap.add_argument('--battle-tower', metavar='DIR', help="Scarlet / Violet's Battle Tower (settings battle_tower: "
                 'tools/za/sv_battle_tower.py) into DIR; then make nothing else')
+ap.add_argument('--opposite-legendary', metavar=('DIR', 'GAME'), nargs=2, help="Area Zero's second legendary, for the other game's "
+                '(tools/za/sv_opposite_legendary.py): its scene, of GAME (scarlet, violet), into DIR; then make nothing else')
 ap.add_argument('--tower-teams', metavar='FILE', help="its sets, instead of tools/tower/pool.txt's")
 ap.add_argument('--zukan-units', metavar='DIR', help="Scarlet / Violet's Pokédex heights / weights in the other unit "
                 'system into DIR/metric and DIR/imperial (settings units: tools/za/sv_zukan_units.py; then make nothing else)')
@@ -191,22 +194,6 @@ def bntx_textures(d):
 M64 = (1 << 64) - 1
 
 
-def hash_full(p):  # runtime/nvn/vulkan/textures.c hash_full: the name a texture's bytes go by
-    n = len(p)
-    h = [0x9E3779B97F4A7C15 ^ n, 0xC2B2AE3D27D4EB4F, 0x165667B19E3779F9, 0x27D4EB2F165667C5]
-    i = 0
-    while i + 32 <= n:
-        for k, v in enumerate(struct.unpack_from('<4Q', p, i)):
-            x = ((h[k] ^ v) * 0x100000001B3) & M64
-            h[k] = x ^ (x >> 29)
-        i += 32
-    r = h[0] ^ ((h[1] * 0x9E3779B97F4A7C15) & M64) ^ ((h[2] * 0xC2B2AE3D27D4EB4F) & M64) ^ ((h[3] * 0x165667B19E3779F9) & M64)
-    while i < n:
-        r = ((r ^ p[i]) * 0x100000001B3) & M64
-        i += 1
-    return r ^ (r >> 31)
-
-
 def deswizzle(src, wb, hb, bpb, bh_log2):  # Tegra block linear (64-byte x 8-row GOBs) -> rows of blocks
     gob_h, row = 8 << bh_log2, wb * bpb
     gobs_x = (row + 63) // 64
@@ -235,6 +222,17 @@ def bc1_rg(b):  # a BC1 colour block (BC3's second half: always 4 colours) -> re
     rg = [((c >> 11) * 255 // 31, ((c >> 5) & 63) * 255 // 63) for c in (c0, c1)]
     pal = rg + [tuple((2 * rg[0][k] + rg[1][k]) // 3 for k in (0, 1)), tuple((rg[0][k] + 2 * rg[1][k]) // 3 for k in (0, 1))]
     return [pal[(bits >> 2 * i) & 3] for i in range(16)]
+
+
+def decode_bc4(data, w, h, bh):  # -> float32 HxWx2 (the one channel, 0)
+    wb, hb = (w + 3) // 4, (h + 3) // 4
+    lin = deswizzle(data, wb, hb, 8, bh)
+    img = np.zeros((hb * 4, wb * 4, 2), np.float32)
+    for y in range(hb):
+        for x in range(wb):
+            o = (y * wb + x) * 8
+            img[y * 4:y * 4 + 4, x * 4:x * 4 + 4, 0] = np.array(bc4(lin[o:o + 8])).reshape(4, 4)
+    return img[:h, :w] / 255.0
 
 
 def decode_bc5(data, w, h, bh, fmt=0x1e01):  # -> float32 HxWx2 (label, shape) 0..1; BC5, or BC3 (fmt 0x1c01)
@@ -491,6 +489,19 @@ if args.battle_tower:
     sys.exit(0)
 
 
+# ------------------------------------------------------------------ the other game's legendary (--opposite-legendary)
+if args.opposite_legendary:
+    import sv_opposite_legendary
+    out, game = args.opposite_legendary
+    if game not in ('scarlet', 'violet'): sys.exit(f'opposite legendary: no such game: {game}')
+    try:
+        sv_opposite_legendary.make(open_game(args.romfs[0])[0], unpack, game, out)
+    except (sv_opposite_legendary.Error, ValueError, struct.error, IndexError, OSError) as e:
+        sys.exit(f'opposite legendary: {type(e).__name__}: {e}')
+    print('opposite legendary: made', flush=True)
+    sys.exit(0)
+
+
 # ------------------------------------------------------------------ Tera Raid tables (--raid-tables)
 if args.raid_tables:
     import sv_raid_tables
@@ -501,13 +512,14 @@ if args.raid_tables:
     except (ValueError, struct.error, IndexError) as e:  # (as --zukan-units: unreadable game files end the run cleanly)
         sys.exit(f'raid tables: {e}')
     tmp = args.raid_tables + '.new'
-    with open(tmp, 'w') as f: f.write(sv_raid_tables.text(tables, rows))
+    with open(tmp, 'w', encoding='utf-8', newline='\n') as f: f.write(sv_raid_tables.text(tables, rows))
     os.replace(tmp, args.raid_tables)
     print('raid tables:', sum(len(t) for t in tables.values()), 'entries', flush=True)
     sys.exit(0)
 
 
 # ------------------------------------------------------------------ labels
+import sv_button_icons as svi  # (next to this file: tools/zaprompts.spec's pathex)
 DEFAULTS = {'a': 'K', 'b': 'J', 'x': 'L', 'y': 'I', 'lstick': 'F', 'rstick': 'Keypad 0', 'l': 'Q', 'r': 'E',
             'zl': '1', 'zr': '3', 'plus': 'Return', 'minus': 'Backspace', 'left': 'Left', 'up': 'Up', 'right': 'Right',
             'down': 'Down', 'ls_up': 'W', 'ls_down': 'S', 'ls_left': 'A', 'ls_right': 'D', 'rs_up': 'Keypad 8',
@@ -741,6 +753,8 @@ def relabel(img, name, buttons, style):
                 mine = []
         if style == 'keyboard' and not keep_shape:  # a key cap over the cell
             cap = keycap((x1 - x0) * S, (y1 - y0) * S)
+            # (the old shape's soft edge, a pixel around its cell: a thin line beside the key otherwise)
+            outG[max(0, y0 - 1) * S:(y1 + 1) * S, max(0, x0 - 1) * S:(x1 + 1) * S] = 0
             outG[y0 * S:y1 * S, x0 * S:x1 * S] = cap
             outR[y0 * S:y1 * S, x0 * S:x1 * S] = 1.0
             cx, cy = (x0 + x1) / 2 * S, (y0 + y1) / 2 * S
@@ -1074,7 +1088,7 @@ def build_pack(m, off, files):
 
 
 # ------------------------------------------------------------------ main
-found = {}  # hash -> (name, decoded)
+found = {}  # hash -> (name, decoded, button, coverage channel or None: sv_button_icons.py, the game's red)
 bc3 = set()  # (those stored as BC3: written back label -> RGB, shape -> alpha)
 
 
@@ -1088,7 +1102,7 @@ def scan_sarc(d):
         for name, w, h, fmt, bh, data in bntx_textures(f):
             if args.list and re.search(args.list, name) and name not in listed:  # (finding a game's icons by name)
                 listed.add(name)
-                print(f'texture {name} {w}x{h} fmt {fmt:#x} {hash_full(data):016x}')
+                print(f'texture {name} {w}x{h} fmt {fmt:#x} {svi.tex_hash_full(data):016x}')
                 if args.list_dir:
                     os.makedirs(args.list_dir, exist_ok=True)
                     if fmt in (0x1e01, 0x1c01):
@@ -1097,9 +1111,17 @@ def scan_sarc(d):
                         rgb[:, :, 0] = (im[:, :, 0] * 255).astype(np.uint8)
                         rgb[:, :, 1] = (im[:, :, 1] * 255).astype(np.uint8)
                         Image.fromarray(rgb).save(os.path.join(args.list_dir, name.replace('^', '_') + '.png'))
-            if name not in ICONS or fmt not in (0x1e01, 0x1c01): continue  # (BC5; BC3 in some mods' archives)
-            hh = hash_full(data)
-            if hh not in found: found[hh] = (name, decode_bc5(data, w, h, bh, fmt))
+            button = ICONS.get(name) or svi.button_of(name)
+            if not button or fmt not in (0x1e01, 0x1c01, svi.BC4): continue  # (BC5; BC3 in some mods' archives)
+            hh = svi.tex_hash_full(data)
+            if hh in found: continue
+            img = decode_bc4(data, w, h, bh) if fmt == svi.BC4 else decode_bc5(data, w, h, bh, fmt)
+            ch = svi.coverage_channel(img, fmt) if fmt != 0x1c01 else None
+            red = img[:, :, 0]
+            if ch is not None:
+                cov = img[:, :, ch]
+                img = svi.split(cov, svi.title_button(cov, components) if 'title' in name else None)
+            found[hh] = (name, img, button, ch, red)
             if fmt == 0x1c01: bc3.add(hh)
 
 
@@ -1153,9 +1175,16 @@ for style in args.styles.split(','):
     for f in os.listdir(d):
         if re.fullmatch(r'[0-9a-f]{16}\.png', f): os.remove(os.path.join(d, f))
     n = 0
-    for hh, (name, img) in sorted(found.items()):
-        out = relabel(img, name, ICONS[name].split('|'), style)
+    for hh, (name, img, button, ch, red) in sorted(found.items(), key=lambda f: f[0]):
+        out = relabel(img, name, button.split('|'), style)
         if out is None: continue
+        if ch is not None:
+            a = np.asarray(out)
+            j = svi.join(a, ch)
+            if ch == 1:  # (its red is the colour: the game's, and white under the title's old letter)
+                j[:, :, 0] = (up(red) * 255 + 0.5).astype(np.uint8)
+                if 'title' in name: j[:, :, 0] = np.maximum(j[:, :, 0], a[:, :, 1])
+            out = Image.fromarray(j, 'RGBA')
         if hh in bc3:
             r, g, _, _ = out.split()
             out = Image.merge('RGBA', (r, r, r, g))

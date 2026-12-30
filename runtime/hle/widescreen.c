@@ -94,6 +94,16 @@ static bool ui_box_enabled(void) {
     if (on < 0) on = !ENV("LARECOMP_WIDE_UI_BOX") || atoi(ENV("LARECOMP_WIDE_UI_BOX")) != 0;
     return on && !g_game_is_la;
 }
+// Full-width UI frustum for partial 560-byte panes and 128-byte font text (issue #229): instead of shrinking
+// VkViewport to the centred 16:9 box (which frustum-clips world-projected UI like ultrawide NPC speech bubbles at
+// the 16:9 edges), divide the UBO's projection X/Y rows by the pass's reshape ratio and keep the full-pass viewport.
+// Elements inside [-960, +960] x [-540, +540] land on the exact same pixels as vp_box_16_9(), while elements outside
+// the 16:9 box draw unclipped across the full output width. LARECOMP_WIDE_UI_FRUSTUM=0 reverts to vp_box_16_9().
+static bool ui_frustum_enabled(void) {
+    static int on = -1;
+    if (on < 0) on = !ENV("LARECOMP_WIDE_UI_FRUSTUM") || atoi(ENV("LARECOMP_WIDE_UI_FRUSTUM")) != 0;
+    return on && ui_box_enabled();
+}
 static bool ui_text_draw(const float *u, uint64_t size) {
     if (!u || size != 128) return false;
     if (u[12] != 0 || u[13] != 0 || u[14] != 0 || u[15] != 1) return false;
@@ -130,12 +140,46 @@ bool widescreen_ui_boxed_draw(const float *u, uint64_t size, int ntex,
            (widescreen_ui_pane_partial(u, size) || ui_text_draw(u, size) ||
             (ui_pane_ortho(u, size) && ui_static_16_9_tex(ntex, tex_sc, tex_wh, tex_gpu)));
 }
+// Clone a partial 560-byte ui2d pane UBO or 128-byte font text UBO into `out` (at least `size` bytes, max 560)
+// with its projection X row divided by k and Y row divided by ky (where k = pass_sx / min(pass_sx, pass_sy),
+// ky = pass_sy / min(pass_sx, pass_sy)). Fullscreen 16:9 static artwork (ui_static_16_9_tex) returns false so it
+// stays boxed by vp_box_16_9().
+bool widescreen_ui_frustum_ubo(const float *u, uint64_t size, float k, float ky, float *out) {
+    if (!ui_frustum_enabled() || !u || !out) return false;
+    if (!isfinite(k) || !isfinite(ky) || !(k > 0.0f) || !(ky > 0.0f)) return false;
+    if (!widescreen_ui_pane_partial(u, size) && !ui_text_draw(u, size)) return false;
+    memcpy(out, u, (size_t)size);
+    float inv_k = 1.0f / k, inv_ky = 1.0f / ky;
+    for (int i = 0; i < 4; i++) {
+        out[i] *= inv_k;
+        out[4 + i] *= inv_ky;
+    }
+    return true;
+}
 
 // Off in rooms that should keep 16:9 framing (interiors, dungeons) -- see widescreen_update.
 static bool g_allowed = true;
 static bool g_indoor;
 bool widescreen_allowed(void) { return g_allowed && g_settings.aspect == ASPECT_UNLOCKED && !ENV("LARECOMP_NO_WIDESCREEN"); }
 void widescreen_set_allowed(bool on) { g_allowed = on; }
+
+// Pokémon Scarlet & Violet Lua Camera:GetProjMatrix (tools/sv_patches.py, 0x700236e4b4 in f_700236e430):
+// Lua field scripts (NPC speech bubbles, world-projected UI) project 3D world positions with the camera's
+// projection matrix and map NDC directly into the 16:9 ui2d canvas [-960, +960] x [-540, +540]. Because the
+// 3D camera's projection was widened (Hor+: P00 /= wide; Vert+: P11 *= wide) and the full-width UI frustum
+// (widescreen_ui_frustum_ubo) divides ui2d NDC by the same factor, undoing the reshape on the Lua-visible
+// perspective projection restores exact 1:1 alignment with the 3D world across the full output width/height
+// (issue #229). LARECOMP_SV_LUA_PROJ=0 disables this adjustment.
+void rt_sv_lua_proj_matrix(float col0[4], float col1[4], const float col2[4]) {
+    static int on = -1;
+    if (on < 0) on = !ENV("LARECOMP_SV_LUA_PROJ") || atoi(ENV("LARECOMP_SV_LUA_PROJ")) != 0;
+    if (!on || !widescreen_allowed() || !ui_frustum_enabled()) return;
+    float wide = g_wide;
+    if (!(wide > 0.0f) || fabsf(wide - 1.0f) <= 1e-4f) return;
+    if (col0[0] == 0.0f || col1[1] == 0.0f || fabsf(col2[3]) < 0.5f) return;  // (perspective matrices only)
+    if (wide > 1.0f) col0[0] *= wide;
+    else col1[1] /= wide;
+}
 
 // Interiors and dungeons use cameras that never load the patched overworld aspect (site 0). Count
 // site-0 loads per presented frame; frames without any are framed 16:9 (pillar/letterboxed).

@@ -10,6 +10,16 @@ extern "C" {
 
 bool rt_sv_nuzlocke_active(void);  // a run is on in this save (any thread, no lock)
 bool rt_sv_nuzlocke_strict(void);  // ... and its rules apply already (the first Poké Ball; no room with others open)
+bool rt_sv_exp_share_enabled(void);  // false in Nuzlocke; otherwise LARECOMP_SV_EXP_SHARE or g_settings.exp_share
+
+
+// The rules of a run that may be turned off (F1 > Nuzlocke), for that save: all but permanent death and
+// no Link Play (locked for the first release: no rule applies in a room, the death one included). Kept in its record.
+typedef enum { NUZ_AREAS, NUZ_DUPES, NUZ_CAP, NUZ_SET, NUZ_BAG, NUZ_EXP, NUZ_RULES } NuzlockeRule;
+#define NUZLOCKE_RULE_NAMES {"areas", "dupes", "cap", "set", "bag", "expshare"}  // the record's "off <name>"
+bool rt_sv_nuzlocke_rule_on(int rule);               // chosen (any thread, no lock)
+bool rt_sv_nuzlocke_rule(int rule);                  // ... and it applies now (rt_sv_nuzlocke_strict)
+void rt_sv_nuzlocke_set_rule(int rule, bool on);     // only while a run is on
 
 typedef struct {
     bool on, started, over, given_up, tower;

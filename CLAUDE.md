@@ -44,15 +44,45 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
   (`LARECOMP_SV_EVENT_WAIT=<s>`, default 20, 0 off; `docs/CRASH-DIAGNOSTICS.md`).
 - `runtime/hle/sv_iv_judge.c`: the Boxes' Judge from the start of the game, with the IVs as numbers (F1 > Cheats, off by
   default; `LARECOMP_SV_IV_JUDGE=1/0`). The save's own flag for it is never changed.
+- `runtime/ui/launcher/domain/enhancements.cpp`: the gameplay enhancements of the start screen's Enhancements page (unified
+  encounters, Paradox Pokémon, armor exchanges, starters in Tera Raids, the other version's legendary) and the runtime switch(es) each one is.
+  The choice is a profile in `gameplay_profiles.ini`, read at each boot (`rt_enhancements_load`, also without the start
+  screen); the runtime asks `rt_enhancement_on("LARECOMP_SV_...")` (`runtime/hle/enhancements.h`): the variable goes first
+  where it is set (exactly `1` on, else off). Default Vanilla: none; the first Play asks once,
+  Vanilla or Complete Edition (`profile_asked` in the settings), but not who has picked their own. `tools/test_enhancements.py`.
 - `runtime/hle/sv_encounters.c` / `sv_encounters_list.c`: wild Pokémon that are the other version's alone, unlocked in
   the game's own encounter tables in memory (one byte a row, put back when off; `LARECOMP_SV_VERSION_EXCLUSIVES=1`,
-  `LARECOMP_SV_PARADOX_PAST=1`, `LARECOMP_SV_PARADOX_FUTURE=1`, all off by default and no menu row yet). `[encounters]`
+  `LARECOMP_SV_PARADOX_PAST=1`, `LARECOMP_SV_PARADOX_FUTURE=1`, all off by default, on the Enhancements page). `[encounters]`
   log lines. A table or a row that isn't 4.0.0's (a mod's): refused, nothing written. `tools/test_sv_encounters.py`.
 - `runtime/hle/sv_cross_version.c`: the scripts' "is this Scarlet?" answered as the other game's for the functions listed
   there (ASKERS) and nobody else. `LARECOMP_SV_CROSS_VERSION_ARMOR=1` (off by default): both of Zapapico's armor
   exchanges in one game, by who is talked to. The other game's person is let in and placed on the free one of two spots
   (the map's, and one by the fountain); this game's own is never moved. The game saves where they stand, so the same save
   in the other game shows its own person by the fountain. `[crossver]` log lines. `tools/test_sv_cross_version.py`.
+- `runtime/hle/sv_starter_raids.c`: Paldea's starters as an event of Tera Raids, three crystals of each a day
+  (`LARECOMP_SV_STARTER_RAIDS=1`, off by default, on the Enhancements page). The game keeps the event in the save and draws
+  from it each day, also offline: ours is put in the bytes the game has just read, never in the file. The save's own event
+  goes to `save_0/raid_event_before.bin` and comes back when off. Its tables changed: a new `EVENT_ID`, the old one in
+  `ours()`. `[starters]` log lines. `tools/test_sv_starter_raids.py`.
+- `runtime/hle/sv_opposite_legendary.c`: a prototype (`LARECOMP_SV_OPPOSITE_LEGENDARY=1`, off by default, on the Enhancements page but not in Complete Edition):
+  Area Zero's second legendary (event `sub_018`) once more as the other game's, after this game's own is caught (from
+  the next start of the game: the scene is read once). Its scene file is a layer (`cache/opposite_legendary/`, made by
+  `tools/za/sv_opposite_legendary.py` from the player's files), its species changed as the game reads it; the version
+  answers go through `sv_cross_version.c`. Never write the event's state (save data: InProgress would bring this game's
+  own back). That the other one was caught: `sv_opposite_save.c`. `[opposite]` log lines.
+  `tools/test_sv_opposite_legendary.py`.
+- `runtime/hle/sv_opposite_save.c`: `save_0/opposite_legendary.txt`, the saves that have the other game's legendary
+  already, each by the first half of the SHA-256 it ends in: never by folder or trainer, so a save swapped, restored or
+  older isn't taken for one that has it. Added to after a commit, once the save on the disk is whole and holds a
+  Pokémon of the event's by the save's own trainer (one traded isn't) that the one loaded hadn't, and with every
+  later save of the same trainer ID (option off too). The save played is the one the game read last: the title's backup
+  screen (Up + B + X) reads `backup`, going back reads `main` again. Any doubt (no file, damaged, a later version's): not
+  caught (met again rather than lost). Whoever changes a save in place carries its line over: the start screen's editors
+  go through `launcher::edit_save_in_place` (`runtime/ui/launcher/infra/save_edit.h`; not part of `SaveEditGuard`: an import
+  or a restore puts another save there). `tools/test_sv_save_edit.py`. Apart from the list, and never written down:
+  whether the player has a Koraidon / Miraidon in the party or the 32 boxes, whatever it came from
+  (`sv_opposite_save_owned`; the one they ride, form argument 1, isn't counted); then nobody stands there either.
+  The save's format: `sv_save_format.h`. `tools/test_sv_opposite_save.py`.
 - `runtime/nvn/vulkan/device.c`: present, `[mem]` and `[scale]` log lines, screenshots.
 - `runtime/nvn/maxwell/translate.c`: Maxwell shader -> GLSL/MSL.
 - `runtime/ui/launcher.mm`: the start screen (game-file setup, save import, update check).
@@ -119,6 +149,9 @@ One-time setup: `tools/setup_windows.ps1` (MSYS2 UCRT64 toolchain). Fast exe reb
   - `LARECOMP_VK_PAGES_OUTSIDE=0`, `LARECOMP_VK_NO_SLOT_MEMO=1`
   - `LARECOMP_ISSUE22_FIX=0`: issue #22's workaround off (draw E, the Terastallized Water moves' particle draw, with
     its own vertex shader again: it stops NVIDIA GPUs; `docs/issue-22-gpu-hang.md`)
+  - `LARECOMP_LATE_DISCARD=0`: issue #191's workaround off (the local lights' discard at the end of their shader: RADV's
+    compiler draws discarded pixels on RX 7000 / 9000; `late_discard.h`), `=1` with any driver
+  - `LARECOMP_SKY_MOON=0`: the Moon as wide as its shader makes it (16:9: stretched in ultrawide; `sky_moon.h`)
   - `LARECOMP_WATER_MODE=0` screen search, `1` SSPR, `2` planar (F1 > Reflection method); `LARECOMP_WATER_SKY_MATCH=0`
     (the reflection cube unscaled), `LARECOMP_WATER_CUBE=0` (the lighting's cube, not the water's)
 - Unit and fuzz tests exist (`tools/test_translate.sh`, `test_vk_pipelines.sh`, `test_lift.py`, `test_simd.py`,

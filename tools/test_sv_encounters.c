@@ -35,6 +35,7 @@ bool plat_self_read(uint64_t a, void *to, size_t n, size_t *got) {  // (the real
     if (got) *got = k > 0 ? (size_t)k : 0;
     return k == (ssize_t)n;
 }
+#include "hle/enhancements.c"
 #include "hle/sv_encounters.c"
 #define g_enc_groups shipped
 #define g_enc_ngroups shipped_n

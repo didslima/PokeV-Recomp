@@ -76,14 +76,23 @@ if [ ! -f "$P/include/vma/vk_mem_alloc.h" ]; then
     mkdir -p "$P/include/vma" && cp "$W/vma/include/vk_mem_alloc.h" "$P/include/vma/"
 fi
 
-if [ ! -f "$P/lib/libSDL3.so" ]; then
-    fetch https://github.com/libsdl-org/SDL/releases/download/release-3.4.16/SDL3-3.4.16.tar.gz \
-          7322236cd12090c3eb40b9728be4d49c76f66ad17d04369584d4ecad5cf77c68 SDL3-3.4.16.tar.gz
-    unpack SDL3-3.4.16.tar.gz sdl
+# (SDL 3.4.22: the 8BitDo Ultimate 2C's L4 / R4, issue #223. The patch is SDL's own c53ff74f2, not in a release yet: without
+# it that controller's d-pad sticks. git apply as a plain patch tool: the ceiling hides this repository from it, which would
+# skip the ignored build folder's files. The marker: a deps folder with an older SDL builds it again - rename it when the
+# version or the patch changes)
+if [ ! -f "$P/lib/libSDL3.so" ] || [ ! -f "$P/.sdl-3.4.22-8bitdo" ]; then
+    rm -f "$P"/lib/libSDL3.so*
+    fetch https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz \
+          60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427 SDL3-3.4.22.tar.gz
+    unpack SDL3-3.4.22.tar.gz sdl
+    PATCH=$PWD/tools/sdl3-8bitdo-2c.patch
+    (cd "$W/sdl" && GIT_CEILING_DIRECTORIES=$W git apply "$PATCH" && grep -q "size < 10" src/joystick/hidapi/SDL_hidapi_8bitdo.c)
     cmake -S "$W/sdl" -B "$W/sdl/build" -G Ninja "${CMAKE_CROSS[@]}" -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX="$P" -DCMAKE_INSTALL_LIBDIR=lib -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TESTS=OFF \
         -DSDL_EXAMPLES=OFF -DSDL_RPATH=OFF
-    cmake --build "$W/sdl/build" -j"$JOBS" && cmake --install "$W/sdl/build"
+    cmake --build "$W/sdl/build" -j"$JOBS"
+    cmake --install "$W/sdl/build"
+    touch "$P/.sdl-3.4.22-8bitdo"
 fi
 
 if [ ! -f "$P/lib/libavcodec.so" ]; then

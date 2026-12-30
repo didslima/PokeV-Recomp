@@ -4,7 +4,7 @@
 
 #include <vector>
 
-#ifdef __APPLE__
+#ifdef RT_METAL
 #import <Metal/Metal.h>
 extern "C" void *ui_metal_device(void);
 #else
@@ -17,7 +17,7 @@ void vk_imgui_textures_flush_retired(void);
 
 namespace launcher {
 
-#ifdef __APPLE__
+#ifdef RT_METAL
 namespace {
 // Double-buffered retirement: textures destroyed during frame N move to `g_metal_inflight` at
 // end_frame(N) and are released at end_frame(N+1) after frame N's command buffer completes.
@@ -28,7 +28,7 @@ std::vector<uint64_t> g_metal_inflight_textures;
 
 uint64_t backend_ui_texture_create_rgba(const void *rgba, int width, int height) {
     if (!rgba || width <= 0 || height <= 0) return 0;
-#ifdef __APPLE__
+#ifdef RT_METAL
     @autoreleasepool {
         id<MTLDevice> dev = (__bridge id<MTLDevice>)ui_metal_device();
         if (!dev) return 0;
@@ -52,7 +52,7 @@ uint64_t backend_ui_texture_create_rgba(const void *rgba, int width, int height)
 
 void backend_ui_texture_destroy(uint64_t tex_id) {
     if (tex_id == 0) return;
-#ifdef __APPLE__
+#ifdef RT_METAL
     // Defer release until RenderHost::end_frame() commits/completes the command buffer so
     // mid-frame clear/replace calls can never drop an MTLTexture still referenced by draw data.
     g_metal_retired_textures.push_back(tex_id);
@@ -62,7 +62,7 @@ void backend_ui_texture_destroy(uint64_t tex_id) {
 }
 
 void backend_ui_textures_flush_retired(bool drain_all) {
-#ifdef __APPLE__
+#ifdef RT_METAL
     if (g_metal_inflight_textures.empty() && g_metal_retired_textures.empty()) return;
     @autoreleasepool {
         for (uint64_t tex_id : g_metal_inflight_textures) {

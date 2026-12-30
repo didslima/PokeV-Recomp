@@ -7,6 +7,7 @@
 //   - exlaunch's own set-up functions are replaced in the generated plugin (tools/sv_patches.py sv_plugin_patches) with the
 //     rt_sv_plugin_* functions below: a "hook" is an entry in a table, a "trampoline" a host function.
 #include "sv_plugin.h"
+#include "hle/sv_nuzlocke.h"
 
 #include <dirent.h>
 #include <stdio.h>
@@ -171,9 +172,25 @@ static bool hook_set(uint64_t site, uint64_t cb) {
 }
 
 // ---- called by the generated game code (tools/sv_patches.py). Off: one load and a branch.
+// Scarlet/Violet 4.0.0 CalcExp (main+0x1781ce8): Game Freak hardcodes exp_share_active (+0x19) = 1. When Exp. Share is
+// off (forced off in Nuzlocke unless that rule is off, or g_settings.exp_share / LARECOMP_SV_EXP_SHARE=0), any party member that didn't enter
+// battle (+0x18 == 0) gets 0 exp by returning early with out zeroed — the same path CalcExp takes for +0x18 == +0x19 == 0.
+#define CALC_EXP_SITE (MAIN_BASE + 0x1781ce8ull)
+bool rt_sv_exp_share_enabled(void) {
+    if (rt_sv_nuzlocke_rule(NUZ_EXP)) return false;
+    const char *e = getenv("LARECOMP_SV_EXP_SHARE");
+    if (e && *e) return e[0] == '1';
+    return g_settings.exp_share;
+}
+
 // A function's first instruction. true: the plugin's function ran in its place (and maybe the original through its
 // trampoline): return to the caller.
 bool rt_sv_plugin_entry(Cpu *c, uint64_t site) {
+    if (site == CALC_EXP_SITE && !rt_sv_exp_share_enabled() && !LD8(c->x[0] + 0x18ull)) {
+        ST32(c->x[1], 0u);
+        ST16(c->x[1] + 4ull, 0u);
+        return true;
+    }
     if (__builtin_expect(!__atomic_load_n(&g_nhooks, __ATOMIC_RELAXED), 1)) return false;
     if (t_skip == site) { t_skip = 0; return false; }
     uint64_t cb = hook_at(site);

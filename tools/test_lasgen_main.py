@@ -97,7 +97,9 @@ def main():
 
         def run(name, script, jobs):
             out = os.path.join(tmp, name)
-            r = subprocess.run([sys.executable, script, 'sdk', nso, hex(BASE), out, '--hle', hle, '--simd', 'c', '--chunk', '400'],
+            # Keep several chunks in this small synthetic module so the helper and fallback paths are exercised.
+            r = subprocess.run([sys.executable, script, 'sdk', nso, hex(BASE), out, '--hle', hle, '--simd', 'c',
+                                '--addr-stride', '0', '--chunk', '400'],
                                env=dict(os.environ, LARECOMP_GEN_JOBS=str(jobs), PYTHONHASHSEED='0', PYTHONDONTWRITEBYTECODE='1'),
                                capture_output=True, text=True, timeout=300)
             assert r.returncode == 0, f'{name}: exit {r.returncode}\n{r.stderr[-3000:]}'

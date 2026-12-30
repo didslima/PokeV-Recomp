@@ -1,6 +1,7 @@
 // Pokémon Scarlet / Violet 4.0.0: wild Pokémon that are the other game's alone, unlocked in groups (what:
-// sv_encounters_list.c; the mechanism, here, knows no species). A group is for one of the two games. Its variable is "1":
-// on. Absent, 0 or anything else: off, and with every group off nothing here reads or writes the game's memory.
+// sv_encounters_list.c; the mechanism, here, knows no species). A group is for one of the two games. The start screen's
+// Enhancements page turns it on, or its variable (enhancements.h). With every group off nothing here reads or writes the
+// game's memory.
 //
 // Both games carry both games' wild encounters. The game loads them once, while it starts, into rows on its heap, and a
 // row says with one byte per game whether that game may spawn it (+0xb0 Scarlet, +0xb1 Violet). The scripts read that
@@ -9,7 +10,7 @@
 // is chosen and never look at the row (sv_shiny_rate.c).
 //
 // Turning a group on writes this game's byte of each of its rows, 0 -> 1 (the other game's is only read); the 0 comes
-// back when the variable goes off or the game is torn down (RT_ON_RESET). Pokémon already out, caught, or in an
+// back when the switch goes off or the game is torn down (RT_ON_RESET). Pokémon already out, caught, or in an
 // outbreak that already started stay (the game's own save keeps the wild ones around the player: those are back after a
 // load, even with every group off, until they despawn). Nothing here is written to the save or to a file: a closed game
 // is the original one, so a plain exit has nothing to put back.
@@ -29,6 +30,7 @@
 // all that differs. A game whose program id is not one of the two (GAMES) is left alone.
 #include "../hle.h"
 #include "../platform.h"
+#include "enhancements.h"
 #include "sv_encounters.h"
 #include <stdlib.h>
 #include <string.h>
@@ -79,8 +81,7 @@ static uint16_t u16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; 
 static uint64_t u64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
 
 static bool enc_wanted(int g) {
-    const char *e = getenv(g_enc_groups[g].env);  // (not ENV(): that keeps the first answer)
-    return e && !strcmp(e, "1");
+    return rt_enhancement_on(g_enc_groups[g].env);
 }
 static int enc_own(void) {  // which of a row's two bytes is this game's; -1: a game this was never seen to work on
     for (size_t i = 0; i < sizeof GAMES / sizeof *GAMES; i++)

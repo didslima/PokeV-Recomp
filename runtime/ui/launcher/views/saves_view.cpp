@@ -18,7 +18,46 @@ extern "C" {
 
 namespace launcher::views {
 
-void render_saves_view(LauncherController &ctrl, const ui_design::FontSet &fonts) {
+namespace {
+
+void draw_save_party_strip(ImDrawList *dl, ImVec2 origin, float max_w, float icon_sz,
+                           const std::vector<PartyMon> &party,
+                           const std::function<uint64_t(int, int, bool, bool)> &lookup_party_icon) {
+    if (!dl || party.empty()) return;
+    const auto &t = ui_design::tokens();
+    const float gap = ui_design::sc(4.0f);
+    const float rad = ui_design::sc(ui_design::RAD_SM);
+    const size_t count = std::min<size_t>(party.size(), 6);
+    for (size_t i = 0; i < count; i++) {
+        const float x = origin.x + static_cast<float>(i) * (icon_sz + gap);
+        if (x + icon_sz > origin.x + max_w + 1.0f) break;
+        const ImVec2 a(x, origin.y);
+        const ImVec2 b(x + icon_sz, origin.y + icon_sz);
+        const auto &mon = party[i];
+        dl->AddRectFilled(a, b, ui_design::to_u32(t.surface_2), rad);
+        dl->AddRect(a, b, ui_design::to_u32(mon.shiny ? ui_design::with_alpha(t.status_warning, 0.55f) : t.border_subtle),
+                    rad, 0, 1.0f);
+        const uint64_t tex = lookup_party_icon ? lookup_party_icon(mon.species, mon.form, mon.shiny, mon.egg) : 0;
+        if (tex != 0) {
+            dl->AddImage(static_cast<ImTextureID>(tex), ImVec2(a.x + 1.0f, a.y + 1.0f), ImVec2(b.x - 1.0f, b.y - 1.0f));
+        } else {
+            ui_design::draw_pokeball_fallback(dl, ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), icon_sz * 0.34f);
+        }
+        if (ImGui::IsMouseHoveringRect(a, b)) {
+            if (mon.egg) {
+                ImGui::SetTooltip("%s", UI_TR("Egg", "Ovo"));
+            } else {
+                ImGui::SetTooltip("%s · %s %d%s", mon.name.c_str(), UI_TR("Lv.", "Nv."), mon.level,
+                                  mon.shiny ? " (Shiny)" : "");
+            }
+        }
+    }
+}
+
+}  // namespace
+
+void render_saves_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
+                       const std::function<uint64_t(int, int, bool, bool)> &lookup_party_icon) {
     const auto &st = ctrl.state();
     const auto &t = ui_design::tokens();
     const GameSlot slot = st.saves_slot;
@@ -121,6 +160,15 @@ void render_saves_view(LauncherController &ctrl, const ui_design::FontSet &fonts
             std::string folder_lbl = !save.slot0_path.empty() ? save.slot0_path : slot_default_save_root(slot);
             ui::kv_row(UI_TR("Folder", "Pasta"), folder_lbl.c_str());
 
+            if (save.exists && !save.adventure.trainer_name.empty()) {
+                ui::kv_row(UI_TR("Trainer", "Treinador"), save.adventure.trainer_name.c_str());
+            }
+            if (save.exists && save.adventure.has_playtime) {
+                char pt_buf[48];
+                std::snprintf(pt_buf, sizeof pt_buf, "%dh %02dm", save.adventure.play_hours, save.adventure.play_minutes);
+                ui::kv_row(UI_TR("Play Time", "Tempo de jogo"), pt_buf);
+            }
+
             std::string ts = (save.exists && save.mtime > 0)
                                  ? format_timestamp(save.mtime, day_first)
                                  : std::string("—");
@@ -143,6 +191,19 @@ void render_saves_view(LauncherController &ctrl, const ui_design::FontSet &fonts
         ImGui::EndChild();
         ImGui::PopStyleVar(3);
         ImGui::PopStyleColor(2);
+
+        const auto &cur_party = st.party[idx];
+        if (!cur_party.empty()) {
+            ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_2)));
+            if (fonts.caption) ImGui::PushFont(fonts.caption);
+            ImGui::TextColored(t.text_muted, "%s", UI_TR("Current party", "Equipe atual"));
+            if (fonts.caption) ImGui::PopFont();
+            const float icon_sz = ui_design::sc(34.0f);
+            const ImVec2 p0 = ImGui::GetCursorScreenPos();
+            const float pw = ImGui::GetContentRegionAvail().x;
+            ImGui::Dummy(ImVec2(pw, icon_sz));
+            draw_save_party_strip(ImGui::GetWindowDrawList(), p0, pw, icon_sz, cur_party, lookup_party_icon);
+        }
 
         ui::divider(ui_design::SP_3);
 
@@ -227,7 +288,11 @@ void render_saves_view(LauncherController &ctrl, const ui_design::FontSet &fonts
                             UI_TR("Backups for this game will appear here automatically whenever your save is replaced or edited.",
                                   "Os backups deste jogo aparecerão aqui automaticamente sempre que o save for substituído ou editado."));
         } else {
-            const float list_h = std::min(ui_design::sc(368.0f), static_cast<float>(save.backups.size()) * ui_design::sc(66.0f) + ui_design::sc(4.0f));
+            float total_list_h = ui_design::sc(4.0f);
+            for (const auto &bak : save.backups) {
+                total_list_h += ui_design::sc(bak.party.empty() ? 66.0f : 98.0f);
+            }
+            const float list_h = std::min(ui_design::sc(460.0f), total_list_h);
             ImGui::BeginChild("##saves_backup_list", ImVec2(0.0f, list_h), false,
                               ImGuiWindowFlags_NoBackground);
             for (size_t i = 0; i < save.backups.size(); i++) {
@@ -236,7 +301,8 @@ void render_saves_view(LauncherController &ctrl, const ui_design::FontSet &fonts
 
                 ImVec2 row_a = ImGui::GetCursorScreenPos();
                 const float rw = ImGui::GetContentRegionAvail().x;
-                const float rh = ui_design::sc(58.0f);
+                const bool has_party = !bak.party.empty();
+                const float rh = ui_design::sc(has_party ? 90.0f : 58.0f);
                 const ImVec2 row_b(row_a.x + rw, row_a.y + rh);
                 const bool row_hov = ImGui::IsMouseHoveringRect(row_a, row_b);
                 ImDrawList *dl = ImGui::GetWindowDrawList();
@@ -247,7 +313,7 @@ void render_saves_view(LauncherController &ctrl, const ui_design::FontSet &fonts
                             ui_design::sc(ui_design::RAD_MD), 0, 1.0f);
 
                 // Icon medallion
-                const ImVec2 med_a(row_a.x + ui_design::sc(12.0f), row_a.y + (rh - ui_design::sc(30.0f)) * 0.5f);
+                const ImVec2 med_a(row_a.x + ui_design::sc(12.0f), row_a.y + ui_design::sc(14.0f));
                 const ImVec2 med_b(med_a.x + ui_design::sc(30.0f), med_a.y + ui_design::sc(30.0f));
                 dl->AddRectFilled(med_a, med_b, ui_design::to_u32(t.surface_2), ui_design::sc(ui_design::RAD_SM));
                 ui_design::draw_icon(dl, ui_design::Icon::Restore,
@@ -255,7 +321,17 @@ void render_saves_view(LauncherController &ctrl, const ui_design::FontSet &fonts
                                      ui_design::to_u32(gacc));
 
                 const std::string when_str = bak.mtime > 0 ? format_timestamp(bak.mtime, day_first) : bak.name;
-                std::string meta = bak.name;
+                std::string meta;
+                if (!bak.adventure.trainer_name.empty()) {
+                    meta += bak.adventure.trainer_name;
+                    meta += " · ";
+                }
+                if (bak.adventure.has_playtime) {
+                    char pt_buf[32];
+                    std::snprintf(pt_buf, sizeof pt_buf, "%dh %02dm · ", bak.adventure.play_hours, bak.adventure.play_minutes);
+                    meta += pt_buf;
+                }
+                meta += bak.name;
                 if (bak.bytes > 0) {
                     meta += " · ";
                     meta += format_bytes(bak.bytes, comma_dec);
@@ -273,7 +349,13 @@ void render_saves_view(LauncherController &ctrl, const ui_design::FontSet &fonts
                             ImVec2(text_x, row_a.y + ui_design::sc(32.0f)), ui_design::to_u32(t.text_muted), meta.c_str());
                 dl->PopClipRect();
 
-                ImGui::SetCursorScreenPos(ImVec2(row_b.x - btn_w - ui_design::sc(10.0f), row_a.y + ui_design::sc(13.0f)));
+                if (has_party) {
+                    draw_save_party_strip(dl, ImVec2(text_x, row_a.y + ui_design::sc(52.0f)),
+                                          std::max(ui_design::sc(60.0f), text_max - text_x),
+                                          ui_design::sc(30.0f), bak.party, lookup_party_icon);
+                }
+
+                ImGui::SetCursorScreenPos(ImVec2(row_b.x - btn_w - ui_design::sc(10.0f), row_a.y + (rh - ui_design::sc(32.0f)) * 0.5f));
                 if (ui::button("##bak_restore", UI_TR("Restore", "Restaurar"),
                                ui::ButtonVariant::Secondary, !busy, ui_design::Icon::Restore, btn_w, ui_design::sc(32.0f))) {
                     ctrl.open_confirm_restore_backup(slot, bak.path, when_str);

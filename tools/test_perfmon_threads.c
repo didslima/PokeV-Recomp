@@ -30,11 +30,19 @@ void *plat_thread_open(uint32_t tid) { (void)tid; return NULL; }
 
 // a fake thread's handle: its CPU time so far (ns)
 static uint64_t cpu[4];
-uint64_t plat_thread_open_cpu_ns(void *h) { return *(uint64_t *)h; }
+// Each handle in the concurrent swap test belongs to one set and is never reused.
+enum { SWAPS = 10000 };
+static _Atomic int closes[SWAPS], stale_reads;
+static bool churn;
+uint64_t plat_thread_open_cpu_ns(void *h) {
+    if (!churn) return *(uint64_t *)h;
+    if (*(_Atomic int *)h) stale_reads++;
+    return 0;
+}
 extern pthread_mutex_t *perfmon_test_ft_mu(void);
 static int closed, closed_locked;
 void plat_thread_close(void *h) {  // (must come after the lock is let go)
-    (void)h;
+    if (churn) { (*(_Atomic int *)h)++; return; }
     closed++;
     if (pthread_mutex_trylock(perfmon_test_ft_mu())) closed_locked++;
     else pthread_mutex_unlock(perfmon_test_ft_mu());
@@ -56,7 +64,7 @@ static double now_ms(void) {
 }
 static void frame(uint64_t a, uint64_t b, uint64_t c) { cpu[0] += a * 1000000, cpu[1] += b * 1000000, cpu[2] += c * 1000000; }
 
-static volatile int holding, release_now;
+static _Atomic int holding, release_now;
 static void *holder(void *arg) {  // (the "perf line" thread in its swap, held long)
     (void)arg;
     pthread_mutex_lock(perfmon_test_ft_mu());
@@ -66,6 +74,17 @@ static void *holder(void *arg) {  // (the "perf line" thread in its swap, held l
         nanosleep(&ts, NULL);
     }
     pthread_mutex_unlock(perfmon_test_ft_mu());
+    return NULL;
+}
+
+static void *swap_sets(void *arg) {
+    (void)arg;
+    const char *label = "render";
+    for (int i = 0; i < SWAPS; i++) {
+        void *h = &closes[i];
+        perfmon_test_ft_set(&h, &label, 1);
+    }
+    perfmon_test_ft_set(NULL, NULL, 0);
     return NULL;
 }
 
@@ -133,6 +152,16 @@ int main(int argc, char **argv) {
     printf("%s a swap closes the old set's 3 handles (%d), none with the lock held (%d)\n",
            closed == 3 && !closed_locked ? "ok  " : "FAIL", closed, closed_locked);
     failed += closed != 3 || closed_locked;
+
+    perfmon_test_ft_set(NULL, NULL, 0);
+    churn = true;
+    if (pthread_create(&th, NULL, swap_sets, NULL)) return 1;
+    for (int i = 0; i < SWAPS; i++) perfmon_slow_threads(NULL, 0);
+    pthread_join(th, NULL);
+    int bad = 0;
+    for (int i = 0; i < SWAPS; i++) bad += closes[i] != 1;
+    printf("%d swaps: %d reads after close, %d handles not closed exactly once\n", SWAPS, (int)stale_reads, bad);
+    failed += stale_reads || bad;
     printf("%s\n", failed ? "on: FAILED" : "on: all checks passed");
     return failed != 0;
 }

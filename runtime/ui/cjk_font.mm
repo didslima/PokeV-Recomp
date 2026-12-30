@@ -76,7 +76,7 @@ bool cjk_can_draw(const std::string &s) {
     return ok;
 }
 
-void cjk_merge(ImFontAtlas *atlas, float size, int sets, std::vector<ImVector<ImWchar>> &keep, const std::string &more) {
+void cjk_merge(ImFontAtlas *atlas, float size, int sets, std::vector<ImVector<ImWchar>> &keep, const std::string &more, float lower) {
     ImFontGlyphRangesBuilder b;
     bool any = false;
     auto add = [&](unsigned c) { if (c > 0xFF && c < 0xFFFF && font().has[c]) b.AddChar((ImWchar)c), any = true; };
@@ -96,7 +96,7 @@ void cjk_merge(ImFontAtlas *atlas, float size, int sets, std::vector<ImVector<Im
     cfg.MergeMode = true;
     cfg.FontDataOwnedByAtlas = false;  // (one copy of the file for every size)
     cfg.OversampleH = cfg.OversampleV = 1;
-    cfg.GlyphOffset.y = roundf(size * 0.05f);  // (Baloo 2 sits low in its line: level with it)
+    cfg.GlyphOffset.y = roundf(size * lower);
     const FontFile &f = font();
     atlas->AddFontFromMemoryTTF((void *)f.data.data(), (int)f.data.size(), size, &cfg, keep.back().Data);
 }

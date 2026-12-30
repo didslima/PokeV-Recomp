@@ -169,21 +169,22 @@ static inline const char *name_of(const std::vector<Named> &v, int id) {
 // what the page can change
 struct Values {
     std::string nickname;
-    int level = 1, nature = 0, stat_nature = 0, ability_slot = 0, item = 0, tera = 0, ball = 0;
+    int level = 1, nature = 0, stat_nature = 0, ability_slot = 0, item = 0, tera = 0, ball = 0, gender = 2;
     int ivs[6] = {}, evs[6] = {}, moves[4] = {};
     bool shiny = false;
 };
 static inline bool same(const int *a, const int *b, int n) { return !memcmp(a, b, sizeof *a * (size_t)n); }
 static inline bool operator==(const Values &a, const Values &b) {
     return a.nickname == b.nickname && a.level == b.level && a.nature == b.nature && a.stat_nature == b.stat_nature &&
-           a.ability_slot == b.ability_slot && a.item == b.item && a.tera == b.tera && a.ball == b.ball && a.shiny == b.shiny &&
+           a.ability_slot == b.ability_slot && a.item == b.item && a.tera == b.tera && a.ball == b.ball &&
+           a.gender == b.gender && a.shiny == b.shiny &&
            same(a.ivs, b.ivs, 6) && same(a.evs, b.evs, 6) && same(a.moves, b.moves, 4);
 }
 
 struct Mon {
     int box = 0, slot = 0, species = 0, form = 0, gender = 0, max_nickname = 12;
     std::string fingerprint, name, trainer;
-    bool egg = false, locked = false, legal = false, tera_editable = false;
+    bool egg = false, locked = false, legal = false, tera_editable = false, gender_editable = false;
     bool has_base_stats = false;
     bool unknown_origin = false;  // (not legal, only because the original game has no such encounter)
     int met_level = 0;
@@ -235,6 +236,7 @@ static inline bool read_mon(const Json &j, Mon &m) {
     m.box = j["box"].i(-9), m.slot = j["slot"].i(-1), m.species = j["species"].i(), m.form = j["form"].i(), m.gender = j["gender"].i(2);
     m.fingerprint = j["fingerprint"].str, m.name = j["name"].str, m.trainer = j["trainer"].str;
     m.egg = j["egg"].b(), m.locked = j["locked"].b(), m.legal = j["legal"].b(), m.tera_editable = j["teraEditable"].b();
+    m.gender_editable = j["genderEditable"].b();
     m.max_nickname = j["maxNickname"].i(12);
     for (auto &a : j["abilities"].items) {
         int s = a["slot"].i(-1);
@@ -246,6 +248,7 @@ static inline bool read_mon(const Json &j, Mon &m) {
     Values &v = m.v;
     v.nickname = j["nickname"].str, v.level = j["level"].i(), v.nature = j["nature"].i(), v.stat_nature = j["statNature"].i();
     v.ability_slot = j["abilitySlot"].i(), v.item = j["heldItem"].i(), v.tera = j["teraType"].i(), v.ball = j["ball"].i();
+    v.gender = m.gender;
     v.shiny = j["shiny"].b();
     m.unknown_origin = j["unknownOrigin"].b(), m.met_level = j["metLevel"].i(), m.met_place = j["metPlace"].str;
     m.has_base_stats = read_ints(j["baseStats"], m.base_stats, 6);
@@ -316,6 +319,7 @@ static inline std::string edit_json(const Mon &m, const Values &v) {
     num("teraType", v.tera, o.tera);
     if (v.shiny != o.shiny) key("shiny"), set += v.shiny ? "true" : "false";
     num("ball", v.ball, o.ball);
+    num("gender", v.gender, o.gender);
     return "{\"box\": " + std::to_string(m.box) + ", \"slot\": " + std::to_string(m.slot) + ", \"fingerprint\": " +
            quoted(m.fingerprint) + ", \"set\": {" + set + "}}";
 }

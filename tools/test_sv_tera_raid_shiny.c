@@ -55,6 +55,17 @@ static void synth_tables(void) {  // per star: entries of rate 100 (romver 0) to
                     "d 4 3 40\nd 4 4 35\nd 4 5 25\nd 5 3 30\nd 5 4 40\nd 5 5 30\n");
     char why[160];
     assert(rt_sv_tera_tables_parse(&T, buf, why, sizeof why));
+    // CRLF (existing Windows-generated cache/sv_raid_tables.txt): header and body lines must parse identically
+    static char crlf[64 << 10];
+    char *q = crlf;
+    for (const char *s = buf; *s; s++) {
+        if (*s == '\n') *q++ = '\r';
+        *q++ = *s;
+    }
+    *q = 0;
+    SvRaidTables tc;
+    assert(rt_sv_tera_tables_parse(&tc, crlf, why, sizeof why));
+    assert(memcmp(&tc, &T, sizeof T) == 0);
 }
 
 static void test_parse(void) {
@@ -79,6 +90,7 @@ static void test_parse(void) {
     assert(!rt_sv_tera_same_stars(&T, 20, 21) && !rt_sv_tera_same_stars(&T, 19, 20) && rt_sv_tera_same_stars(&T, 10, 11));
     assert(!rt_sv_tera_tables_parse(&t, "svraid 1\nd 1 1 80\n", why, sizeof why));
     assert(rt_sv_tera_star_table(&T, 12) == 0 && rt_sv_tera_star_table(&T, 75) == 4 && rt_sv_tera_star_table(&T, 13) == -1);
+    assert(!rt_sv_tera_tables_parse(&t, "svraid 1\r", why, sizeof why));
     puts("parse/totals: ok");
 }
 

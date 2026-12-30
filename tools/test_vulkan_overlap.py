@@ -70,8 +70,9 @@ decide_harness = r'''
 #define LOG(...) fprintf(stderr, __VA_ARGS__)
 enum { GPU_DYN_VERTEX = 0, GPU_OVERLAP = 1, GPU_COMPAT_N = 8 };
 enum { GPU_AUTO = 0, GPU_ON = 1, GPU_OFF = 2 };
+enum { VK_PHYSICAL_DEVICE_TYPE_OTHER = 0, VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU = 1, VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU = 2 };
 static struct { int gpu_compat[GPU_COMPAT_N]; } g_settings;
-static struct { struct { uint32_t vendorID; } props; } g_vk = {{0x10de}};
+static struct { struct { uint32_t vendorID; int deviceType; char deviceName[128]; } props; } g_vk = {{0x10de, VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, "NVIDIA"}};
 static int tracking = 1;
 static int pages_cpu_written(uint64_t addr, uint64_t size, uint32_t since, uint32_t *now) {
     assert(addr == HEAP_BASE && size == 4096 && !since); *now = 1; return tracking ? 0 : -1;
@@ -83,7 +84,12 @@ int main(int argc, char **argv) {
     assert(argc >= 3);
     tracking = !strcmp(argv[1], "tracked");
     bool want = !strcmp(argv[2], "on");
-    if (argc >= 4 && !strcmp(argv[3], "amd")) g_vk.props.vendorID = 0x1002;
+    if (argc >= 4 && !strcmp(argv[3], "amd")) { g_vk.props.vendorID = 0x1002; strcpy(g_vk.props.deviceName, "AMD Radeon RX 7800 XT"); }
+    if (argc >= 4 && !strcmp(argv[3], "deck")) {
+        g_vk.props.vendorID = 0x1002;
+        g_vk.props.deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+        strcpy(g_vk.props.deviceName, "AMD Custom GPU 0405 (RADV VANGOGH)");
+    }
     if (argc >= 5 && !strcmp(argv[4], "compat-on")) g_settings.gpu_compat[GPU_OVERLAP] = GPU_ON;
     if (argc >= 5 && !strcmp(argv[4], "compat-off")) g_settings.gpu_compat[GPU_OVERLAP] = GPU_OFF;
     assert(overlap_on() == want && overlap_on() == want);  // (decided once)
@@ -512,9 +518,19 @@ with tempfile.TemporaryDirectory(prefix='vulkan-overlap-') as temporary:
         cfile.write_text(harness)
         exe = temporary / (f'{name}.exe' if os.name == 'nt' else name)
         subprocess.run(shlex.split(os.environ.get('CC', 'clang')) + ['-std=gnu11', '-O1', '-Wall', '-Wno-unused-function', '-Wno-unused-variable',
-                        str(cfile), '-o', str(exe)], check=True)
+                        '-DVK_OVERLAP_UNTRACKED=0', str(cfile), '-o', str(exe)], check=True)
         env = dict(os.environ)
         env.pop('LARECOMP_OVERLAP_WATCH', None)
+        if name == 'decide':  # (macOS: on without tracking too, but not with the watch turned off by hand)
+            mac = temporary / ('decide_mac.exe' if os.name == 'nt' else 'decide_mac')
+            subprocess.run(shlex.split(os.environ.get('CC', 'clang')) + ['-std=gnu11', '-O1', '-DVK_OVERLAP_UNTRACKED=1', str(cfile), '-o', str(mac)], check=True)
+            clean = {k: v for k, v in env.items() if k != 'LARECOMP_GPU_OVERLAP'}
+            subprocess.run([str(mac), 'untracked', 'on'], check=True, timeout=10, env=clean)
+            subprocess.run([str(mac), 'untracked', 'off'], check=True, timeout=10, env=dict(clean, LARECOMP_GPU_OVERLAP='0'))
+            subprocess.run([str(mac), 'untracked', 'off'], check=True, timeout=10, env=dict(clean, LARECOMP_OVERLAP_WATCH='0'))
+            subprocess.run([str(mac), 'untracked', 'off', 'nv', 'compat-off'], check=True, timeout=10, env=clean)
+            subprocess.run([str(exe), 'untracked', 'on', 'deck'], check=True, timeout=10, env=clean)
+            subprocess.run([str(exe), 'untracked', 'off', 'deck', 'compat-off'], check=True, timeout=10, env=clean)
         if name == 'decide':  # default on with tracking, off without (unless forced), =0 off, AMD default off, F1 Compatibility
             env.pop('LARECOMP_GPU_OVERLAP', None)
             subprocess.run([str(exe), 'tracked', 'on'], check=True, timeout=10, env=env)

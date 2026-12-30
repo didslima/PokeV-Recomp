@@ -587,14 +587,15 @@ static TexBackend *tex_backend(NvnTexture *t) {
 static void hd_forget(NvnTexture *t);  // (HD texture packs, below)
 void backend_texture_destroyed(NvnTexture *t) {
     TexBackend *b = t->backend;
+    // (also without a backend: a target bound but never drawn to has none yet, and must be forgotten all the same)
+    extern void vk_alias_texture_destroyed(NvnTexture *t);  // (exec.c copy aliases: a source's contents handed over)
+    vk_alias_texture_destroyed(t);
+    extern void vk_exec_texture_destroyed(NvnTexture *t);  // (exec.c: bound render targets and snapshots forget it)
+    vk_exec_texture_destroyed(t);
+    extern void vk_device_texture_destroyed(NvnTexture *t);  // (device.c: the last presented texture)
+    vk_device_texture_destroyed(t);
+    hd_forget(t);
     if (b) {
-        extern void vk_alias_texture_destroyed(NvnTexture *t);  // (exec.c copy aliases: a source's contents handed over)
-        vk_alias_texture_destroyed(t);
-        extern void vk_exec_texture_destroyed(NvnTexture *t);  // (exec.c: bound render targets and snapshots forget it)
-        vk_exec_texture_destroyed(t);
-        extern void vk_device_texture_destroyed(NvnTexture *t);  // (device.c: the last presented texture)
-        vk_device_texture_destroyed(t);
-        hd_forget(t);
         live_remove(b);
         destroy_image(b);
         free(b->pending_rgba);
@@ -1834,6 +1835,19 @@ VkImageView vk_image_view(TexBackend *b, VkImageViewType type, VkFormat fmt, uin
     return v;
 }
 
+static const char *view_type_name(VkImageViewType t) {
+    switch (t) {
+    case VK_IMAGE_VIEW_TYPE_1D: return "1D";
+    case VK_IMAGE_VIEW_TYPE_2D: return "2D";
+    case VK_IMAGE_VIEW_TYPE_3D: return "3D";
+    case VK_IMAGE_VIEW_TYPE_CUBE: return "cube";
+    case VK_IMAGE_VIEW_TYPE_1D_ARRAY: return "1D_array";
+    case VK_IMAGE_VIEW_TYPE_2D_ARRAY: return "2D_array";
+    case VK_IMAGE_VIEW_TYPE_CUBE_ARRAY: return "cube_array";
+    default: return "?";
+    }
+}
+
 static VkImageViewType view_type_for(int textype) {
     switch (textype) {
     case TEXTYPE_1D: return VK_IMAGE_VIEW_TYPE_1D;
@@ -1980,9 +1994,20 @@ VkImageView vk_view(NvnTexture *t, const NvnTextureView *v, bool has_view, bool 
         return vk_image_view(b, want, fmt, lv0, nlv, ly0 + 6 <= b->layers ? ly0 : 0, 6, sw, aspect);
     if (want == VK_IMAGE_VIEW_TYPE_1D_ARRAY && have == VK_IMAGE_VIEW_TYPE_1D)
         return vk_image_view(b, want, fmt, lv0, nlv, 0, 1, sw, aspect);
-    static int nlog;
-    if (nlog++ < 30) LOG("[tex] type mismatch: want %d have %d (%ux%ux%u target %u fmt %#x layers %u)\n", want, have, t->width,
-                         t->height, t->depth, t->target, t->format, b->layers);
+    // Deduplicate by (texture address, want, have) so one repeated 3D LUT doesn't consume the entire cap.
+    static struct { uint64_t addr; uint8_t want, have; } seen[32];
+    static int nseen;
+    bool dup = false;
+    for (int k = 0; k < nseen; k++)
+        if (seen[k].addr == t->addr && seen[k].want == (uint8_t)want && seen[k].have == (uint8_t)have) { dup = true; break; }
+    if (!dup && nseen < 32) {
+        seen[nseen++] = (__typeof__(seen[0])){t->addr, (uint8_t)want, (uint8_t)have};
+        LOG("[tex] type mismatch: want %s(%d) have %s(%d) - tex %#llx %ux%ux%u target %u nvn fmt %#x vk fmt %d "
+            "lv %u ly %u samples %u view %d(mask %#x target %u fmt %#x)\n",
+            view_type_name(want), want, view_type_name(have), have, (unsigned long long)t->addr,
+            t->width, t->height, t->depth, t->target, t->format, b->format, b->levels, b->layers, b->samples,
+            v != NULL, v ? v->setmask : 0, v ? v->target : 0, v ? v->format : 0);
+    }
     return vk_dummy_view(want_textype);
 }
 
@@ -2116,6 +2141,37 @@ VkImageView vk_dummy_color_view(uint32_t w, uint32_t h, uint32_t samples) {
         LOG("[vk] placeholder color attachment %ux%u (samples %u) for passes without one\n", w, h, samples);
     }
     return vk_image_view(b, VK_IMAGE_VIEW_TYPE_2D, b->format, 0, 1, 0, 1, IDENTITY, VK_IMAGE_ASPECT_COLOR_BIT);
+}
+
+// A full-size depth target for a pass whose colour targets keep the game's size while its depth target follows the render
+// scale (exec.c begin_pass_: the clothing screens' character, 1600x1080 with the scene's 1920x1080 depth). Below 1x the
+// scene's depth is the smaller one, and the pass - its area is what all attachments have in common - drew only the
+// character's upper part, with whatever the image's memory held below it. Its contents matter within the pass's own
+// clear and draws only (the menu clears it first), so one image per format is enough. Kept as vk_dummy_color_view's.
+VkImageView vk_own_depth_view(VkFormat f, VkImageAspectFlags aspect, uint32_t w, uint32_t h) {
+    static TexBackend imgs[4];
+    TexBackend *b = NULL;
+    for (int i = 0; i < 4 && !b; i++) if (!imgs[i].image || imgs[i].format == f) b = &imgs[i];
+    if (!b) return VK_NULL_HANDLE;
+    if (!b->image || b->width < w || b->height < h) {
+        if (b->width > w) w = b->width;
+        if (b->height > h) h = b->height;
+        VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+                                .format = f, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1,
+                                .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+                                .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        VkImage img;
+        VmaAllocation mem;
+        if (vmaCreateImage(g_vk.vma, &ci, &ai, &img, &mem, NULL) != VK_SUCCESS) return VK_NULL_HANDLE;
+        if (b->image) { views_forget(b); defer((Dead){.img = b->image, .mem = b->mem}); }
+        vk_image_init_layout(vk_upload_cmd(), img, aspect);
+        *b = (TexBackend){.image = img, .mem = mem, .format = f, .base_type = VK_IMAGE_VIEW_TYPE_2D,
+                          .width = w, .height = h, .depth = 1, .layers = 1, .levels = 1, .samples = 1,
+                          .aspect = aspect, .gpu_owned = true};
+        LOG("[vk] own depth %ux%u for images drawn at the game's size below 1x\n", w, h);
+    }
+    return vk_image_view(b, VK_IMAGE_VIEW_TYPE_2D, b->format, 0, 1, 0, 1, IDENTITY, aspect);
 }
 
 // ================================================================== samplers

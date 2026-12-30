@@ -62,6 +62,7 @@ struct EnhancementDescriptor {
     GameCompatibility compatibility = GameCompatibility::Both;
     bool included_in_complete_edition = false;
     bool requires_restart = true;
+    std::string name_pt = {}, description_pt = {};  // (the other languages are found by the English: runtime/ui_text.c)
 };
 
 struct GameplayProfileConfig {

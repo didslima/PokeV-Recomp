@@ -6,6 +6,7 @@
 #include "../../option_rows.h"
 #include "../components/inputs.h"
 #include "../components/primitives.h"
+#include "../domain/enhancements.h"
 
 #include "imgui.h"
 #include <algorithm>
@@ -293,7 +294,8 @@ void render_enhancements_view(LauncherController &ctrl, const ui_design::FontSet
                                       ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY,
                                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
                     if (fonts.body_bold) ImGui::PushFont(fonts.body_bold);
-                    ImGui::TextColored(item.compatible ? t.text_primary : t.text_disabled, "%s", d.name.c_str());
+                    ImGui::TextColored(item.compatible ? t.text_primary : t.text_disabled, "%s",
+                                       ui_tr(d.name.c_str(), d.name_pt.empty() ? d.name.c_str() : d.name_pt.c_str()));
                     if (fonts.body_bold) ImGui::PopFont();
 
                     ui::same_row(ui::badge_width(localized_compat_label(d.compatibility)), ui_design::sc(ui_design::SP_2));
@@ -319,8 +321,20 @@ void render_enhancements_view(LauncherController &ctrl, const ui_design::FontSet
                     if (!d.description.empty()) {
                         if (fonts.caption) ImGui::PushFont(fonts.caption);
                         ImGui::PushStyleColor(ImGuiCol_Text, item.compatible ? t.text_secondary : t.text_muted);
-                        ImGui::TextWrapped("%s", d.description.c_str());
+                        ImGui::TextWrapped("%s", ui_tr(d.description.c_str(), d.description_pt.empty() ? d.description.c_str()
+                                                                                                       : d.description_pt.c_str()));
                         ImGui::PopStyleColor();
+                        using Prep = LauncherAppState::ScenePrep;
+                        const Prep prep = item.effective && d.id == kOppositeLegendaryId ? st.opposite_scene[idx] : Prep::None;
+                        if (prep == Prep::Making || prep == Prep::Failed) {
+                            ImGui::PushStyleColor(ImGuiCol_Text, prep == Prep::Making ? t.status_info : t.status_warning);
+                            ImGui::TextWrapped("%s", prep == Prep::Making
+                                ? UI_TR("Preparing it from your game files… this takes a few seconds.",
+                                        "Preparando a partir dos seus arquivos do jogo… leva alguns segundos.")
+                                : UI_TR("It couldn't be prepared from your game files, so it stays off. It is tried again the next time you open this program.",
+                                        "Não foi possível preparar a partir dos seus arquivos do jogo, então fica desativado. Uma nova tentativa é feita na próxima vez que você abrir este programa."));
+                            ImGui::PopStyleColor();
+                        }
                         if (fonts.caption) ImGui::PopFont();
                     }
                 }

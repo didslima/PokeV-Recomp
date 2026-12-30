@@ -33,6 +33,7 @@ bool maxwell_gmem_lazy;
 bool maxwell_flat_default = true;
 uint32_t maxwell_gather_bias_bits;  // (shader.h) 0: gathers as written
 bool maxwell_gmem_fs_miss;
+void (*maxwell_diag_log)(const char *line);
 const uint8_t *maxwell_dbg_code;
 uint32_t maxwell_dbg_pc;
 int maxwell_dbg_reg;
@@ -132,7 +133,63 @@ typedef struct {
     uint32_t brx_pc[32], brx_tgt[32][64];
     int brx_ntgt[32], nbrx;
     bool brx_unknown;
+    uint64_t diag_hash;
+    uint32_t cc_warn_mask;  // bits of unmodelled CC diagnostics already emitted for this shader
+    bool reads_zs_cc;       // shader reads ccz/ccs via BRA CC, CSETP, or P2R.CC
+    uint32_t zs_warn_mask;  // deferred carry-only .CC warnings (emitted only when reads_zs_cc)
+    uint32_t zs_warn_pc[2];
+    const char *zs_warn_what[2];
 } Ctx;
+
+static uint64_t fnv(uint64_t h, const void *p, size_t n);
+
+// Emit a diagnostic line to the runtime log sink (or stderr when LARECOMP_SHADER_DIAG_LOG is set in standalone tools).
+static void diag_log(const char *fmt, ...) {
+    static int stderr_on = -1;
+    if (stderr_on < 0) stderr_on = getenv("LARECOMP_SHADER_DIAG_LOG") != NULL;
+    if (!maxwell_diag_log && !stderr_on) return;
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    if (maxwell_diag_log) maxwell_diag_log(buf);
+    else fputs(buf, stderr);
+}
+
+enum { CC_WARN_BRA_TEST = 1u << 0, CC_WARN_IADD_ZS = 1u << 1, CC_WARN_XMAD_ZS = 1u << 2 };
+
+// Deduplicated warning when a shader hits a partially modelled CC branch test or .CC flag write.
+// Separate tables prevent carry-only arithmetic warnings from starving BRA CC test warnings.
+static void cc_warn_emit(Ctx *c, uint32_t bit, const char *what, uint32_t detail, uint32_t pc) {
+    static struct { uint64_t hash; uint32_t mask; } seen[3][64];
+    static int nseen[3];
+    int tidx = bit == CC_WARN_BRA_TEST ? 0 : bit == CC_WARN_IADD_ZS ? 1 : 2;
+    if (c->cc_warn_mask & bit) return;
+    c->cc_warn_mask |= bit;
+    int slot = -1;
+    for (int i = 0; i < nseen[tidx]; i++)
+        if (seen[tidx][i].hash == c->diag_hash) { slot = i; break; }
+    if (slot < 0) {
+        if (nseen[tidx] >= 64) return;
+        slot = nseen[tidx]++;
+        seen[tidx][slot].hash = c->diag_hash;
+        seen[tidx][slot].mask = 0;
+    }
+    if (seen[tidx][slot].mask & bit) return;
+    seen[tidx][slot].mask |= bit;
+    diag_log("[maxwell] unmodelled %s (code=%u) at pc %#x in shader %016llx (stage %d)\n",
+             what, detail, pc, (unsigned long long)c->diag_hash, c->stage);
+}
+
+// Record a carry-only .CC instruction (IADD/ISCADD/XMAD): emitted only at end of translate() if the shader reads Z/S.
+static void cc_warn_zs_defer(Ctx *c, uint32_t bit, const char *what, uint32_t pc) {
+    int idx = bit == CC_WARN_IADD_ZS ? 0 : 1;
+    if (c->zs_warn_mask & bit) return;
+    c->zs_warn_mask |= bit;
+    c->zs_warn_pc[idx] = pc;
+    c->zs_warn_what[idx] = what;
+}
 
 static uint64_t bits(uint64_t w, int lo, int n) { return (w >> lo) & ((n == 64) ? ~0ull : ((1ull << n) - 1)); }
 static int64_t sbits(uint64_t w, int lo, int n) {
@@ -854,7 +911,6 @@ static void emit_atom(Ctx *c, uint64_t w, bool red) {
     int64_t off = sbits(w, 28, 20);
     bool wide = bits(w, 48, 1);
     int size = (int)(red ? bits(w, 20, 3) : bits(w, 49, 3)), op = (int)(red ? bits(w, 23, 3) : bits(w, 52, 4));
-    if (!c->glsl) { fail(c, "atom (msl)"); return; }
     if (size > 2) { fail(c, "atom size %d", size); return; }
     if (op > 8) { fail(c, "atom op %d", op); return; }
     c->info->uses_gmem = true;
@@ -868,6 +924,46 @@ static void emit_atom(Ctx *c, uint64_t w, bool red) {
     strcpy(vh, size == 2 ? R(b + 1) : "0u");
     sp(&c->body, "    { ulong ea = %s; ulong ga = ea - 0x%llxul; bool ok = ga < 0x%llxul; uint old = 0u, old_hi = 0u;\n", addr,
        (unsigned long long)maxwell_gmem_base, (unsigned long long)maxwell_gmem_size);
+    bool sgn = size == 1;
+    if (!c->glsl) {  // MSL: device atomic_uint over the guest-memory buffer (no gfast_ map on Metal)
+        static const char *const msl_fn[] = {
+            "atomic_fetch_add_explicit", "atomic_fetch_min_explicit", "atomic_fetch_max_explicit",
+            NULL, NULL,
+            "atomic_fetch_and_explicit", "atomic_fetch_or_explicit", "atomic_fetch_xor_explicit",
+            "atomic_exchange_explicit"};
+        sp(&c->body, "      if (ok) { volatile device atomic_uint *ap = (volatile device atomic_uint *)(gmem + (ga & ~3ul));\n");
+        if (msl_fn[op] && !(sgn && (op == 1 || op == 2))) {
+            if (size == 2) {
+                char hi_val[128];
+                if (op == 0) snprintf(hi_val, sizeof hi_val, "(uint(%s) + ((old + uint(%s) < old) ? 1u : 0u))", vh, v);
+                else snprintf(hi_val, sizeof hi_val, "uint(%s)", vh);
+                sp(&c->body, "        old = %s(ap, %s, memory_order_relaxed); old_hi = %s(ap + 1, %s, memory_order_relaxed);\n",
+                   msl_fn[op], v, msl_fn[op], hi_val);
+            } else {
+                sp(&c->body, "        old = %s(ap, %s, memory_order_relaxed);\n", msl_fn[op], v);
+            }
+        } else {
+            char nv[300];
+            if (op == 1) sprintf(nv, "uint(min(int(o_), int(%s)))", v);
+            else if (op == 2) sprintf(nv, "uint(max(int(o_), int(%s)))", v);
+            else if (op == 3) sprintf(nv, "(o_ >= %s ? 0u : o_ + 1u)", v);
+            else sprintf(nv, "(o_ == 0u || o_ > %s ? %s : o_ - 1u)", v, v);
+            sp(&c->body, "        uint o_ = atomic_load_explicit(ap, memory_order_relaxed);\n"
+                         "        for (;;) { uint nv_ = %s; if (atomic_compare_exchange_weak_explicit(ap, &o_, nv_, memory_order_relaxed, memory_order_relaxed)) break; }\n"
+                         "        old = o_;\n", nv);
+        }
+        sp(&c->body, "      }\n");
+        if (d != RZ) {
+            c->reg_used[d] = 1;
+            sp(&c->body, "      r%d = old;\n", d);
+            if (size == 2 && d + 1 < RZ) {
+                c->reg_used[d + 1] = 1;
+                sp(&c->body, "      r%d = old_hi;\n", d + 1);
+            }
+        }
+        sp(&c->body, "    }\n");
+        return;
+    }
     bool fast = c->stage == STAGE_COMPUTE;
     if (fast) {
         c->info->uses_gmem_map = true;
@@ -875,7 +971,6 @@ static void emit_atom(Ctx *c, uint64_t w, bool red) {
     }
     static const char *const direct[] = {"atomicAdd", "atomicMin", "atomicMax", NULL, NULL, "atomicAnd", "atomicOr",
                                          "atomicXor", "atomicExchange"};
-    bool sgn = size == 1;
     static const char *const gma[] = {"GMA_ADD", "GMA_MIN", "GMA_MAX", NULL, NULL, "GMA_AND", "GMA_OR", "GMA_XOR", "GMA_XCH"};
     const bool lazy = maxwell_gmem_chunk_shift && maxwell_gmem_lazy;  // (chunks imported lazily: no gmem_ buffer, the GMA_ functions)
     for (int k = 0; k < (fast ? 2 : 1); k++) {
@@ -952,7 +1047,6 @@ static void emit_tld4s(Ctx *c, uint64_t w) {
     uint32_t index = (uint32_t)bits(w, 36, 13);
     int comp = (int)bits(w, 52, 2);
     bool aoffi = bits(w, 51, 1), dc = bits(w, 50, 1), f16 = bits(w, 55, 1);
-    if (!c->glsl) { fail(c, "tld4s (msl)"); return; }
     if (d0 == RZ) return;
     char ra[16], ra1[16], rb[16], rb1[16];
     const char *A = reg(c, a, ra), *A1 = reg(c, a == RZ ? RZ : a + 1, ra1), *Bv = reg(c, b, rb),
@@ -961,7 +1055,35 @@ static void emit_tld4s(Ctx *c, uint64_t w) {
     const char *dref = dc ? (aoffi ? B1 : Bv) : NULL;
     int slot = tex_slot(c, index, TEXTYPE_2D, dc, false);
     if (c->fail) return;
-    char P0[512], P[640], call[1400];
+    char P0[512], P[860], call[1400];
+    if (!c->glsl) {
+        // MSL: gather / gather_compare on texture2d / depth2d (offsets shift the coord, matching the GLSL path).
+        static const char *const mcomp[4] = {"component::x", "component::y", "component::z", "component::w"};
+        char ux[256], uy[256], uvb[700];
+        if (aoffi) {
+            snprintf(ux, sizeof ux, "(as_type<float>(%s) + float(extract_bits(int(%s), 0u, 6u)) / float(t%d.get_width(0)))",
+                     A, Bv, slot);
+            snprintf(uy, sizeof uy, "(as_type<float>(%s) + float(extract_bits(int(%s), 8u, 6u)) / float(t%d.get_height(0)))",
+                     y, Bv, slot);
+        } else {
+            snprintf(ux, sizeof ux, "as_type<float>(%s)", A);
+            snprintf(uy, sizeof uy, "as_type<float>(%s)", y);
+        }
+        uv2(c, slot, ux, uy, uvb);
+        if (maxwell_gather_bias_bits)
+            snprintf(P, sizeof P, "(%s + float2(1.0f) / (float2(t%d.get_width(0), t%d.get_height(0)) * %u.0f))",
+                     uvb, slot, slot, 1u << (maxwell_gather_bias_bits + 1));
+        else
+            snprintf(P, sizeof P, "%s", uvb);
+        if (dc)
+            snprintf(call, sizeof call, "t%d.gather_compare(s%d, %s, as_type<float>(%s))", slot, slot, P, dref);
+        else if (c->info->tex[slot].shadow)
+            snprintf(call, sizeof call, "t%d.gather(s%d, %s)", slot, slot, P);
+        else
+            snprintf(call, sizeof call, "t%d.gather(s%d, %s, int2(0), %s)", slot, slot, P, mcomp[comp]);
+        write_tex_result(c, slot, call, d1 == RZ ? 3u : 15u, d0, d1, true, f16);
+        return;
+    }
     if (aoffi)  // (GLSL gather offsets must be constant: move the coordinates instead, as glsl_sample does)
         snprintf(P0, sizeof P0, "(vec2(as_type<float>(%s), as_type<float>(%s)) + vec2(bitfieldExtract(int(%s), 0, 6), "
                  "bitfieldExtract(int(%s), 8, 6)) / vec2(tsize%d(0).xy))", A, y, Bv, Bv, slot);
@@ -1038,7 +1160,6 @@ static void emit_tmml(Ctx *c, uint64_t w) {
     static const int types[8] = {TEXTYPE_1D, TEXTYPE_1D_ARRAY, TEXTYPE_2D, TEXTYPE_2D_ARRAY, TEXTYPE_3D, -1,
                                  TEXTYPE_CUBE, TEXTYPE_CUBE_ARRAY};
     static const int ncoord[8] = {1, 1, 2, 2, 3, 3, 3, 3};
-    if (!c->glsl) { fail(c, "tmml (msl)"); return; }
     if (types[dim] < 0) { fail(c, "tmml 3d array"); return; }
     if (d == RZ) return;
     bool array = dim == 1 || dim == 3 || dim == 7;
@@ -1049,6 +1170,42 @@ static void emit_tmml(Ctx *c, uint64_t w) {
     for (int i = 0; i < 3; i++) {
         char rr[16];
         snprintf(co[i], sizeof co[i], "as_type<float>(%s)", reg(c, r == RZ ? RZ : r + i, rr));
+    }
+    if (!c->glsl) {
+        // MSL has no textureQueryLod: compute (clamped mip, unclamped LOD) from screen-space derivatives in fragment shaders.
+        if (c->stage != STAGE_FRAGMENT) {
+            sp(&c->body, "    { float2 lq = float2(0.0f);\n");
+        } else if (ncoord[dim] == 1) {
+            sp(&c->body, "    { float _s = float(t%d.get_width(0)); float _u = %s;\n"
+                         "      float _dx = dfdx(_u) * _s, _dy = dfdy(_u) * _s;\n"
+                         "      float _lod = 0.5f * log2(max(max(_dx * _dx, _dy * _dy), 1e-12f));\n"
+                         "      float2 lq = float2(clamp(_lod, 0.0f, float(max(int(t%d.get_num_mip_levels()) - 1, 0))), _lod);\n",
+               slot, co[0], slot);
+        } else if (ncoord[dim] == 2) {
+            sp(&c->body, "    { float2 _s = float2(t%d.get_width(0), t%d.get_height(0)); float2 _uv = float2(%s, %s);\n"
+                         "      float2 _dx = dfdx(_uv) * _s, _dy = dfdy(_uv) * _s;\n"
+                         "      float _lod = 0.5f * log2(max(max(dot(_dx, _dx), dot(_dy, _dy)), 1e-12f));\n"
+                         "      float2 lq = float2(clamp(_lod, 0.0f, float(max(int(t%d.get_num_mip_levels()) - 1, 0))), _lod);\n",
+               slot, slot, co[0], co[1], slot);
+        } else if (types[dim] == TEXTYPE_3D) {
+            sp(&c->body, "    { float3 _s = float3(t%d.get_width(0), t%d.get_height(0), t%d.get_depth(0)); float3 _uv = float3(%s, %s, %s);\n"
+                         "      float3 _dx = dfdx(_uv) * _s, _dy = dfdy(_uv) * _s;\n"
+                         "      float _lod = 0.5f * log2(max(max(dot(_dx, _dx), dot(_dy, _dy)), 1e-12f));\n"
+                         "      float2 lq = float2(clamp(_lod, 0.0f, float(max(int(t%d.get_num_mip_levels()) - 1, 0))), _lod);\n",
+               slot, slot, slot, co[0], co[1], co[2], slot);
+        } else {
+            sp(&c->body, "    { float2 lq = float2(0.0f);\n");  // cube / cube array approximation
+        }
+        int out = d;
+        for (int comp = 0; comp < 4 && out < RZ; comp++) {
+            if (!(mask >> comp & 1)) continue;
+            c->reg_used[out] = 1;
+            if (comp < 2) sp(&c->body, "      r%d = uint(int(lq[%d] * 256.0f));\n", out, comp ^ 1);
+            else sp(&c->body, "      r%d = 0u;\n", out);
+            out++;
+        }
+        sp(&c->body, "    }\n");
+        return;
     }
     char q[300];
     if (c->stage != STAGE_FRAGMENT) strcpy(q, "vec2(0.0f)");  // (no implicit derivatives outside fragment shaders)
@@ -1070,12 +1227,12 @@ static void emit_tmml(Ctx *c, uint64_t w) {
 
 // VMNMX (video min / max of byte / half / word selections, then an accumulate / min / max / merge with Rc; per
 // Ryujinx's Vmnmx). Selection: 0-3 u8 bytes, 4-5 u16 halves, 6 u32, | 8 signed.
-static const char *vsel(char *o, const char *r, int sel) {
+static const char *vsel(Ctx *c, char *o, const char *r, int sel) {
     static const int sh[16] = {0, 8, 16, 24, 0, 16, 0, 0, 0, 8, 16, 24, 0, 16, 0, 0};
     int width = (sel & 7) < 4 ? 8 : (sel & 7) < 6 ? 16 : 32;
     if (width == 32) sprintf(o, "%s", r);
-    else if (sel & 8) sprintf(o, "uint(bitfieldExtract(int(%s), %d, %d))", r, sh[sel], width);
-    else sprintf(o, "bitfieldExtract(%s, %d, %d)", r, sh[sel], width);
+    else if (c->glsl) sprintf(o, sel & 8 ? "uint(bitfieldExtract(int(%s), %d, %d))" : "bitfieldExtract(%s, %d, %d)", r, sh[sel], width);
+    else sprintf(o, sel & 8 ? "uint(extract_bits(int(%s), %du, %du))" : "extract_bits(%s, %du, %du)", r, sh[sel], width);
     return o;
 }
 static void emit_vmnmx(Ctx *c, uint64_t w) {
@@ -1085,8 +1242,8 @@ static void emit_vmnmx(Ctx *c, uint64_t w) {
     int vop = (int)bits(w, 51, 3);
     if (bits(w, 47, 1)) { fail(c, "vmnmx .cc"); return; }
     char sa[300], sb[300], ib[32];
-    vsel(sa, R(a), asel);
-    if (bvideo) vsel(sb, R(b), bsel);
+    vsel(c, sa, R(a), asel);
+    if (bvideo) vsel(c, sb, R(b), bsel);
     else {
         int imm = (int)bits(w, 20, 16);
         if (bsel & 8) imm = (int)(int16_t)imm;
@@ -1115,13 +1272,12 @@ static void emit_vmnmx(Ctx *c, uint64_t w) {
     case 4: sprintf(t, "(%s + %s)", res, C); break;
     case 5: sprintf(t, dfmt ? "uint(min(int(%s), int(%s)))" : "min(%s, %s)", res, C); break;
     case 6: sprintf(t, dfmt ? "uint(max(int(%s), int(%s)))" : "max(%s, %s)", res, C); break;
-    case 0: sprintf(t, "bitfieldInsert(%s, %s, 16, 16)", C, res); break;
-    case 1: sprintf(t, "bitfieldInsert(%s, %s, 0, 16)", C, res); break;
-    case 2: sprintf(t, "bitfieldInsert(%s, %s, 0, 8)", C, res); break;
-    case 3: sprintf(t, "bitfieldInsert(%s, %s, 16, 8)", C, res); break;
+    case 0: sprintf(t, c->glsl ? "bitfieldInsert(%s, %s, 16, 16)" : "insert_bits(%s, %s, 16u, 16u)", C, res); break;
+    case 1: sprintf(t, c->glsl ? "bitfieldInsert(%s, %s, 0, 16)" : "insert_bits(%s, %s, 0u, 16u)", C, res); break;
+    case 2: sprintf(t, c->glsl ? "bitfieldInsert(%s, %s, 0, 8)" : "insert_bits(%s, %s, 0u, 8u)", C, res); break;
+    case 3: sprintf(t, c->glsl ? "bitfieldInsert(%s, %s, 16, 8)" : "insert_bits(%s, %s, 16u, 8u)", C, res); break;
     default: strcpy(t, res); break;
     }
-    if (!c->glsl) { fail(c, "vmnmx (msl)"); return; }
     set_reg(c, d, t);
 }
 
@@ -1259,8 +1415,13 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
     // light's terms, and added what the registers held from the sun's light - hair glowing purple / blue / cyan.
     // (Tests on the carry / overflow flags aren't modelled: those branches run on the predicate alone, as before.)
     const char *brcc = NULL;
-    if ((w & 0xfff0000000000020ull) == 0xe240000000000000ull && bits(w, 0, 5) != 15 && (brcc = cc_test((int)bits(w, 0, 5))))
-        c->uses_cc = true;
+    if ((w & 0xfff0000000000020ull) == 0xe240000000000000ull && bits(w, 0, 5) != 15) {
+        int btest = (int)bits(w, 0, 5);
+        c->reads_zs_cc = true;
+        brcc = cc_test(btest);
+        if (brcc) c->uses_cc = true;
+        else cc_warn_emit(c, CC_WARN_BRA_TEST, "BRA CC test", (uint32_t)btest, pc);
+    }
     if (brcc && guarded) sp(&c->body, "  if (%s && %s) {\n", P(pr, prn), brcc);
     else if (brcc) sp(&c->body, "  if (%s) {\n", brcc), guarded = true;
     else if (guarded) sp(&c->body, "  if (%s) {\n", P(pr, prn));
@@ -1387,10 +1548,22 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
     } else if (OPM(0x50d8000000000000ull, 0xfff8000000000000ull)) {  // VOTE (per Ryujinx's Vote; warps of 32 = NVIDIA subgroups)
         int vp = (int)bits(w, 45, 3), mode = (int)bits(w, 48, 2);
         const char *src = P((int)bits(w, 39, 3), bits(w, 42, 1));
-        if (!c->glsl) { fail(c, "vote (msl)"); return; }
+        if (mode > 2) { fail(c, "vote mode %d", mode); return; }
+        if (!c->glsl) {  // (Apple GPUs execute 32-lane simdgroups; ballot returns simd_vote -> uint64_t vote_t)
+            if (vp != PT) {
+                c->pred_used[vp] = 1;
+                if (mode == 0) sp(&c->body, "    p%d = simd_all(%s);\n", vp, src);
+                else if (mode == 1) sp(&c->body, "    p%d = simd_any(%s);\n", vp, src);
+                else sp(&c->body, "    p%d = (simd_all(%s) || !simd_any(%s));\n", vp, src, src);
+            }
+            if (d != RZ) {
+                sprintf(t, "uint(static_cast<simd_vote::vote_t>(simd_ballot(%s)))", src);
+                set_reg(c, d, t);
+            }
+            return;
+        }
         static const char *const fn_w[] = {"wall", "wany", "wequal"}, *const fn_s[] = {"subgroupAll", "subgroupAny", "subgroupAllEqual"};
         const char *const *fn = warp_emu() ? fn_w : fn_s;  // (per 32-lane warp: the prelude's w* functions)
-        if (mode > 2) { fail(c, "vote mode %d", mode); return; }
         if (vp != PT) { c->pred_used[vp] = 1; sp(&c->body, "    p%d = %s(%s);\n", vp, fn[mode], src); }
         if (d != RZ) { sprintf(t, warp_emu() ? "wballot(%s)" : "subgroupBallot(%s).x", src); set_reg(c, d, t); }
     } else if (OPM(0xdf48000000000000ull, 0xfff8000000000000ull)) {  // TXQ
@@ -1585,6 +1758,7 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         sprintf(t, "(%s%s + %s%s%s)", bits(w, 49, 1) ? "-" : "", R(a), bits(w, 48, 1) ? "-" : "", B(false),
                 bits(w, 43, 1) ? " + cc" : "");
         if (bits(w, 47, 1)) {
+            cc_warn_zs_defer(c, CC_WARN_IADD_ZS, "IADD.CC Z/S flags", pc);
             sp(&c->body, "    { uint s = %s%s; uint t2 = %s%s; uint res = s + t2%s; cc = (res < s) ? 1u : 0u;\n", bits(w, 49, 1) ? "-" : "",
                R(a), bits(w, 48, 1) ? "-" : "", B(false), bits(w, 43, 1) ? " + cc" : "");
             if (d != RZ) { c->reg_used[d] = 1; sp(&c->body, "      r%d = res;\n", d); }
@@ -1595,6 +1769,7 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
     } else if (OPM(0x1c00000000000000ull, 0xfe00000000000000ull)) {  // IADD32I (CC bit 52, X bit 53)
         bool wcc = bits(w, 52, 1), x = bits(w, 53, 1);
         if (wcc || x) c->uses_cc = true;
+        if (wcc) cc_warn_zs_defer(c, CC_WARN_IADD_ZS, "IADD32I.CC Z/S flags", pc);
         sp(&c->body, "    { ulong sum = ulong(%s%s) + ulong(0x%08xu)%s;%s\n", bits(w, 56, 1) ? "-" : "", R(a), (uint32_t)bits(w, 20, 32),
            x ? " + ulong(cc)" : "", wcc ? " cc = uint(sum >> 32) & 1u;" : "");
         if (d != RZ) { c->reg_used[d] = 1; sp(&c->body, "      r%d = uint(sum);\n", d); }
@@ -1604,6 +1779,7 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         bool wcc3 = bits(w, 47, 1), x3 = bits(w, 48, 1);
         if (wcc3 || x3) {  // carry in/out (64-bit address math)
             c->uses_cc = true;
+            if (wcc3) cc_warn_zs_defer(c, CC_WARN_IADD_ZS, "IADD3.CC Z/S flags", pc);
             sp(&c->body, "    { ulong sum = ulong(%s%s) + ulong(%s%s) + ulong(%s%s)%s;\n", bits(w, 51, 1) ? "-" : "", R(a),
                bits(w, 50, 1) ? "-" : "", B(false), bits(w, 49, 1) ? "-" : "", R((int)bits(w, 39, 8)), x3 ? " + ulong(cc)" : "");
             if (wcc3) sp(&c->body, "      cc = uint(sum >> 32) & 1u;\n");
@@ -1620,6 +1796,7 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
                 B(false));
         if (bits(w, 47, 1)) {  // .CC: carry out for a following IADD.X (64-bit address math)
             c->uses_cc = true;
+            cc_warn_zs_defer(c, CC_WARN_IADD_ZS, "ISCADD.CC Z/S flags", pc);
             sp(&c->body, "    { uint s = %s%s << %du; uint t2 = %s%s; uint res = s + t2; cc = (res < s) ? 1u : 0u;\n",
                bits(w, 49, 1) ? "-" : "", R(a), (int)bits(w, 39, 5), bits(w, 48, 1) ? "-" : "", B(false));
             if (d != RZ) { c->reg_used[d] = 1; sp(&c->body, "      r%d = res;\n", d); }
@@ -1776,7 +1953,10 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         }
         if (ext) sp(&c->body, "      uint res = prod + (cc & 1u);\n");
         else sp(&c->body, "      uint res = prod + cc_;\n");
-        if (wcc) sp(&c->body, "      cc = (res < prod) ? 1u : 0u;\n");
+        if (wcc) {
+            cc_warn_zs_defer(c, CC_WARN_XMAD_ZS, "XMAD.CC Z/S flags", pc);
+            sp(&c->body, "      cc = (res < prod) ? 1u : 0u;\n");
+        }
         if (mrg) sp(&c->body, "      res = (res & 0xFFFFu) | (xbu << 16);\n");
         if (d != RZ) { c->reg_used[d] = 1; sp(&c->body, "      r%d = res;\n", d); }
         sp(&c->body, "    }\n");
@@ -1866,10 +2046,13 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         else if (dsz == 1) sprintf(t, sat ? (dsg ? "uint(clamp(%s, -32768, 32767))" : "uint(clamp(%s, 0, 65535))") : "(uint(%s) & 0xFFFFu)", src);
         else if (sat && !dsg) sprintf(t, "uint(max(%s, 0))", src);  // S32 -> U32 .SAT: negatives become 0
         else sprintf(t, "uint(%s)", src);
-        set_reg(c, d, t);
-        if (bits(w, 47, 1)) {  // .CC: zero/sign flags of the result
+        if (bits(w, 47, 1)) {  // .CC: zero/sign flags of the result (evaluate before writing d: d may alias a/b)
             c->uses_cc = true;
-            sp(&c->body, "    { uint ccv = %s; ccz = ccv == 0u; ccs = int(ccv) < 0; }\n", t);
+            sp(&c->body, "    { uint ccv = %s; ccz = ccv == 0u; ccs = int(ccv) < 0;\n", t);
+            if (d != RZ) { c->reg_used[d] = 1; sp(&c->body, "      r%d = ccv;\n", d); }
+            sp(&c->body, "    }\n");
+        } else {
+            set_reg(c, d, t);
         }
     } else if (OPM(0x5bc0000000000000ull, 0xfff0000000000000ull) || OPM(0x4bc0000000000000ull, 0xfff0000000000000ull) ||
                OPM(0x36c0000000000000ull, 0xfef0000000000000ull) || OPM(0x53c0000000000000ull, 0xfff0000000000000ull)) {  // PRMT
@@ -2119,6 +2302,7 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         const char *mask = B(false);
         if (bits(w, 40, 1)) {  // .CC: the flags Z, S, C, O as bits 0-3 (overflow isn't tracked: 0)
             c->uses_cc = true;
+            c->reads_zs_cc = true;
             sp(&c->body, "    { uint pr = (ccz ? 1u : 0u) | (ccs ? 2u : 0u) | ((cc & 1u) << 2);\n");
             sp(&c->body, "      uint m = (%s & 0xFu) << %du;\n", mask, shift);
             if (d != RZ) { c->reg_used[d] = 1; sp(&c->body, "      r%d = (%s & ~m) | ((pr << %du) & m);\n", d, R(a), shift); }
@@ -2140,6 +2324,7 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         const char *cond = cc_test(test);
         if (!cond) cond = "false", fail(c, "csetp test %d", test);
         c->uses_cc = true;
+        c->reads_zs_cc = true;
         int p = (int)bits(w, 3, 3), q = (int)bits(w, 0, 3), bo = (int)bits(w, 45, 2);
         const char *pc_ = P((int)bits(w, 39, 3), bits(w, 42, 1));
         sp(&c->body, "    { bool cmp = %s; bool pp = %s;\n", cond, pc_);
@@ -2968,6 +3153,14 @@ static ShaderInfo *translate(const uint8_t *blob, size_t max_size, int stage, co
         c->omap_depth = (*(const uint32_t *)(sph + 0x4C) >> 1) & 1;
     }
     size_t end = code_end(blob, code, max_size);
+    {   // Match exec.c's shader hash (FNV-1a of 0x200 bytes from blob+0x30) when available.
+        if (max_size >= 0x230) c->diag_hash = fnv(1469598103934665603ull, blob + 0x30, 0x200);
+        else {
+            size_t hbytes = end * 8;
+            if (hbytes > 512) hbytes = 512;
+            c->diag_hash = fnv(1469598103934665603ull, code, hbytes);
+        }
+    }
     // collect branch targets (labels)
     uint8_t *label = calloc(end + 4, 1);
     label[1] = 1;
@@ -3023,6 +3216,10 @@ static ShaderInfo *translate(const uint8_t *blob, size_t max_size, int stage, co
         info->num_insts++;
     }
     free(label);
+    if (c->reads_zs_cc && c->zs_warn_mask) {
+        if (c->zs_warn_mask & CC_WARN_IADD_ZS) cc_warn_emit(c, CC_WARN_IADD_ZS, c->zs_warn_what[0], 0, c->zs_warn_pc[0]);
+        if (c->zs_warn_mask & CC_WARN_XMAD_ZS) cc_warn_emit(c, CC_WARN_XMAD_ZS, c->zs_warn_what[1], 0, c->zs_warn_pc[1]);
+    }
     // (MSL: more textures than sampler slots take a slot table, at a buffer index the vertex stage's streams use)
     if (!c->glsl && stage == STAGE_VERTEX && info->ntex > MSL_MAX_SAMPLERS)
         fail(c, "%d textures in a vertex shader (Metal: %d samplers)", info->ntex, MSL_MAX_SAMPLERS);
@@ -3229,6 +3426,8 @@ static const char cache_build[] = SHADER_TRANSLATOR_ID;
 static const char cache_build[] = __DATE__ " " __TIME__;
 #endif
 
+const char *maxwell_translator_id(void) { return cache_build; }
+
 static uint64_t fnv(uint64_t h, const void *p, size_t n) {
     for (size_t i = 0; i < n; i++) { h ^= ((const uint8_t *)p)[i]; h *= 0x100000001B3ull; }
     return h;
@@ -3241,18 +3440,24 @@ static void cache_open(void) {
 #else
     mkdir("cache", 0755), mkdir("cache/maxwell", 0755);
 #endif
-    char had[sizeof cache_build] = {0};
+    char had[sizeof cache_build + 1] = {0};
     FILE *f = fopen("cache/maxwell/build", "rb");
-    if (f) { if (fread(had, 1, sizeof had, f) != sizeof had) had[0] = 0; fclose(f); }
-    if (!memcmp(had, cache_build, sizeof had)) return;
+    if (f) { if (fread(had, 1, sizeof cache_build, f) != sizeof cache_build) had[0] = 0; fclose(f); }
+    if (!memcmp(had, cache_build, sizeof cache_build)) {
+        diag_log("[maxwell] cache/maxwell matches translator %s\n", cache_build);
+        return;
+    }
+    int removed = 0;
     DIR *d = opendir("cache/maxwell");
     for (struct dirent *e; d && (e = readdir(d));) {
         char path[300];
         snprintf(path, sizeof path, "cache/maxwell/%s", e->d_name);
-        if (strstr(e->d_name, ".bin")) remove(path);
+        if (strstr(e->d_name, ".bin") && remove(path) == 0) removed++;
     }
     if (d) closedir(d);
     if ((f = fopen("cache/maxwell/build", "wb"))) { fwrite(cache_build, 1, sizeof cache_build, f); fclose(f); }
+    diag_log("[maxwell] cache/maxwell reset for translator %s (was %s, removed %d files)\n",
+             cache_build, had[0] ? had : "none", removed);
 }
 
 static uint64_t cache_key(const uint8_t *blob, size_t max_size, int stage, const ShaderKey *key) {

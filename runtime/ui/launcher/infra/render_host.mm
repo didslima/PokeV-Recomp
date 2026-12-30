@@ -8,7 +8,7 @@
 #include "../../design/tokens.h"
 
 #include "imgui_impl_sdl3.h"
-#ifdef __APPLE__
+#ifdef RT_METAL
 #import <ImageIO/ImageIO.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
@@ -32,7 +32,7 @@ extern "C" {
 void input_mouse_release(SDL_Window *win);
 void ui_window_init(void);
 SDL_Window *ui_window(void);
-#ifdef __APPLE__
+#ifdef RT_METAL
 void *ui_metal_layer(void);
 void *ui_metal_device(void);
 #else
@@ -50,7 +50,7 @@ namespace launcher {
 
 namespace {
 
-#ifdef __APPLE__
+#ifdef RT_METAL
 void save_metal_png(id<MTLTexture> tex, const char *path) {
     if (!tex || !path || !*path) return;
     @autoreleasepool {
@@ -133,7 +133,7 @@ void RenderHost::fit_window(bool opening) {
 }
 
 void RenderHost::upload_fonts_to_gpu() {
-#ifdef __APPLE__
+#ifdef RT_METAL
     @autoreleasepool {
         id<MTLDevice> dev = (__bridge id<MTLDevice>)metal_device_;
         ImGui_ImplMetal_DestroyFontsTexture();
@@ -151,8 +151,15 @@ bool RenderHost::init(int initial_ui_lang, bool enable_screenshot_readback) {
     win_ = ui_window();
     if (!win_) return false;
     input_mouse_release(win_);
+    // Back from the game: its window is this one, and in full screen it stayed so with no way out but Alt+F4. The start
+    // screen is a window (runtime/nvn/vulkan/device.c ui_window_init); the setting is kept, Play applies it again. Waited
+    // for (SDL_SyncWindow has a timeout): the sizes just below are read from it.
+    if (SDL_GetWindowFlags(win_) & SDL_WINDOW_FULLSCREEN) {
+        SDL_SetWindowFullscreen(win_, false);
+        SDL_SyncWindow(win_);
+    }
 
-#ifdef __APPLE__
+#ifdef RT_METAL
     @autoreleasepool {
         CAMetalLayer *layer = (__bridge CAMetalLayer *)ui_metal_layer();
         id<MTLDevice> dev = (__bridge id<MTLDevice>)ui_metal_device();
@@ -181,7 +188,7 @@ bool RenderHost::init(int initial_ui_lang, bool enable_screenshot_readback) {
     ui_design::build_font_set(io, raster_scale_, fb_scale_, initial_ui_lang, fonts_);
     ui_design::apply_imgui_style(ImGui::GetStyle(), ui_scale_);
 
-#ifdef __APPLE__
+#ifdef RT_METAL
     @autoreleasepool {
         ImGui_ImplSDL3_InitForMetal(win_);
         if (!ImGui_ImplMetal_Init((__bridge id<MTLDevice>)metal_device_)) {
@@ -249,7 +256,7 @@ bool RenderHost::begin_frame(bool &out_minimized) {
 
     const auto &bg = ui_design::tokens().bg_canvas;
 
-#ifdef __APPLE__
+#ifdef RT_METAL
     bool metal_ok = false;
     @autoreleasepool {
         int w = 0, h = 0;
@@ -317,7 +324,7 @@ bool RenderHost::end_frame(const char *screenshot_path) {
     ImGui::Render();
 
     bool wrote_shot = false;
-#ifdef __APPLE__
+#ifdef RT_METAL
     @autoreleasepool {
         id<CAMetalDrawable> drawable = (__bridge_transfer id<CAMetalDrawable>)metal_drawable_;
         id<MTLCommandBuffer> cb = (__bridge_transfer id<MTLCommandBuffer>)metal_cb_;
@@ -393,7 +400,7 @@ void RenderHost::shutdown(bool apply_fullscreen_on_play) {
     }
     if (win_) SDL_SetWindowMinimumSize(win_, 0, 0);  // (the start screen's: the game's window may be any size)
 
-#ifdef __APPLE__
+#ifdef RT_METAL
     @autoreleasepool {
         if (frame_active_) {
             frame_active_ = false;

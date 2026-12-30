@@ -112,6 +112,7 @@ static void *pk_thread(void *) {
         if (f) {
             bool wrote = fwrite(j.edits.data(), 1, j.edits.size(), f) == j.edits.size();
             wrote = fclose(f) == 0 && wrote;
+            std::unique_ptr<launcher::SaveRecordCarry> carry(j.kind == PKJ_APPLY ? new launcher::SaveRecordCarry(sr + "/save_0") : nullptr);
             if (wrote) j.ok = pk_run(sr, {"--save", main_path, "--game", j.slot, "--lang", j.lang, j.kind == PKJ_APPLY ? "--apply" : "--check", file}, out, j.error);
             else j.error = TR("the save folder can't be written", "não dá para gravar na pasta do save");
             remove(file.c_str());
@@ -676,8 +677,7 @@ static void pk_editor(ImDrawList *dl, float x, float y, float w, float h) {
 static void pokemon_page(ImDrawList *dl, Status &bar) {
     if (g_pk.slot.empty()) g_pk.slot = active_slot_name();
     g_pk_icons_left = 6;
-    if (g_party_icons_proc && plat_proc_wait(g_party_icons_proc, false) >= 0)
-        g_party_icons_proc = 0, party_icons_clear(), g_party_species_map_loaded = false;  // (as party_panel)
+    party_icons_drain();  // (as party_panel)
     party_icons_kick();
     pk_update();
     float x = 36, y = 76, h = H_ - 134, lw = fminf(560, W_ * 0.45f), rx = x + lw + 14, rw = W_ - 36 - rx;

@@ -81,11 +81,43 @@ void plat_init(void) {
     raise_open_file_limit();
 }
 
+// (the reservation failed: main.c starts the process again) record what holds part of the range for the log
+// (LARECOMP_REEXEC_WHY, matching windows.c: this process cannot log yet).
+static void note_guest_conflict(uint64_t lo, uint64_t hi, kern_return_t kr_alloc) {
+    char why[200];
+    snprintf(why, sizeof why, "mach_vm_allocate error %d, nothing found in the range", (int)kr_alloc);
+    mach_vm_address_t a = lo;
+    mach_vm_size_t sz = 0;
+    natural_t depth = 0;
+    while (a < hi) {
+        vm_region_submap_info_data_64_t info;
+        mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+        kern_return_t kr = mach_vm_region_recurse(mach_task_self(), &a, &sz, &depth,
+                                                  (vm_region_recurse_info_t)&info, &count);
+        if (kr != KERN_SUCCESS || a >= hi) break;
+        if (sz == 0 || a + sz <= a) break;
+        if (a + sz <= lo) { a += sz; continue; }
+        snprintf(why, sizeof why, "mach_vm_allocate error %d; %s at %llx-%llx (%llu MB, tag %u, prot %d/%d)",
+                 (int)kr_alloc, info.is_submap ? "submap" : "region",
+                 (unsigned long long)a, (unsigned long long)(a + sz),
+                 (unsigned long long)(sz >> 20), (unsigned)info.user_tag,
+                 (int)info.protection, (int)info.max_protection);
+        if (!info.is_submap || depth >= 8) break;
+        depth++;
+    }
+    setenv("LARECOMP_REEXEC_WHY", why, 1);
+}
+
 bool plat_reserve_guest(uint64_t lo, uint64_t hi) {
     // Everything readable/writable: macOS pages are 16K but the guest maps at 4K granularity.
     // Untouched pages cost nothing.
     mach_vm_address_t a = lo;
-    return mach_vm_allocate(mach_task_self(), &a, hi - lo, VM_FLAGS_FIXED) == KERN_SUCCESS;
+    kern_return_t kr = mach_vm_allocate(mach_task_self(), &a, hi - lo, VM_FLAGS_FIXED);
+    if (kr != KERN_SUCCESS) {
+        note_guest_conflict(lo, hi, kr);
+        return false;
+    }
+    return true;
 }
 
 // Fresh zero pages over the whole window (the old ones are released at once).
@@ -353,3 +385,29 @@ bool plat_self_read(uint64_t a, void *to, size_t n, size_t *got) {
 }
 bool plat_profile_focus(double dur, const char *path) { (void)dur, (void)path; return false; }
 bool plat_profile_threads(double dur, const uint32_t *tids, const char *const *labels, int n, const char *path) { (void)dur, (void)tids, (void)labels, (void)n, (void)path; return false; }
+
+// Weak fallback for standalone unit tests that link platform/macos.c without kernel.c.
+__attribute__((weak)) void kernel_wait_dump(void) {}
+
+// A stuck game (vulkan/device.c hang_watch): what each guest thread waits on into the log, and every host thread's stack
+// into logs/hang.txt, by the system's own sampler (it only reads; about 2 s).
+void plat_dump_threads(void) {
+    extern char **environ;
+    kernel_wait_dump();
+    char pid[16], dir[1024], out[1048];
+    snprintf(pid, sizeof pid, "%d", (int)getpid());
+    const char *root = rt_data_root();
+    if (root && *root) {
+        snprintf(dir, sizeof dir, "%s/logs", root);
+        mkdir(dir, 0755);
+        snprintf(out, sizeof out, "%s/hang.txt", dir);
+    } else {
+        mkdir("logs", 0755);
+        snprintf(out, sizeof out, "logs/hang.txt");
+    }
+    char *av[] = {"/usr/bin/sample", pid, "1", "-mayDie", "-file", out, NULL};
+    pid_t child;
+    int st = 0, r = posix_spawn(&child, av[0], NULL, NULL, av, environ);
+    if (!r) waitpid(child, &st, 0);
+    fprintf(stderr, "[hang] stacks %s%s\n", !r && !st ? "in " : "", !r && !st ? out : "could not be taken");
+}

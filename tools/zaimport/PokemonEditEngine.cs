@@ -46,6 +46,7 @@ public static class PokemonEditEngine
         public int? TeraType { get; set; }     // 0-17, 99 = Stellar
         public bool? Shiny { get; set; }
         public int? Ball { get; set; }
+        public int? Gender { get; set; }       // 0 = male, 1 = female (only for dual-gender species without gender-split forms)
     }
 
     public sealed class Edit
@@ -71,7 +72,8 @@ public static class PokemonEditEngine
         int[] LegalMoves,  // (what it can have learnt, as it is: species, level, origin)
         int[] BaseStats,  // (species+form base stats: HP, Atk, Def, SpA, SpD, Spe)
         bool UnknownOrigin,  // (its only issue: the original game has no such encounter - caught with a mod, usually)
-        int MetLevel, string MetPlace);
+        int MetLevel, string MetPlace,
+        bool GenderEditable);
 
     public sealed record ListResult(bool Ok, string Game, int Boxes, int SlotsPerBox, string[] BoxNames, List<Mon> Pokemon);
     public sealed record EditResult(bool Ok, bool Written, int Changed, List<Mon> Pokemon);
@@ -206,6 +208,11 @@ public static class PokemonEditEngine
 
     public static string Fingerprint(PK9 pk) => Convert.ToHexString(SHA256.HashData(pk.Data), 0, 8).ToLowerInvariant();
 
+    // Dual-gender forms only: excludes genderless, single-gender (Chansey, Braviary, ...), and gender-split forms
+    // whose male/female forms have separate stats/abilities (Meowstic, Indeedee, Basculegion, Oinkologne).
+    private static bool CanChangeGender(SAV9SV sav, PK9 pk) =>
+        !pk.IsEgg && sav.Personal.GetFormEntry(pk.Species, pk.Form).IsDualGender;
+
     private static Mon Describe(SAV9SV sav, PK9 pk, int box, int slot, string lang)
     {
         var la = new LegalityAnalysis(pk, sav.Personal, box == PartyBox ? StorageSlotType.Party : StorageSlotType.Box);
@@ -230,7 +237,8 @@ public static class PokemonEditEngine
             Enumerable.Range(1, sav.MaxMoveID).Where(m => learn.CanLearn((ushort)m) && !MoveInfo.IsDummiedMove(pk, (ushort)m)).ToArray(),
             [pi.HP, pi.ATK, pi.DEF, pi.SPA, pi.SPD, pi.SPE],
             issues.Length == 1 && la.EncounterMatch is EncounterInvalid && !pk.FatefulEncounter,
-            pk.MetLevel, GameInfo.GetStrings(lang).GetLocationName(false, pk.MetLocation, 9, 9, pk.Version));
+            pk.MetLevel, GameInfo.GetStrings(lang).GetLocationName(false, pk.MetLocation, 9, 9, pk.Version),
+            CanChangeGender(sav, pk));
     }
 
     // ---- editing
@@ -385,6 +393,16 @@ public static class PokemonEditEngine
         {
             Range(ball, 1, sav.MaxBallID, "ball");
             pk.Ball = (byte)ball;
+        }
+        if (s.Gender is { } gender)
+        {
+            Range(gender, 0, 1, "gender");
+            if (gender != pk.Gender)
+            {
+                if (!CanChangeGender(sav, pk))
+                    throw new EditException("this Pokémon's gender can't be changed");
+                pk.Gender = (byte)gender;
+            }
         }
         if (s.Shiny is { } shiny && shiny != pk.IsShiny) pk.SetIsShiny(shiny);
         if (s.Nickname is { } nick)

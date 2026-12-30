@@ -13,9 +13,18 @@
 
 namespace launcher::views {
 
+// Why the party has no pictures (nullptr: it has them, or nothing to say).
+struct PartyIconsNote {
+    const char *text = nullptr;  // already translated
+    int exit_code = 0;           // the helper's, 0: none to show
+    bool failed = false;         // true: a warning, with "Try again"
+};
+
 struct HomeViewCallbacks {
     // Optional lookup for cached party sprite texture -> ImTextureID (0 = fallback Poké Ball).
     std::function<uint64_t(uint16_t species, uint8_t form, bool shiny, bool egg)> lookup_party_icon;
+    std::function<PartyIconsNote()> party_icons_note;
+    std::function<void()> retry_party_icons;
     // Invoked when Play is clicked and controller.request_play() returns true (triggers onboarding/boot).
     std::function<void()> on_play_triggered;
 };

@@ -5,7 +5,8 @@
 //
 // Skipped with --play, LARECOMP_NO_LAUNCHER=1, or any scripted test run (LARECOMP_INPUT): tests boot straight in.
 // The in-game menu's "Title screen" comes back here without leaving the process (runtime/main.c reboots the game).
-#ifdef __APPLE__
+#ifdef RT_METAL
+#import <AppKit/AppKit.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #endif
@@ -29,9 +30,10 @@
 #include "option_rows.h"
 #include "osk.h"
 #include "pad_nav.h"
+#include "online_presence.h"
 #include "updater.h"
 #include "../services/net_common.h"
-#ifdef __APPLE__
+#ifdef RT_METAL
 #include "imgui_impl_metal.h"
 #else
 #include "imgui_impl_vulkan.h"
@@ -43,16 +45,19 @@
 #include "launcher/app/launcher_controller.h"
 #include "launcher/domain/cheats_model.h"
 #include "launcher/domain/dlc_model.h"
+#include "launcher/domain/enhancements.h"
 #include "launcher/domain/mods_model.h"
 #include "launcher/domain/party_reader.h"
 #include "launcher/app/cheat_workflow.h"
 #include "launcher/app/plugin_prep.h"
 #include "launcher/app/pokemon_workflow.h"
 #include "launcher/infra/dialog_paths.h"
+#include "launcher/infra/install_location.h"
 #include "launcher/infra/file_size_cache.h"
 #include "launcher/infra/font_store.h"
 #include "launcher/infra/mod_archive.h"
 #include "launcher/infra/render_host.h"
+#include "launcher/infra/save_edit.h"
 #include "launcher/infra/texture_store.h"
 #include "launcher/infra/updater_adapter.h"
 #include "launcher/infra/utf8_path.h"
@@ -70,6 +75,7 @@ extern "C" {
 #include "romfs_build.h"
 #include "settings.h"
 #include "../hle/sv_battle_tower.h"
+#include "../hle/sv_opposite_legendary.h"
 #include "input_bind.h"
 #include "xbox_attack_layout.h"
 #include "../nvn/hd_read.h"  // (hd_pack_check: the pack's texture hash)
@@ -78,7 +84,7 @@ bool controls_ui_took_back(void);  // ui/controls_ui.mm: B went back a step on C
 void input_mouse_release(SDL_Window *w);   // runtime/hle/input.c
 void ui_window_init(void);
 SDL_Window *ui_window(void);
-#ifdef __APPLE__
+#ifdef RT_METAL
 void *ui_metal_layer(void);
 void *ui_metal_device(void);
 #else
@@ -102,7 +108,7 @@ static const char *build_version(const uint8_t id[8]) { return game_identity_sup
 static bool build_is_za(const uint8_t id[8]) { return build_version(id) != NULL; }
 // The release tag this build is (also names the release files; Makefile / tools/bundle_macos.sh / make_dmg.sh read
 // it): PokeV-Recomp's v<major>.<minor>.<patch> (didslima/PokeV-Recomp releases).
-#define LARECOMP_VERSION "v0.27.0"
+#define LARECOMP_VERSION "v0.31.3"
 extern "C" const char *rt_version(void) { return LARECOMP_VERSION; }  // (runtime/main.c: the log's first line)
 extern "C" const char *larecomp_version(void) { return LARECOMP_VERSION; }  // (the shader caches' tag)
 
@@ -152,9 +158,8 @@ static std::string g_upd_zip;    // the download's path (progress: its size)
 static bool g_update_go;         // "Update now" clicked (the start screen's thread)
 static std::string g_updated_tag;  // this run follows an update to it ("Updated to version ..." on the bar; g_update_lock)
 
-#ifdef _WIN32
-#include <filesystem>
 namespace fs = std::filesystem;
+#ifdef _WIN32
 static fs::path u8p(const std::string &s) { return fs::u8path(s); }
 
 static void upd_fail(const char *what) {
@@ -272,8 +277,9 @@ static void ensure_dir_for_root(const std::string &r) {
 }
 
 static std::string resolve_slot_dir(const char *slot) {
-    char buf[256];
-    return game_identity_resolve_dir(slot, buf, sizeof buf);
+    char buf[1024];
+    const char *custom = (slot && !strcmp(slot, "scarlet")) ? g_settings.game_dir_scarlet : g_settings.game_dir_violet;
+    return game_identity_resolve_dir_custom(slot, custom, buf, sizeof buf);
 }
 
 static const char *active_slot_name(void) {
@@ -677,7 +683,7 @@ static bool import_packages(const std::vector<std::string> &pkgs, const std::str
 // Controls tab (both in the background: from the next start). zaprompts --install draws them into textures/prompts.new
 // and swaps that in whole itself (a game never sees half a set). Up to 3 tries per stamp (textures/prompts.tried):
 // failing leaves the game's own icons. Log: textures/prompts.log.
-#define PROMPTS_VERSION "4-xbox1"
+#define PROMPTS_VERSION "5-xbox1"  // (5: Scarlet / Violet's own icons, named by the hash the runtime looks up)
 static std::atomic<bool> g_prompts_busy{false};
 static PlatProc g_prompts_proc;  // (the one left running: a newer rebind ends it and starts over)
 static std::string prompts_stamp(const std::string &target_root = g_root) {
@@ -1144,6 +1150,33 @@ static bool import_game_files_step(const std::string &target_root, const std::st
         }
     }
     if (is_cancelled && is_cancelled()) return false;
+    const bool custom = target_root == g_settings.game_dir_violet || target_root == g_settings.game_dir_scarlet;
+    // A selected directory belongs to the player. Only write a new installation into an empty folder,
+    // and re-check after scanning the source (it may have disappeared or been filled in the meantime).
+    auto prepare_target = [&]() {
+        if (custom) {
+            if (launcher::location::can_import(src, target_root) &&
+                (exefs.empty() || launcher::location::can_import(exefs, target_root)) &&
+                (romfs.empty() || launcher::location::can_import(romfs, target_root))) return true;
+            set_failure(FAIL_COPY, TR("Choose an empty, available destination separate from the source.",
+                                      "Escolha um destino vazio, disponível e separado da origem."));
+            return false;
+        }
+        if (is_dir(target_root) && !rt_remove_game_files(target_root.c_str())) {
+            set_failure(FAIL_COPY);
+            return false;
+        }
+        ensure_dir_for_root(target_root);
+        return true;
+    };
+    auto correct_game = [&]() {
+        if (!custom) return true;
+        const auto *id = game_identity_for_dir(target_root.c_str());
+        const char *expected = target_root == g_settings.game_dir_scarlet ? "scarlet" : "violet";
+        if (id && !strcmp(id->slot, expected)) return true;
+        set_failure(FAIL_VERSION, TR("The files belong to a different game.", "Os arquivos são de outro jogo."));
+        return false;
+    };
     set_job("Looking for the game files...");
     find_game(src, 0, exefs, romfs, unusable);
     if (!is_dir(src) && is_nup(src)) unusable = true;  // (a .nup dropped on the window: that file)
@@ -1168,8 +1201,7 @@ static bool import_game_files_step(const std::string &target_root, const std::st
         std::string title_keys = keys.empty() ? "" : find_title_keys(src, keys);
         log_err("[launcher] %zu package(s)%s, keys %s, title keys %s\n", pkgs.size(), nups.empty() ? "" : " (.nup)",
                 keys.empty() ? "-" : keys.c_str(), title_keys.empty() ? "-" : title_keys.c_str());
-        rt_remove_game_files(target_root.c_str());
-        ensure_dir_for_root(target_root);
+        if (!prepare_target()) return false;
         g_import_mode = true;
         set_job("Reading your game files...");
         if (!import_packages(pkgs, keys, title_keys, err, false, target_root, is_cancelled)) {
@@ -1182,7 +1214,7 @@ static bool import_game_files_step(const std::string &target_root, const std::st
             set_failure(FAIL_VERSION, build_id_detail(target_root + "/exefs/main"));
             return false;
         }
-        return true;
+        return correct_game();
     }
     if (exefs.empty() || romfs.empty()) {
         set_failure(unusable ? FAIL_UNUSABLE : FAIL_NOT_FOUND);
@@ -1194,14 +1226,13 @@ static bool import_game_files_step(const std::string &target_root, const std::st
     }
     {
         char a[4096], b[4096];
-        ensure_dir_for_root(target_root);
+        if (!custom) ensure_dir_for_root(target_root);
         if (realpath(exefs.c_str(), a) && realpath(target_root.c_str(), b) && !strncmp(a, b, strlen(b)) &&
             (a[strlen(b)] == '/' || a[strlen(b)] == '\\' || !a[strlen(b)])) {
             set_failure(FAIL_NOT_FOUND);
             return false;
         }
-        rt_remove_game_files(target_root.c_str());
-        ensure_dir_for_root(target_root);
+        if (!prepare_target()) return false;
         unsigned long long rbytes = romfs_dir_bytes(romfs.c_str());
         g_total = rbytes;
         set_job("Copying the game files...");
@@ -1210,6 +1241,7 @@ static bool import_game_files_step(const std::string &target_root, const std::st
             set_failure(FAIL_COPY);
             return false;
         }
+        if (!correct_game()) return false;
         g_phase_base = rbytes, g_done = rbytes;
         // (no data image: runtime/services/fs.c serves the copied romfs/ folder itself.)
         {   // the DLC's packages next to the folders (they were passed over without a word until issue #202). Not a
@@ -1340,9 +1372,9 @@ static bool copy_save_tree(const std::string &src, const std::string &dst) {
         if (is_dir(a)) { ok &= copy_save_tree(a, b); continue; }
         FILE *in = fopen(a.c_str(), "rb"), *out = in ? fopen(b.c_str(), "wb") : NULL;
         if (in && out) {
-            char buf[65536];
+            std::vector<char> buf(65536);  // (not on the stack: this recurses on a thread with a 512 KB stack on macOS)
             size_t k;
-            while ((k = fread(buf, 1, sizeof buf, in)) > 0) ok &= fwrite(buf, 1, k, out) == k;
+            while ((k = fread(buf.data(), 1, buf.size(), in)) > 0) ok &= fwrite(buf.data(), 1, k, out) == k;
         } else {
             ok = false;
         }
@@ -1378,6 +1410,7 @@ static void ensure_save_root(const std::string &root) {
 // Held while the start screen rewrites a save (import, restore, cheats): refused while a copy of the game runs on it
 // (save_lock.h; game_in_play() knows only Link's Awakening, and only this process). Without locks (NONE) it goes on as
 // it always did.
+// (An editor, which changes the save in place, needs more than the lock: launcher/infra/save_edit.h)
 struct SaveEditGuard {
     SaveLock l = {};
     SaveLockResult r;
@@ -2106,6 +2139,11 @@ static CheatEntry g_cheats[] = {
      "Tera Raids normais de Paldea, offline: o Pokémon da raid é shiny. Mesma espécie, estrelas e Tera Type; IVs, "
      "natureza, habilidade e tamanho são os da versão shiny. Não vale para raids de evento ou pretas.",
      false, 0, 0, true, 0, false, false, true},
+    // Exp. Share toggle: g_settings.exp_share (runtime/sv_plugin.c), also in F1 > Cheats. Forced off in Nuzlocke.
+    {"exp_share", CHEAT_CAT_TRAINING, "Exp. Share", "Exp. Share",
+     "Share battle experience with the whole party (on by default). Turn off so only Pokémon that enter battle earn experience. Off in Nuzlocke mode unless that rule is turned off.",
+     "Divide a experiência da batalha com o time inteiro (ligado por padrão). Desligue para que só os Pokémon que entram em batalha ganhem experiência. Desligado no modo Nuzlocke, a menos que essa regra seja desativada.",
+     false, 0, 0, true, 0, false, false, true},
     // Trade evolutions by level: g_settings.sv_trade_evo_level (runtime/hle/sv_cheats.c), also in F1 > Cheats.
     {"trade_evolution", CHEAT_CAT_TRAINING, "Trade evolutions by level", "Evoluções por troca por nível",
      "Pokémon that evolve by trade evolve on level up instead; those that need an item must still be holding it.",
@@ -2116,6 +2154,7 @@ static CheatEntry g_cheats[] = {
 static bool *cheat_runtime_flag(const CheatEntry &c) {
     if (!strcmp(c.id, "tera_raid_shiny")) return &g_settings.sv_tera_raid_shiny;
     if (!strcmp(c.id, "trade_evolution")) return &g_settings.sv_trade_evo_level;
+    if (!strcmp(c.id, "exp_share")) return &g_settings.exp_share;
     return &g_settings.sv_higher_shiny_rate;
 }
 extern "C" uint32_t rt_sv_shiny_rate_effective(int enabled, long multiplier);  // (runtime/hle/sv_shiny_rate.c)
@@ -2280,6 +2319,7 @@ static bool cheats_apply(const char *slot, const std::vector<int> &indices, cons
     for (auto &sp : specs) argv.push_back(remove_id ? "--remove" : "--apply"), argv.push_back(sp.c_str());
     argv.push_back(NULL);
 
+    launcher::SaveRecordCarry carry(s0);
     PlatProc p = plat_spawn(argv.data(), log.c_str(), false);
     if (!p) {
         g_cheat_msg = TR("Failed to start save editor helper.", "Falha ao iniciar o utilitário de edição de save.");
@@ -2556,6 +2596,7 @@ static void draw_art(ImDrawList *dl, ImVec2 o, ImVec2 ds) {
 // ---- first PLAY ever: the aspect ratio question, then how to open the in-game menu
 static bool g_tip_test;  // (LARECOMP_LAUNCHER_SHOT=<frame>:tip / :aspect)
 static bool g_video_test;  // (LARECOMP_LAUNCHER_SHOT=<frame>:video - the recommended video settings question)
+static bool g_profile_test;  // (LARECOMP_LAUNCHER_SHOT=<frame>:profile - Vanilla or Complete Edition)
 static bool g_units_test;  // (LARECOMP_LAUNCHER_SHOT=<frame>:units - the Pokédex units question)
 static bool begin_question(const char *id, float s) {
     ImVec2 ds = ImGui::GetIO().DisplaySize;
@@ -2643,6 +2684,41 @@ static const char *res_label(int m) {
     else snprintf(o, 24, "%s", n);
     return o;
 }
+// ---- first PLAY since the Enhancements page does something (settings profile_asked; older settings files too): the original
+// game, or Complete Edition. Asked once; the page changes it afterwards, and a change there first is an answer too.
+static bool profile_prompt(float s, launcher::LauncherController &controller) {
+    bool done = false;
+    if (begin_question("##profile", s)) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextUnformatted(TR("How do you want to play Scarlet and Violet?", "Como você quer jogar Scarlet e Violet?"));
+        ImGui::Spacing();
+        ImGui::TextWrapped("%s", TR("Vanilla: the original game, unchanged.", "Vanilla: o jogo original, sem mudanças."));
+        ImGui::TextWrapped("%s", TR("Complete Edition: the other version's exclusive wild Pokémon and Paradox Pokémon appear too, both of Charcadet's armors can be traded for, and Paldea's three starters are in Tera Raids.",
+                                    "Edição Completa: os Pokémon selvagens exclusivos e os Pokémon Paradoxo da outra versão também aparecem, dá para trocar pelas duas armaduras do Charcadet, e os três iniciais de Paldea estão em Tera Raids."));
+        ImGui::Spacing();
+        ImGui::TextDisabled("%s", TR("It applies to both games. You can change this any time in Enhancements.",
+                                     "Vale para os dois jogos. Dá para mudar quando quiser em Aprimoramentos."));
+        ImGui::PopTextWrapPos();
+        ImGui::Dummy(ImVec2(0, 14 * s));
+        float bw = 300 * s, gap = 20 * s;
+        ImGui::SetCursorPosX((ImGui::GetWindowWidth() - 2 * bw - gap) * 0.5f);
+        int pick = -1;
+        ImGui::SetItemDefaultFocus();
+        if (ImGui::Button(TR("Vanilla", "Vanilla"), ImVec2(bw, 44 * s))) pick = 0;
+        ImGui::SameLine(0, gap);
+        if (ImGui::Button(TR("Complete Edition", "Edição Completa"), ImVec2(bw, 44 * s))) pick = 1;
+        if (pick >= 0) {
+            // (one that can't be saved is said by a toast, and asked again next time)
+            if (controller.select_gameplay_profile(pick ? launcher::GameplayProfileKind::CompleteEdition : launcher::GameplayProfileKind::Vanilla))
+                g_settings.profile_asked = true, settings_save();
+            log_err("[launcher] gameplay profile: %s (asked)\n", pick ? "Complete Edition" : "Vanilla");
+            ImGui::CloseCurrentPopup();
+            done = true;
+        }
+        ImGui::EndPopup();
+    }
+    return done;
+}
 static bool video_prompt(float s) {
     bool done = false;
     if (begin_question("##videorec", s)) {
@@ -2657,7 +2733,7 @@ static bool video_prompt(float s) {
                                             : TR("60 fps (drops to 30 when needed)", "60 fps (cai para 30 quando preciso)");
         };
         ImGui::Text("%s  %s %s, %s", TR("Recommended:", "Recomendado:"), TR("resolution", "resolução"), res_label(r->res_mode),
-                    fps_text(r->fps60, r->fps60));
+                    fps_text(r->fps60, r->fps60_lock));
         ImGui::TextDisabled("%s  %s %s, %s", TR("Now:", "Agora:"), TR("resolution", "resolução"), res_label(g_settings.res_mode),
                             fps_text(g_settings.fps60, g_settings.fps60_lock));
         ImGui::Spacing();
@@ -2779,6 +2855,31 @@ static void reveal_folder(const std::string &dir) {
         else url += ch;
     }
     SDL_OpenURL(url.c_str());
+}
+
+#ifdef _WIN32
+extern "C" bool plat_reveal_file(const char *p);
+#endif
+
+// Open Finder / Explorer with `file_path` highlighted (Windows/macOS) or its containing folder (Linux).
+static void reveal_file(const std::string &file_path) {
+    std::string path = file_path;
+    bool abs = !path.empty() && (path[0] == '/' || path[0] == '\\' || (path.size() > 1 && path[1] == ':'));
+    if (!abs) path = std::string(rt_data_root()) + "/" + path;
+#ifdef _WIN32
+    if (plat_reveal_file(path.c_str())) return;
+#elif defined(RT_METAL)  // (Objective-C++: the Metal build only)
+    NSString *ns = [NSString stringWithUTF8String:path.c_str()];
+    if (ns) {
+        NSURL *url = [NSURL fileURLWithPath:ns];
+        if (url) {
+            [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[url]];
+            return;
+        }
+    }
+#endif
+    const auto parent = launcher::utf8_path(path).parent_path();
+    reveal_folder(parent.empty() ? std::string("logs") : parent.u8string());
 }
 
 // Settings' first tab, on the start screen only: the set-up game files (size, delete) and the player's own Switch
@@ -3063,28 +3164,99 @@ static bool party_resolve_icon_model(int species, int form, int *out_model, int 
 }
 
 static PlatProc g_party_icons_proc;
-static void party_icons_kick_for(const std::string &root) {  // made when missing (3 tries: cache/party_icons.v3.tried)
-    static std::string last_root;  // (once per game root, only after prerequisites are present or icons already exist)
+// What the start screen says under the team when there are no icons (issue #216: a player saw only the drawn balls, and
+// nothing told why). Set by the kick and the drain below, on the UI thread.
+enum { PARTY_ICONS_OK, PARTY_ICONS_MAKING, PARTY_ICONS_NO_FILES, PARTY_ICONS_NO_TOOL, PARTY_ICONS_FAILED };
+static int g_party_icons_state = PARTY_ICONS_OK;
+static int g_party_icons_exit;           // (PARTY_ICONS_FAILED: zaprompts' exit code, 0 = it didn't start or not known)
+static std::string g_party_icons_stamp;  // (what the running zaprompts was started for: party_icons_stamp)
+static std::vector<std::string> g_party_icons_roots;  // (the game roots settled in this run: each is tried once)
+static void party_icons_clear(void);
+// This version and these game files: failures are counted for them alone, so an update or a new setup tries again. (Until
+// v0.27.0 a plain number, never cleared: three failures, or three starts closed too early, and there were no icons ever)
+static std::string party_icons_stamp(const std::string &romfs) {
+    struct stat sb;
+    char v[96];
+    if (stat((is_dir(romfs) ? romfs + "/arc/data.trpfs" : romfs).c_str(), &sb)) sb.st_size = 0, sb.st_mtime = 0;
+    snprintf(v, sizeof v, "%s/%lld/%lld", LARECOMP_VERSION, (long long)sb.st_size, (long long)sb.st_mtime);
+    return v;
+}
+static int party_icons_tries(const std::string &stamp) {
+    char v[96] = "";
+    int tries = 0;
+    FILE *f = fopen(PARTY_ICONS ".v3.tried", "rb");
+    if (!f) return 0;
+    bool ok = fscanf(f, "%d %95s", &tries, v) == 2 && stamp == v;
+    fclose(f);
+    return ok ? tries : 0;
+}
+static void party_icons_failed(int exit_code) {
+    int tries = party_icons_tries(g_party_icons_stamp) + 1;
+    if (FILE *f = fopen(PARTY_ICONS ".v3.tried", "wb")) fprintf(f, "%d %s", tries, g_party_icons_stamp.c_str()), fclose(f);
+    char last[300] = "", line[300];  // (its last words into our log, the file players send)
+    if (FILE *f = fopen(PARTY_ICONS ".log", "rb")) {
+        while (fgets(line, sizeof line, f)) {
+            line[strcspn(line, "\r\n")] = 0;
+            if (line[0]) memcpy(last, line, sizeof last);
+        }
+        fclose(f);
+    }
+    log_err("[launcher] team icons: not made (zaprompts exit %d, try %d): %s\n", exit_code, tries, last);
+    g_party_icons_state = PARTY_ICONS_FAILED, g_party_icons_exit = exit_code;
+}
+static void party_icons_kick_for(const std::string &root) {  // made when missing (3 failures: cache/party_icons.v3.tried)
     char tool[1100];
-    if (root.empty() || g_party_icons_proc || last_root == root) return;
+    if (root.empty() || g_party_icons_proc) return;
+    for (auto &r : g_party_icons_roots)  // (once per game root, only after prerequisites are present or icons already exist)
+        if (r == root) return;
     if (file_exists(PARTY_ICONS "/.made.v3")) {
-        last_root = root;
+        g_party_icons_roots.push_back(root);
+        g_party_icons_state = PARTY_ICONS_OK;
         return;
     }
     // (the game's data: the RomFS image the setup makes, else a romfs/ folder extracted by the player)
     std::string romfs = file_exists(root + "/romfs.bin") ? root + "/romfs.bin" : root + "/romfs";
-    if (!file_exists(romfs + (is_dir(romfs) ? "/arc/data.trpfs" : "")) ||
-        !rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool))
+    if (!file_exists(romfs + (is_dir(romfs) ? "/arc/data.trpfs" : ""))) {
+        g_party_icons_state = PARTY_ICONS_NO_FILES;
         return;
-    last_root = root;
-    int tries = 0;
-    if (FILE *f = fopen(PARTY_ICONS ".v3.tried", "rb")) tries = fscanf(f, "%d", &tries) == 1 ? tries : 0, fclose(f);
-    if (tries >= 3) return;
+    }
+    if (!rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool)) {
+        g_party_icons_state = PARTY_ICONS_NO_TOOL;  // (an antivirus took it, or an incomplete copy)
+        return;
+    }
+    g_party_icons_roots.push_back(root);
+    g_party_icons_stamp = party_icons_stamp(romfs);
+    if (party_icons_tries(g_party_icons_stamp) >= 3) {
+        g_party_icons_state = PARTY_ICONS_FAILED, g_party_icons_exit = 0;
+        log_err("[launcher] team icons: failed 3 times before, not tried again (Try again on Home does)\n");
+        return;
+    }
     mkdir("cache", 0755);
-    if (FILE *f = fopen(PARTY_ICONS ".v3.tried", "wb")) fprintf(f, "%d", tries + 1), fclose(f);
     const char *argv[] = {tool, "--romfs", romfs.c_str(), "--party-icons", PARTY_ICONS, NULL};
     g_party_icons_proc = plat_spawn(argv, PARTY_ICONS ".log", false);
-    log_err("[launcher] team icons: %s\n", g_party_icons_proc ? "being made (" PARTY_ICONS ".log)" : "zaprompts didn't start");
+    if (!g_party_icons_proc) {
+        party_icons_failed(0);
+        return;
+    }
+    g_party_icons_state = PARTY_ICONS_MAKING;
+    log_err("[launcher] team icons: being made (" PARTY_ICONS ".log)\n");
+}
+// Once a frame, between frames: zaprompts ended? Only a failure is counted: closing the start screen ends it too (Windows'
+// job object), and that says nothing about the next try.
+static void party_icons_drain(void) {
+    int r = g_party_icons_proc ? plat_proc_wait(g_party_icons_proc, false) : -1;
+    if (r < 0) return;
+    g_party_icons_proc = 0;
+    if (r == 0) g_party_icons_state = PARTY_ICONS_OK;
+    else party_icons_failed(r);
+    party_icons_clear();  // (made: looked for again)
+    g_party_species_map_loaded = false;
+}
+static void party_icons_retry(void) {  // (Home's "Try again")
+    if (g_party_icons_proc) return;
+    remove(PARTY_ICONS ".v3.tried");
+    g_party_icons_roots.clear();
+    g_party_icons_state = PARTY_ICONS_OK;
 }
 static void party_icons_kick(void) { party_icons_kick_for(g_root); }
 
@@ -3197,6 +3369,51 @@ static void battle_tower_kick(void) {
     const char *argv[] = {tool, "--romfs", romfs.c_str(), "--battle-tower", out.c_str(), own ? "--tower-teams" : NULL, TOWER_TEAMS, NULL};
     g_battle_tower_proc = plat_spawn(argv, (out + ".log").c_str(), false);
     log_err("[launcher] Battle Tower: %s\n", g_battle_tower_proc ? "being made" : "zaprompts didn't start");
+}
+
+// The other version's legendary (the Enhancements page; runtime/hle/sv_opposite_legendary.c): the scene it stands in, drawn
+// from the player's romfs.bin into cache/opposite_legendary/<game>/ by zaprompts --opposite-legendary (a second or two, in
+// the background; never shipped). Only while it is chosen, and again if the file is damaged. Once per game and run: one that
+// fails is said on the page. Called every frame.
+static launcher::LauncherAppState::ScenePrep opposite_scene_kick(int game, bool chosen) {
+    using Prep = launcher::LauncherAppState::ScenePrep;
+    static struct { PlatProc proc; Prep prep; std::string root; } g[launcher::kGameSlotCount];
+    auto &s = g[game];
+    std::string slot = active_slot_name(), dir = std::string(SV_OPPOSITE_DIR "/") + slot;
+    if (s.proc) {
+        int r = plat_proc_wait(s.proc, false);
+        if (r < 0) return s.prep;
+        s.proc = NULL;
+        s.prep = sv_opposite_scene_made(slot.c_str()) == SV_OPPOSITE_MADE ? Prep::Ready : Prep::Failed;
+        log_err("[launcher] the other version's legendary: %s (%d)\n", s.prep == Prep::Ready ? "made" : "NOT made, see its .log", r);
+    }
+    if (!chosen || s.root == g_root) return s.prep;
+    s.root = g_root;
+    s.prep = Prep::Ready;
+    if (sv_opposite_scene_made(slot.c_str()) == SV_OPPOSITE_MADE) return s.prep;
+    char tool[1100];
+    std::string romfs = file_exists(g_root + "/romfs.bin") ? g_root + "/romfs.bin" : g_root + "/romfs";
+    s.prep = Prep::Failed;
+    if (!rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool)) {
+        log_err("[launcher] the other version's legendary: no zaprompts here\n");
+        return s.prep;
+    }
+    mkdir("cache", 0755), mkdir(SV_OPPOSITE_DIR, 0755);
+    const char *argv[] = {tool, "--romfs", romfs.c_str(), "--opposite-legendary", dir.c_str(), slot.c_str(), NULL};
+    s.proc = plat_spawn(argv, (dir + ".log").c_str(), false);
+    if (s.proc) s.prep = Prep::Making;
+    log_err("[launcher] the other version's legendary: %s\n", s.proc ? "being made" : "zaprompts didn't start");
+    return s.prep;
+}
+
+static launcher::LauncherAppState::ScenePrep opposite_scene_step(launcher::LauncherController &controller) {
+    const int i = launcher::slot_index(controller.state().active_game);
+    bool chosen = false;
+    for (const auto &item : controller.state().resolved_profile[i].items)
+        if (item.effective && item.descriptor.id == launcher::kOppositeLegendaryId) chosen = true;
+    auto prep = opposite_scene_kick(i, chosen);
+    controller.set_opposite_scene(controller.state().active_game, prep);
+    return prep;
 }
 
 static uint64_t party_texture(const void *rgba, int w, int h) {
@@ -3328,8 +3545,7 @@ static float party_panel(ImDrawList *dl, float x, float y, float w) {
         text(dl, F_BODY, 14, x + 20, y + (eh - ts.y) / 2, C_MUTED, msg);
         return 26 + eh;
     }
-    if (g_party_icons_proc && plat_proc_wait(g_party_icons_proc, false) >= 0)
-        g_party_icons_proc = 0, party_icons_clear(), g_party_species_map_loaded = false;  // (made: looked for again)
+    party_icons_drain();
     float gap = 10, cw = (w - gap * 5) / 6, ch = cw + 44;
     for (size_t i = 0; i < g_party.size(); i++) {
         const PartyMon &m = g_party[i];
@@ -3447,6 +3663,18 @@ static launcher::GameInstallation probe_slot_installation(launcher::GameSlot slo
     launcher::GameInstallation inst;
     inst.slot = slot;
     inst.install_dir = resolve_slot_dir(launcher::slot_key(slot));
+    const char *custom_cfg = (slot == launcher::GameSlot::Scarlet) ? g_settings.game_dir_scarlet : g_settings.game_dir_violet;
+    inst.custom_dir = (custom_cfg[0] != '\0' && inst.install_dir == custom_cfg);
+    if (inst.custom_dir && !is_dir(inst.install_dir)) {
+        inst.unavailable = true;
+        return inst;
+    }
+    const auto *identity = game_identity_for_dir(inst.install_dir.c_str());
+    if (identity && strcmp(identity->slot, launcher::slot_key(slot))) {
+        inst.readiness = launcher::GameReadiness::ForeignFiles;
+        inst.foreign_description = identity->game;
+        return inst;
+    }
 
     char foreign[160] = "";
     if (rt_game_files_foreign(inst.install_dir.c_str(), foreign, sizeof foreign)) {
@@ -3487,6 +3715,9 @@ static std::vector<std::string> g_shell_dlc_pick;
 static launcher::GameSlot g_shell_dlc_slot = launcher::GameSlot::Violet;
 static std::string g_shell_dlc_keys_pick;
 static launcher::GameSlot g_shell_dlc_keys_slot = launcher::GameSlot::Violet;
+static bool g_shell_copy_install;
+static std::string g_shell_game_folder_pick;
+static launcher::GameSlot g_shell_game_folder_slot = launcher::GameSlot::Violet;
 // (g_lock) the DLC a setup found next to an extracted game, and how adding it went: the frame loop tells the controller
 static struct {
     bool set = false;
@@ -3501,6 +3732,17 @@ static void SDLCALL picked_save_shell(void *userdata, const char *const *files, 
     pthread_mutex_lock(&g_lock);
     g_shell_save_import_slot = (userdata != nullptr) ? launcher::GameSlot::Scarlet : launcher::GameSlot::Violet;
     g_shell_save_import_pick = picks[0];
+    pthread_mutex_unlock(&g_lock);
+}
+
+static void SDLCALL picked_game_folder_shell(void *userdata, const char *const *files, int) {
+    const std::vector<std::string> picks = launcher::dialog_paths(files);
+    if (picks.empty()) return;
+    pthread_mutex_lock(&g_lock);
+    const auto action = reinterpret_cast<uintptr_t>(userdata);
+    g_shell_copy_install = (action & 2) != 0;
+    g_shell_game_folder_slot = (action & 1) ? launcher::GameSlot::Scarlet : launcher::GameSlot::Violet;
+    g_shell_game_folder_pick = picks[0];
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -3580,6 +3822,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     g_start_screen = 1;
     settings_load();
     lang_update();
+    online_presence_start(rt_data_root(), g_settings.online_presence);
+    online_presence_set_state("launcher", active_slot_name());
     static bool update_checked;  // (once per launch, not again after a "Title screen" reboot)
     if (!update_checked) {
         update_checked = true;
@@ -3615,7 +3859,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     ImGuiIO &io = ImGui::GetIO();
     if (use_legacy_shell) {
         launcher_fonts(io);
-#ifdef __APPLE__
+#ifdef RT_METAL
         ImGui_ImplMetal_DestroyFontsTexture();
         ImGui_ImplMetal_CreateFontsTexture((__bridge id<MTLDevice>)ui_metal_device());
 #else
@@ -3842,7 +4086,49 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         }
         reveal_folder(dir);
     };
+    ctrl_hooks.reveal_file = [](const std::string &file_path) {
+        reveal_file(file_path);
+    };
     ctrl_hooks.open_folder_picker = [win]() { SDL_ShowOpenFolderDialog(picked, NULL, win, NULL, false); };
+    ctrl_hooks.open_change_game_folder_picker = [win](launcher::GameSlot slot, bool copy) {
+        uintptr_t action = launcher::slot_index(slot) | (copy ? 2 : 0);
+        SDL_ShowOpenFolderDialog(picked_game_folder_shell, reinterpret_cast<void *>(action), win, NULL, false);
+    };
+    ctrl_hooks.set_custom_game_folder = [](launcher::GameSlot slot, const std::string &path, std::string &msg) -> bool {
+        const char *sk = launcher::slot_key(slot);
+        const bool scarlet = slot == launcher::GameSlot::Scarlet;
+        if (!path.empty()) {
+            try {
+                const auto p = launcher::utf8_path(path);
+                const auto other = launcher::utf8_path(resolve_slot_dir(scarlet ? "violet" : "scarlet"));
+                const auto *gid = game_identity_for_dir(path.c_str());
+                if (!launcher::location::valid_path(path) || fs::is_symlink(p) || p.extension() == ".partial" ||
+                    launcher::location::overlap(p, other) ||
+                    (!launcher::location::empty_target(p) &&
+                     (!gid || strcmp(gid->slot, sk) || !check_copied_files(path).empty()))) {
+                    msg = TR("Choose a separate empty folder or an existing installation of this game.",
+                             "Escolha uma pasta vazia separada ou uma instalação existente deste jogo.");
+                    return false;
+                }
+                if (access(path.c_str(), W_OK) != 0) {
+                    msg = TR("Folder is not writable.", "Sem permissão para gravar na pasta.");
+                    return false;
+                }
+            } catch (const std::exception &e) { msg = e.what(); return false; }
+        }
+        char *dst = scarlet ? g_settings.game_dir_scarlet : g_settings.game_dir_violet;
+        std::string old = dst;
+        const bool active = !strcmp(active_slot_name(), sk);
+        snprintf(dst, sizeof g_settings.game_dir_violet, "%s", path.c_str());
+        if (!settings_save_checked()) {
+            snprintf(dst, sizeof g_settings.game_dir_violet, "%s", old.c_str());
+            msg = TR("Could not save settings.", "Não foi possível salvar as configurações.");
+            return false;
+        }
+        if (active) g_root = resolve_slot_dir(sk);
+        msg = path;
+        return true;
+    };
     ctrl_hooks.open_save_import_picker = [win](launcher::GameSlot slot) {
         void *ud = (slot == launcher::GameSlot::Scarlet) ? reinterpret_cast<void *>(1) : nullptr;
         SDL_ShowOpenFolderDialog(picked_save_shell, ud, win, NULL, false);
@@ -3920,7 +4206,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
             d.cpu_info = cbuf;
         }
         d.gpu_name = g_video_rec.gpu[0] ? g_video_rec.gpu : "—";
-#ifdef __APPLE__
+#ifdef RT_METAL
         d.graphics_backend = "Metal";
 #else
         d.graphics_backend = "Vulkan";
@@ -3966,13 +4252,14 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
 
     launcher::LauncherController controller(std::move(ctrl_hooks), &updater_svc);
     const launcher::GameSlot initial_slot = launcher::slot_from_name(active_slot_name());
-#ifdef __APPLE__
+#ifdef RT_METAL
     const char *backend_label = "Metal";
 #else
     const char *backend_label = "Vulkan";
 #endif
     controller.initialize(LARECOMP_VERSION, rt_data_root(), backend_label,
                           initial_slot, settings_ui_language(), booted_once);
+    for (const auto &d : launcher::built_in_enhancements()) controller.register_enhancement(d);
 
     {
         launcher::CheatWorkflowDeps cdeps;
@@ -3996,14 +4283,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
             return key;
         };
         cdeps.with_save_edit_lock = [](const std::string &save_root, bool &out_busy, const std::function<void()> &body) {
-            SaveEditGuard guard(save_root);
-            if (guard.busy()) {
-                out_busy = true;
-                return false;
-            }
-            out_busy = false;
-            body();
-            return true;
+            ensure_save_root(save_root);
+            return launcher::edit_save_in_place(save_root, out_busy, body);
         };
         cdeps.create_backup = [](launcher::GameSlot s, std::string &out_dir) {
             return cheat_backup_save(launcher::slot_key(s), out_dir);
@@ -4028,14 +4309,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         pdeps.now_ms = []() { return plat_now_ns() / 1000000ull; };
         pdeps.localized_stat_name = [](int k) { return std::string(pk_stat(k)); };
         pdeps.with_save_edit_lock = [](const std::string &save_root, bool &out_busy, const std::function<void()> &body) {
-            SaveEditGuard guard(save_root);
-            if (guard.busy()) {
-                out_busy = true;
-                return false;
-            }
-            out_busy = false;
-            body();
-            return true;
+            ensure_save_root(save_root);
+            return launcher::edit_save_in_place(save_root, out_busy, body);
         };
         pdeps.create_backup = [](launcher::GameSlot s, std::string &out_dir) {
             return cheat_backup_save(launcher::slot_key(s), out_dir);
@@ -4063,8 +4338,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     bool test_shot_ready = false;
     if (shot_at) {
         const char *spec = getenv("LARECOMP_LAUNCHER_SHOT"), *pg = strchr(spec, ':');
+        if (strstr(spec, ":en")) { g_settings.ui_lang = UI_LANG_EN; lang_update(); controller.set_ui_language(UI_LANG_EN); }  // (first: ":enhancements" has it)
         if (strstr(spec, ":pt")) { g_settings.ui_lang = UI_LANG_PT; lang_update(); controller.set_ui_language(UI_LANG_PT); }
-        if (strstr(spec, ":en")) { g_settings.ui_lang = UI_LANG_EN; lang_update(); controller.set_ui_language(UI_LANG_EN); }
         if (strstr(spec, ":es")) { g_settings.ui_lang = UI_LANG_ES; lang_update(); controller.set_ui_language(UI_LANG_ES); }
         if (strstr(spec, ":zh")) { g_settings.ui_lang = UI_LANG_ZH; lang_update(); controller.set_ui_language(UI_LANG_ZH); }
         if (strstr(spec, ":scarlet")) controller.switch_active_game(launcher::GameSlot::Scarlet);
@@ -4142,6 +4417,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         if (pg && !strncmp(pg + 1, "aspect", 6)) g_settings.aspect_asked = g_settings.menu_tip_seen = false, g_tip_test = true;
         if (pg && !strncmp(pg + 1, "video", 5)) g_settings.video_rec = VREC_ASK, g_video_test = true;
         if (pg && !strncmp(pg + 1, "units", 5)) g_units_test = true;
+        if (pg && !strncmp(pg + 1, "profile", 7)) g_profile_test = true;
     }
 
     const char *ap = getenv("LARECOMP_LAUNCHER_AUTOPLAY");
@@ -4221,16 +4497,11 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     bool shell_plugin_play = false;
     bool legacy_plugin_play = false;
     while (!play) {
-#ifdef __APPLE__
+#ifdef RT_METAL
         @autoreleasepool {
 #endif
         menu_apply_window_requests(win);  // (the Video tab's Fullscreen)
-        if (g_party_icons_proc && plat_proc_wait(g_party_icons_proc, false) >= 0) {
-            // Drain finished icon extraction strictly between frames (never mid-frame).
-            g_party_icons_proc = 0;
-            party_icons_clear();
-            g_party_species_map_loaded = false;
-        }
+        party_icons_drain();  // (strictly between frames, never mid-frame)
         if (g_item_icons_proc && plat_proc_wait(g_item_icons_proc, false) >= 0) g_item_icons_proc = 0, item_icons_clear();
         if (g_files_deleted) {  // (Settings > Prelaunch deleted them)
             g_files_deleted = false;
@@ -4258,6 +4529,14 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         std::vector<std::string> fresh_dlc;
         launcher::GameSlot fresh_dlc_slot = launcher::GameSlot::Violet;
         std::string fresh_dlc_keys;
+        bool fresh_copy_install = g_shell_copy_install;
+        std::string fresh_game_folder;
+        launcher::GameSlot fresh_game_folder_slot = launcher::GameSlot::Violet;
+        if (!g_shell_game_folder_pick.empty()) {
+            fresh_game_folder = std::move(g_shell_game_folder_pick);
+            fresh_game_folder_slot = g_shell_game_folder_slot;
+            g_shell_game_folder_pick.clear();
+        }
         launcher::GameSlot fresh_dlc_keys_slot = launcher::GameSlot::Violet;
         decltype(g_shell_setup_dlc) fresh_setup_dlc;
         if (!use_legacy_shell) {
@@ -4277,6 +4556,10 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         pthread_mutex_unlock(&g_lock);
         if (!use_legacy_shell && !fresh_pick.empty()) {
             controller.set_setup_source_dir(fresh_pick);
+        }
+        if (!use_legacy_shell && !fresh_game_folder.empty()) {
+            if (fresh_copy_install) controller.copy_game_folder(fresh_game_folder_slot, fresh_game_folder);
+            else controller.apply_custom_game_folder(fresh_game_folder_slot, fresh_game_folder);
         }
         if (!use_legacy_shell && !fresh_save_import.empty()) {
             controller.request_import_save(fresh_save_import_slot, fresh_save_import);
@@ -4351,6 +4634,18 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 }
                 continue;
             }
+            // F11 / Alt+Enter, as in the game (menu.mm menu_handle_event). From what the window is, not from the setting: with
+            // Fullscreen on this screen is still a window, and the first press would only have switched the setting off
+            if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat &&
+                (e.key.scancode == SDL_SCANCODE_F11 ||
+                 (e.key.scancode == SDL_SCANCODE_RETURN && (e.key.mod & (SDL_KMOD_ALT | SDL_KMOD_GUI))))) {
+                if (SDL_Window *w = ui_window()) {
+                    g_settings.fullscreen = !(SDL_GetWindowFlags(w) & SDL_WINDOW_FULLSCREEN);
+                    SDL_SetWindowFullscreen(w, g_settings.fullscreen);
+                    settings_save();
+                }
+                continue;
+            }
             if (!launcher_pad_event(e)) ImGui_ImplSDL3_ProcessEvent(&e);
             if (e.type == SDL_EVENT_QUIT) {
                 g_cancel_build = true;
@@ -4380,7 +4675,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         if (use_legacy_shell) {
             if (cjk_changed() || g_fonts_lang != settings_ui_language()) {
                 launcher_fonts(io);
-#ifdef __APPLE__
+#ifdef RT_METAL
                 ImGui_ImplMetal_DestroyFontsTexture();
                 ImGui_ImplMetal_CreateFontsTexture((__bridge id<MTLDevice>)ui_metal_device());
 #else
@@ -4445,6 +4740,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     raid_tables_kick();
                     zukan_units_kick();
                     battle_tower_kick();
+                    opposite_scene_step(controller);
                 }
 
                 launcher::views::AppShellCallbacks shell_cb;
@@ -4457,10 +4753,29 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     m.egg = egg;
                     return party_icon(m);
                 };
+                shell_cb.home.party_icons_note = []() -> launcher::views::PartyIconsNote {
+                    switch (g_party_icons_state) {
+                    case PARTY_ICONS_MAKING:
+                        return {TR("Making the Pokémon pictures from your game files...",
+                                   "Criando as imagens dos Pokémon a partir dos arquivos do jogo..."), 0, false};
+                    case PARTY_ICONS_NO_FILES:
+                        return {TR("No Pokémon pictures: the game's romfs.bin is missing.",
+                                   "Sem imagens dos Pokémon: falta o romfs.bin do jogo."), 0, true};
+                    case PARTY_ICONS_NO_TOOL:
+                        return {TR("No Pokémon pictures: zaprompts is missing from the app's folder. An antivirus may have removed it.",
+                                   "Sem imagens dos Pokémon: falta o zaprompts na pasta do app. Um antivírus pode ter removido."), 0, true};
+                    case PARTY_ICONS_FAILED:
+                        return {TR("The Pokémon pictures couldn't be made from your game files.",
+                                   "Não foi possível criar as imagens dos Pokémon a partir dos arquivos do jogo."), g_party_icons_exit, true};
+                    default: return {};
+                    }
+                };
+                shell_cb.home.retry_party_icons = party_icons_retry;
                 shell_cb.home.on_play_triggered = [&]() { shell_play_clicked = true; };
                 shell_cb.games.on_play_slot = [&](launcher::GameSlot) {
                     if (controller.request_play()) shell_play_clicked = true;
                 };
+                shell_cb.games.lookup_party_icon = shell_cb.home.lookup_party_icon;
 
                 // Stage 3C: Native Pokémon Manager callbacks (PKHeX.Core workflow + 6/frame throttled icons)
                 shell_cb.pokemon.workflow = pokemon_workflow.get();
@@ -4624,6 +4939,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                         return settings_sv_higher_shiny_rate_for(&g_settings, launcher::slot_key(slot));
                     if (id == "tera_raid_shiny") return g_settings.sv_tera_raid_shiny;
                     if (id == "trade_evolution") return g_settings.sv_trade_evo_level;
+                    if (id == "exp_share") return g_settings.exp_share;
+                    if (id == "iv_judge") return g_settings.sv_iv_judge;
                     return false;
                 };
                 shell_cb.tools.set_runtime_cheat = [](launcher::GameSlot slot, const std::string &id, bool on) {
@@ -4638,6 +4955,12 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                         if (!prev && on) raid_tables_kick();
                     } else if (id == "trade_evolution") {
                         g_settings.sv_trade_evo_level = on;
+                        settings_save();
+                    } else if (id == "exp_share") {
+                        g_settings.exp_share = on;
+                        settings_save();
+                    } else if (id == "iv_judge") {
+                        g_settings.sv_iv_judge = on;
                         settings_save();
                     }
                 };
@@ -4724,6 +5047,16 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     const std::string p = save_root_for_slot(launcher::slot_key(s)) + "/save_0/nuzlocke.txt";
                     return launcher::nuzlocke_read_file(p);
                 };
+                shell_cb.tools.set_nuzlocke_rule = [](launcher::GameSlot s, int rule, bool on) {
+                    const std::string p = save_root_for_slot(launcher::slot_key(s)) + "/save_0/nuzlocke.txt";
+                    return launcher::nuzlocke_set_rule(p, rule, on);
+                };
+                shell_cb.tools.get_nuzlocke_rules_off = []() { return (unsigned)g_settings.nuzlocke_rules_off; };
+                shell_cb.tools.set_nuzlocke_new_rule = [](int rule, bool on) {
+                    if (on) g_settings.nuzlocke_rules_off &= ~(1 << rule);
+                    else g_settings.nuzlocke_rules_off |= 1 << rule;
+                    settings_save();
+                };
                 shell_cb.tools.get_nuzlocke_watermark = []() { return g_settings.nuzlocke_watermark; };
                 shell_cb.tools.set_nuzlocke_watermark = [](bool on) {
                     g_settings.nuzlocke_watermark = on;
@@ -4741,6 +5074,11 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
 
                 // Defer toasts until after onboarding modals render (prevents z-order occlusion).
                 launcher::views::render_app_shell(controller, render_host.fonts(), shell_cb, false);
+                if (controller.state().quit_requested) {
+                    SDL_Event qev{};
+                    qev.type = SDL_EVENT_QUIT;
+                    SDL_PushEvent(&qev);
+                }
 
                 // Compass / mod plugin preparation + Onboarding modals on Play (single-lock status, no TOCTOU)
                 const bool launch_blocked = updater_is_recovery_blocked();
@@ -4779,6 +5117,17 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 if (g_settings.video_rec == VREC_ASK && g_video_rec.known && settings_video_matches_recommended())
                     g_settings.video_rec = VREC_DONE, settings_save();
                 bool offer_video = g_settings.video_rec == VREC_ASK && g_video_rec.known;
+                {   // (chosen on the page before the first PLAY: answered)
+                    static const launcher::GameplayProfileConfig before = controller.state().gameplay_profile;
+                    const auto &now = controller.state().gameplay_profile;
+                    if (!g_settings.profile_asked && (now.active_profile != before.active_profile || now.custom_enabled_ids != before.custom_enabled_ids))
+                        g_settings.profile_asked = true, settings_save();
+                }
+                if (shell_ready_to_launch && !launch_blocked &&
+                    launcher::profile_question_due(g_settings.profile_asked, controller.state().gameplay_profile))
+                    ImGui::OpenPopup("##profile"), shell_ready_to_launch = false;
+                if (g_profile_test) ImGui::OpenPopup("##profile"), g_profile_test = false;
+                if (profile_prompt(s, controller)) shell_ready_to_launch = true;  // (then the others' turn)
                 if (shell_ready_to_launch && !launch_blocked) {
                     if (offer_video) ImGui::OpenPopup("##videorec");
                     else if (!g_settings.aspect_asked) ImGui::OpenPopup("##aspect");
@@ -6784,13 +7133,15 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 exit(0);
             }
         }
-#ifdef __APPLE__
+#ifdef RT_METAL
         }  // @autoreleasepool
 #endif
     }
     // play: hand the window to the game - fullscreen now, if that is the setting (the start screen always opens in a
     // window: ui_window_init and menu_apply_window_requests leave it windowed while g_start_screen is set)
     g_plugin_prep.shutdown();
+    // (chosen a moment ago, then Play: the game reads the scene as it starts, so it has to be there. 15 s at most)
+    for (int n = 0; n < 150 && opposite_scene_step(controller) == launcher::LauncherAppState::ScenePrep::Making; n++) usleep(100000);
     controller.shutdown();
     g_files_size_cache.stop();
     g_files_size_cache_suspended = false;

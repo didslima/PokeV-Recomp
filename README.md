@@ -20,14 +20,24 @@
 
 ---
 
-Return to Paldea at 60 fps, on an ultrawide monitor, with friends in other cities. PokeV-Recomp turns your own copy of
-the game into a PC program. No emulator runs while you play.
+Play Pokémon Scarlet or Violet on your PC and choose how you want to explore Paldea: **Vanilla**, the original game, or
+**Complete Edition**, with Pokémon exclusive to both versions in one adventure. Enjoy ultrawide support, up to 60 fps,
+and online play with friends. PokeV-Recomp prepares a PC version from your own copy of the game; no emulator runs while
+you play.
 
 > [!IMPORTANT]
 > **You need your own copy of the game.** There are no Nintendo files here or in the downloads: no game code, ROMs,
 > art, music, fonts or keys. Everything is made on your PC, from the game you own.
 
 ## Highlights
+
+### ✨ Complete Edition: both versions in one adventure
+Find the other version's exclusive wild Pokémon in Paldea, Kitakami and the Blueberry Academy. Complete Edition also
+brings both past and future Paradox Pokémon to Area Zero, lets you trade for either Charcadet armor in Zapapico, and
+adds Sprigatito, Fuecoco and Quaxly to Tera Raids. One game can have both Armarouge and Ceruledge.
+
+Prefer the original game? Choose **Vanilla**. You can change the choice or select individual features in **Enhancements**
+on the start screen. Pokémon you catch stay in your save if you switch back to Vanilla.
 
 ### 🏆 Battle Tower
 The Academy Ace Tournament becomes a true endgame challenge. Opponents bring six level 100 Pokémon with competitive
@@ -56,7 +66,7 @@ Run the game at 2x or 3x. Hold **Tab**, or press both sticks together on a contr
 - **Mods:** install them from the start screen, then turn each one on or off per game.
   [Pokémon Compass](#pokemon-compass) works too.
 - **Both games in one place:** Scarlet and Violet side by side, with separate saves.
-- **Your controller:** Xbox, PlayStation, Switch Pro and Steam Deck, or keyboard and mouse with keys you choose.
+- **Your controller:** Xbox, PlayStation, Switch Pro, [Switch 2 Pro on Windows via USB](docs/BUILD-windows.md#switch-2-pro-controller) and Steam Deck, or keyboard and mouse with keys you choose.
 - **Four languages** for the start screen and settings: English, Portuguese, Spanish and Simplified Chinese.
 
 ### 💀 Nuzlocke mode
@@ -118,6 +128,18 @@ that already has the DLC needs nothing else.
 
 **4. Click Play.** Press **F1** at any time for the settings.
 
+**Frame Generation (2x, experimental)** is under **F1 > Video**, off by default. Choose AMD FSR 3 or NVIDIA DLSS.
+DLSS Frame Generation requires a supported GeForce RTX 40-series or newer GPU and a restart after selecting it.
+Get the model library from the [NVIDIA DLSS SDK](https://github.com/NVIDIA/DLSS/releases).
+On Windows, place `nvngx_dlssg.dll` beside the executable. On Linux x86-64, place the versioned
+`libnvidia-ngx-dlssg.so.*` in the PokeV-Recomp data folder, or set `LARECOMP_DLSS_PATH` to its containing folder.
+With Vulkan 1.3, SDR and fixed resolution, it inserts one intermediate frame when two consecutive frames have valid scene data.
+While frame generation is active, the overlay shows presented/rendered FPS, for example `120/60`. This adds latency and GPU work.
+Simulation stays at the selected rate. Opening F1 pauses interpolation.
+
+**Straight into a game (from v0.28.1).** To skip the start screen, for a shortcut or another launcher, open it with `--play scarlet` or
+`--play violet` (Windows: `PokeV-Recomp.exe --play scarlet`). With `--play` alone it opens the game last chosen on the start screen.
+
 ### Will it run on my PC?
 
 | | Expected minimum |
@@ -139,8 +161,17 @@ These are estimates. Integrated graphics can run the game at a lower resolution:
 | **F10** | Performance overlay |
 | **F11** | Fullscreen |
 | **F12** | Screenshot, saved in `screenshots/` |
+| In-game camera | Pictures, saved in `photos/` |
 
 You move with **W A S D** and look around with the mouse. Change any of the game's controls in **F1 > Controls**.
+
+### Where to install each game
+
+On **Home** or **Games**, use **Choose source** for the input files and **Choose destination** for a separate empty folder per game. Leave the destination unchanged to use the default.
+
+On **Games**, **Game Files** also accepts an existing installation of the same game. To transfer an installation, choose **Move Cache** and select a parent for the new `violet` or `scarlet` subfolder. The launcher copies game data, DLC, compiled code and the local build cache, verifies the files and switches folders. The original stays on disk. Saves, settings and shared caches stay in the data folder.
+
+An interrupted copy leaves the original active. The `.partial` directory may take up space. Choose another destination to retry. **Default Folder** restores the default path without moving files.
 
 ## Play with friends
 
@@ -192,6 +223,15 @@ backups. **New game** there starts from the beginning and keeps your save as a b
 
 No, but you need to have unlocked the Academy Ace Tournament and to bring a level 100 team. Turn it on in
 **F1 > Battle Tower**, then start the game again. Other trainers don't change.
+
+</details>
+
+<details>
+<summary><strong>Can I catch the other version's Pokémon?</strong></summary>
+
+Yes, from v0.28.0. Choose **Complete Edition** in **Enhancements** on the start screen: the other version's wild Pokémon and
+Paradox Pokémon appear too, and both of Charcadet's armors can be traded for. From v0.29.0, Sprigatito, Fuecoco and Quaxly are
+in Tera Raids as well. **Vanilla** is the original game.
 
 </details>
 
@@ -319,12 +359,14 @@ copyright notice. That license does not cover the games or the components below,
 | `zaimport`, the save and game-file helper, with [PKHeX.Core](https://github.com/kwsch/PKHeX) ([source](tools/zaimport)) | GPL v3 or later |
 | `zaprompts` and `zahd`, the button-icon and HD-texture helpers, with [ooz](https://github.com/powzix/ooz) ([source](tools/za), [ooz](third_party/ooz)) | GPL v3 or later |
 | [FFmpeg](https://ffmpeg.org) | LGPL |
+| [SDL3](https://github.com/libsdl-org/SDL) | zlib |
+| [libusb](https://github.com/libusb/libusb) (Windows) | LGPL 2.1 or later |
 | [Intel XeSS](third_party/xess) | [Intel Simplified Software License](third_party/xess/LICENSE.txt) (binary only) |
-| [AMD FSR 2](third_party/fsr2), [Dear ImGui](third_party/imgui), [SMAA](third_party/smaa), [pokopia-coop](third_party/pokopia-coop), [Ryujinx parts](third_party/ryujinx) | MIT or similar, in each folder |
+| [AMD FSR 2](third_party/fsr2), [FidelityFX FSR 3](third_party/FidelityFX), [Dear ImGui](third_party/imgui), [SMAA](third_party/smaa), [pokopia-coop](third_party/pokopia-coop), [Ryujinx parts](third_party/ryujinx) | MIT or similar, in each folder |
 | [Fonts](third_party/fonts): Baloo 2, BIZ UDPGothic, Noto Sans SC, DejaVu | SIL OFL 1.1; DejaVu has its own |
 
 The GPL helpers are separate programs that the start screen runs. Their complete source is in this repository. The
-releases also use SDL3, Vulkan Memory Allocator, Shaderc, XeGTAO and LibHac. The HD texture tools are listed in
+releases also use Vulkan Memory Allocator, Shaderc, XeGTAO and LibHac. The HD texture tools are listed in
 [HD-TEXTURES.md](docs/HD-TEXTURES.md).
 
 ## Legal notice

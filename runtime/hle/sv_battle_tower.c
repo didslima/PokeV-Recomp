@@ -418,7 +418,7 @@ static void ask_switch(Cpu *c) {
     pthread_mutex_lock(&lock);
     bool skip = running;
     pthread_mutex_unlock(&lock);
-    skip = skip || rt_sv_nuzlocke_strict();
+    skip = skip || rt_sv_nuzlocke_rule(NUZ_SET);
     if (skip && LD32(c->x[1]) == 0) { ST32(c->x[1], 4); c->x[0] = 0; return; }
     dispatch_lookup(ASK_FN)(c);
 }
@@ -533,7 +533,7 @@ static void no_bag(uint64_t ci) {
 // after a C function f of the scripts returned n results (rt_sv_move_arrival's arguments)
 void sv_tower_call(uint64_t L, uint64_t f, uint64_t ci, uint64_t n) {
     if (f != RANDOM_FN && f != RESULT_FN && f != NULL_FN) return;
-    bool strict = f == NULL_FN && rt_sv_nuzlocke_strict();
+    bool strict = f == NULL_FN && rt_sv_nuzlocke_rule(NUZ_BAG);
     if (!table && !strict) return;
     if (f == NULL_FN && !called_from(ci, MENU_LD, MENU_SIZECODE)) return;  // (called all the time: no lock)
     pthread_mutex_lock(&lock);

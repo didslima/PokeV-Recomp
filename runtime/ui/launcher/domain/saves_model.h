@@ -2,6 +2,7 @@
 #pragma once
 
 #include "game_slot.h"
+#include "party_reader.h"
 
 #include <cstdint>
 #include <ctime>
@@ -16,6 +17,8 @@ struct BackupEntry {
     std::string path;      // relative or absolute directory path
     std::time_t mtime = 0;
     uint64_t bytes = 0;
+    std::vector<PartyMon> party = {};
+    AdventureInfo adventure = {};
 };
 
 struct SaveSummary {
@@ -27,7 +30,8 @@ struct SaveSummary {
     bool has_nuzlocke = false;
     std::time_t mtime = 0;
     uint64_t bytes = 0;
-    std::vector<BackupEntry> backups;
+    AdventureInfo adventure = {};
+    std::vector<BackupEntry> backups = {};
 };
 
 // Sorts backups newest-first (by mtime desc, then name desc as deterministic tiebreaker).

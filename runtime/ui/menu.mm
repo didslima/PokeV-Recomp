@@ -2,7 +2,7 @@
 //
 // Threads: SDL events arrive on the main thread and are queued; the menu is laid out and drawn on the
 // render thread inside backend_present, after the game image, into the same drawable.
-#ifdef __APPLE__
+#ifdef RT_METAL
 #import <Metal/Metal.h>
 #endif
 #include <SDL3/SDL.h>
@@ -19,7 +19,7 @@
 #include "imgui_internal.h"  // (NavCursorVisible)
 #include "osk.h"
 #include "pad_nav.h"
-#ifdef __APPLE__
+#ifdef RT_METAL
 #include "imgui_impl_metal.h"
 extern "C" void *ui_metal_device(void);  // runtime/nvn/metal.m
 #else
@@ -58,10 +58,13 @@ bool rando_tab_took_back(void);  // rando_tab.mm: B went back from the Triforce 
 #include "../hle/sv_nuzlocke.h"
 #include "../hle/sv_nuzlocke_mark.h"
 #include "nuzlocke_mark_image.h"
+#include "nuzlocke_rules_text.h"
 #include "../input_bind.h"
 #include "../paths.h"
 extern "C" bool vk_dlaa_wanted(void);  // (runtime/nvn/vulkan/dlaa.c: F1 > Temporal anti-aliasing DLAA)
 extern "C" bool vk_dlaa_available(void);
+extern "C" bool vk_dlssg_available(void);
+extern "C" const char *rt_version(void);  // (runtime/ui/launcher.mm: LARECOMP_VERSION)
 }
 
 #define TR(en, pt) UI_TR(en, pt)  // (runtime/settings.h: English, or Portuguese as the start screen's PT | EN)
@@ -425,7 +428,7 @@ static void fonts_load(void) {
     if (!g_menu_font || !g_menu_font_big) g_menu_font = g_font, g_menu_font_big = g_font_big;
 }
 
-#ifdef __APPLE__
+#ifdef RT_METAL
 static void init(id<MTLDevice> dev) {
 #else
 static void init(void) {
@@ -439,7 +442,7 @@ static void init(void) {
     io.IniFilename = NULL;
     fonts_load();
     style_init();
-#ifdef __APPLE__
+#ifdef RT_METAL
     ImGui_ImplMetal_Init(dev);
 #else
     vk_imgui_backend_init();
@@ -474,6 +477,52 @@ static void tab_display(bool in_game) {
     float scale = ImGui::GetFontSize() / 34;
     bool la = g_game_is_la && menu_la_tabs;  // (Link's Awakening's own rows)
     opt_begin("##video", scale);
+    if (!la) {  // Quality preset (settings.c k_gpresets): always lists all 5; "Custom" appears only when none matches
+        const char *names[GPRESET_N + 1];
+        for (int i = 0; i < GPRESET_N; i++)
+            names[i] = ui_tr(graphics_preset_name(i, false), graphics_preset_name(i, true));
+        names[GPRESET_N] = TR("Custom", "Personalizado");
+        int cur = graphics_preset_current();
+        int idx = cur >= 0 ? cur : GPRESET_N;
+        int n = cur >= 0 ? GPRESET_N : GPRESET_N + 1;
+        static int s_boot_shadow = 0, s_boot_opmode = -1;
+        static bool s_restart_note = false;
+        if (in_game && s_boot_shadow == 0) {
+            s_boot_shadow = g_settings.shadow_res;
+            s_boot_opmode = g_settings.opmode;
+        }
+        if (opt_choice(TR("Quality preset", "Predefinição de qualidade"), &idx, names, n, GPRESET_MEDIUM,
+                       TR("Sets resolution, operation mode, frame rate, shadows, lighting, water and world detail at once. "
+                          "Custom appears when any of them differs from the presets.\n"
+                          "Low: weak PCs / integrated GPUs (50%, 30 fps, DRS).\n"
+                          "Medium: 1x, 30 fps with low-cost extras (shadows 2x, GTAO Low, SSGI Low, water depth/caustics, sharper distance).\n"
+                          "High: 1x, 60 fps balanced (SMAA, water reflections, world detail 2x / trees 3x).\n"
+                          "Ultra: 1.5x, 60 fps (shadows 4x, GTAO/SSGI High, world detail 3x / trees 4x).\n"
+                          "Steam Deck: 60 fps with dynamic resolution for handhelds and similar PCs.",
+                          "Ajusta resolução, modo de operação, taxa de quadros, sombras, iluminação, água e detalhe do mundo de uma vez. "
+                          "Personalizado aparece quando algum ajuste difere das predefinições.\n"
+                          "Baixo: PCs fracos / GPUs integradas (50%, 30 fps, DRS).\n"
+                          "Médio: 1x, 30 fps com extras leves (sombras 2x, GTAO baixo, SSGI baixo, profundidade/cáusticas na água, distância nítida).\n"
+                          "Alto: 1x, 60 fps equilibrado (SMAA, reflexos na água, detalhe do mundo 2x / árvores 3x).\n"
+                          "Ultra: 1,5x, 60 fps (sombras 4x, GTAO/SSGI altos, detalhe do mundo 3x / árvores 4x).\n"
+                          "Steam Deck: 60 fps com resolução dinâmica para portáteis e PCs similares."))) {
+            if (idx >= 0 && idx < GPRESET_N) {
+                graphics_preset_apply(idx);
+                if (in_game) {
+                    bool world_raised = false;
+                    for (int i = 0; i < 5; i++)
+                        if (g_settings.world_parts[i] > rt_sv_world_detail_boot()) world_raised = true;
+                    s_restart_note = g_settings.shadow_res != s_boot_shadow || g_settings.opmode != s_boot_opmode || world_raised;
+                }
+            }
+        }
+        if (in_game && s_restart_note) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.71f, 0.27f, 1));
+            ImGui::TextWrapped("%s", TR("Restart the game to fully apply shadow resolution, operation mode, or higher world detail.",
+                                        "Reinicie o jogo para aplicar totalmente a resolução das sombras, o modo de operação ou o detalhe do mundo mais alto."));
+            ImGui::PopStyleColor();
+        }
+    }
     opt_section(TR("Display", "Tela"));
     const char *aspects[] = {TR("Unlocked", "Livre"), TR("Original 16:9", "16:9 original")};
     opt_choice(TR("Aspect ratio", "Proporção"), &g_settings.aspect, aspects, 2, ASPECT_UNLOCKED,
@@ -493,32 +542,52 @@ static void tab_display(bool in_game) {
         // rate, and whether 60 falls back to 30 by itself (fps60_lock off) - that fallback is the player's own choice,
         // the recommended settings (settings.c) set 60 without it. Shown on the start screen too (saved for the next
         // start); in game only with the frame hook (a supported game version).
-        extern bool g_za_frame_hook, g_fps60_fell_back;
+        extern bool g_za_frame_hook, g_fps60_fell_back, g_fps60_uses_fallback;
         if (!in_game || g_za_frame_hook) {  // (g_game_is_la stays 1 until the boot: no help on the start screen)
             int fr = g_settings.fps60 ? 1 : 0;
             const char *rates[] = {TR("30 fps (Switch)", "30 fps (Switch)"), "60 fps"};
-            if (opt_choice(TR("Frame rate", "Taxa de quadros"), &fr, rates, 2, 0,
-                           TR("30 fps: as on the Switch. 60 fps: the game presents every refresh and steps its world 1/60 s "
-                              "a frame - smoother, but it needs a fast CPU and GPU: the game counts frames, not time, so "
-                              "below 60 fps everything moves in slow motion (see the next option).",
-                              "30 fps: como no Switch. 60 fps: o jogo mostra um quadro a cada atualização da tela e avança o "
-                              "mundo 1/60 s por quadro - mais fluido, mas pede CPU e GPU rápidas: o jogo conta quadros, não "
-                              "tempo, então abaixo de 60 fps tudo fica em câmera lenta (veja a próxima opção).")))
+            const char *fr_desc = g_fps60_uses_fallback
+                ? TR("30 fps: as on the Switch. 60 fps: the game presents every refresh and steps its world 1/60 s "
+                     "a frame - smoother, but it needs a fast CPU and GPU: the game counts frames, not time, so "
+                     "below 60 fps everything moves in slow motion (see the next option).",
+                     "30 fps: como no Switch. 60 fps: o jogo mostra um quadro a cada atualização da tela e avança o "
+                     "mundo 1/60 s por quadro - mais fluido, mas pede CPU e GPU rápidas: o jogo conta quadros, não "
+                     "tempo, então abaixo de 60 fps tudo fica em câmera lenta (veja a próxima opção).")
+                : TR("30 fps: as on the Switch. 60 fps: smoother, and Scarlet / Violet step by real frame time below "
+                     "60 fps (so 45-50 fps still runs at normal speed, without slow motion).",
+                     "30 fps: como no Switch. 60 fps: mais fluido, e Scarlet / Violet avançam pelo tempo real abaixo "
+                     "de 60 fps (então 45-50 fps ainda rodam em velocidade normal, sem câmera lenta).");
+            if (opt_choice(TR("Frame rate", "Taxa de quadros"), &fr, rates, 2, 0, fr_desc))
                 g_settings.fps60 = fr == 1;
-            bool fall = !g_settings.fps60_lock;
-            ImGui::BeginDisabled(!g_settings.fps60);
-            if (opt_toggle(TR("Drop to 30 fps when needed", "Cair para 30 fps quando preciso"), &fall, false,
-                           TR("With 60 fps: when this PC doesn't keep 60 for a few seconds, the game goes back to 30 fps by "
-                              "itself instead of running in slow motion (choose 60 fps again to retry). Off: it stays at "
-                              "60 - smoother when the PC keeps up, slow motion whenever it doesn't.",
-                              "Com 60 fps: quando este PC não segura 60 por alguns segundos, o jogo volta para 30 fps sozinho "
-                              "em vez de rodar em câmera lenta (escolha 60 fps de novo para tentar outra vez). Desligado: "
-                              "fica em 60 - mais fluido quando o PC acompanha, câmera lenta quando não acompanha.")))
-                g_settings.fps60_lock = !fall;
-            ImGui::EndDisabled();
-            if (in_game && g_settings.fps60 && g_fps60_fell_back)
-                ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
-                                   TR("Running at 30 fps: this PC didn't keep 60 fps.", "Rodando a 30 fps: este PC não segurou 60 fps."));
+            // In Z-A (g_fps60_uses_fallback), fps60_lock off falls back to 30 fps to prevent slow motion.
+            // In SV, fps60_lock off enables steady.c even-vsync pacing (default on macOS, or LARECOMP_STEADY=1).
+            bool show_fall = g_fps60_uses_fallback;
+#if defined(__APPLE__) && !defined(RT_METAL)
+            if (!show_fall) { const char *se = getenv("LARECOMP_STEADY"); show_fall = !se || atoi(se) != 0; }
+#else
+            if (!show_fall) { const char *se = getenv("LARECOMP_STEADY"); show_fall = se && atoi(se) != 0; }
+#endif
+            if (show_fall) {
+                bool fall = !g_settings.fps60_lock;
+                ImGui::BeginDisabled(!g_settings.fps60);
+                const char *fall_desc = g_fps60_uses_fallback
+                    ? TR("With 60 fps: when this PC doesn't keep 60 for a few seconds, the game goes back to 30 fps by "
+                         "itself instead of running in slow motion (choose 60 fps again to retry). Off: it stays at "
+                         "60 - smoother when the PC keeps up, slow motion whenever it doesn't.",
+                         "Com 60 fps: quando este PC não segura 60 por alguns segundos, o jogo volta para 30 fps sozinho "
+                         "em vez de rodar em câmera lenta (escolha 60 fps de novo para tentar outra vez). Desligado: "
+                         "fica em 60 - mais fluido quando o PC acompanha, câmera lenta quando não acompanha.")
+                    : TR("With 60 fps: when this PC doesn't hold 60, paces frames at an even divisor of the display "
+                         "refresh (e.g. 40 or 30 fps on 120 Hz, 30 fps on 60 Hz) to avoid micro-stutter.",
+                         "Com 60 fps: quando este PC não segura 60, mantém um ritmo constante múltiplo da taxa da tela "
+                         "(ex.: 40 ou 30 fps em 120 Hz, 30 fps em 60 Hz) para evitar micro-engasgos.");
+                if (opt_toggle(TR("Drop to 30 fps when needed", "Cair para 30 fps quando preciso"), &fall, false, fall_desc))
+                    g_settings.fps60_lock = !fall;
+                ImGui::EndDisabled();
+                if (in_game && g_settings.fps60 && g_fps60_fell_back)
+                    ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
+                                       TR("Running at 30 fps: this PC didn't keep 60 fps.", "Rodando a 30 fps: este PC não segurou 60 fps."));
+            }
         }
     }
     {   // (runtime/nvn/vulkan/textures.c vk_sampler_settings: every sampler made again, at once)
@@ -531,7 +600,7 @@ static void tab_display(bool in_game) {
                           "ângulos rasos, sem faixas visíveis onde o detalhe diminui. Do jogo: como no Switch.")))
             g_settings.aniso16 = tf == 1;
     }
-#ifndef __APPLE__
+#ifndef RT_METAL
     {   // HDR output (runtime/nvn/vulkan/device.c create_swapchain, exec.c vk_hdr_encode): applies at once
         bool avail = vk_hdr_state() > 0;
         opt_toggle(TR("HDR", "HDR"), &g_settings.hdr, false,
@@ -563,7 +632,7 @@ static void tab_display(bool in_game) {
         }
     }
 #endif
-#ifndef __APPLE__
+#ifndef RT_METAL
     {   // Frame pacing (runtime/nvn/vulkan/device.c present_mode): a new swapchain at once
         int fp = g_settings.present_fifo ? 1 : 0;
         const char *fps_[] = {TR("Standard", "Padrão"), TR("Smooth", "Suave")};
@@ -623,10 +692,10 @@ static void tab_display(bool in_game) {
     // display order -> RES_* (the ini / enum order predates the menu order)
     // (up to 4x: 7680 x 4320, 8K - more only ran out of GPU memory, and sat next to 75% in the list)
     // (Match display in the middle: left from it 75% / 50% / 25%, right Dynamic then 1x-4x; user 2026-10-11)
-    const char *res[] = {"25%", "50%", "75%", TR("Match display", "Igual à tela"), TR("Dynamic", "Dinâmica"), "1x",
+    const char *res[] = {"25%", "35%", "40%", "50%", "75%", TR("Match display", "Igual à tela"), TR("Dynamic", "Dinâmica"), "1x",
                          TR("1.5x (experimental)", "1.5x (experimental)"), "2x", "3x", "4x"};
-    static const int res_mode[] = {RES_Q25, RES_Q50, RES_Q75, RES_MATCH, RES_DYNAMIC, 1, RES_X15, 2, 3, 4};
-    enum { RES_MATCH_AT = 3 };
+    static const int res_mode[] = {RES_Q25, RES_Q35, RES_Q40, RES_Q50, RES_Q75, RES_MATCH, RES_DYNAMIC, 1, RES_X15, 2, 3, 4};
+    enum { RES_MATCH_AT = 5 };
     enum { NRES = sizeof res_mode / sizeof res_mode[0] };
     {
         int ri = RES_MATCH_AT, rdef = RES_MATCH_AT;  // (rdef: the GPU's default - Dynamic on an integrated GPU)
@@ -636,27 +705,32 @@ static void tab_display(bool in_game) {
         }
         float sx, sy;
         renderer_get_scale(&sx, &sy);
-        char d[700];
+        char d[1024];
         int n = snprintf(d, sizeof d, TR("How sharp the 3D image is. Match display: your screen's own resolution. Dynamic: "
                                          "as sharp as your GPU keeps at full speed. 1x-4x: the Switch's 1080p times that%s. "
-                                         "75%% / 50%% / 25%%: a share of the display, for slower machines. Only 1x-4x are "
+                                         "75%% / 50%% / 40%% / 35%% / 25%%: a share of the display, for slower machines. Only 1x-4x are "
                                          "exact: at the other sizes (1.5x, Match display, Dynamic, the shares) some objects "
                                          "can vanish for a moment - being fixed.\n\nRendering at %.0f x %.0f.",
                                          "O quão nítida é a imagem 3D. Igual à tela: a resolução da sua própria tela. "
                                          "Dinâmica: o mais nítido que a sua GPU aguenta a toda velocidade. 1x-4x: o 1080p do "
-                                         "Switch vezes isso%s. 75%% / 50%% / 25%%: uma parte da tela, para máquinas mais "
+                                         "Switch vezes isso%s. 75%% / 50%% / 40%% / 35%% / 25%%: uma parte da tela, para máquinas mais "
                                          "fracas. Só 1x-4x são exatas: nos outros tamanhos (1.5x, Igual à tela, Dinâmica, "
                                          "as partes) alguns objetos podem sumir por um instante - sendo corrigido.\n\n"
                                          "Renderizando em %.0f x %.0f."),
                          g_gpu_integrated ? TR(" (1x: 720p on this GPU)", " (1x: 720p nesta GPU)") : "", 1920.0 * sx, 1080.0 * sy);
-        if (g_settings.res_mode == RES_DYNAMIC)
-            snprintf(d + n, sizeof d - n, TR(" Dynamic: %.0f%% of the display right now.", " Dinâmica: %.0f%% da tela agora."),
-                     output_scale_dynamic_factor() * 100);
+        if (g_settings.res_mode == RES_DYNAMIC && n >= 0 && n < (int)sizeof d)
+            n += snprintf(d + n, sizeof d - n, TR(" Dynamic: %.0f%% of the display right now.", " Dinâmica: %.0f%% da tela agora."),
+                          output_scale_dynamic_factor() * 100);
+        if (g_gpu_integrated && g_settings.res_mode >= 2 && g_settings.res_mode <= 8 && n >= 0 && n < (int)sizeof d)
+            snprintf(d + n, sizeof d - n, TR("\n\nWarning: 2x-4x can hang or crash the graphics driver on integrated GPUs. "
+                                             "Use 50%%, 25%% or Dynamic instead.",
+                                             "\n\nAviso: 2x-4x pode travar ou derrubar o driver de vídeo em GPUs integradas. "
+                                             "Prefira 50%%, 25%% ou Dinâmica."));
         if (opt_choice(TR("Internal resolution", "Resolução interna"), &ri, res, NRES, rdef, d, false))
             g_settings.res_mode = res_mode[ri], g_settings.res_auto = false;
     }
     {   // each OS's own upscaler next to bilinear (UPSCALE_SHARP: MetalFX on macOS, AMD FSR 1 / Intel XeSS on Windows)
-#ifdef __APPLE__
+#ifdef RT_METAL
         const char *ups[] = {TR("Bilinear", "Bilinear"), "MetalFX"};
         const char *ud = TR("How the image is scaled up to the window when it renders at a lower resolution. MetalFX: Apple's "
                             "upscaler, sharper. Bilinear: plain and soft.",
@@ -734,7 +808,7 @@ static void tab_display(bool in_game) {
         if (opt_choice(TR("Shadow sharpness", "Nitidez das sombras"), &sh, sz, 4, 0, shd))
             g_settings.shadow_sharp = sh + 1;
     }
-#ifndef __APPLE__
+#ifndef RT_METAL
     {   // (runtime/nvn/vulkan/exec.c post_process)
         const char *sh[] = {TR("Auto", "Auto"), TR("Off", "Desligada"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
         opt_choice(TR("Sharpening", "Nitidez"), &g_settings.sharpen, sh, SHARPEN_N, SHARPEN_AUTO,
@@ -827,19 +901,19 @@ static void tab_display(bool in_game) {
                   "Um visual estilizado: a água um pouco mais turquesa e levemente brilhante, para continuar clara e "
                   "fácil de ver em lugares escuros. Desligado: as cores do próprio jogo. Muda na hora."));
     {   // town people with a model at once (hle/npc_shown.c: the character manager's limit, the game's 12)
-        static const int nv[] = {0, 24, 48, 64};
-        const char *ns[] = {TR("Game's (12)", "Do jogo (12)"), "24", "48", "64"};
-        int ni = 0;
-        for (int i = 0; i < 4; i++) if (nv[i] == g_settings.npc_shown) ni = i;
-        if (opt_choice(TR("People shown", "Pessoas visíveis"), &ni, ns, 4, 0,
+        static const int nv[] = {4, 6, 0, 24, 48, 64};
+        const char *ns[] = {"4", "6", TR("Game's (12)", "Do jogo (12)"), "24", "48", "64"};
+        int ni = 2;
+        for (int i = 0; i < 6; i++) if (nv[i] == g_settings.npc_shown) ni = i;
+        if (opt_choice(TR("People shown", "Pessoas visíveis"), &ni, ns, 6, 2,
                        TR("How many of a town's people are shown at once. The game shows the 12 nearest and hides the "
                           "rest, so a plaza's people pop in a few at a time as you walk up, and swap in and out in a "
-                          "crowd. More: the whole plaza from afar, at a little CPU and GPU time in big towns. Changes at "
-                          "once.",
+                          "crowd. 4 or 6: lighter for slower PCs. More: the whole plaza from afar, at a little CPU and "
+                          "GPU time in big towns. Changes at once.",
                           "Quantas pessoas de uma cidade aparecem de uma vez. O jogo mostra as 12 mais próximas e esconde "
                           "o resto, então as pessoas de uma praça surgem aos poucos conforme você se aproxima, e trocam "
-                          "de lugar numa multidão. Mais: a praça inteira de longe, por um pouco de tempo da CPU e da GPU "
-                          "em cidades grandes. Muda na hora.")))
+                          "de lugar numa multidão. 4 ou 6: mais leve para PCs mais fracos. Mais: a praça inteira de "
+                          "longe, por um pouco de tempo da CPU e da GPU em cidades grandes. Muda na hora.")))
             g_settings.npc_shown = nv[ni];
     }
     {   // how far town people keep their detailed models (hle/npc_detail.c: "chara_model" LOD distances, 8 / 15 / 30 m)
@@ -1013,8 +1087,15 @@ static void tab_display(bool in_game) {
             ImGui::PopStyleColor();
         }
     }
-#ifndef __APPLE__
+#ifndef RT_METAL
     if (!la) {  // (runtime/nvn/vulkan/exec.c fsr2_copy: applies at once)
+        const char *fg[] = {TR("Off", "Desativado"), "AMD FSR 3 (2x)", "NVIDIA DLSS (2x)"};
+        opt_choice(TR("Frame Generation", "Geração de quadros"), &g_settings.frame_generation, fg, 3, FG_OFF,
+                   TR("Experimental. Inserts one frame between rendered frames. Adds latency and GPU work. Requires Vulkan 1.3, SDR and fixed resolution. Paused in this menu.",
+                      "Experimental. Insere um quadro entre dois quadros reais. Aumenta a latência e o uso da GPU. Exige Vulkan 1.3, SDR e resolução fixa. Pausa neste menu."));
+        if (g_settings.frame_generation == FG_DLSS && !vk_dlssg_available())
+            ImGui::TextWrapped("%s", TR("DLSS Frame Generation needs a compatible RTX GPU, the NVIDIA model library, and a restart after selecting it.",
+                                       "A geração de quadros DLSS exige uma GPU RTX compatível, a biblioteca de modelo da NVIDIA e reinício após a seleção."));
         int t = g_settings.taa >= TAA_GAME && g_settings.taa <= TAA_DLAA ? g_settings.taa : TAA_GAME;
         const char *taa[] = {TR("Game's", "Do jogo"), "AMD FSR 2", "NVIDIA DLAA"};
         if (opt_choice(TR("Temporal anti-aliasing", "Anti-aliasing temporal"), &t, taa, 3, 0,
@@ -1038,7 +1119,7 @@ static void tab_display(bool in_game) {
         }
     }
 #endif
-#ifndef __APPLE__
+#ifndef RT_METAL
     {   // F1 > Rendering > Compatibility (settings.h GPU_*): GPU features some drivers fail with; from the next start
         opt_section(TR("Compatibility", "Compatibilidade"));
         const char *aoo[] = {TR("Auto", "Auto"), TR("On", "Ligado"), TR("Off", "Desligado")};
@@ -1450,9 +1531,23 @@ static void tab_game(bool in_game) {
 }
 
 // Scarlet / Violet: the cheats that work at once while playing, both kept in larecomp.ini (runtime/hle/sv_cheats.c,
-// runtime/hle/sv_iv_judge.c).
+// runtime/hle/sv_iv_judge.c, runtime/sv_plugin.c).
 static void sv_cheats_draw(float scale) {
     opt_begin("##sv_cheats", scale);
+    opt_section(TR("Training", "Treino"));
+    const bool nuz_on = rt_sv_nuzlocke_rule(NUZ_EXP);
+    if (nuz_on) {
+        bool forced_off = false;
+        ImGui::BeginDisabled(true);
+        opt_toggle(TR("Exp. Share", "Exp. Share"), &forced_off, true,
+                   TR("Forced off by the Nuzlocke run. Turn its rule off in the Nuzlocke tab to choose here.",
+                      "Forçado desligado pela jornada Nuzlocke. Desligue a regra na aba Nuzlocke para escolher aqui."));
+        ImGui::EndDisabled();
+    } else {
+        opt_toggle(TR("Exp. Share", "Exp. Share"), &g_settings.exp_share, true,
+                   TR("Share battle experience with the whole party (vanilla behavior). Turn off so only Pokémon that enter battle earn experience.",
+                      "Divide a experiência da batalha com o time inteiro (comportamento original). Desligue para que só os Pokémon que entram em batalha ganhem experiência."));
+    }
     opt_section(TR("Evolution", "Evolução"));
     opt_toggle(TR("Trade evolutions by level", "Evoluções por troca por nível"), &g_settings.sv_trade_evo_level, false,
                TR("Pokémon that evolve by trade (Haunter, Scyther, Slowpoke, Porygon...) evolve on level up instead. "
@@ -1495,15 +1590,26 @@ static int g_ov_same;  // frames built in a row with g_ov_key
 // (It used to key on its own 60-frame average while the pill drew perfmon's 1-second one: when the key settled on
 // "30" while perfmon still read 29.4 after a loading hitch, the cached "29 FPS" was reused for the rest of the run.)
 // The text is refreshed twice a second (as the old counter was), so the cache is still reused between refreshes.
-static void fps_pill_text(const PerfStats &s, char *buf, size_t n) {
+#ifndef RT_METAL
+extern "C" unsigned vk_present_fps(unsigned *generated);
+#else
+static unsigned vk_present_fps(unsigned *generated) { *generated = 0; return 0; }
+#endif
+static void fps_pill_text(char *buf, size_t n) {
     static char shown[64];
     static double at;
     double now = SDL_GetTicks() / 1000.0;
     if (shown[0] && now >= at && now - at < 0.5) { snprintf(buf, n, "%s", shown); return; }
     at = now;
+    // Both the cache key and the draw path ask for this text. Take the lock only on a refresh.
+    PerfStats s;
+    perfmon_snapshot(&s);
     float cur_fps = s.fps > 0 ? s.fps : ImGui::GetIO().Framerate;
     float cur_ms = s.frame_ms_avg > 0 ? s.frame_ms_avg : (cur_fps > 0 ? 1000.0f / cur_fps : 16.6f);
-    snprintf(shown, sizeof shown, "%.0f FPS  %.1f ms", cur_fps, cur_ms);
+    unsigned generated;
+    unsigned presented = vk_present_fps(&generated);
+    if (generated) snprintf(shown, sizeof shown, "%u/%.0f FPS  %.1f ms", presented, cur_fps, cur_ms);
+    else snprintf(shown, sizeof shown, "%.0f FPS  %.1f ms", cur_fps, cur_ms);
     snprintf(buf, n, "%s", shown);
 }
 
@@ -1638,10 +1744,12 @@ static void prologue_draw(ImGuiIO &io, float scale) {
         ImGui::PushTextWrapPos(0);
         ImGui::TextUnformatted(TR("Nuzlocke: from your first Poké Balls on, a Pokémon that faints is dead for good, and nothing "
                                   "revives it. If the whole party dies, it's game over. One catch per area, a level cap up to the "
-                                  "next boss, no items in battle and no Link Play. The choice is for this whole adventure.",
+                                  "next boss, no items in battle and no Link Play. The choice is for this whole adventure; most rules can be "
+                                  "turned off later (F1 > Nuzlocke).",
                                   "Nuzlocke: a partir das primeiras Poké Balls, o Pokémon que desmaiar morre de vez, e nada o "
                                   "revive. Se o time inteiro morrer, é game over. Uma captura por área, limite de nível até o "
-                                  "próximo chefe, sem itens em batalha e sem Link Play. A escolha vale para esta aventura toda."));
+                                  "próximo chefe, sem itens em batalha e sem Link Play. A escolha vale para esta aventura toda; a maioria das "
+                                  "regras pode ser desligada depois (F1 > Nuzlocke)."));
         ImGui::Spacing();
         int mode = -1;
         if (ImGui::Button("Normal", ImVec2(-FLT_MIN, 0))) mode = 0;
@@ -1873,7 +1981,14 @@ static void tab_tower(bool in_game) {
     opt_end();
 }
 
-// The Nuzlocke run of this save (runtime/hle/sv_nuzlocke.c): only shown while it has one. Nothing of the run can be changed here.
+// The Nuzlocke run of this save (runtime/hle/sv_nuzlocke.c): only shown while it has one. Of the run, only which rules it
+// plays by can be changed here (NuzlockeRule: all but permanent death and no Link Play), and only while it is still on.
+static void nuzlocke_rule(int rule, bool locked) {
+    const NuzlockeText text = nuzlocke_rule_text(rule);
+    bool on = rt_sv_nuzlocke_rule_on(rule);
+    if (locked) opt_disable_next();
+    if (opt_toggle(text.label, &on, true, text.desc)) rt_sv_nuzlocke_set_rule(rule, on);
+}
 static void tab_nuzlocke(void) {
     static NuzlockeStatus st;
     static double read_at = -10;
@@ -1903,7 +2018,8 @@ static void tab_nuzlocke(void) {
     opt_action(TR("Families caught", "Famílias capturadas"), b,
                TR("Evolutionary families you have caught a Pokémon of, Tera Raids and shiny ones too. They count even if it died or left.",
                   "Famílias evolutivas de que você já capturou um Pokémon, inclusive em Tera Raids e shiny. Contam mesmo se ele morreu ou saiu."), false);
-    if (st.cap && st.boss) snprintf(b, sizeof b, TR("Lv. %d (%s)", "Nv. %d (%s)"), st.cap, st.boss);
+    if (!rt_sv_nuzlocke_rule_on(NUZ_CAP)) snprintf(b, sizeof b, "%s", TR("off", "desligado"));
+    else if (st.cap && st.boss) snprintf(b, sizeof b, TR("Lv. %d (%s)", "Nv. %d (%s)"), st.cap, st.boss);
     else if (st.cap) snprintf(b, sizeof b, TR("Lv. %d", "Nv. %d"), st.cap);
     else snprintf(b, sizeof b, "-");
     opt_action(TR("Level cap", "Limite de nível"), b,
@@ -1914,22 +2030,18 @@ static void tab_nuzlocke(void) {
                    TR("A small mark in the bottom left corner while you play. Only to be seen: the rules are the same without it.",
                       "Uma pequena marca no canto inferior esquerdo enquanto você joga. É só visual: sem ela as regras são as mesmas.")))
         settings_save();
+    const bool locked = st.over || st.given_up;  // (no run left for a rule to apply to)
     opt_section(TR("Rules", "Regras"));
-    const char *on = TR("on", "ligado");
-    opt_action(TR("Permanent death", "Morte permanente"), on,
-               TR("A Pokémon that faints can't be healed again: wild Pokémon, trainers and Tera Raids alike.",
-                  "O Pokémon que desmaia não pode mais ser curado: contra selvagens, treinadores e em Tera Raids."), false);
-    opt_action(TR("One catch per area", "Uma captura por área"), on,
-               TR("A shiny Pokémon may always be caught and doesn't use up the area.", "Um Pokémon shiny pode sempre ser capturado e não gasta a área."), false);
-    opt_action(TR("No duplicates", "Sem repetidos"), on,
-               TR("A Pokémon of a family you already caught can't be caught, and doesn't use up the area. Shiny ones can.",
-                  "Um Pokémon de uma família que você já capturou não pode ser capturado e não gasta a área. Os shiny podem."), false);
-    opt_action(TR("No switching between opponents", "Sem troca entre adversários"), on,
-               TR("The game doesn't ask whether to switch when an opponent's Pokémon faints.",
-                  "O jogo não pergunta se você quer trocar quando um Pokémon do adversário é derrotado."), false);
-    opt_action(TR("No items in battle", "Sem itens em batalha"), on,
-               TR("The bag can't be used in battle. Poké Balls still work.", "A mochila não pode ser usada em batalha. As Poké Balls continuam valendo."), false);
-    opt_action("Link Play", TR("blocked", "bloqueado"), TR("The run is played alone.", "A jornada é jogada sem outros jogadores."), false);
+    const NuzlockeText death = nuzlocke_death_text();
+    opt_action(death.label, TR("always", "sempre"), death.desc, false);
+    for (int r = 0; r < NUZ_RULES; r++) nuzlocke_rule(r, locked);
+    const NuzlockeText solo = nuzlocke_solo_text();
+    opt_action(solo.label, TR("always", "sempre"), solo.desc, false);
+    opt_section(TR("How the rules work", "Como as regras funcionam"));
+    for (int i = 0; i < NUZLOCKE_HOW; i++) {
+        const NuzlockeText how = nuzlocke_how_text(i);
+        opt_action(how.label, "", how.desc, false);
+    }
     if (st.events) opt_section(TR("Recent events", "Últimos acontecimentos"));
     NuzlockeEvent e;
     for (int i = 0; i < 10 && rt_sv_nuzlocke_event(i, &e); i++) {
@@ -2200,13 +2312,11 @@ static float perf_gb(float mb) { return mb < 0 ? -1.0f : mb / 1024.0f; }
 static void perfmon_draw(const ImVec2 &display, float scale) {
     int mode = perfmon_get_mode();
     if (!mode && !g_settings.show_fps) return;
-    PerfStats s;
-    perfmon_snapshot(&s);
 
     if (mode == 1 || (mode == 0 && g_settings.show_fps)) {
         // Mode 1: Compact FPS pill in the top-right corner (TotK style)
         char buf[64];
-        fps_pill_text(s, buf, sizeof buf);
+        fps_pill_text(buf, sizeof buf);
         ImDrawList *dl = g_open.load() ? ImGui::GetBackgroundDrawList() : ImGui::GetForegroundDrawList();
         ImVec2 sz = ImGui::CalcTextSize(buf);
         float pad = 6.0f * scale;
@@ -2217,6 +2327,8 @@ static void perfmon_draw(const ImVec2 &display, float scale) {
     }
 
     if (mode == 2) {
+        PerfStats s;
+        perfmon_snapshot(&s);
         // Mode 2: Full TotK Recomp Performance Monitor (3 auto-sized tables + graph + hardware footer)
         ImGui::SetNextWindowPos(ImVec2(display.x - 12.0f * scale, 12.0f * scale), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
         ImGui::SetNextWindowBgAlpha(0.65f);
@@ -2231,11 +2343,14 @@ static void perfmon_draw(const ImVec2 &display, float scale) {
                      ram_c(0.80f, 0.45f, 0.70f, 1.0f), fps_c(0.95f, 0.95f, 0.95f, 1.0f),
                      wait_c(0.93f, 0.76f, 0.33f, 1.0f), pic_c(0.62f, 0.70f, 0.95f, 1.0f);
 
-        ImGui::TextDisabled("%s", TR("PokeV-Recomp v0.0.28, game 4.0.0", "PokeV-Recomp v0.0.28, jogo 4.0.0"));
+        ImGui::TextDisabled(TR("PokeV-Recomp %s, game 4.0.0", "PokeV-Recomp %s, jogo 4.0.0"), rt_version());
 
         if (ImGui::BeginTable("##perft", 4, ImGuiTableFlags_SizingFixedFit)) {
+            unsigned generated;
+            unsigned presented = vk_present_fps(&generated);
             float w0 = ImGui::CalcTextSize(TR("Frame", "Quadro")).x + 8.0f * scale;
-            float w1 = ImGui::CalcTextSize("888.8 ms").x + 8.0f * scale;
+            const char *value_sample = generated ? "8888/8888" : "888.8 ms";
+            float w1 = ImGui::CalcTextSize(value_sample).x + 8.0f * scale;
             float w2 = ImGui::CalcTextSize(TR("max 8888.8 ms", "máx. 8888.8 ms")).x + 8.0f * scale;
             float w3 = ImGui::CalcTextSize(TR("0.1% low 888", "0.1% piores 888")).x + 8.0f * scale;
             ImGui::TableSetupColumn("##c0", ImGuiTableColumnFlags_WidthFixed, w0);
@@ -2268,7 +2383,14 @@ static void perfmon_draw(const ImVec2 &display, float scale) {
             float cur_fps = s.fps > 0 ? s.fps : ImGui::GetIO().Framerate;
             float cur_ms = s.frame_ms_avg > 0 ? s.frame_ms_avg : (cur_fps > 0 ? 1000.0f / cur_fps : 16.6f);
             perf_label_str("FPS", fps_c);
-            perf_cell_fmt("%.0f", cur_fps);
+            if (generated) {
+                char rate[32];
+                snprintf(rate, sizeof rate, "%u/%.0f", presented, cur_fps);
+                ImGui::TableNextColumn();
+                perf_right_str(rate, false);
+            } else {
+                perf_cell_fmt("%.0f", cur_fps);
+            }
             perf_cell_fmt(TR("1%% low %.0f", "1%% piores %.0f"), s.low1_fps);
             perf_cell_fmt(TR("0.1%% low %.0f", "0.1%% piores %.0f"), s.low01_fps);
 
@@ -2366,7 +2488,7 @@ static void nuzlocke_mark_draw(const ImVec2 &display) {
             for (int j = 0; j < f * f; j++) sum += kNuzlockeMark[(i / n * f + j / f) * NUZLOCKE_MARK_SIZE + i % n * f + j % f];
             px[(size_t)i * 4 + 3] = (uint8_t)((sum + f * f / 2) / (f * f));
         }
-#ifdef __APPLE__
+#ifdef RT_METAL
         id<MTLDevice> dev = (__bridge id<MTLDevice>)ui_metal_device();
         MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:n height:n mipmapped:NO];
         id<MTLTexture> t = [dev newTextureWithDescriptor:td];
@@ -2387,11 +2509,23 @@ static bool render_needed(bool open, bool kbd, bool inv, bool trk, bool trkd, bo
     return open || kbd || g_settings.show_fps || perfmon_get_mode() || inv || trk || trkd || chaos || race || flyin;
 }
 
-#ifdef __APPLE__
+#ifdef RT_METAL
 void menu_render(id<MTLDevice> dev, id<MTLCommandBuffer> cb, id<MTLTexture> target) {
     const double tw = target.width, th = target.height;
 #else
+// Reuse only the last completed overlay between real frames. Never poll events or advance ImGui twice.
+static bool overlay_drawn;
+extern "C" void menu_repeat_overlay(void *cmd) {
+    if (!overlay_drawn || !g_inited || g_open.load()) return;
+    ImGui::SetCurrentContext(g_ctx);
+    ImDrawData *dd = ImGui::GetDrawData();
+    if (!dd || !dd->Valid) return;
+    void *oc = vk_overlay_begin(cmd);
+    ImGui_ImplVulkan_RenderDrawData(dd, (VkCommandBuffer)oc);
+    vk_overlay_end(cmd, oc);
+}
 void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
+    overlay_drawn = false;
     const double tw = target_w, th = target_h;
 #endif
     bool open = g_open.load();
@@ -2412,7 +2546,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         g_ov_same = 0;  // (shown again: built afresh first)
         return;
     }
-#ifdef __APPLE__
+#ifdef RT_METAL
     if (!g_inited) init(dev);
 #else
     if (!g_inited) init();
@@ -2421,7 +2555,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     if (g_fonts_lang != settings_ui_language()) {  // (changed on the start screen, back there from a game: the menu outlives it)
         fonts_load();
         g_ov_same = 0;
-#ifdef __APPLE__
+#ifdef RT_METAL
         ImGui_ImplMetal_DestroyFontsTexture();
         ImGui_ImplMetal_CreateFontsTexture(dev);
 #else
@@ -2447,11 +2581,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
             bool events = !q_events.empty();
             pthread_mutex_unlock(&q_lock);
             char pill[64] = "";
-            if (g_settings.show_fps) {
-                PerfStats ps;
-                perfmon_snapshot(&ps);
-                fps_pill_text(ps, pill, sizeof pill);
-            }
+            if (g_settings.show_fps) fps_pill_text(pill, sizeof pill);
             if (!events) {
                 char mk[48] = "-";  // (the mark never changes but with the picture's place)
                 if (mark) snprintf(mk, sizeof mk, "%.0f %.0f %.0f", g_picture_rect[0], g_picture_rect[1] + g_picture_rect[3], g_picture_rect[3]);
@@ -2461,7 +2591,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ImDrawData *dd = ImGui::GetDrawData();
         if (key[0] && g_ov_same >= 3 && !strcmp(key, g_ov_key) && dd && dd->Valid) {
             g_text_busy = false;  // (the menu is closed)
-#ifdef __APPLE__
+#ifdef RT_METAL
             MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
             rp.colorAttachments[0].texture = target;
             rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
@@ -2471,6 +2601,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
             ImGui_ImplMetal_RenderDrawData(dd, cb, enc);
             [enc endEncoding];
 #else
+            overlay_drawn = true;
             void *oc = vk_overlay_begin(cmd);  // (as below)
             ImGui_ImplVulkan_RenderDrawData(dd, (VkCommandBuffer)oc);
             vk_overlay_end(cmd, oc);
@@ -2486,7 +2617,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     if (scale < 0.45f) scale = 0.45f;
     io.FontGlobalScale = scale;
 
-#ifdef __APPLE__
+#ifdef RT_METAL
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
     rp.colorAttachments[0].texture = target;
     rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
@@ -2501,7 +2632,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ImGui::GetStyle().ScaleAllSizes(scale);
         style_scale = scale;
     }
-#ifdef __APPLE__
+#ifdef RT_METAL
     ImGui_ImplMetal_NewFrame(rp);
 #else
     ImGui_ImplVulkan_NewFrame();
@@ -2616,7 +2747,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     if (kbd) keyboard_draw(io, scale);
     ImGui::Render();
     g_text_busy = open && ui_text_busy();
-#ifdef __APPLE__
+#ifdef RT_METAL
     id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
     ImGui_ImplMetal_RenderDrawData(ImGui::GetDrawData(), cb, enc);
     [enc endEncoding];
@@ -2627,6 +2758,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     // 20-30 ms a frame on the Steam Deck): into a secondary command buffer of device.c's, which the recorder executes
     // in cmd in order - after the uploads queued above (overlay icons). Decided right here, where the draw data is
     // final, so an overlay turning on during this function can't miss it. (Recorder off: into cmd directly.)
+    overlay_drawn = !open && !kbd;
     void *oc = vk_overlay_begin(cmd);
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), (VkCommandBuffer)oc);  // inside the window image's rendering
     vk_overlay_end(cmd, oc);

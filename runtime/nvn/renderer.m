@@ -984,6 +984,23 @@ static bool record_clear(int index, int kind, const void *color, uint32_t mask, 
     return true;
 }
 
+// Match clear fragment shader output type to the bound attachment format (ClearColor / DiscardColor may send float on uint/sint targets).
+static int pixel_format_kind(MTLPixelFormat pf) {
+    switch (pf) {
+    case MTLPixelFormatR8Uint: case MTLPixelFormatRG8Uint: case MTLPixelFormatRGBA8Uint:
+    case MTLPixelFormatR16Uint: case MTLPixelFormatRG16Uint: case MTLPixelFormatRGBA16Uint:
+    case MTLPixelFormatR32Uint: case MTLPixelFormatRG32Uint: case MTLPixelFormatRGBA32Uint:
+    case MTLPixelFormatRGB10A2Uint:
+        return 2;
+    case MTLPixelFormatR8Sint: case MTLPixelFormatRG8Sint: case MTLPixelFormatRGBA8Sint:
+    case MTLPixelFormatR16Sint: case MTLPixelFormatRG16Sint: case MTLPixelFormatRGBA16Sint:
+    case MTLPixelFormatR32Sint: case MTLPixelFormatRG32Sint: case MTLPixelFormatRGBA32Sint:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 static void clear(int index, int kind, const void *color, uint32_t mask, bool depth, float dval, bool stencil,
                   uint32_t sval, uint32_t smask) {
     if (record_clear(index, kind, color, mask, depth, dval, stencil, sval, smask)) return;
@@ -995,11 +1012,17 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
             dval, stencil, pw, ph, st.scissor[0][0], st.scissor[0][1], st.scissor[0][2], st.scissor[0][3]);
     }
     MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+    attachment_formats(pd);
+    int fkind = kind;
+    if (index >= 0) {
+        MTLPixelFormat pf = pd.colorAttachments[index].pixelFormat;
+        if (pf == MTLPixelFormatInvalid) return;
+        fkind = pixel_format_kind(pf);
+    }
     id<MTLLibrary> lib = clear_lib(index < 0 ? 0 : index);
     pd.vertexFunction = [lib newFunctionWithName:@"vs"];
     static NSString *const fs[] = {@"fs_f", @"fs_i", @"fs_u"};
-    pd.fragmentFunction = [lib newFunctionWithName:index >= 0 ? fs[kind] : @"fs_none"];
-    attachment_formats(pd);
+    pd.fragmentFunction = [lib newFunctionWithName:index >= 0 ? fs[fkind] : @"fs_none"];
     for (int i = 0; i < 8; i++) pd.colorAttachments[i].writeMask = MTLColorWriteMaskNone;
     if (index >= 0) {
         MTLColorWriteMask m = 0;
@@ -1010,13 +1033,19 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
         pd.colorAttachments[index].writeMask = m;
     }
     NSError *err;
-    NSString *key = [NSString stringWithFormat:@"clear %d %d %u %d %d %lu %lu %lu", index, kind, mask, depth, stencil,
+    NSString *key = [NSString stringWithFormat:@"clear %d %d %u %d %d %lu %lu %lu", index, fkind, mask, depth, stencil,
                      (unsigned long)pd.colorAttachments[index < 0 ? 0 : index].pixelFormat,
                      (unsigned long)pd.depthAttachmentPixelFormat, (unsigned long)pd.stencilAttachmentPixelFormat];
-    id<MTLRenderPipelineState> pipe = cache[key];
+    id pobj = cache[key];
+    if (pobj == [NSNull null]) return;
+    id<MTLRenderPipelineState> pipe = pobj;
     if (!pipe) {
         pipe = TIMED_COMPILE([dev newRenderPipelineStateWithDescriptor:pd error:&err]);
-        if (!pipe) { LOG("[metal] clear pipeline: %s\n", err.localizedDescription.UTF8String); return; }
+        if (!pipe) {
+            LOG("[metal] clear pipeline: %s\n", err.localizedDescription.UTF8String);
+            cache[key] = [NSNull null];
+            return;
+        }
         cache[key] = pipe;
     }
     MTLDepthStencilDescriptor *dd = [MTLDepthStencilDescriptor new];
@@ -1178,12 +1207,12 @@ static bool dyn_copy(uint64_t addr, uint64_t size) {
     return true;
 }
 static void bind_guest(id<MTLRenderCommandEncoder> e, bool vertex_stage, uint64_t addr, uint64_t size, int index) {
-    if (addr >= HEAP_BASE && addr + size <= HEAP_BASE + HEAP_MAX && (addr & 3) == 0) {
+    if (addr >= GWIN_BASE && addr + size <= GWIN_BASE + GWIN_SIZE && (addr & 3) == 0) {
         bind_note(0, addr, size);  // (LARECOMP_LOG_BINDS: the race detector still reports the rewrites; copied, they are harmless)
         snap_note_vertex_bind(addr, size);
         if (!dyn_copy(addr, size)) {
-            if (vertex_stage) [e setVertexBuffer:g_guest_buffer offset:addr - HEAP_BASE atIndex:index];
-            else [e setFragmentBuffer:g_guest_buffer offset:addr - HEAP_BASE atIndex:index];
+            if (vertex_stage) [e setVertexBuffer:g_guest_buffer offset:addr - GWIN_BASE atIndex:index];
+            else [e setFragmentBuffer:g_guest_buffer offset:addr - GWIN_BASE atIndex:index];
             return;
         }
     }
@@ -1565,8 +1594,8 @@ static void compile_program(Prog *pr) {
 // (debug names; 0 when preparing from the game files)
 static bool translate_program(Prog *pr, const uint8_t *vcode, size_t vmax, const uint8_t *fcode, size_t fmax,
                               ShaderKey *vkey, ShaderKey *fkey, uint64_t vaddr, uint64_t faddr) {
-    maxwell_gmem_base = HEAP_BASE;
-    maxwell_gmem_size = HEAP_MAX;
+    maxwell_gmem_base = GWIN_BASE;
+    maxwell_gmem_size = GWIN_SIZE;
     pr->vi = slow_translate(vcode, vmax, STAGE_VERTEX, vkey);
     if (!pr->vi->msl) {
         LOG("[shader] VS translate failed: %s (code %llx)\n", pr->vi->error, vaddr);
@@ -2174,8 +2203,8 @@ static bool snap_on(void) {
         on = (!e || atoi(e) != 0) && overlap_on();
         if (on) {
             extern uint64_t kernel_heap_size(void);
-            snap_ring_base = HEAP_BASE + HEAP_MAX - SNAP_RING;
-            if (kernel_heap_size() > HEAP_MAX - SNAP_RING) { on = 0; LOG("[metal] storage snapshots off: the game's heap fills the range\n"); }
+            snap_ring_base = GWIN_BASE + g_guest_buffer_ring;
+            if (!g_guest_buffer_ring || (GWIN_BASE == HEAP_BASE && kernel_heap_size() > g_guest_buffer_ring)) { on = 0; LOG("[metal] storage snapshots off: the game's heap fills the range\n"); }
             else LOG("[metal] storage buffers the CPU rewrites: copies at %llx (%u MB ring)\n", (unsigned long long)snap_ring_base, SNAP_RING >> 20);
         }
     }
@@ -2360,7 +2389,7 @@ static void snap_note_vertex_bind(uint64_t addr, uint64_t size) {  // (LARECOMP_
 }
 // The address a binder of [addr, addr+size) uses: the original or its copy (cs_slot: bound by a compute dispatch)
 static uint64_t snap_storage(uint64_t addr, uint64_t size, bool cs_slot) {
-    if (!snap_on() || !addr || !size || size > SNAP_RING / 8 || addr < HEAP_BASE || addr + size > snap_ring_base) return addr;
+    if (!snap_on() || !addr || !size || size > SNAP_RING / 8 || addr < GWIN_BASE || addr + size > snap_ring_base) return addr;
     extern int nvn_pool_flags_at(uint64_t addr);
     int pf = nvn_pool_flags_at(addr);
     if (pf < 0 || (pf & 1)) return addr;  // (CPU_NO_ACCESS: static data, nothing to race with)
@@ -2560,8 +2589,8 @@ static uint64_t cs_content_key(uint64_t code_hash, const uint32_t local[3]) {
 }
 
 static bool translate_compute(CsProg *cp, const uint8_t *code, size_t max) {
-    maxwell_gmem_base = HEAP_BASE;
-    maxwell_gmem_size = HEAP_MAX;
+    maxwell_gmem_base = GWIN_BASE;
+    maxwell_gmem_size = GWIN_SIZE;
     ShaderKey k = {0};
     cp->si = slow_translate(code, max, STAGE_COMPUTE, &k);
     if (!cp->si->msl) { LOG("[compute] translate failed: %s (code %llx)\n", cp->si->error, cp->code_addr); cp->failed = true; return false; }
@@ -2773,7 +2802,7 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
         for (int i = 0; i < 16; i++) {
             Range r = st.sbuf[5][i];
             before[i][0] = r.addr ? range_hash(r.addr, r.size) : 0;
-            before[i][1] = r.addr && r.addr + r.size + 0x10000 <= HEAP_BASE + HEAP_MAX ? range_hash(r.addr + r.size, 0x10000) : 0;
+            before[i][1] = r.addr && r.addr + r.size + 0x10000 <= GWIN_BASE + GWIN_SIZE ? range_hash(r.addr + r.size, 0x10000) : 0;
             if (r.addr) bind_note(3, r.addr, r.size);
         }
     }
@@ -2797,7 +2826,7 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
                 int pf = nvn_pool_flags_at(r.addr);
                 if (range_hash(r.addr, r.size) != before[i][0]) { written |= 1u << i; seen[k].flags_w |= pf > 0 ? pf : 0x80000000; }
                 else seen[k].flags_in |= pf > 0 ? pf : 0x80000000;
-                if (r.addr + r.size + 0x10000 <= HEAP_BASE + HEAP_MAX && range_hash(r.addr + r.size, 0x10000) != before[i][1]) after |= 1u << i;
+                if (r.addr + r.size + 0x10000 <= GWIN_BASE + GWIN_SIZE && range_hash(r.addr + r.size, 0x10000) != before[i][1]) after |= 1u << i;
             }
             if (written != seen[k].written || after != seen[k].after || read != seen[k].read) {
                 seen[k].written = written; seen[k].after = after; seen[k].read = read;
@@ -2934,9 +2963,13 @@ static uint64_t hmix(uint64_t h, const void *p, size_t n) {
 #define PIPE_TAB 8192
 static struct { uint64_t key; void *pipe; } pipe_tab[PIPE_TAB];
 
-static uint64_t pipeline_state_hash(Prog *pr) {
+static uint64_t pipeline_state_hash(Prog *pr, uint32_t mode) {
     uint64_t h = 0xcbf29ce484222325ull;
     h = hmix(h, &pr, sizeof pr);
+    if (pr->vi->writes_layer) {
+        uint8_t topo = shader_topo_class(mode);
+        h = hmix(h, &topo, 1);
+    }
     h = hmix(h, &st.rt.ncolor, sizeof st.rt.ncolor);
     for (int i = 0; i < st.rt.ncolor && i < 8; i++) {
         NvnTexture *t = st.rt.color[i];
@@ -3045,6 +3078,12 @@ static void pipeline_desc(MTLRenderPipelineDescriptor *pd, Prog *pr, const Shade
         }
     }
     pd.alphaToCoverageEnabled = r->a2c != 0;
+    if (pr->vi->writes_layer) {
+        // Metal requires inputPrimitiveTopology when the vertex shader writes [[render_target_array_index]].
+        pd.inputPrimitiveTopology = r->topo == 0 ? MTLPrimitiveTopologyClassPoint
+                                  : r->topo == 1 ? MTLPrimitiveTopologyClassLine
+                                                 : MTLPrimitiveTopologyClassTriangle;
+    }
 }
 
 // What makes a pipeline (the descriptor's contents): the key of the pipeline caches. (Without the boot generation:
@@ -3066,6 +3105,8 @@ static NSString *pipeline_key(MTLRenderPipelineDescriptor *pd, Prog *pr) {
     for (int s = 18; s < 31; s++)
         [pk appendFormat:@" l%lu/%lu/%lu", (unsigned long)vd.layouts[s].stride, (unsigned long)vd.layouts[s].stepFunction, (unsigned long)vd.layouts[s].stepRate];
     [pk appendFormat:@" s%lu a%d", (unsigned long)pd.rasterSampleCount, pd.alphaToCoverageEnabled];
+    if (pd.inputPrimitiveTopology != MTLPrimitiveTopologyClassUnspecified)
+        [pk appendFormat:@" t%lu", (unsigned long)pd.inputPrimitiveTopology];
     return pk;
 }
 
@@ -3185,7 +3226,7 @@ static void draw(CmdRec *r, bool indexed) {
         else used_streams |= 1u << ((a >> 8) & 0x1F);
     }
     // pipeline
-    uint64_t phash = pipeline_state_hash(pr);
+    uint64_t phash = pipeline_state_hash(pr, (uint32_t)r->x[0]);
     uint32_t pslot = (uint32_t)(phash ^ (phash >> 29)) & (PIPE_TAB - 1);
     while (pipe_tab[pslot].key && pipe_tab[pslot].key != phash) pslot = (pslot + 1) & (PIPE_TAB - 1);
     id<MTLRenderPipelineState> pipe = pipe_tab[pslot].key ? (__bridge id<MTLRenderPipelineState>)pipe_tab[pslot].pipe : nil;
@@ -3356,7 +3397,7 @@ static void draw(CmdRec *r, bool indexed) {
                     if (n > 2048) n = 2048;
                     const uint64_t *w = (const uint64_t *)(uintptr_t)r.addr;
                     for (uint64_t i = 0; i < n; i++)
-                        if (w[i] >= HEAP_BASE && w[i] + 4096 <= HEAP_BASE + HEAP_MAX && !(w[i] & 15)) bind_note(4, w[i], 4096);
+                        if (w[i] >= GWIN_BASE && w[i] + 4096 <= GWIN_BASE + GWIN_SIZE && !(w[i] & 15)) bind_note(4, w[i], 4096);
                 }
             }
         }
@@ -3602,10 +3643,10 @@ static void draw(CmdRec *r, bool indexed) {
             uint32_t isz = itype == 1 ? 2 : 4;
             id<MTLBuffer> ib;
             uint64_t ioff;
-            bool in_heap = iaddr >= HEAP_BASE && iaddr + (uint64_t)count * isz <= HEAP_BASE + HEAP_MAX && (iaddr % isz) == 0;
+            bool in_heap = iaddr >= GWIN_BASE && iaddr + (uint64_t)count * isz <= GWIN_BASE + GWIN_SIZE && (iaddr % isz) == 0;
             if (in_heap) { bind_note(1, iaddr, (uint64_t)count * isz); snap_note_vertex_bind(iaddr, (uint64_t)count * isz); }
             if (in_heap && !dyn_copy(iaddr, (uint64_t)count * isz)) {
-                ib = g_guest_buffer; ioff = iaddr - HEAP_BASE;
+                ib = g_guest_buffer; ioff = iaddr - GWIN_BASE;
             } else {
                 ioff = ring_alloc((void *)(uintptr_t)iaddr, (uint64_t)count * isz); ib = ring;
             }
@@ -3775,7 +3816,7 @@ static void draw_copy(id<MTLTexture> s, int sx0, int sy0, int sw, int sh, id<MTL
 
 static void copy_texture_to_buffer(const TexRefRec *src, uint64_t dst) {
     NvnTexture *t = (NvnTexture *)(uintptr_t)src->tex;
-    if (!t || !dst || dst < HEAP_BASE) return;
+    if (!t || !dst || dst < GWIN_BASE || dst >= GWIN_BASE + GWIN_SIZE) return;
     td_flush(t);
     end_pass();
     const FormatInfo *fi;
@@ -3810,7 +3851,7 @@ static void copy_texture_to_buffer(const TexRefRec *src, uint64_t dst) {
         [b copyFromTexture:tex sourceSlice:array ? rg[2] + z : 0 sourceLevel:level
               sourceOrigin:MTLOriginMake(rg[0], rg[1], array ? 0 : rg[2])
                 sourceSize:MTLSizeMake(rg[3], rg[4], array ? 1 : rg[5]) toBuffer:g_guest_buffer
-         destinationOffset:dst - HEAP_BASE + (uint64_t)z * img destinationBytesPerRow:row destinationBytesPerImage:img];
+         destinationOffset:dst - GWIN_BASE + (uint64_t)z * img destinationBytesPerRow:row destinationBytesPerImage:img];
     [b endEncoding];
     renderer_flush();  // the CPU may read the result right after the fence
 }

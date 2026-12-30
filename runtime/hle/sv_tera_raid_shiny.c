@@ -195,8 +195,9 @@ static const uint32_t k_total[SV_RAID_STARS][2] = {  // PKHeX EncounterTera9 Get
 int rt_sv_tera_tables_parse(SvRaidTables *t, const char *text, char *why, size_t why_n) {
     memset(t, 0, sizeof *t);
     const char *p = text;
-    if (strncmp(p, "svraid 1\n", 9)) { snprintf(why, why_n, "bad header"); return 0; }
-    p += 9;
+    if (!strncmp(p, "svraid 1\n", 9)) p += 9;
+    else if (!strncmp(p, "svraid 1\r\n", 10)) p += 10;  // (existing Windows-generated caches)
+    else { snprintf(why, why_n, "bad header"); return 0; }
     while (*p) {
         int s, rv, rate, sp, fm, lv, gem, used = 0;
         if (*p == 'd') {

@@ -8,7 +8,7 @@ Run in PowerShell from the repo root:
 
     powershell -ExecutionPolicy Bypass -File tools\setup_windows.ps1
 
-This installs MSYS2 (UCRT64: clang, lld, make, SDL3, FFmpeg, Vulkan loader + headers, shaderc, Vulkan Memory
+This installs MSYS2 (UCRT64: clang, lld, make, CMake, Ninja, patch, libusb, SDL3, FFmpeg, Vulkan loader + headers, shaderc, Vulkan Memory
 Allocator, validation layers), Python 3.12 for the tools (`tools\venv`: unicorn, capstone, lz4) and the randomizer
 (`third_party\LAS-Randomizer\venv`) and switches the clone to LF line endings.
 
@@ -24,6 +24,30 @@ files (as for players), given the generator and the compiler (`make gen-helper`,
 `make runtime-objs` compiles the runtime only (quick check).
 
 Run from a shell that has `C:\msys64\ucrt64\bin` on PATH (SDL3, FFmpeg, Vulkan, shaderc DLLs).
+
+## Switch 2 Pro Controller
+
+The Windows packages build SDL3 with libusb. The stock MSYS2 SDL3 may lack the Switch 2 HIDAPI driver.
+For a development build, install the dependencies with the setup script above, then use a UCRT64 shell.
+
+    bash tools/build_deps_windows.sh --sdl-only
+    export PATH="$PWD/build/deps-win/bin:$PATH"
+    make -j10 B=build/usb DEPS="$PWD/build/deps-win"
+
+Keep the built `SDL3.dll` and `libusb-1.0.dll` together. A stale SDL beside the executable takes precedence over PATH.
+
+Connect the Pro Controller over USB or use Switch 2 Connect in **USBIP → Switch2** mode. The game log
+should show `product 057e:2069` when the gamepad opens. The name may omit the 2. This path expects a USB
+device, including virtual USB, and does not add direct Bluetooth support.
+
+If Switch 2 Connect is still exporting a controller after Windows loses its USBIP connection, an
+interactive launch checks once in the background. It uses the installed USBip client under Program Files
+to reattach a local Switch 2 Pro (057e:2069) in the current Windows session. It skips busy endpoints,
+never detaches a device and does not install a driver or request elevation. Set `LARECOMP_SWITCH2_USBIP=0`
+to disable this check. Hidden and scripted runs skip it.
+
+For the printed Nintendo letters, select **F1 → Controls → A / B / X / Y layout → Nintendo (A on the right)**.
+Button icons are a separate option. Existing bindings are preserved.
 
 ## Package
     make rando-helper   # the seed generator without Python (build/helper/rando-gen)

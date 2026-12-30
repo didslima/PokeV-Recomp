@@ -8,6 +8,8 @@
 #include "../../design/icons.h"
 #include "../../design/theme.h"
 #include "../../design/tokens.h"
+#include "../../cjk_font.h"
+#include "../../online_presence.h"
 #include "../../option_rows.h"
 #include "../../osk.h"
 #include "../components/dialogs.h"
@@ -138,7 +140,7 @@ const char *section_content_id(NavSection sec) {
 }
 
 void render_language_switcher(LauncherController &ctrl, bool collapsed, bool is_scarlet,
-                              const ui_design::FontSet &fonts) {
+                              const ui_design::FontSet &fonts, float btn_h) {
     const auto &t = ui_design::tokens();
     int cur = ctrl.state().ui_lang;
     if (cur == UI_LANG_AUTO) cur = settings_ui_language();
@@ -159,7 +161,7 @@ void render_language_switcher(LauncherController &ctrl, bool collapsed, bool is_
     }
 
     const float w = ImGui::GetContentRegionAvail().x;
-    const float h = ui_design::sc(34.0f);
+    const float h = btn_h;
     const float rad_md = ui_design::sc(ui_design::RAD_MD);
     const float rad_sm = ui_design::sc(ui_design::RAD_SM);
     ImVec2 pos = ImGui::GetCursorScreenPos();
@@ -333,6 +335,7 @@ void render_confirm_modal_host(LauncherController &ctrl) {
                          : (cm.kind == PendingConfirmKind::RestoreBackup)   ? "##shell_confirm_restore"
                          : (cm.kind == PendingConfirmKind::NewGame)         ? "##shell_confirm_new_game"
                          : (cm.kind == PendingConfirmKind::InstallUpdate)   ? "##shell_confirm_install_update"
+                         : (cm.kind == PendingConfirmKind::QuitLauncher)    ? "##shell_confirm_quit_launcher"
                                                                             : "##shell_confirm_clear_cache";
     const bool just_opened = cm.open_requested;
     if (cm.open_requested) {
@@ -411,6 +414,13 @@ void render_confirm_modal_host(LauncherController &ctrl) {
                                 UI_TR("Cancel", "Cancelar"), false,
                                 UI_TR("Saves, settings, mods and compiled game data are never modified.",
                                       "Saves, configurações, mods e dados compilados do jogo nunca são modificados."));
+    } else if (cm.kind == PendingConfirmKind::QuitLauncher) {
+        res = ui::confirm_modal(popup_id,
+                                UI_TR("Close launcher?", "Fechar o launcher?"),
+                                UI_TR("A background operation (build or save task) is still running. Closing now will cancel it.",
+                                      "Uma operação em segundo plano (compilação ou save) ainda está em andamento. Fechar agora vai cancelá-la."),
+                                UI_TR("Close", "Fechar"),
+                                UI_TR("Cancel", "Cancelar"), true);
     }
 
     if (res == ui::ConfirmResult::Confirmed) {
@@ -425,9 +435,23 @@ void render_confirm_modal_host(LauncherController &ctrl) {
 
 }  // namespace
 
+// The fonts hold the translation's Chinese and no other: what comes from the player (their party, mods, folders) is asked
+// for here, before any page draws it (mods and Nuzlocke: tools_view.cpp, which has their lists), or it shows as "?" until some page that asks for it was opened (#165).
+static void want_player_text(const LauncherAppState &st) {
+    const auto want = [](const std::string &s) { cjk_want(s.c_str(), nullptr); };
+    for (int i = 0; i < kGameSlotCount; i++) {
+        for (const auto &m : st.party[i]) want(m.name);
+        want(st.games[i].install_dir);
+        want(st.games[i].foreign_description);
+    }
+    for (const std::string *s : {&st.data_root, &st.setup_source_dir, &st.plugin_mod_name, &st.build.failure_detail,
+                                 &st.update_recovery_error, &st.confirm_modal.target_label, &st.confirm_modal.target_path}) want(*s);
+}
+
 void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
                       const AppShellCallbacks &cb, bool draw_toasts) {
     const auto &st = ctrl.state();
+    want_player_text(st);
     const auto &t = ui_design::tokens();
     const bool is_scarlet = (st.active_game == GameSlot::Scarlet);
     const bool shell_busy = st.build.busy || st.maintenance_busy || st.save_op_busy || st.plugin_preparing;
@@ -551,11 +575,13 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
                  "Atualizações", "##nav_updates"},
             };
 
-            // Compact vertical spacing keeps the footer language dropdown unclipped on short viewports.
-            const float footer_y = main_h - ui_design::sc(short_rail ? 42.0f : 48.0f);
+            // Compact vertical spacing keeps the footer language dropdown + exit button unclipped on short viewports.
+            const float footer_btn_h = ui_design::sc(short_rail ? 24.0f : 34.0f);
+            const float footer_gap = ui_design::sc(short_rail ? 4.0f : 6.0f);
+            const float footer_y = main_h - (footer_btn_h * 2.0f + footer_gap + ui_design::sc(short_rail ? 8.0f : 14.0f));
             const float row_gap = ui_design::sc(short_rail ? 2.0f : 4.0f);
             const float nav_h = footer_y - ImGui::GetCursorPosY() - ui_design::sc(4.0f);
-            const float row_h = std::clamp(std::floor(nav_h / 7.0f - row_gap), ui_design::sc(26.0f), ui_design::sc(38.0f));
+            const float row_h = std::clamp(std::floor(nav_h / 7.0f - row_gap), ui_design::sc(short_rail ? 21.0f : 26.0f), ui_design::sc(38.0f));
             // (shorter still: the sections scroll, above a language selector that stays put)
             const bool nav_scrolls = (row_h + row_gap) * 7.0f - row_gap > nav_h + 1.0f;
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, row_gap));
@@ -575,11 +601,42 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
             if (nav_scrolls) ImGui::EndChild();
             ImGui::PopStyleVar();
 
-            // Bottom-left Language Switcher (Globe icon + compact dropdown)
+            // Bottom-left Language Switcher + Controller-friendly Exit button
             if (ImGui::GetCursorPosY() < footer_y) {
                 ImGui::SetCursorPosY(footer_y);
             }
-            render_language_switcher(ctrl, collapsed, is_scarlet, fonts);
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, footer_gap));
+            render_language_switcher(ctrl, collapsed, is_scarlet, fonts, footer_btn_h);
+            {
+                const float ew = ImGui::GetContentRegionAvail().x;
+                const float rad_md = ui_design::sc(ui_design::RAD_MD);
+                const ImVec2 ep = ImGui::GetCursorScreenPos();
+                const ImVec2 eb(ep.x + ew, ep.y + footer_btn_h);
+                const bool clicked = ui_invisible_button("##rail_exit_btn", ImVec2(ew, footer_btn_h), ImGuiButtonFlags_EnableNav);
+                const bool hov = ImGui::IsItemHovered();
+                const bool foc = ImGui::IsItemFocused();
+                const ImVec4 bg = hov ? ui_design::with_alpha(t.status_danger, 0.16f) : t.surface_2;
+                const ImVec4 bdr = hov ? ui_design::with_alpha(t.status_danger, 0.55f) : t.border_subtle;
+                sdl->AddRectFilled(ep, eb, ui_design::to_u32(bg), rad_md);
+                sdl->AddRect(ep, eb, ui_design::to_u32(bdr), rad_md, 0, 1.0f);
+                if (foc) ui::draw_focus_ring(sdl, ep, eb, rad_md);
+                const float ecy = ep.y + footer_btn_h * 0.5f;
+                const ImU32 ic_col = ui_design::to_u32(hov ? t.status_danger : t.text_secondary);
+                const char *exit_lbl = UI_TR("Exit", "Sair");
+                if (collapsed) {
+                    ui_design::draw_icon(sdl, ui_design::Icon::Close, ImVec2(ep.x + ew * 0.5f, ecy), ui_design::sc(15.0f), ic_col);
+                    if (hov) ImGui::SetTooltip("%s", exit_lbl);
+                } else {
+                    ui_design::draw_icon(sdl, ui_design::Icon::Close, ImVec2(ep.x + ui_design::sc(18.0f), ecy), ui_design::sc(14.0f), ic_col);
+                    ImFont *ef = fonts.caption ? fonts.caption : ImGui::GetFont();
+                    const float efsz = ef->FontSize * ImGui::GetIO().FontGlobalScale;
+                    const ImVec2 tsz = ef->CalcTextSizeA(efsz, FLT_MAX, 0.0f, exit_lbl);
+                    sdl->AddText(ef, efsz, ImVec2(ep.x + ui_design::sc(34.0f), ecy - tsz.y * 0.5f),
+                                 ui_design::to_u32(hov ? t.status_danger : t.text_primary), exit_lbl);
+                }
+                if (clicked) ctrl.request_quit();
+            }
+            ImGui::PopStyleVar();
         }
         ImGui::EndChild();
         ImGui::PopStyleVar();
@@ -704,9 +761,113 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
         ImVec2 rsz = cap->CalcTextSizeA(cap_sz, FLT_MAX, 0.0f, right_msg.c_str());
         const float rx = ds.x - ui_design::sc(16.0f) - rsz.x;
 
+        // Online player counter (clickable to toggle g_settings.online_presence; hidden until configured)
+        online_presence_set_state("launcher", is_scarlet ? "scarlet" : "violet");
+        OnlinePresenceSnapshot pres{};
+        online_presence_snapshot(&pres);
+        float left_clip_end = rx - ui_design::sc(16.0f);
+        if (pres.configured) {
+            const float pad_x = ui_design::sc(8.0f);
+            const float dot_r = ui_design::scf(4.5f);
+            const float dot_gap = ui_design::sc(4.0f);
+            const float seg_gap = ui_design::sc(8.0f);
+            char total_buf[64], v_buf[32], s_buf[32];
+            float content_w = 0.0f;
+            if (!pres.enabled) {
+                std::snprintf(total_buf, sizeof total_buf, "%s", UI_TR("Online: off", "Online: off"));
+                content_w = cap->CalcTextSizeA(cap_sz, FLT_MAX, 0.0f, total_buf).x;
+            } else if (pres.has_stats) {
+                std::snprintf(total_buf, sizeof total_buf, "Online: %d", pres.total);
+                std::snprintf(v_buf, sizeof v_buf, "%d", pres.violet);
+                std::snprintf(s_buf, sizeof s_buf, "%d", pres.scarlet);
+                content_w = cap->CalcTextSizeA(cap_sz, FLT_MAX, 0.0f, total_buf).x +
+                            seg_gap + ui_design::sc(1.0f) + seg_gap +
+                            dot_r * 2.0f + dot_gap + cap->CalcTextSizeA(cap_sz, FLT_MAX, 0.0f, v_buf).x +
+                            seg_gap +
+                            dot_r * 2.0f + dot_gap + cap->CalcTextSizeA(cap_sz, FLT_MAX, 0.0f, s_buf).x;
+            } else {
+                std::snprintf(total_buf, sizeof total_buf, "Online: --");
+                content_w = cap->CalcTextSizeA(cap_sz, FLT_MAX, 0.0f, total_buf).x;
+            }
+
+            const float pill_w = content_w + pad_x * 2.0f;
+            const float sep_x = rx - ui_design::sc(12.0f);
+            const float px = sep_x - ui_design::sc(12.0f) - pill_w;
+            left_clip_end = px - ui_design::sc(12.0f);
+
+            root_dl->AddLine(ImVec2(sep_x, main_h + ui_design::sc(10.0f)),
+                             ImVec2(sep_x, ds.y - ui_design::sc(10.0f)),
+                             ui_design::to_u32(t.border_subtle), 1.0f);
+
+            ImGui::SetCursorScreenPos(ImVec2(px, main_h + ui_design::sc(4.0f)));
+            if (ui_invisible_button("##status_online_btn",
+                                    ImVec2(pill_w, status_h - ui_design::sc(8.0f)),
+                                    ImGuiButtonFlags_EnableNav)) {
+                g_settings.online_presence = !g_settings.online_presence;
+                settings_save();
+                online_presence_set_enabled(g_settings.online_presence);
+            }
+            const bool pres_hov = ImGui::IsItemHovered();
+            const bool pres_foc = ImGui::IsItemFocused();
+            if (pres_hov) {
+                root_dl->AddRectFilled(ImVec2(px, main_h + ui_design::sc(5.0f)),
+                                       ImVec2(px + pill_w, ds.y - ui_design::sc(5.0f)),
+                                       ui_design::to_u32(t.surface_hover), ui_design::sc(ui_design::RAD_SM));
+            }
+            if (pres_foc) {
+                root_dl->AddRect(ImVec2(px - 1.0f, main_h + ui_design::sc(4.0f)),
+                                 ImVec2(px + pill_w + 1.0f, ds.y - ui_design::sc(4.0f)),
+                                 ui_design::to_u32(t.focus_ring), ui_design::sc(ui_design::RAD_SM), 0, ui_design::sc(2.0f));
+            }
+
+            float cx = px + pad_x;
+            const ImVec2 tsz = cap->CalcTextSizeA(cap_sz, FLT_MAX, 0.0f, total_buf);
+            const ImU32 txt_col = ui_design::to_u32(pres_hov ? t.text_primary
+                                                             : (pres.enabled && pres.has_stats ? t.text_secondary : t.text_muted));
+            root_dl->AddText(cap, cap_sz, ImVec2(cx, bar_cy - tsz.y * 0.5f), txt_col, total_buf);
+            cx += tsz.x;
+
+            if (pres.enabled && pres.has_stats) {
+                cx += seg_gap;
+                root_dl->AddLine(ImVec2(cx, main_h + ui_design::sc(11.0f)),
+                                 ImVec2(cx, ds.y - ui_design::sc(11.0f)),
+                                 ui_design::to_u32(t.border_subtle), 1.0f);
+                cx += ui_design::sc(1.0f) + seg_gap;
+
+                // Violet circle + count
+                root_dl->AddCircleFilled(ImVec2(cx + dot_r, bar_cy), dot_r, ui_design::game_accent_u32(false), 12);
+                cx += dot_r * 2.0f + dot_gap;
+                const ImVec2 vsz = cap->CalcTextSizeA(cap_sz, FLT_MAX, 0.0f, v_buf);
+                root_dl->AddText(cap, cap_sz, ImVec2(cx, bar_cy - vsz.y * 0.5f), txt_col, v_buf);
+                cx += vsz.x + seg_gap;
+
+                // Scarlet circle + count
+                root_dl->AddCircleFilled(ImVec2(cx + dot_r, bar_cy), dot_r, ui_design::game_accent_u32(true), 12);
+                cx += dot_r * 2.0f + dot_gap;
+                const ImVec2 ssz = cap->CalcTextSizeA(cap_sz, FLT_MAX, 0.0f, s_buf);
+                root_dl->AddText(cap, cap_sz, ImVec2(cx, bar_cy - ssz.y * 0.5f), txt_col, s_buf);
+            }
+
+            if (pres_hov) {
+                if (!pres.enabled) {
+                    ImGui::SetTooltip("%s\n%s",
+                                      UI_TR("Online counter is off.", "Contador online desligado."),
+                                      UI_TR("Click to turn on", "Clique para ligar"));
+                } else if (pres.has_stats) {
+                    ImGui::SetTooltip(UI_TR("Online now: %d (in game: %d · launcher: %d)\nViolet: %d · Scarlet: %d\nClick to turn off",
+                                            "Online agora: %d (no jogo: %d · launcher: %d)\nViolet: %d · Scarlet: %d\nClique para desligar"),
+                                      pres.total, pres.in_game, pres.in_launcher, pres.violet, pres.scarlet);
+                } else {
+                    ImGui::SetTooltip("%s\n%s",
+                                      UI_TR("Connecting to online counter...", "Conectando ao contador online..."),
+                                      UI_TR("Click to turn off", "Clique para desligar"));
+                }
+            }
+        }
+
         root_dl->AddCircleFilled(ImVec2(ui_design::sc(16.0f), bar_cy), ui_design::scf(4.0f), ui_design::to_u32(dot_col), 12);
         ImVec2 lsz = cap->CalcTextSizeA(cap_sz, FLT_MAX, 0.0f, left_msg.c_str());
-        root_dl->PushClipRect(ImVec2(ui_design::sc(28.0f), main_h), ImVec2(std::max(ui_design::sc(120.0f), rx - ui_design::sc(16.0f)), ds.y), true);
+        root_dl->PushClipRect(ImVec2(ui_design::sc(28.0f), main_h), ImVec2(std::max(ui_design::sc(120.0f), left_clip_end), ds.y), true);
         root_dl->AddText(cap, cap_sz, ImVec2(ui_design::sc(28.0f), bar_cy - lsz.y * 0.5f),
                          ui_design::to_u32(t.text_secondary), left_msg.c_str());
         root_dl->PopClipRect();

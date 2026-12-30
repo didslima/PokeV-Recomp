@@ -1,5 +1,6 @@
 #include "games_view.h"
 #include "dlc_panel.h"
+#include "install_folder.h"
 
 #include "saves_view.h"
 #include "shared_assets_view.h"
@@ -232,8 +233,43 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
                 ui::kv_row("DLC", dlc_buf,
                            game.has_dlc ? std::optional<ImVec4>(gacc) : std::nullopt);
 
-                ui::kv_row(UI_TR("Folder", "Pasta"),
-                           !game.install_dir.empty() ? game.install_dir.c_str() : "—");
+                const float row_height = ImGui::GetTextLineHeight() + ui_design::sc(10.0f);
+                const float icon_width = std::max(ui_design::sc(30.0f), row_height);
+                const float gap = ui_design::sc(ui_design::SP_2);
+                const bool installed = game.readiness != GameReadiness::NotInstalled;
+                const char *folder_label = UI_TR("Folder", "Pasta");
+                const char *folder_path = game.install_dir.empty() ? "—" : game.install_dir.c_str();
+                if (!installed) {
+                    ui::kv_row(folder_label, folder_path);
+                } else {
+                    const bool can_move = ctrl.has_game_files(slot);
+                    const float trailing_width = (can_move ? 2 : 1) * (icon_width + gap) + 1.0f;
+                    const bool fits = ImGui::GetContentRegionAvail().x >=
+                        trailing_width + ImGui::CalcTextSize(folder_label).x + ui_design::sc(60.0f);
+                    ui::kv_row(folder_label, folder_path, std::nullopt, fits, fits ? trailing_width : 0.0f);
+                    if (fits) ImGui::SameLine(0.0f, gap);
+
+                    if (ui::button("##gc_open_dir", "", ui::ButtonVariant::Secondary, !game.install_dir.empty(),
+                                   ui_design::Icon::Folder, icon_width, row_height)) {
+                        ctrl.request_open_game_folder(slot);
+                    }
+                    ImGui::SetItemTooltip("%s", UI_TR("Open Folder", "Abrir pasta"));
+                    if (can_move) {
+                        ui::same_row(icon_width, gap);
+                        if (ui::button("##copy_install", "", ui::ButtonVariant::Secondary, !any_busy,
+                                       ui_design::Icon::Copy, icon_width, row_height)) {
+                            ctrl.request_choose_game_folder(slot, true);
+                        }
+                        if (ImGui::BeginItemTooltip()) {
+                            ImGui::TextUnformatted(UI_TR("Move Cache", "Mover cache"));
+                            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ui_design::sc(300.0f));
+                            ImGui::TextUnformatted(UI_TR("Copies the extracted game files, DLC, and compiled code to a new folder. The original copy stays in place.",
+                                                        "Copia os arquivos extraídos, os DLCs e o código compilado para outra pasta. A cópia original permanece no local."));
+                            ImGui::PopTextWrapPos();
+                            ImGui::EndTooltip();
+                        }
+                    }
+                }
 
                 std::string size_str = "—";
                 if (game.readiness != GameReadiness::NotInstalled) {
@@ -248,7 +284,17 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
                            game.build_cache_present ? UI_TR("cache/objects (shared)", "cache/objects (compartilhado)")
                                                     : UI_TR("Not built yet", "Ainda não compilado"),
                            game.build_cache_present ? std::optional<ImVec4>(t.status_success) : std::nullopt,
-                           false);
+                           false, installed ? icon_width + gap : 0.0f);
+                if (installed) {
+                    ImGui::SameLine(0.0f, gap);
+                    if (ui::button("##gc_clear_cache", "", ui::ButtonVariant::Danger,
+                                   !any_busy && game.build_cache_present && game.readiness != GameReadiness::ForeignFiles,
+                                   ui_design::Icon::Trash, icon_width, row_height)) {
+                        ctrl.open_confirm_clear_cache(slot);
+                    }
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled))
+                        ImGui::SetTooltip("%s", UI_TR("Clear Cache", "Limpar cache"));
+                }
             }
             ImGui::EndChild();
             ImGui::PopStyleVar(3);
@@ -276,26 +322,28 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
             ui::divider(ui_design::SP_3);
 
             const float btn_h = ui_design::sc(36.0f);
-            // Action row 1
+            const float action_gap = ui_design::sc(ui_design::SP_2);
+            const char *files_label = UI_TR("Game Files", "Arquivos do jogo");
+            const char *recompile_label = UI_TR("Recompile", "Recompilar");
+            const float compact_padding = ui_design::sc(16.0f);
+            const float files_width = ui::button_width(files_label, true) - compact_padding;
+            const float recompile_width = ui::button_width(recompile_label, true) - compact_padding;
+            // Keep the two installation actions together when they can fit on their own row.
+
             if (game.readiness == GameReadiness::Ready) {
-                if (ui::button("##gc_play", UI_TR("Play", "Jogar"),
+                const char *play_label = UI_TR("Play", "Jogar");
+                const float play_width = ui::button_width(play_label, true, ui::ButtonVariant::HeroPlay);
+                if (ui::button("##gc_play", play_label,
                                is_active ? ui::ButtonVariant::HeroPlay : ui::ButtonVariant::Primary,
-                               ctrl.can_play(slot), ui_design::Icon::Play, 0.0f, btn_h)) {
+                               ctrl.can_play(slot), ui_design::Icon::Play, play_width, btn_h)) {
                     if (ctrl.switch_active_game(slot) && !ctrl.state().restart_requested && cb.on_play_slot) {
                         cb.on_play_slot(slot);
                     }
                 }
-                ui::same_row(ui::button_width(UI_TR("Recompile", "Recompilar"), true), ui_design::sc(ui_design::SP_2));
-                if (ui::button("##gc_recompile", UI_TR("Recompile", "Recompilar"),
-                               ui::ButtonVariant::Secondary, !any_busy, ui_design::Icon::Refresh, 0.0f, btn_h)) {
+                ui::same_row(recompile_width + action_gap + files_width, action_gap);
+                if (ui::button("##gc_recompile", recompile_label, ui::ButtonVariant::Secondary,
+                               !any_busy, ui_design::Icon::Refresh, recompile_width, btn_h)) {
                     ctrl.request_recompile(slot);
-                }
-                if (!is_active) {
-                    ui::same_row(ui::button_width(UI_TR("Set Active", "Definir ativo"), false), ui_design::sc(ui_design::SP_2));
-                    if (ui::button("##gc_activate", UI_TR("Set Active", "Definir ativo"),
-                                   ui::ButtonVariant::Ghost, !any_busy, std::nullopt, 0.0f, btn_h)) {
-                        ctrl.switch_active_game(slot);
-                    }
                 }
             } else if (game.readiness == GameReadiness::NeedsRebuild ||
                        game.readiness == GameReadiness::ResumableBuild) {
@@ -307,21 +355,15 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
                                !any_busy, ui_design::Icon::Play, 0.0f, btn_h)) {
                     ctrl.request_compile_only(slot);
                 }
-                if (!is_active) {
-                    ui::same_row(ui::button_width(UI_TR("Set Active", "Definir ativo"), false), ui_design::sc(ui_design::SP_2));
-                    if (ui::button("##gc_activate_r", UI_TR("Set Active", "Definir ativo"),
-                                   ui::ButtonVariant::Secondary, !any_busy, std::nullopt, 0.0f, btn_h)) {
-                        ctrl.switch_active_game(slot);
-                    }
-                }
             } else {
+                install_folder(ctrl, game, any_busy);
                 if (!st.setup_source_dir.empty() && is_active) {
                     if (fonts.caption) ImGui::PushFont(fonts.caption);
                     ImGui::TextColored(t.status_info, "%s", st.setup_source_dir.c_str());
                     if (fonts.caption) ImGui::PopFont();
                     ImGui::Spacing();
                 }
-                if (ui::button("##gc_choose", UI_TR("Choose...", "Escolher..."),
+                if (ui::button("##gc_choose", UI_TR("Choose source", "Escolher origem"),
                                ui::ButtonVariant::Secondary, !any_busy, ui_design::Icon::Folder, 0.0f, btn_h)) {
                     if (ctrl.switch_active_game(slot) && !ctrl.state().restart_requested) {
                         ctrl.request_choose_folder();
@@ -330,36 +372,23 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
                 ui::same_row(ui::button_width(UI_TR("Set up the game", "Preparar o jogo"), true), ui_design::sc(ui_design::SP_2));
                 if (ui::button("##gc_setup", UI_TR("Set up the game", "Preparar o jogo"),
                                ui::ButtonVariant::Primary,
-                               !any_busy && is_active && !st.setup_source_dir.empty(),
+                               !any_busy && is_active && !game.unavailable && !st.setup_source_dir.empty(),
                                ui_design::Icon::Play, 0.0f, btn_h)) {
                     ctrl.request_setup(slot);
                 }
             }
 
-            // Action row 2: maintenance & destructive controls
-            if (game.readiness != GameReadiness::NotInstalled) {
-                ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_2)));
-                if (ui::button("##gc_clear_cache", UI_TR("Clear Cache", "Limpar cache"),
-                               ui::ButtonVariant::Secondary, !any_busy && game.build_cache_present,
-                               std::nullopt, 0.0f, btn_h)) {
-                    ctrl.open_confirm_clear_cache(slot);
+            if (ctrl.has_game_files(slot)) {
+                ui::same_row(files_width, action_gap);
+                if (ui::button("##gc_change_dir", files_label, ui::ButtonVariant::Secondary, !any_busy,
+                               ui_design::Icon::Folder, files_width, btn_h)) {
+                    ctrl.request_choose_game_folder(slot);
                 }
-                ui::same_row(ui::button_width(UI_TR("Open Folder", "Abrir pasta"), true), ui_design::sc(ui_design::SP_2));
-                if (ui::button("##gc_open_dir", UI_TR("Open Folder", "Abrir pasta"),
-                               ui::ButtonVariant::Secondary, !game.install_dir.empty(),
-                               ui_design::Icon::Folder, 0.0f, btn_h)) {
-                    ctrl.request_open_game_folder(slot);
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) {
+                    ImGui::SetTooltip("%s", UI_TR("Select the folder containing the original extracted game files.",
+                                                 "Selecione a pasta com os arquivos originais extraídos do jogo."));
                 }
-
-                // Right-aligned destructive Delete Files (wraps onto next line on narrow cards)
-                const char *del_lbl = UI_TR("Delete Files", "Apagar arquivos");
-                const float del_w = ImGui::CalcTextSize(del_lbl).x + ui_design::sc(48.0f);
-                ui::align_right(del_w);
-                if (ui::button("##gc_delete", del_lbl, ui::ButtonVariant::Danger,
-                               !any_busy && game.readiness != GameReadiness::ForeignFiles,
-                               ui_design::Icon::Trash, 0.0f, btn_h)) {
-                    ctrl.open_confirm_delete_files(slot);
-                }
+                install_folder(ctrl, game, any_busy, false);
             }
         }
     }
@@ -396,7 +425,7 @@ void render_games_view(LauncherController &ctrl, const ui_design::FontSet &fonts
     ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_4)));
 
     if (st.games_tab == GamesSubTab::Saves) {
-        render_saves_view(ctrl, fonts);
+        render_saves_view(ctrl, fonts, cb.lookup_party_icon);
         return;
     }
     if (st.games_tab == GamesSubTab::SharedAssets) {

@@ -36,6 +36,9 @@ Switch pads) the user needs access to `/dev/hidraw*`, which most distributions g
 (`steam-devices`, or Steam installed); without them the controller still works through the kernel driver. Started from
 Steam with Steam Input on, the game sees Steam's virtual Xbox controller (Xbox prompts).
 
+The 8BitDo Ultimate 2 and 2C's L4 / R4 can be bound only in the controller's DInput mode (hold Home + B until it turns off,
+then again to turn it on; Home + X goes back): in Xbox mode it doesn't send them. They too need `/dev/hidraw*`.
+
 If the AppImage won't start with a FUSE error, install your distribution's `fuse3` package, or run it with
 `APPIMAGE_EXTRACT_AND_RUN=1`. On a Steam Deck, put `APPIMAGE_EXTRACT_AND_RUN=1 %command%` in the game's launch options.
 

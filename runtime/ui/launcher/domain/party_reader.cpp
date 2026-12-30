@@ -161,10 +161,8 @@ void party_decrypt_slot(uint8_t d[0x158]) {
     }
 }
 
-std::vector<PartyMon> party_parse_buffer(std::vector<uint8_t> save_bytes) {
+static std::vector<PartyMon> parse_party_block(const std::vector<uint8_t> &blk) {
     std::vector<PartyMon> result;
-    std::vector<uint8_t> blk;
-    if (!party_extract_block(save_bytes, blk)) return result;
     for (size_t i = 0; i + 0x158 <= blk.size() && i < 6 * 0x158; i += 0x158) {
         uint8_t d[0x158];
         std::memcpy(d, &blk[i], sizeof d);
@@ -198,11 +196,10 @@ std::vector<PartyMon> party_parse_buffer(std::vector<uint8_t> save_bytes) {
     return result;
 }
 
-bool party_read_save_file(const std::string &main_path, std::vector<PartyMon> &out_party) {
-    out_party.clear();
-    FILE *f = utf8_fopen(main_path, "rb");
+static bool read_file_bytes(const std::string &path, std::vector<uint8_t> &buf) {
+    buf.clear();
+    FILE *f = utf8_fopen(path, "rb");
     if (!f) return false;
-    std::vector<uint8_t> buf;
     if (std::fseek(f, 0, SEEK_END) == 0) {
         long sz = std::ftell(f);
         if (sz > 0 && sz < (64L << 20) && std::fseek(f, 0, SEEK_SET) == 0) {
@@ -211,8 +208,201 @@ bool party_read_save_file(const std::string &main_path, std::vector<PartyMon> &o
         }
     }
     std::fclose(f);
-    if (buf.empty()) return false;
+    return !buf.empty();
+}
+
+std::vector<PartyMon> party_parse_buffer(std::vector<uint8_t> save_bytes) {
+    std::vector<uint8_t> blk;
+    if (!party_extract_block(save_bytes, blk)) return {};
+    return parse_party_block(blk);
+}
+
+bool party_read_save_file(const std::string &main_path, std::vector<PartyMon> &out_party) {
+    out_party.clear();
+    std::vector<uint8_t> buf;
+    if (!read_file_bytes(main_path, buf)) return false;
     out_party = party_parse_buffer(std::move(buf));
+    return true;
+}
+
+void save_parse_party_and_info(std::vector<uint8_t> p, std::vector<PartyMon> &out_party,
+                               AdventureInfo &out_info) {
+    out_party.clear();
+    out_info = AdventureInfo{};
+
+    static const uint8_t pad[0x7F] = {
+        0xA0, 0x92, 0xD1, 0x06, 0x07, 0xDB, 0x32, 0xA1, 0xAE, 0x01, 0xF5, 0xC5, 0x1E, 0x84, 0x4F, 0xE3, 0x53, 0xCA, 0x37,
+        0xF4, 0xA7, 0xB0, 0x4D, 0xA0, 0x18, 0xB7, 0xC2, 0x97, 0xDA, 0x5F, 0x53, 0x2B, 0x75, 0xFA, 0x48, 0x16, 0xF8, 0xD4,
+        0x8A, 0x6F, 0x61, 0x05, 0xF4, 0xE2, 0xFD, 0x04, 0xB5, 0xA3, 0x0F, 0xFC, 0x44, 0x92, 0xCB, 0x32, 0xE6, 0x1B, 0xB9,
+        0xB1, 0x2E, 0x01, 0xB0, 0x56, 0x53, 0x36, 0xD2, 0xD1, 0x50, 0x3D, 0xDE, 0x5B, 0x2E, 0x0E, 0x52, 0xFD, 0xDF, 0x2F,
+        0x7B, 0xCA, 0x63, 0x50, 0xA4, 0x67, 0x5D, 0x23, 0x17, 0xC0, 0x52, 0xE1, 0xA6, 0x30, 0x7C, 0x2B, 0xB6, 0x70, 0x36,
+        0x5B, 0x2A, 0x27, 0x69, 0x33, 0xF5, 0x63, 0x7B, 0x36, 0x3F, 0x26, 0x9B, 0xA3, 0xED, 0x7A, 0x53, 0x00, 0xA4, 0x48,
+        0xB3, 0x50, 0x9E, 0x14, 0xA0, 0x52, 0xDE, 0x7E, 0x10, 0x2B, 0x1B, 0x77, 0x6E};
+    static const int width[18] = {0, 0, 0, 1, 0, 0, 0, 0, 1, 2, 4, 8, 1, 2, 4, 8, 4, 8};
+
+    // SV badge index blocks (Int32 > 0 when earned; 0 when not yet earned)
+    static const uint32_t kGymIdxKeys[8] = {
+        0x89306FE6u, 0xB4C3AFE6u, 0x8205ECADu, 0xA803FAADu,
+        0xF90EFD79u, 0xCDA61DEDu, 0x3B819021u, 0x46B6CB30u,
+    };
+    static const uint32_t kGymBoolKeys[8] = {
+        0xEAF2A1BAu, 0x003466F2u, 0xD3419201u, 0xB15A6581u,
+        0x42F0D36Du, 0x49F961C5u, 0xC6CF1A05u, 0x76C28BFCu,
+    };
+    static const uint32_t kTitanIdxKeys[5] = {
+        0xA6CDE603u, 0x9C16DA94u, 0x0D0602DEu, 0xBDAC74B3u, 0xEC7361B7u,
+    };
+    static const uint32_t kStarIdxKeys[5] = {
+        0x6C29ACC5u, 0x9C6FF7DDu, 0x71DB2CEBu, 0xE1271327u, 0x2A3AC89Au,
+    };
+    auto in_list = [](uint32_t k, const uint32_t *arr, size_t n) {
+        for (size_t i = 0; i < n; i++)
+            if (arr[i] == k) return true;
+        return false;
+    };
+
+    if (p.size() < 64) return;
+    const size_t n = p.size() - 32;
+    for (size_t i = 0; i < n; i++) p[i] ^= pad[i % 0x7F];
+
+    std::vector<uint8_t> zukan_t1, zukan_paldea;
+    int gym_idx_seen = 0, gym_idx_earned = 0;
+    int gym_bool_seen = 0, gym_bool_earned = 0;
+    int titan_seen = 0, titan_earned = 0;
+    int star_seen = 0, star_earned = 0;
+
+    for (size_t o = 0; o + 5 <= n;) {
+        const uint32_t key = rd32(&p[o]);
+        o += 4;
+        SaveXs x(key);
+        const uint8_t t = p[o++] ^ x.next();
+        uint64_t size = 0;
+        if (t == 1 || t == 2) {
+            if (in_list(key, kGymBoolKeys, 8)) {
+                gym_bool_seen++;
+                if (t == 2) gym_bool_earned++;
+            }
+            continue;
+        }
+        if (t == 4) {
+            if (o + 4 > n) break;
+            size = rd32(&p[o]) ^ x.next32();
+            o += 4;
+        } else if (t == 5) {
+            if (o + 5 > n) break;
+            const uint32_t cnt = rd32(&p[o]) ^ x.next32();
+            const uint8_t sub = p[o + 4] ^ x.next();
+            o += 5;
+            if (sub >= 18 || !width[sub]) break;
+            size = (uint64_t)cnt * (uint64_t)width[sub];
+        } else if (t < 18 && width[t]) {
+            size = (uint64_t)width[t];
+        } else {
+            break;
+        }
+        if (size > n - o) break;
+
+        if (key == 0x3AA1A9ADu) {
+            std::vector<uint8_t> blk((size_t)size);
+            for (uint64_t i = 0; i < size; i++) blk[(size_t)i] = p[o + (size_t)i] ^ x.next();
+            out_party = parse_party_block(blk);
+        } else if (key == 0xE3E89BD1u && size >= 0x2A) {
+            // MyStatus9: trainer name (OT) is UTF-16LE at offset 0x10 (up to 13 code units).
+            std::vector<uint8_t> ms((size_t)size);
+            for (uint64_t i = 0; i < size; i++) ms[(size_t)i] = p[o + (size_t)i] ^ x.next();
+            std::string ot;
+            for (int k = 0; k < 13 && 0x10 + 2 * k + 1 < (int)ms.size(); k++) {
+                unsigned c = (unsigned)ms[0x10 + 2 * k] | ((unsigned)ms[0x10 + 2 * k + 1] << 8);
+                if (!c) break;
+                if (c < 0x80u) {
+                    ot += (char)c;
+                } else if (c < 0x800u) {
+                    ot += (char)(0xC0u | (c >> 6));
+                    ot += (char)(0x80u | (c & 63u));
+                } else {
+                    ot += (char)(0xE0u | (c >> 12));
+                    ot += (char)(0x80u | ((c >> 6) & 63u));
+                    ot += (char)(0x80u | (c & 63u));
+                }
+            }
+            out_info.trainer_name = std::move(ot);
+        } else if (key == 0xEDAFF794u && size >= 4) {
+            uint8_t b[4];
+            for (int i = 0; i < 4; i++) b[i] = p[o + i] ^ x.next();
+            out_info.play_hours = (int)(b[0] | (b[1] << 8));
+            out_info.play_minutes = (int)b[2];
+            out_info.has_playtime = true;
+        } else if (key == 0xF5D7C0E2u && size >= 0x18) {
+            zukan_t1.resize((size_t)size);
+            for (uint64_t i = 0; i < size; i++) zukan_t1[(size_t)i] = p[o + (size_t)i] ^ x.next();
+        } else if (key == 0x0DEAAEBDu && size >= 0x20) {
+            zukan_paldea.resize((size_t)size);
+            for (uint64_t i = 0; i < size; i++) zukan_paldea[(size_t)i] = p[o + (size_t)i] ^ x.next();
+        } else if (size == 4 && in_list(key, kGymIdxKeys, 8)) {
+            uint8_t b[4];
+            for (int i = 0; i < 4; i++) b[i] = p[o + i] ^ x.next();
+            int32_t v = (int32_t)rd32(b);
+            gym_idx_seen++;
+            if (v > 0) gym_idx_earned++;
+        } else if (size == 4 && in_list(key, kTitanIdxKeys, 5)) {
+            uint8_t b[4];
+            for (int i = 0; i < 4; i++) b[i] = p[o + i] ^ x.next();
+            int32_t v = (int32_t)rd32(b);
+            titan_seen++;
+            if (v > 0) titan_earned++;
+        } else if (size == 4 && in_list(key, kStarIdxKeys, 5)) {
+            uint8_t b[4];
+            for (int i = 0; i < 4; i++) b[i] = p[o + i] ^ x.next();
+            int32_t v = (int32_t)rd32(b);
+            star_seen++;
+            if (v > 0) star_earned++;
+        }
+        o += (size_t)size;
+    }
+
+    // Pokédex counts: prefer KZukanT1 (0xF5D7C0E2, SV 2.0.1+), fallback to KZukan (0x0DEAAEBD, pre-2.0.1).
+    if (!zukan_t1.empty()) {
+        int seen = 0, caught = 0;
+        const size_t entries = zukan_t1.size() / 0x18;
+        for (size_t i = 1; i < entries; i++) {
+            const uint8_t *e = &zukan_t1[i * 0x18];
+            const bool is_caught = rd32(e + 0x00) != 0;
+            const bool is_seen = is_caught || (rd32(e + 0x04) != 0);
+            if (is_seen) seen++;
+            if (is_caught) caught++;
+        }
+        out_info.dex_seen = seen;
+        out_info.dex_caught = caught;
+        out_info.has_pokedex = true;
+    } else if (!zukan_paldea.empty()) {
+        int seen = 0, caught = 0;
+        const size_t entries = zukan_paldea.size() / 0x20;
+        for (size_t i = 1; i < entries; i++) {
+            const uint32_t st = rd32(&zukan_paldea[i * 0x20]);
+            if (st >= 2u) seen++;
+            if (st >= 3u) caught++;
+        }
+        out_info.dex_seen = seen;
+        out_info.dex_caught = caught;
+        out_info.has_pokedex = true;
+    }
+
+    if (gym_idx_seen > 0 || gym_bool_seen > 0 || titan_seen > 0 || star_seen > 0) {
+        out_info.gym_badges = (gym_idx_seen > 0) ? gym_idx_earned : gym_bool_earned;
+        out_info.titan_badges = titan_earned;
+        out_info.star_badges = star_earned;
+        out_info.has_badges = true;
+    }
+    out_info.valid = !out_info.trainer_name.empty() || out_info.has_playtime || out_info.has_pokedex || out_info.has_badges;
+}
+
+bool save_read_party_and_info(const std::string &main_path, std::vector<PartyMon> &out_party,
+                              AdventureInfo &out_info) {
+    out_party.clear();
+    out_info = AdventureInfo{};
+    std::vector<uint8_t> buf;
+    if (!read_file_bytes(main_path, buf)) return false;
+    save_parse_party_and_info(std::move(buf), out_party, out_info);
     return true;
 }
 

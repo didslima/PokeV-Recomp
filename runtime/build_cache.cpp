@@ -11,6 +11,8 @@
 #include <memory>
 #include <sstream>
 #include <stdexcept>
+#include <unordered_map>
+#include <unordered_set>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -23,6 +25,11 @@ struct BuildCache {
     fs::path root;
     fs::path shared_root;
     std::string env_hash;
+    // Local content-addressed index (source_hash -> stem): reuses objects even when chunk indices shift.
+    std::unordered_map<std::string, std::string> local_by_hash;
+    bool local_index_loaded = false;
+    // Stems validated or compiled during this build; finish() prunes orphaned .o/.receipt files.
+    std::unordered_set<std::string> used_stems;
 #ifdef _WIN32
     HANDLE handle = INVALID_HANDLE_VALUE;
     ~BuildCache() {
@@ -219,10 +226,63 @@ void finish(BuildCache *c) {
         auto name = e.path().filename().u8string();
         if (name == ".lock" || name == "owner" || name == "identity" || name == "generation-identity") continue;
         auto ext = e.path().extension();
-        if ((ext == ".o" || ext == ".receipt") && valid_stem(e.path().stem().u8string())) continue;
+        auto stem = e.path().stem().u8string();
+        if ((ext == ".o" || ext == ".receipt") && valid_stem(stem) &&
+            (c->used_stems.empty() || c->used_stems.count(stem)))
+            continue;
         fs::remove_all(e.path());
     }
     clear_old_zig_cache(c);
+}
+void load_local_index(BuildCache *c) {
+    if (c->local_index_loaded) return;
+    c->local_index_loaded = true;
+    std::error_code ec;
+    for (auto &e : fs::directory_iterator(c->root, ec)) {
+        if (ec) break;
+        if (e.path().extension() != ".receipt") continue;
+        auto stem = e.path().stem().u8string();
+        if (!valid_stem(stem)) continue;
+        try {
+            std::istringstream in(read(e.path(), 256));
+            std::string magic, src_hash, obj_hash;
+            if (std::getline(in, magic) && std::getline(in, src_hash) && std::getline(in, obj_hash) &&
+                magic == "LASOBJ1" && src_hash.size() == 64 && obj_hash.size() == 64) {
+                c->local_by_hash.emplace(src_hash, stem);
+            }
+        } catch (...) {
+        }
+    }
+}
+
+bool reuse_local_by_hash(BuildCache *c, const char *stem, const char *source_hash, char obj_out[1100]) {
+    load_local_index(c);
+    auto it = c->local_by_hash.find(source_hash);
+    if (it == c->local_by_hash.end() || it->second == stem) return false;
+    try {
+        fs::path donor_obj = c->root / (it->second + ".o");
+        fs::path donor_rec = c->root / (it->second + ".receipt");
+        std::string obj_hash = digest(donor_obj);
+        std::string expected = "LASOBJ1\n" + std::string(source_hash) + "\n" + obj_hash + "\n";
+        if (read(donor_rec, 256) != expected) {
+            c->local_by_hash.erase(it);
+            return false;
+        }
+        fs::path obj = c->root / (std::string(stem) + ".o");
+        fs::path tmp = c->root / (std::string(stem) + ".o.tmp");
+        plain(tmp);
+        fs::copy_file(donor_obj, tmp, fs::copy_options::overwrite_existing);
+        replace(tmp, obj);
+        write(c->root / (std::string(stem) + ".receipt"), expected);
+        std::string s = obj.u8string();
+        if (s.size() < 1100) {
+            memcpy(obj_out, s.c_str(), s.size() + 1);
+            c->used_stems.insert(stem);
+            return true;
+        }
+    } catch (...) {
+    }
+    return false;
 }
 } // namespace
 extern "C" BuildCache *build_cache_open(const char *game_dir, const char *spec, const char *const *inputs, int n,
@@ -374,21 +434,28 @@ extern "C" int build_cache_object_ex(BuildCache *c, const char *stem, const char
                 std::string s = obj.u8string();
                 if (s.size() < 1100) {
                     memcpy(obj_out, s.c_str(), s.size() + 1);
+                    c->used_stems.insert(stem);
                     return 1;
                 }
             }
             return 0;
         }
         fs::path obj = c->root / (std::string(stem) + ".o");
-        std::string expected =
-            "LASOBJ1\n" + std::string(source_hash) + "\n" + digest(obj) + "\n";
-        if (read(c->root / (std::string(stem) + ".receipt"), 256) == expected) {
-            std::string s = obj.u8string();
-            if (s.size() < 1100) {
-                memcpy(obj_out, s.c_str(), s.size() + 1);
-                return 1;
+        fs::path rec = c->root / (std::string(stem) + ".receipt");
+        if (fs::exists(obj) && fs::exists(rec)) {
+            std::string expected =
+                "LASOBJ1\n" + std::string(source_hash) + "\n" + digest(obj) + "\n";
+            if (read(rec, 256) == expected) {
+                std::string s = obj.u8string();
+                if (s.size() < 1100) {
+                    memcpy(obj_out, s.c_str(), s.size() + 1);
+                    c->used_stems.insert(stem);
+                    return 1;
+                }
             }
         }
+        if (shareable && reuse_local_by_hash(c, stem, source_hash, obj_out))
+            return 1;
         return 0;
     } catch (...) {
         return 0;
@@ -429,11 +496,14 @@ extern "C" bool build_cache_save_object_ex(BuildCache *c, const char *stem, cons
             std::string s = obj.u8string();
             need(s.size() < 1100, "Shared object path too long.");
             memcpy(obj_out, s.c_str(), s.size() + 1);
+            c->used_stems.insert(stem);
             return true;
         }
         auto obj = c->root / (std::string(stem) + ".o");
         replace(tmp, obj);
         write(c->root / (std::string(stem) + ".receipt"), "LASOBJ1\n" + std::string(source_hash) + "\n" + hash + "\n");
+        c->used_stems.insert(stem);
+        c->local_by_hash[source_hash] = stem;
         std::string s = obj.u8string();
         if (s.size() < 1100) memcpy(obj_out, s.c_str(), s.size() + 1);
         return true;

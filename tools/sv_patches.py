@@ -111,6 +111,30 @@ def _sv_proj_aspect_s4(gen, a):
     return _sv_proj_aspect(gen, a, 4, 0xbd419264)   # ldr s4, [x19, #0x190]
 
 
+def _sv_lua_proj_matrix(gen, a):
+    # 0x700236e4b4: mov w8, #1 in f_700236e430 (Lua Camera:GetProjMatrix, registered as "fF49546D6"), right where
+    # all four camera-ref branches converge with the returned 4x4 projection matrix in v0..v3 before stp q0, q1, [sp, #48].
+    # Lua field scripts (NPC speech bubbles, world-projected UI) project 3D world positions into the 16:9 ui2d canvas
+    # [-960, +960] x [-540, +540]. Undoing the 3D camera's widescreen reshape here matches the full-width UI frustum
+    # (runtime/hle/widescreen.c, widescreen_ui_frustum_ubo), keeping speech bubbles aligned over NPCs across the full
+    # screen without clipping (issue #229). LARECOMP_SV_LUA_PROJ=0: leave the matrix untouched.
+    want = {
+        a - 0x4: 0xd63f0020,  # blr x1 (Camera::GetProjMatrix)
+        a:       0x52800028,  # mov w8, #1
+        a + 0xc: 0xad0187e0,  # stp q0, q1, [sp, #48]
+    }
+    for at, word in want.items():
+        w = struct.unpack_from('<I', gen.nso.image, at - gen.base)[0]
+        assert w == word, (hex(at), hex(w))
+    return ('{ extern void rt_sv_lua_proj_matrix(float *, float *, const float *); '
+            'float c0_[4], c1_[4], c2_[4]; '
+            'memcpy(c0_, &c->v[0], 16); memcpy(c1_, &c->v[1], 16); memcpy(c2_, &c->v[2], 16); '
+            'rt_sv_lua_proj_matrix(c0_, c1_, c2_); '
+            'memcpy(&c->v[0], c0_, 16); memcpy(&c->v[1], c1_, 16); '
+            'c->x[8] = 1u; }'
+            f'  /* {a:#x}: mov w8, #1 (Lua Camera:GetProjMatrix -> 16:9-unreshaped proj for ui2d frustum) */')
+
+
 def _sv_lua_frame_time(gen, a):
     # 0x7000b46da0: lua_pushnumber's first instruction, ldr x8, [x0, #0x10] (L->top; the game's Lua is 5.4). The
     # scripts step by a frame time of their own, the global C075A638F130352C3.S44460EB93267F798, which they set to
@@ -423,6 +447,20 @@ def sv_plugin_patches(build, base):
     return {base + o: replaced(fn, word) for o, (fn, word) in SV_PLUGIN_REPLACED.items()}
 
 
+def _sv_frame_done(gen, a):
+    # 0x7002d00120: strb w9, [x8, #0x20c] (w9 = 1), the last job of a frame of the job system that drives the main thread
+    # (run: 0x7000b47454). The next instructions read the main thread's sleep state (worker 0 + 0x514, ldar: 0 awake,
+    # 1 asleep, 2 notified) and wake it only when that isn't 2. The main thread, in its loop (0x7000b479f4), clears the
+    # state (stlr), looks at this byte and goes to sleep while it is 0: each side writes one word and reads the other's.
+    # The store is a plain one, so the CPU may do the ldar first: the job sees the old 2 and wakes nobody, the main
+    # thread sees the old 0 and sleeps - for good, every thread idle, this byte 1 (seen in a memory dump). On the
+    # Switch it doesn't show; on an M2 Pro loading a town stopped that way. A full barrier between the two.
+    w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
+    assert w == 0x39083109, hex(w)  # strb w9, [x8, #0x20c]
+    return ('{ ST8(c->x[8] + 0x20c, c->x[9]); __atomic_thread_fence(__ATOMIC_SEQ_CST); }'
+            f'  /* {a:#x}: SV 4.0.0 frame done, seen before the main thread\'s sleep state is read */')
+
+
 def sv_patches(build):
     if build.lower() in SV_BUILDS:
         return {
@@ -437,6 +475,7 @@ def sv_patches(build):
             0x7000cf11e8: _sv_proj_aspect_s16,
             0x7000cf182c: _sv_proj_half_fovy,
             0x7000cf18a4: _sv_proj_aspect_s4,
+            0x700236e4b4: _sv_lua_proj_matrix,
             0x7000b46da0: _sv_lua_frame_time,
             0x7000b92780: _sv_lua_clock_slot,
             0x7000027a64: _sv_lua_steps,
@@ -458,5 +497,6 @@ def sv_patches(build):
             0x7000e149ac: _sv_nuzlocke_hp,
             0x7000df0938: _sv_nuzlocke_exp,
             0x7000b5ddd0: _sv_lua_call,
+            0x7002d00120: _sv_frame_done,
         }
     return {}

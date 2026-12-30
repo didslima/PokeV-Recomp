@@ -15,6 +15,8 @@ namespace launcher::views {
 struct GamesViewCallbacks {
     // Triggered when the user clicks Play directly from a Ready game card.
     std::function<void(GameSlot)> on_play_slot;
+    // Optional party icon texture lookup (species, form, shiny, egg) -> ImTextureID as uint64_t (0 = fallback).
+    std::function<uint64_t(int, int, bool, bool)> lookup_party_icon;
 };
 
 void render_games_view(LauncherController &ctrl, const ui_design::FontSet &fonts,

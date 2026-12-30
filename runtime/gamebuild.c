@@ -261,6 +261,23 @@ static const char *classify_helper_error(const char *last) {
     return NULL;
 }
 
+// A frozen PyInstaller helper's last line is often just "Failed to execute script ... due to unhandled exception!",
+// with the real exception (MemoryError, ENOSPC, PermissionError...) in the traceback right above it.
+static const char *classify_helper_log(const char *path, const char *last) {
+    const char *cat = classify_helper_error(last);
+    if (cat || !path || !path[0]) return cat;
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    char buf[3072];
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, size > (long)sizeof buf - 1 ? size - (long)sizeof buf + 1 : 0, SEEK_SET);
+    size_t k = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[k] = 0;
+    return classify_helper_error(buf);
+}
+
 // A helper that failed (plat_proc_wait's r != 0): its log's last line for our log, and how it ended when that says
 // nothing or a signal ended it (the system killing it for memory writes nothing). Also fills a sanitized summary in why.
 static bool g_killed;
@@ -289,7 +306,7 @@ static void helper_failed(const char *what, int r, const char *log, char *why, s
             // and append the sanitized error category + exit status without leaking local paths.
             char base[160];
             snprintf(base, sizeof base, "%s", why[0] ? why : "build step failed");
-            const char *cat = classify_helper_error(last);
+            const char *cat = classify_helper_log(log, last);
             if (cat) snprintf(why, why_size, "%s: %s (exit status %d).", base, cat, r);
             else snprintf(why, why_size, "%s (exit status %d).", base, r);
         }

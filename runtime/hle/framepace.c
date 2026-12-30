@@ -63,6 +63,8 @@ uint32_t rt_frame_steps(uint32_t interval) {
 #define FPS60_SLOW_S 5
 #define FPS60_WARM_S 5
 bool g_za_frame_hook;    // (set by the game's frame-mode hooks, rt_za_frame_cfg / rt_pla_is_60fps: exec.c leaves its GPU timing counters alone)
+bool g_fps60_uses_fallback;  // (true only in Z-A's rt_za_frame_cfg: SV steps by real delta-time below 60 fps instead)
+bool g_sv_frame_hook;    // (set by Scarlet / Violet's rt_pla_is_60fps: main render targets stay 1920x1080 even in handheld mode)
 bool g_fps60_fell_back;  // (60 fps chosen, but this session went back to 30: runtime/ui/menu.mm says so)
 static bool fps60_holds(void) {
     extern uint64_t renderer_present_count(void);
@@ -99,6 +101,7 @@ static bool fps60_holds(void) {
 }
 int32_t rt_za_frame_cfg(int32_t cfg) {
     g_za_frame_hook = true;
+    g_fps60_uses_fallback = true;
     const char *e = ENV("LARECOMP_FPS");
     bool on = e ? atoi(e) >= 60 : fps60_holds();
     static int logged = -1;
@@ -111,6 +114,7 @@ int32_t rt_za_frame_cfg(int32_t cfg) {
 // fps60_holds, while the slots still stepped 1/60 s).
 bool rt_pla_is_60fps(void) {
     g_za_frame_hook = true;
+    g_sv_frame_hook = true;
     if (ff_factor() > 1) return true;  // (fast forward: more steps a second, not longer ones - fast_forward.c)
     const char *e = ENV("LARECOMP_FPS");
     if (e) return atoi(e) >= 60;
@@ -254,7 +258,9 @@ void rt_sv_lua_call(uint64_t L) {
     bool judge = wait && rt_sv_iv_judge_wants_scripts();
     extern bool rt_sv_cross_version_wants_scripts(void);
     bool crossver = rt_sv_cross_version_wants_scripts();
-    if (!prologue && !nuzlocke && !mark && !wait && !crossver) return;
+    extern bool rt_sv_opposite_wants_scripts(void);
+    bool opposite = rt_sv_opposite_wants_scripts();
+    if (!prologue && !nuzlocke && !mark && !wait && !crossver && !opposite) return;
     const uint8_t *reg = (const uint8_t *)(uintptr_t)(*(const uint64_t *)(uintptr_t)(L + 0x18) + 0x40);  // (as below)
     if ((reg[8] & 0x0f) != 5) return;
     uint64_t r = *(const uint64_t *)reg;
@@ -272,6 +278,8 @@ void rt_sv_lua_call(uint64_t L) {
     if (judge) rt_sv_iv_judge_script(*(const uint64_t *)gl);
     extern void rt_sv_cross_version_script(uint64_t L, uint64_t globals);
     if (crossver) rt_sv_cross_version_script(L, *(const uint64_t *)gl);
+    extern void rt_sv_opposite_script(uint64_t L, uint64_t globals);
+    if (opposite) rt_sv_opposite_script(L, *(const uint64_t *)gl);
 }
 void rt_sv_lua_frame_time(uint64_t L) {
     static int on = -1;

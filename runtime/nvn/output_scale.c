@@ -22,6 +22,7 @@
 #include "output_scale.h"
 
 extern bool g_za_frame_hook;  // (hle/framepace.c) set by the game's frame-mode hooks
+extern bool g_sv_frame_hook;  // (hle/framepace.c) set by Scarlet / Violet's rt_pla_is_60fps
 extern bool am_handheld(void);  // (services/am.c) the mode the game was told
 
 #define MAX_TEX 16384.0
@@ -429,14 +430,18 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
 double output_scale_dynamic_factor(void) { return g_dyn; }
 double output_scale_dynamic_hold_fps(void) { return g_hold_dt > 0 ? 1000 / g_hold_dt : 0; }
 
+static int g_log_mode;
+static bool g_log_hh;
+static double g_log_base_w = 1920.0, g_log_base_h = 1080.0;
 void output_scale_log(unsigned long long frame, double dw, double dh, const OutScale *o) {
     static double psx, psy, pdw, pdh;
     static int nlog;
     extern void pace_hitch(const char *why);  // pace.c: new targets at the new size, a stall
     if (psx && (o->sx != psx || o->sy != psy || dw != pdw || dh != pdh)) pace_hitch("a render scale change");
     if ((o->sx != psx || o->sy != psy || dw != pdw || dh != pdh) && nlog++ < 200)
-        LOG("[scale] frame %llu drawable %.0fx%.0f -> render scale %.3fx%.3f (reshape %d)\n", frame, dw, dh, o->sx, o->sy,
-            o->shape != 1.0);
+        LOG("[scale] frame %llu drawable %.0fx%.0f -> render scale %.3fx%.3f (mode %d, hh %d, base %.0fx%.0f, drawn %.0fx%.0f, reshape %d)\n",
+            frame, dw, dh, o->sx, o->sy, g_log_mode, g_log_hh, g_log_base_w, g_log_base_h,
+            g_log_base_w * o->sx, g_log_base_h * o->sy, o->shape != 1.0);
     psx = o->sx, psy = o->sy, pdw = dw, pdh = dh;
 }
 
@@ -450,7 +455,10 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
     if (!reshape) shape = 1.0;
     // render height in units of the Switch's 1080 lines
     double h, dyn = 1.0;
-    bool hh = g_za_frame_hook && am_handheld();  // (the game told it runs handheld: its image is 720 lines)
+    // Pokémon Scarlet & Violet allocate their main render targets at 1920x1080 even when told handheld (am_handheld()),
+    // unlike Z-A (720 lines). Multiplying by 1080/720 there made Match display render 1804x1128 on a 1203x752 Steam Deck
+    // (2.25x too many pixels; issue #264).
+    bool hh = g_za_frame_hook && !g_sv_frame_hook && am_handheld();  // (the game told it runs handheld: its image is 720 lines)
     int mode = g_settings.res_mode;
     // The user changed a setting that changes the GPU's load (the menu, the start screen; Dynamic's own steps are g_dyn,
     // not a setting): the frame pacer's 30 fps hold and backoff were learned under the old load (pace.c).
@@ -475,14 +483,20 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
             else { dyn_update(now, game_ms, win_ms, h * (hh ? 720 : 1080)); dyn = g_dyn; }
         }
         else if (mode == RES_Q75) h *= 0.75;
-        else if (mode == RES_Q25) h *= 0.25;
         else if (mode == RES_Q50) h *= 0.5;
+        else if (mode == RES_Q40) h *= 0.40;
+        else if (mode == RES_Q35) h *= 0.35;
+        else if (mode == RES_Q25) h *= 0.25;
     }
     h = fmax(h, 0.1);  // (.25x of a small window)
     // The game sizes its render targets for the screen of the mode it was told (handheld: 1280x720, else 1920x1080), and
     // sx/sy are relative to that size. A fixed N x means N times the game's own image; only "match the display" and dynamic
     // resolution come from the window in units of the docked 1080 lines and need 1080/720 for a handheld game.
     double base_w = hh ? 1280.0 : 1920.0, base_h = hh ? 720.0 : 1080.0;
+    g_log_mode = mode;
+    g_log_hh = hh;
+    g_log_base_w = base_w;
+    g_log_base_h = base_h;
     double ax = h * shape, ay = h;
     double cap = fmin(MAX_TEX / (base_w * ax), MAX_TEX / (base_h * ay));
     if (cap < 1.0) { ax *= cap; ay *= cap; }
