@@ -76,6 +76,7 @@ bool plat_self_read(uint64_t a, void *to, size_t n, size_t *got);
 enum { PLAT_PERF_GAME, PLAT_PERF_RENDER, PLAT_PERF_VSYNC };
 #ifdef _WIN32
 void plat_thread_perf_core(int role);
+void plat_switch2_connect(void);  // one asynchronous check for an unimported local Switch 2 Connect controller
 #else
 static inline void plat_thread_perf_core(int role) { (void)role; }
 #endif

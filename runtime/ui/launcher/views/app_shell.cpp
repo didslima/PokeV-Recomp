@@ -9,6 +9,7 @@
 #include "../../design/theme.h"
 #include "../../design/tokens.h"
 #include "../../cjk_font.h"
+#include "../../online_presence.h"
 #include "../../option_rows.h"
 #include "../../osk.h"
 #include "../components/dialogs.h"
@@ -760,9 +761,113 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
         ImVec2 rsz = cap->CalcTextSizeA(cap_sz, FLT_MAX, 0.0f, right_msg.c_str());
         const float rx = ds.x - ui_design::sc(16.0f) - rsz.x;
 
+        // Online player counter (clickable to toggle g_settings.online_presence; hidden until configured)
+        online_presence_set_state("launcher", is_scarlet ? "scarlet" : "violet");
+        OnlinePresenceSnapshot pres{};
+        online_presence_snapshot(&pres);
+        float left_clip_end = rx - ui_design::sc(16.0f);
+        if (pres.configured) {
+            const float pad_x = ui_design::sc(8.0f);
+            const float dot_r = ui_design::scf(4.5f);
+            const float dot_gap = ui_design::sc(4.0f);
+            const float seg_gap = ui_design::sc(8.0f);
+            char total_buf[64], v_buf[32], s_buf[32];
+            float content_w = 0.0f;
+            if (!pres.enabled) {
+                std::snprintf(total_buf, sizeof total_buf, "%s", UI_TR("Online: off", "Online: off"));
+                content_w = cap->CalcTextSizeA(cap_sz, FLT_MAX, 0.0f, total_buf).x;
+            } else if (pres.has_stats) {
+                std::snprintf(total_buf, sizeof total_buf, "Online: %d", pres.total);
+                std::snprintf(v_buf, sizeof v_buf, "%d", pres.violet);
+                std::snprintf(s_buf, sizeof s_buf, "%d", pres.scarlet);
+                content_w = cap->CalcTextSizeA(cap_sz, FLT_MAX, 0.0f, total_buf).x +
+                            seg_gap + ui_design::sc(1.0f) + seg_gap +
+                            dot_r * 2.0f + dot_gap + cap->CalcTextSizeA(cap_sz, FLT_MAX, 0.0f, v_buf).x +
+                            seg_gap +
+                            dot_r * 2.0f + dot_gap + cap->CalcTextSizeA(cap_sz, FLT_MAX, 0.0f, s_buf).x;
+            } else {
+                std::snprintf(total_buf, sizeof total_buf, "Online: --");
+                content_w = cap->CalcTextSizeA(cap_sz, FLT_MAX, 0.0f, total_buf).x;
+            }
+
+            const float pill_w = content_w + pad_x * 2.0f;
+            const float sep_x = rx - ui_design::sc(12.0f);
+            const float px = sep_x - ui_design::sc(12.0f) - pill_w;
+            left_clip_end = px - ui_design::sc(12.0f);
+
+            root_dl->AddLine(ImVec2(sep_x, main_h + ui_design::sc(10.0f)),
+                             ImVec2(sep_x, ds.y - ui_design::sc(10.0f)),
+                             ui_design::to_u32(t.border_subtle), 1.0f);
+
+            ImGui::SetCursorScreenPos(ImVec2(px, main_h + ui_design::sc(4.0f)));
+            if (ui_invisible_button("##status_online_btn",
+                                    ImVec2(pill_w, status_h - ui_design::sc(8.0f)),
+                                    ImGuiButtonFlags_EnableNav)) {
+                g_settings.online_presence = !g_settings.online_presence;
+                settings_save();
+                online_presence_set_enabled(g_settings.online_presence);
+            }
+            const bool pres_hov = ImGui::IsItemHovered();
+            const bool pres_foc = ImGui::IsItemFocused();
+            if (pres_hov) {
+                root_dl->AddRectFilled(ImVec2(px, main_h + ui_design::sc(5.0f)),
+                                       ImVec2(px + pill_w, ds.y - ui_design::sc(5.0f)),
+                                       ui_design::to_u32(t.surface_hover), ui_design::sc(ui_design::RAD_SM));
+            }
+            if (pres_foc) {
+                root_dl->AddRect(ImVec2(px - 1.0f, main_h + ui_design::sc(4.0f)),
+                                 ImVec2(px + pill_w + 1.0f, ds.y - ui_design::sc(4.0f)),
+                                 ui_design::to_u32(t.focus_ring), ui_design::sc(ui_design::RAD_SM), 0, ui_design::sc(2.0f));
+            }
+
+            float cx = px + pad_x;
+            const ImVec2 tsz = cap->CalcTextSizeA(cap_sz, FLT_MAX, 0.0f, total_buf);
+            const ImU32 txt_col = ui_design::to_u32(pres_hov ? t.text_primary
+                                                             : (pres.enabled && pres.has_stats ? t.text_secondary : t.text_muted));
+            root_dl->AddText(cap, cap_sz, ImVec2(cx, bar_cy - tsz.y * 0.5f), txt_col, total_buf);
+            cx += tsz.x;
+
+            if (pres.enabled && pres.has_stats) {
+                cx += seg_gap;
+                root_dl->AddLine(ImVec2(cx, main_h + ui_design::sc(11.0f)),
+                                 ImVec2(cx, ds.y - ui_design::sc(11.0f)),
+                                 ui_design::to_u32(t.border_subtle), 1.0f);
+                cx += ui_design::sc(1.0f) + seg_gap;
+
+                // Violet circle + count
+                root_dl->AddCircleFilled(ImVec2(cx + dot_r, bar_cy), dot_r, ui_design::game_accent_u32(false), 12);
+                cx += dot_r * 2.0f + dot_gap;
+                const ImVec2 vsz = cap->CalcTextSizeA(cap_sz, FLT_MAX, 0.0f, v_buf);
+                root_dl->AddText(cap, cap_sz, ImVec2(cx, bar_cy - vsz.y * 0.5f), txt_col, v_buf);
+                cx += vsz.x + seg_gap;
+
+                // Scarlet circle + count
+                root_dl->AddCircleFilled(ImVec2(cx + dot_r, bar_cy), dot_r, ui_design::game_accent_u32(true), 12);
+                cx += dot_r * 2.0f + dot_gap;
+                const ImVec2 ssz = cap->CalcTextSizeA(cap_sz, FLT_MAX, 0.0f, s_buf);
+                root_dl->AddText(cap, cap_sz, ImVec2(cx, bar_cy - ssz.y * 0.5f), txt_col, s_buf);
+            }
+
+            if (pres_hov) {
+                if (!pres.enabled) {
+                    ImGui::SetTooltip("%s\n%s",
+                                      UI_TR("Online counter is off.", "Contador online desligado."),
+                                      UI_TR("Click to turn on", "Clique para ligar"));
+                } else if (pres.has_stats) {
+                    ImGui::SetTooltip(UI_TR("Online now: %d (in game: %d · launcher: %d)\nViolet: %d · Scarlet: %d\nClick to turn off",
+                                            "Online agora: %d (no jogo: %d · launcher: %d)\nViolet: %d · Scarlet: %d\nClique para desligar"),
+                                      pres.total, pres.in_game, pres.in_launcher, pres.violet, pres.scarlet);
+                } else {
+                    ImGui::SetTooltip("%s\n%s",
+                                      UI_TR("Connecting to online counter...", "Conectando ao contador online..."),
+                                      UI_TR("Click to turn off", "Clique para desligar"));
+                }
+            }
+        }
+
         root_dl->AddCircleFilled(ImVec2(ui_design::sc(16.0f), bar_cy), ui_design::scf(4.0f), ui_design::to_u32(dot_col), 12);
         ImVec2 lsz = cap->CalcTextSizeA(cap_sz, FLT_MAX, 0.0f, left_msg.c_str());
-        root_dl->PushClipRect(ImVec2(ui_design::sc(28.0f), main_h), ImVec2(std::max(ui_design::sc(120.0f), rx - ui_design::sc(16.0f)), ds.y), true);
+        root_dl->PushClipRect(ImVec2(ui_design::sc(28.0f), main_h), ImVec2(std::max(ui_design::sc(120.0f), left_clip_end), ds.y), true);
         root_dl->AddText(cap, cap_sz, ImVec2(ui_design::sc(28.0f), bar_cy - lsz.y * 0.5f),
                          ui_design::to_u32(t.text_secondary), left_msg.c_str());
         root_dl->PopClipRect();

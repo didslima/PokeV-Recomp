@@ -43,7 +43,10 @@ jobs:
             mingw-w64-ucrt-x86_64-lld
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-binutils
-            mingw-w64-ucrt-x86_64-sdl3
+            patch
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-libusb
             mingw-w64-ucrt-x86_64-vulkan-devel
             mingw-w64-ucrt-x86_64-vulkan-loader
             mingw-w64-ucrt-x86_64-shaderc
@@ -95,7 +98,7 @@ jobs:
           path: |
             build/deps-win
             !build/deps-win/src
-          key: win-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/build_deps_windows.sh') }}
+          key: win-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/build_deps_windows.sh', 'tools/sdl3-8bitdo-2c.patch') }}
 
       - name: Cache Windows SDK Downloads
         uses: actions/cache@v4
@@ -208,9 +211,17 @@ jobs:
                   "PokeV-Recomp/DejaVuSans.ttf",
                   "PokeV-Recomp/DejaVuSans-Bold.ttf",
                   "PokeV-Recomp/DejaVu-LICENSE.txt",
+                  "PokeV-Recomp/SDL3.dll",
+                  "PokeV-Recomp/libusb-1.0.dll",
+                  "PokeV-Recomp/SDL3-LICENSE.txt",
+                  "PokeV-Recomp/libusb-COPYING.txt",
               ]
               for req in required:
                   assert req in names, f"Missing required ZIP entry: {req}"
+
+              # A stock SDL can load successfully but omit the Switch 2 driver.
+              for dll in ("SDL3.dll", "libusb-1.0.dll"):
+                  assert zf.read(f"PokeV-Recomp/{dll}") == (Path("build/deps-win/bin") / dll).read_bytes(), dll
 
               # the HD pack maker's tools: the pinned official releases (tools/za/hdtools.sha256, dist.sh)
               import hashlib

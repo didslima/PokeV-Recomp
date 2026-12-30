@@ -30,6 +30,7 @@
 #include "option_rows.h"
 #include "osk.h"
 #include "pad_nav.h"
+#include "online_presence.h"
 #include "updater.h"
 #include "../services/net_common.h"
 #ifdef RT_METAL
@@ -107,7 +108,7 @@ static const char *build_version(const uint8_t id[8]) { return game_identity_sup
 static bool build_is_za(const uint8_t id[8]) { return build_version(id) != NULL; }
 // The release tag this build is (also names the release files; Makefile / tools/bundle_macos.sh / make_dmg.sh read
 // it): PokeV-Recomp's v<major>.<minor>.<patch> (didslima/PokeV-Recomp releases).
-#define LARECOMP_VERSION "v0.31.1"
+#define LARECOMP_VERSION "v0.31.2"
 extern "C" const char *rt_version(void) { return LARECOMP_VERSION; }  // (runtime/main.c: the log's first line)
 extern "C" const char *larecomp_version(void) { return LARECOMP_VERSION; }  // (the shader caches' tag)
 
@@ -1371,9 +1372,9 @@ static bool copy_save_tree(const std::string &src, const std::string &dst) {
         if (is_dir(a)) { ok &= copy_save_tree(a, b); continue; }
         FILE *in = fopen(a.c_str(), "rb"), *out = in ? fopen(b.c_str(), "wb") : NULL;
         if (in && out) {
-            char buf[65536];
+            std::vector<char> buf(65536);  // (not on the stack: this recurses on a thread with a 512 KB stack on macOS)
             size_t k;
-            while ((k = fread(buf, 1, sizeof buf, in)) > 0) ok &= fwrite(buf, 1, k, out) == k;
+            while ((k = fread(buf.data(), 1, buf.size(), in)) > 0) ok &= fwrite(buf.data(), 1, k, out) == k;
         } else {
             ok = false;
         }
@@ -3821,6 +3822,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     g_start_screen = 1;
     settings_load();
     lang_update();
+    online_presence_start(rt_data_root(), g_settings.online_presence);
+    online_presence_set_state("launcher", active_slot_name());
     static bool update_checked;  // (once per launch, not again after a "Title screen" reboot)
     if (!update_checked) {
         update_checked = true;

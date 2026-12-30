@@ -66,7 +66,7 @@ Run the game at 2x or 3x. Hold **Tab**, or press both sticks together on a contr
 - **Mods:** install them from the start screen, then turn each one on or off per game.
   [Pokémon Compass](#pokemon-compass) works too.
 - **Both games in one place:** Scarlet and Violet side by side, with separate saves.
-- **Your controller:** Xbox, PlayStation, Switch Pro and Steam Deck, or keyboard and mouse with keys you choose.
+- **Your controller:** Xbox, PlayStation, Switch Pro, [Switch 2 Pro on Windows via USB](docs/BUILD-windows.md#switch-2-pro-controller) and Steam Deck, or keyboard and mouse with keys you choose.
 - **Four languages** for the start screen and settings: English, Portuguese, Spanish and Simplified Chinese.
 
 ### 💀 Nuzlocke mode
@@ -358,12 +358,14 @@ copyright notice. That license does not cover the games or the components below,
 | `zaimport`, the save and game-file helper, with [PKHeX.Core](https://github.com/kwsch/PKHeX) ([source](tools/zaimport)) | GPL v3 or later |
 | `zaprompts` and `zahd`, the button-icon and HD-texture helpers, with [ooz](https://github.com/powzix/ooz) ([source](tools/za), [ooz](third_party/ooz)) | GPL v3 or later |
 | [FFmpeg](https://ffmpeg.org) | LGPL |
+| [SDL3](https://github.com/libsdl-org/SDL) | zlib |
+| [libusb](https://github.com/libusb/libusb) (Windows) | LGPL 2.1 or later |
 | [Intel XeSS](third_party/xess) | [Intel Simplified Software License](third_party/xess/LICENSE.txt) (binary only) |
 | [AMD FSR 2](third_party/fsr2), [FidelityFX FSR 3](third_party/FidelityFX), [Dear ImGui](third_party/imgui), [SMAA](third_party/smaa), [pokopia-coop](third_party/pokopia-coop), [Ryujinx parts](third_party/ryujinx) | MIT or similar, in each folder |
 | [Fonts](third_party/fonts): Baloo 2, BIZ UDPGothic, Noto Sans SC, DejaVu | SIL OFL 1.1; DejaVu has its own |
 
 The GPL helpers are separate programs that the start screen runs. Their complete source is in this repository. The
-releases also use SDL3, Vulkan Memory Allocator, Shaderc, XeGTAO and LibHac. The HD texture tools are listed in
+releases also use Vulkan Memory Allocator, Shaderc, XeGTAO and LibHac. The HD texture tools are listed in
 [HD-TEXTURES.md](docs/HD-TEXTURES.md).
 
 ## Legal notice

@@ -186,6 +186,7 @@ typedef struct {
     bool net_enabled;             // false: offline state and coherent network errors; true: native sockets/DNS/TLS
     char net_redirect_host[128];  // optional hostname/endpoint redirect for NPLN/Nintendo hosts (only when net_enabled)
     char net_ca_file[512];        // optional additional CA PEM file for TLS verification (never disables verification)
+    bool online_presence;         // anonymous 1-per-machine online counter in the launcher (on by default; click pill to toggle)
 } Settings;
 
 
