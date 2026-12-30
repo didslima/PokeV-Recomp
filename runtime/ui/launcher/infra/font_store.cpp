@@ -21,6 +21,14 @@ constexpr const char *kExtendedFonts[] = {
     "nintendo_ext_003.ttf",
 };
 
+// (one group per SharedFontType of runtime/hle/pl.c: either name serves)
+constexpr const char *kCjkFonts[][2] = {
+    {"nintendo_udsg-r_org_zh-cn_003.bfttf", "nintendo_udsg-r_org_zh-cn_003.ttf"},
+    {"nintendo_udsg-r_ext_zh-cn_003.bfttf", "nintendo_udsg-r_ext_zh-cn_003.ttf"},
+    {"nintendo_udjxh-db_zh-tw_003.bfttf", "nintendo_udjxh-db_zh-tw_003.ttf"},
+    {"nintendo_udsg-r_ko_003.bfttf", "nintendo_udsg-r_ko_003.ttf"},
+};
+
 fs::path to_fs_path(const std::string &u8) {
 #if defined(__cpp_char8_t)
     return fs::path(std::u8string(u8.begin(), u8.end()));
@@ -45,6 +53,11 @@ bool font_is_recognized_name(const std::string &low) {
     for (const char *n : kExtendedFonts) {
         if (low == n) return true;
     }
+    for (const auto &group : kCjkFonts) {
+        for (const char *n : group) {
+            if (low == n) return true;
+        }
+    }
     return false;
 }
 
@@ -63,6 +76,10 @@ FontStatus font_store_status(const std::string &fonts_dir) {
             st.has_extended = true;
             break;
         }
+    }
+    st.has_cjk = true;
+    for (const auto &group : kCjkFonts) {
+        st.has_cjk &= fs::is_regular_file(dir / group[0], ec) || fs::is_regular_file(dir / group[1], ec);
     }
     return st;
 }
@@ -127,6 +144,12 @@ int font_store_remove_all(const std::string &fonts_dir) {
     for (const char *n : kExtendedFonts) {
         ec.clear();
         if (fs::remove(dir / n, ec)) removed++;
+    }
+    for (const auto &group : kCjkFonts) {
+        for (const char *n : group) {
+            ec.clear();
+            if (fs::remove(dir / n, ec)) removed++;
+        }
     }
     return removed;
 }
