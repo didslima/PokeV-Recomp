@@ -165,6 +165,7 @@ typedef struct {
     bool sv_trade_evo_level;  // Scarlet/Violet: trade evolutions by level (launcher: Cheats > Training, F1 > Cheats;
                               // runtime/hle/sv_cheats.c); off
     bool battle_tower;      // Scarlet/Violet Battle Tower (runtime/hle/sv_battle_tower.c): the academy's tournament, from the next start
+    int nuzlocke_rules_off;   // Nuzlocke rules a new run starts with turned off (bit per NuzlockeRule); start screen; 0
     bool nuzlocke_watermark;  // Scarlet/Violet Nuzlocke mode: its mark in the corner while playing (runtime/hle/sv_nuzlocke_mark.c); on
     bool exp_share;         // Scarlet/Violet: party-wide Exp. Share (launcher: Cheats > Training, F1 > Cheats); on, forced off in Nuzlocke
     bool sv_iv_judge;       // Scarlet/Violet: the Boxes' Judge from the start, IVs as numbers (runtime/hle/sv_iv_judge.c); off

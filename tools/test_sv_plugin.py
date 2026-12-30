@@ -28,7 +28,7 @@ C = r'''
 
 Settings g_settings = {.exp_share = true};
 static bool g_nuz_strict;
-bool rt_sv_nuzlocke_strict(void) { return g_nuz_strict; }
+bool rt_sv_nuzlocke_rule(int rule) { (void)rule; return g_nuz_strict; }
 bool rt_sv_exp_share_enabled(void);
 void settings_load(void) {}
 bool settings_list_has(const char *list, const char *name) {

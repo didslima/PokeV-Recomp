@@ -30,6 +30,7 @@
 
 extern "C" {
 #include "settings.h"
+#include "../../nuzlocke_rules_text.h"
 uint32_t rt_sv_shiny_tier_step(uint32_t rate, int dir);
 int rt_sv_shiny_tier_label(char *out, size_t n, uint32_t rate);
 }
@@ -1218,7 +1219,7 @@ void render_nuzlocke_subtab(LauncherController &ctrl, const ui_design::FontSet &
     for (const auto &d : nuz.dead) cjk_want(d.name.c_str(), nullptr);
     for (const auto &e : nuz.recent_events) cjk_want(e.text.c_str(), nullptr);
 
-    // Run status card (strictly read-only on nuzlocke.txt)
+    // Run status card (of nuzlocke.txt, only the rules turned off are written)
     if (ui::card_begin("##tools_nuz_card", ImVec2(0.0f, 0.0f),
                        ui_design::game_accent(nuz_slot == GameSlot::Scarlet), ImGuiWindowFlags_NoScrollbar)) {
         if (fonts.h2) ImGui::PushFont(fonts.h2);
@@ -1257,8 +1258,8 @@ void render_nuzlocke_subtab(LauncherController &ctrl, const ui_design::FontSet &
         if (nuz.state == NuzlockeState::None) {
             ui::empty_state("##tools_nuz_empty", ui_design::Icon::Tools,
                             UI_TR("No Nuzlocke run found for this game", "Nenhuma run de Nuzlocke encontrada"),
-                            UI_TR("Start or configure a Nuzlocke run from the in-game F1 menu. This view is strictly read-only and never modifies your run file.",
-                                  "Inicie ou configure uma run de Nuzlocke no menu F1 dentro do jogo. Esta tela é somente leitura e nunca altera seu arquivo de run."));
+                            UI_TR("Pick Nuzlocke when you enroll in a new adventure. Its rules can be changed here afterwards.",
+                                  "Escolha Nuzlocke ao se matricular numa nova aventura. Depois as regras podem ser mudadas aqui."));
         } else {
             char b_areas[32], b_fam[32], b_dead[32];
             std::snprintf(b_areas, sizeof b_areas, "%zu", nuz.areas.size());
@@ -1304,24 +1305,122 @@ void render_nuzlocke_subtab(LauncherController &ctrl, const ui_design::FontSet &
 
         ui::divider(ui_design::SP_3);
 
-        // Nuzlocke watermark preference (saved in larecomp.ini)
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bg_sidebar);
-        ImGui::PushStyleColor(ImGuiCol_Border, t.border_subtle);
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ui_design::sc(ui_design::RAD_MD));
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui_design::sc(ui_design::SP_4), ui_design::sc(ui_design::SP_3)));
-        if (ImGui::BeginChild("##tools_nuz_wm_row", ImVec2(0.0f, 0.0f),
-                              ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY, ImGuiWindowFlags_NoScrollbar)) {
-            bool wm = cb.get_nuzlocke_watermark ? cb.get_nuzlocke_watermark() : false;
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextColored(t.text_primary, "%s", UI_TR("Show Nuzlocke watermark in-game", "Mostrar marca d'água Nuzlocke no jogo"));
-            ui::align_right(ui_design::sc(44.0f));
-            if (ui::toggle_switch("##nuz_wm_tog", &wm, true)) {
-                if (cb.set_nuzlocke_watermark) cb.set_nuzlocke_watermark(wm);
-            }
+        // The rules: the toggles of the run under way, or with none, those a new run starts with. How they work together
+        // is behind a show / hide button, as the trade evolutions' guide.
+        const bool of_run = nuz.state == NuzlockeState::Active;
+        const bool editable = !of_run || (nuz.format_version == 2 && nuz.checksum_valid);
+        const unsigned off = of_run ? nuz.rules_off : cb.get_nuzlocke_rules_off ? cb.get_nuzlocke_rules_off() : 0;
+        const auto heading = [&](const char *text) {
+            if (fonts.body_bold) ImGui::PushFont(fonts.body_bold);
+            ImGui::TextColored(t.text_primary, "%s", text);
+            if (fonts.body_bold) ImGui::PopFont();
+            ImGui::Spacing();
+        };
+        heading(of_run ? UI_TR("Rules of this run", "Regras desta run") : UI_TR("Rules for new runs", "Regras das próximas runs"));
+
+        static bool guide_open = false;
+        if (ui::button("##nuz_guide_btn",
+                       guide_open ? UI_TR("Hide how the rules work", "Ocultar como as regras funcionam")
+                                  : UI_TR("Show how the rules work", "Mostrar como as regras funcionam"),
+                       ui::ButtonVariant::Ghost, true, guide_open ? ui_design::Icon::ChevUp : ui_design::Icon::ChevDown,
+                       0.0f, ui_design::sc(26.0f)))
+            guide_open = !guide_open;
+        if (guide_open) {
+            const auto explain = [&](const NuzlockeText &text) {
+                ImGui::TextColored(t.text_primary, "%s", text.label);
+                ImGui::PushStyleColor(ImGuiCol_Text, t.text_secondary);
+                ImGui::TextWrapped("%s", text.desc);
+                ImGui::PopStyleColor();
+                ImGui::Spacing();
+            };
+            ImGui::Spacing();
+            for (int i = 0; i < NUZLOCKE_HOW; i++) explain(nuzlocke_how_text(i));
         }
-        ImGui::EndChild();
-        ImGui::PopStyleVar(2);
-        ImGui::PopStyleColor(2);
+
+        ImGui::Spacing();
+
+        // A card each, the two locked ones first, then the rest by their names in the language shown. Its (i) says what
+        // the rule does: under the mouse as a tooltip, and on A / click as one that stays until B / a click elsewhere.
+        struct Card { NuzlockeText text; int rule; };  // rule -1: locked, -2: the watermark (larecomp.ini)
+        constexpr int kCards = NUZ_RULES + 3;
+        Card cards[kCards] = {{nuzlocke_death_text(), -1}, {nuzlocke_solo_text(), -1}};
+        cards[kCards - 1] = {{UI_TR("Show Nuzlocke watermark in-game", "Mostrar marca d'água Nuzlocke no jogo"),
+                              UI_TR("A small mark in the bottom left corner while you play. Only to be seen: the rules are the same without it.",
+                                    "Uma pequena marca no canto inferior esquerdo enquanto você joga. É só visual: sem ela as regras são as mesmas.")},
+                             -2};
+        for (int r = 0; r < NUZ_RULES; r++) cards[r + 2] = {nuzlocke_rule_text(r), r};
+        std::sort(cards + 2, cards + NUZ_RULES + 2,
+                  [](const Card &x, const Card &y) { return std::strcmp(x.text.label, y.text.label) < 0; });
+
+        const float room = ImGui::GetContentRegionAvail().x;
+        const int cols = room >= ui_design::sc(840.0f) ? 3 : room >= ui_design::sc(540.0f) ? 2 : 1;
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(ui_design::sc(4.0f), ui_design::sc(4.0f)));
+        if (ImGui::BeginTable("##nuz_rules", cols, ImGuiTableFlags_SizingStretchSame)) {
+            for (int i = 0; i < kCards; i++) {
+                const Card &c = cards[i];
+                ImGui::TableNextColumn();
+                ImGui::PushID(i);
+                ImDrawList *dl = ImGui::GetWindowDrawList();
+                const ImVec2 pos = ImGui::GetCursorScreenPos();
+                const float w = ImGui::GetContentRegionAvail().x, h = ui_design::sc(60.0f);
+                const float pad = ui_design::sc(12.0f), info = ui_design::sc(28.0f), tog_w = ui_design::sc(38.0f);
+                const float right_w = c.rule == -1 ? ImGui::CalcTextSize(UI_TR("always", "sempre")).x : tog_w;
+                const float right_x = pos.x + w - pad - right_w, info_x = right_x - ui_design::sc(8.0f) - info;
+                dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + h), ui_design::to_u32(t.bg_sidebar), ui_design::sc(ui_design::RAD_MD));
+                dl->AddRect(pos, ImVec2(pos.x + w, pos.y + h), ui_design::to_u32(t.border_subtle), ui_design::sc(ui_design::RAD_MD));
+
+                const float text_w = std::max(ui_design::sc(40.0f), info_x - pos.x - pad - ui_design::sc(6.0f));
+                const ImVec2 label_size = ImGui::CalcTextSize(c.text.label, nullptr, false, text_w);
+                dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(pos.x + pad, pos.y + (h - label_size.y) * 0.5f),
+                            ui_design::to_u32(t.text_primary), c.text.label, nullptr, text_w);
+
+                ImGui::SetCursorScreenPos(ImVec2(info_x, pos.y + (h - info) * 0.5f));
+                if (ui::button("##info", "", ui::ButtonVariant::Ghost, true, std::nullopt, info, info))
+                    ImGui::OpenPopup("##info_tip");
+                const bool hovered = ImGui::IsItemHovered();
+                ui_design::draw_icon(dl, ui_design::Icon::Info, ImVec2(info_x + info * 0.5f, pos.y + h * 0.5f),
+                                     ui_design::sc(16.0f), ui_design::to_u32(t.text_secondary));
+                const auto tip = [&]() {
+                    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ui_design::sc(320.0f));
+                    ImGui::TextUnformatted(c.text.desc);
+                    ImGui::PopTextWrapPos();
+                };
+                if (ImGui::BeginPopup("##info_tip")) {
+                    tip();
+                    if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+                        ImGui::CloseCurrentPopup();  // (as the launcher's dialogs: B / Escape)
+                    ImGui::EndPopup();
+                } else if (hovered) {
+                    ImGui::BeginTooltip();
+                    tip();
+                    ImGui::EndTooltip();
+                }
+
+                if (c.rule == -1) {
+                    dl->AddText(ImVec2(right_x, pos.y + (h - ImGui::GetFontSize()) * 0.5f), ui_design::to_u32(t.text_muted),
+                                UI_TR("always", "sempre"));
+                } else if (c.rule == -2) {
+                    bool wm = cb.get_nuzlocke_watermark ? cb.get_nuzlocke_watermark() : false;
+                    ImGui::SetCursorScreenPos(ImVec2(right_x, pos.y + (h - ui_design::sc(20.0f)) * 0.5f));
+                    if (ui::toggle_switch("##nuz_wm_tog", &wm, true) && cb.set_nuzlocke_watermark) cb.set_nuzlocke_watermark(wm);
+                } else {
+                    bool on = !(off >> c.rule & 1);
+                    ImGui::SetCursorScreenPos(ImVec2(right_x, pos.y + (h - ui_design::sc(20.0f)) * 0.5f));
+                    if (ui::toggle_switch("##nuz_rule", &on, editable)) {
+                        if (!of_run) {
+                            if (cb.set_nuzlocke_new_rule) cb.set_nuzlocke_new_rule(c.rule, on);
+                        } else if (cb.set_nuzlocke_rule && cb.set_nuzlocke_rule(nuz_slot, c.rule, on))
+                            last_nuz_frame = -100;  // (read again on the next frame)
+                    }
+                }
+                ImGui::SetCursorScreenPos(pos);
+                ImGui::Dummy(ImVec2(w, h));
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+        ImGui::PopStyleVar();
+        ImGui::Spacing();
     }
     ui::card_end();
 }

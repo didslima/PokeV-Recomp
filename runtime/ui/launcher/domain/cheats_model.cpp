@@ -78,8 +78,8 @@ std::vector<CheatEntry> default_cheat_catalog() {
          false, 0, 0, true, 0, false, false, true},
         // Exp. Share toggle: g_settings.exp_share (runtime/sv_plugin.c), also in F1 > Cheats. Forced off in Nuzlocke.
         {"exp_share", CHEAT_CAT_TRAINING, "Exp. Share", "Exp. Share",
-         "Share battle experience with the whole party (on by default). Turn off so only Pokémon that enter battle earn experience. Always off in Nuzlocke mode.",
-         "Divide a experiência da batalha com o time inteiro (ligado por padrão). Desligue para que só os Pokémon que entram em batalha ganhem experiência. Sempre desligado no modo Nuzlocke.",
+         "Share battle experience with the whole party (on by default). Turn off so only Pokémon that enter battle earn experience. Off in Nuzlocke mode unless that rule is turned off.",
+         "Divide a experiência da batalha com o time inteiro (ligado por padrão). Desligue para que só os Pokémon que entram em batalha ganhem experiência. Desligado no modo Nuzlocke, a menos que essa regra seja desativada.",
          false, 0, 0, true, 0, false, false, true},
         // Trade evolutions by level: g_settings.sv_trade_evo_level (runtime/hle/sv_cheats.c), also in F1 > Cheats.
         {"trade_evolution", CHEAT_CAT_GAMEPLAY, "Trade evolutions by level", "Evoluções por troca por nível",
