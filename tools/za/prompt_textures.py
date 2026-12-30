@@ -512,7 +512,7 @@ if args.raid_tables:
     except (ValueError, struct.error, IndexError) as e:  # (as --zukan-units: unreadable game files end the run cleanly)
         sys.exit(f'raid tables: {e}')
     tmp = args.raid_tables + '.new'
-    with open(tmp, 'w') as f: f.write(sv_raid_tables.text(tables, rows))
+    with open(tmp, 'w', encoding='utf-8', newline='\n') as f: f.write(sv_raid_tables.text(tables, rows))
     os.replace(tmp, args.raid_tables)
     print('raid tables:', sum(len(t) for t in tables.values()), 'entries', flush=True)
     sys.exit(0)
