@@ -8,6 +8,7 @@
 #import <Metal/Metal.h>
 #import <MetalFX/MetalFX.h>
 #include "output_scale.h"
+#include "photo.h"
 #import <QuartzCore/CAMetalLayer.h>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_metal.h>
@@ -1200,7 +1201,7 @@ static bool g_save_upright;  // (set around saves of the window image: test shot
 void renderer_save_texture(id<MTLTexture> tex, const char *path) {
     NSUInteger w = tex.width, h = tex.height;
     float shot_crop[4] = {0, 0, 1, 1};
-    if (strstr(path, "frame_")) {
+    if (strstr(path, "frame_") || strstr(path, "photos/")) {  // (the game image: the presented crop)
         memcpy(shot_crop, g_shot_crop, sizeof shot_crop);
         shot_crop[0] *= g_shot_frac[0]; shot_crop[1] *= g_shot_frac[1]; shot_crop[2] *= g_shot_frac[0]; shot_crop[3] *= g_shot_frac[1];
         w = (NSUInteger)(w * shot_crop[2]); h = (NSUInteger)(h * shot_crop[3]);
@@ -1507,6 +1508,12 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
     if (shot_every < 0) { const char *e = getenv("LARECOMP_SCREENSHOT_EVERY"); shot_every = e ? atol(e) : 0; }
     extern void rt_sv_world_detail_at(uint64_t frame);  // (hle/npc_detail.c: LARECOMP_WORLD_DETAIL_AT, a test)
     rt_sv_world_detail_at(frame);
+    if (b && b->tex && photo_take_request()) {  // the in-game camera (photo.h): the game image, no overlay
+        char path[256];
+        photo_next_path(path, sizeof path);
+        save_png(b->tex, path);
+        LOG("[photo] %s %s\n", SDL_GetPathInfo(path, NULL) ? "saved" : "could not save", path);
+    }
     if (b && b->tex) {  // LARECOMP_SHOT_AT=<frame>,<frame>,... (ascending): the game image at those frames -> build/frames/frame_N.png
         static const char *next;
         static int init;
