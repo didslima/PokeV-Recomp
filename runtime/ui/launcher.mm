@@ -3763,7 +3763,7 @@ static void add_card_pick(const std::string &path) {
     pthread_mutex_unlock(&g_lock);
 }
 static void SDLCALL picked_cards_shell(void *, const char *const *files, int) {
-    for (int i = 0; files && files[i]; i++) add_card_pick(files[i]);
+    for (const std::string &p : launcher::dialog_paths(files)) add_card_pick(p);  // (closed: nothing)
 }
 static void SDLCALL picked_fonts_shell(void *, const char *const *files, int) {
     const std::vector<std::string> picks = launcher::dialog_paths(files);
