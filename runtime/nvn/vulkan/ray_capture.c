@@ -945,7 +945,7 @@ char *world_geometry(uint32_t outputs, int kind, int cutout, bool hasCB7) {
             " vec4 tr=%s;\n"
             " vec2 uv=((face==0u?(a0[0].xy+a0[1].xy+a0[2].xy)/3.:center)-tr.zw)*tr.xy;\n"
             " rgb=packUnorm4x8(vec4(textureLod(leaf,vec2(uv.x,1.-uv.y),3.).rgb,1.));\n",transform);
-    if(separateMask)pos+=snprintf(s+pos,16384-pos," if(enabled[0]==507u){\n");
+    if(separateMask)pos+=snprintf(s+pos,16384-pos," if(enabled[0]>=384u&&enabled[0]<=507u){\n");
     if (separateMask || (cutout>0 && mode!=WORLD_SOLID))
         pos+=snprintf(s+pos,16384-pos,
             " vec4 tr=%s; vec2 uv[3];\n"

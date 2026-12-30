@@ -2675,6 +2675,21 @@ static char *cypress_fork_source(const char *src){
     return result;
 }
 static char *mineral_source(const char *src){
+    static const char blendKey[]="r7 = as_u(fma(as_f(r9), as_f(r2), as_f(r15)));";
+    // At this point r9 still holds the authored layer weight. r4/5/6
+    // hold linear albedo, r7 roughness and r13 the material metal level.
+    static const char spire[]=
+    "\n    if(rscale[20].w==18.){\n"
+    "        float mixLayer=clamp(as_f(r9),0.,1.);\n"
+    "        float cliff=mix(rscale[20].x,rscale[20].y,mixLayer);\n"
+    "        vec3 base=vec3(as_f(r4),as_f(r5),as_f(r6));\n"
+    "        float l=dot(base,vec3(.2126,.7152,.0722));\n"
+    "        vec3 shale=vec3(1.075,1.,.945)*clamp(.070+.94*l,.074,.139);\n"
+    "        vec3 color=mix(base,shale,cliff);\n"
+    "        r4=as_u(color.r); r5=as_u(color.g); r6=as_u(color.b);\n"
+    "        r7=as_u(mix(as_f(r7),.76,cliff));\n"
+    "        r13=as_u(mix(as_f(r13),.015,cliff));\n"
+    "    }\n";
     static const char uvKey[]="    { vec4 t = texture(t0, uvs(vec2(as_f(r23), as_f(r24)), rscale[1]));";
     static const char finalKey[]="r9 = as_u((as_f(r7) * as_f(r9)));";
     static const char uv[]=
@@ -2725,9 +2740,12 @@ static char *mineral_source(const char *src){
        !strstr(src,"texture(t1, uvs(vec2(as_f(r23), as_f(r24)), rscale[2]))")||
        !strstr(src,"r18 = as_u((as_f(r18) * as_f(cb7[9][3])))"))return NULL;
     b+=strlen(finalKey);
-    size_t size=strlen(src)+sizeof uv+sizeof body;
+    const char *c=strstr(b,blendKey);
+    if(c)c+=strlen(blendKey);
+    size_t size=strlen(src)+sizeof uv+sizeof body+sizeof spire;
     char *out=malloc(size);
-    if(out)snprintf(out,size,"%.*s%s%.*s%s%s",(int)(a-src),src,uv,(int)(b-a),a,body,b);
+    if(out && c)snprintf(out,size,"%.*s%s%.*s%s%.*s%s%s",(int)(a-src),src,uv,(int)(b-a),a,body,(int)(c-b),b,spire,c);
+    else if(out)snprintf(out,size,"%.*s%s%.*s%s%s",(int)(a-src),src,uv,(int)(b-a),a,body,b);
     return out;
 }
 
@@ -10426,21 +10444,6 @@ static void draw_(CmdRec *r, bool indexed) {
                     }
                 }
             }
-            bool blade=pr->world_kind==5;
-            bool leaves=tag==1 && pr->world_kind==1 && pr->world_cutout>0 &&
-                        !(pr->world_cutout&WORLD_SOLID);
-            if ((blade || leaves) && capture_row[2]==1) {
-                static int opacity[2]={-1,-1};
-                int *value=&opacity[leaves];
-                if (*value<0) {
-                    const char *s=leaves ? ENV("LARECOMP_WORLD_LEAF_TRANSMISSION") :
-                                           ENV("LARECOMP_WORLD_GRASS_TRANSMISSION");
-                    float t=s?strtof(s,NULL):0.f;
-                    *value=t>=.02f && t<=.5f ? (int)lroundf((1.f-t)*255.f) : 0;
-                    if (*value) LOG("[world] %s normal transmittance %.3f\n",leaves?"leaf":"blade",1.f-*value/255.f);
-                }
-                if (*value) capture_row[2]=(float)(256+*value);
-            }
             bool movingCypress=false;
             // The cypress coverage pass clips leaf cards separately, so the
             // G-buffer shader looks solid. Reuse its native t2 mask for rays.
@@ -10474,6 +10477,26 @@ static void draw_(CmdRec *r, bool indexed) {
                     }
                     if(match){capture_row[2]=507.f;break;}
                 }
+            }
+            // The split coverage programs above use a separate depth mask.
+            // Keep the 507 sentinel for opaque leaves and carry the selected
+            // transmittance in the same range as ordinary masked leaves.
+            bool blade=pr->world_kind==5;
+            bool splitLeaf=capture_row[2]==507.f && ENV("LARECOMP_WORLD_PAINT") &&
+                           (!ENV("SCARLET_WARM_LEAF") || atof(ENV("SCARLET_WARM_LEAF"))>0.);
+            bool leaves=splitLeaf || (tag==1 && pr->world_kind==1 && pr->world_cutout>0 &&
+                        !(pr->world_cutout&WORLD_SOLID));
+            if ((blade || leaves) && (capture_row[2]==1 || splitLeaf)) {
+                static int opacity[2]={-1,-1};
+                int *value=&opacity[leaves];
+                if (*value<0) {
+                    const char *s=leaves ? ENV("LARECOMP_WORLD_LEAF_TRANSMISSION") :
+                                           ENV("LARECOMP_WORLD_GRASS_TRANSMISSION");
+                    float t=s?strtof(s,NULL):0.f;
+                    *value=t>=.02f && t<=.5f ? (int)lroundf((1.f-t)*255.f) : 0;
+                    if (*value) LOG("[world] %s normal transmittance %.3f\n",leaves?"leaf":"blade",1.f-*value/255.f);
+                }
+                if (*value) capture_row[2]=(float)(256+*value);
             }
             // Keep only landscape and static scenery. Neither guest buffer
             // pointers nor instance numbers alone identify a placed mesh.
@@ -10590,6 +10613,26 @@ static void draw_(CmdRec *r, bool indexed) {
             mineralProfile.value[1]=.45f;
             mineralProfile.value[3]=17.f;
             profiles[9]=&mineralProfile;
+        }
+        // The small dark region 04 rock can be either side of a blend.
+        // Require the color, normal and roughness together on the same side.
+        if(pr->paint_cliff && !profiles[9] &&
+           (!ENV("LARECOMP_WORLD_PAINT_SHALE") || atoi(ENV("LARECOMP_WORLD_PAINT_SHALE")))){
+            for(int j=0;j<2;j++){
+                const int slots[]={j?3:0,j?2:1,j?7:6};
+                const uint64_t ids[]={0x6d4de2952699f93cull,0x4b5eab3c873770deull,0x49aab5afab18abd1ull};
+                bool exact=true;
+                for(int k=0;k<3 && exact;k++){
+                    NvnTexture *map=shader_texture_object(1,&pr->fi->tex[slots[k]]);
+                    const TexBackend *be=map?map->backend:NULL;
+                    exact=be && be->data_hash==ids[k] && !be->hd;
+                }
+                if(exact){
+                    mineralProfile.value[j]=1.f;
+                    mineralProfile.value[3]=18.f;
+                    profiles[9]=&mineralProfile;
+                }
+            }
         }
     }
     SurfaceProfile lampExtent={0},lampAddress={0};
@@ -14097,15 +14140,26 @@ static void ssgi_apply(TexBackend *tb) {
             material=post_view(decoded);
         }
         VkImageView base=ssgi.albedo;
+        // A curtained interior with no exterior channel can still have
+        // working wall lamps. Do not treat ordinary baked light as emission.
+        uint64_t fHall=vk_frame_counter();
+        const Apertures *opening=window_set+(fHall&1);
+        bool closedHall=world_relight && !room_active && material && world_stencil && world_aux &&
+               opening->frame==fHall && opening->count>=2 &&
+               world_pc[24]==0 && world_pc[25]==0 && world_pc[26]==0 &&
+               gtao_env("LARECOMP_WORLD_ROOM_EMISSION",0) &&
+               gtao_env("LARECOMP_WORLD_EMISSION",1) && !gtao_env("LARECOMP_WORLD_DARK_TEST",0);
+        if (closedHall)
+            world_pc[28]=fminf(6.f,fmaxf(1.f,gtao_env("LARECOMP_WORLD_ROOM_BOUNCES",world_pc[28])));
         bool cloth_finish=world_relight && gtao_env("LARECOMP_WORLD_FABRIC",0);
         bool eye_finish=world_relight && gtao_env("LARECOMP_WORLD_EYES",0);
-        if (world_relight && material && world_stencil && (cloth_finish || eye_finish)) {
+        if (world_relight && material && world_stencil && (cloth_finish || eye_finish || closedHall)) {
             // Share the adjusted roughness between transport, history and RR.
             TexBackend *fabric=post_image_f(84,w,h,VK_FORMAT_R16G16B16A16_SFLOAT);
             VkImageView inputs[]={world_stencil,base,material};
             int saved_count=post_nearest_count;
             post_nearest_count=3;
-            float finish_pc[32]={cloth_finish?1.f:0.f,eye_finish?1.f:0.f};
+            float finish_pc[32]={cloth_finish?1.f:0.f,eye_finish?1.f:0.f,closedHall && ENV("LARECOMP_WORLD_PAINT") ? 0.46f:0.f};
             const float *saved_finish=post_pc_big;
             post_pc_big=finish_pc;
             post_pass(cb,"world_fabric.frag",inputs,3,fabric,NULL,false);
@@ -14328,6 +14382,9 @@ static void ssgi_apply(TexBackend *tb) {
                 source_pc[1]+=(1.f+roundf((sign_ev+8.f)*64.f))/2048.f;
                 if (sun_dump) LOG("[world] metallic sign EV %.3f, lamp EV %.3f\n",sign_ev,lamp);
             }
+            // The common gain is strictly positive. Use its sign to
+            // select indoor bulbs without borrowing a custom rule slot.
+            if (closedHall) source_pc[0]=-source_pc[0];
             post_pc_big=source_pc;
             if (shades) {
                 float ev=fminf(12.f,fmaxf(-8.f,gtao_env("LARECOMP_WORLD_SHADE_EV",1)));
@@ -14859,7 +14916,10 @@ static void ssgi_apply(TexBackend *tb) {
             float ti[32];
             memcpy(ti,world_pc,sizeof ti);
             ti[27]=fminf(1,transmission);
-            ti[29]=fminf(1.f,fmaxf(0.f,gtao_env("SCARLET_WARM_LEAF",0.f)));
+            // The unpainted comparison keeps the same traced illumination.
+            // A fully opaque leaf still fails the transmission sheet test.
+            float leafDefault=ENV("LARECOMP_WORLD_PAINT") ? .58f : 0.f;
+            ti[29]=fminf(1.f,fmaxf(0.f,gtao_env("SCARLET_WARM_LEAF",leafDefault)));
             ti[28]=0;
             post_pc_big=ti;
             VkImageView layers[]={gtao.depth,normal_view,base,world_stencil,atmosphere.params};
@@ -15409,6 +15469,10 @@ static void water_apply_pending(void) {
             memcpy(cfg,water_path_pc,sizeof cfg);
             ray_relative_inverse(cfg,water_path_pc);
             cfg[19]=paint.amount;
+            // Strength is positive whenever this pass runs. Its sign lets
+            // the comparison switch use the same push layout and ink bits.
+            if (gtao_env("LARECOMP_WORLD_PAINT_DETAIL",1.f)<=0.f)
+                cfg[19]=-cfg[19];
             // Preserve the address bits used by the water pass. No other
             // forward geometry is eligible for the waterfall treatment.
             memcpy(cfg+20,water_path_pc+19,sizeof(float));
@@ -15421,11 +15485,13 @@ static void water_apply_pending(void) {
             cfg[28]=gtao_env("LARECOMP_WORLD_PAINT_AIR",1.f);
             cfg[29]=gtao_env("LARECOMP_WORLD_PAINT_FIELD",1.f);
             cfg[30]=gtao_env("LARECOMP_WORLD_PAINT_CAST",1.f);
-            // Two independent UNORM8 line weights fit exactly in the
-            // last float. Negative values select the debug outputs.
+            // Two UNORM8 line weights, a UNORM6 soil weight and a ridge
+            // flag leave one bit for the debug sentinel (-2 - weights).
             float ink=fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_PAINT_INK",1.f)));
             float lines=fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_PAINT_LINES",1.f)));
-            cfg[31]=roundf(255.f*ink)+256.f*roundf(255.f*lines);
+            float scrub=fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_PAINT_SCRUB",0.f)));
+            float ridge=gtao_env("LARECOMP_WORLD_PAINT_RIDGE",1.f)>0.f?1.f:0.f;
+            cfg[31]=roundf(255.f*ink)+256.f*roundf(255.f*lines)+65536.f*roundf(63.f*scrub)+4194304.f*ridge;
             TexBackend *layer=post_image_f(101,tb->width,tb->height,VK_FORMAT_R16G16B16A16_SFLOAT);
             TexBackend *blocks=post_image_f(105,(tb->width+3)/4,(tb->height+3)/4,VK_FORMAT_R16G16B16A16_SFLOAT);
             VkImageView guide[]={post_view(paint.profile),dpre,target,dnow};
@@ -15456,7 +15522,7 @@ static void water_apply_pending(void) {
             post_pass_ex(vk_cmd(),"paint_copy.frag",&result,1,tb,NULL,false,NULL,7);
             if (audit || frame%120==0)
                 LOG("[paint] frame %llu %ux%u mix %.2f night %.2f eye %.2f %.2f %.2f key %.3f %.3f %.3f\n",
-                    (unsigned long long)frame,tb->width,tb->height,cfg[19],cfg[23],
+                    (unsigned long long)frame,tb->width,tb->height,fabsf(cfg[19]),cfg[23],
                     cfg[16],cfg[17],cfg[18],water_path_pc[20],water_path_pc[21],water_path_pc[22]);
             paint.frame=0;
         }

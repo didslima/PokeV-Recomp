@@ -49,7 +49,7 @@ repeating tiles a second scale in world space. The regular pack and the
 paired test can both run without that image. Set the native pairing option
 for Badlands because the cliff and ground blend includes two stock layers.
 
-The 4090 comparisons use one 3840 × 2160 replay per pair with the full
+The 4090 material comparisons use one 3840 × 2160 replay per pair with the full
 12,611-file HD directory, history, synchronous loading and Ray Reconstruction.
 The review build also held cloud time and coverage and locked the meter.
 Those extra measurement controls are local. Ordinary replays can differ in
@@ -66,6 +66,41 @@ no switch. The hill, earth and asphalt still change very little. These are
 visibility checks only. The illustrated reference has simpler shapes, warmer
 light and a different sky. The plaza mosaic is smoother, but the wall change
 was too small to recommend a larger bake.
+
+The next rock pass added a shorter repeat near the camera, grouped the
+painted values by visible light and emphasized solid silhouette edges.
+The same map was tested on a sunlit coastal wall and the more distant
+Badlands ridge. All four coastal albedos were bound. The wall was less
+mottled in the shadows, though brighter than the concept on the left.
+Grass and actors are excluded from rock projection. Frame audits at
+4K on both routes found no changes above threshold in protected or
+deep samples. The second pass still needs a moving-camera review.
+
+### Painted material expansion on the 4090
+
+The separate color layer has 100 additional opaque environment albedos.
+The first 49 came from the ranked audit. The other 51 came from submitted
+draws in five scenes. The local pack has 85 square 2K, 13 square 1K and
+two 1024 × 2048 images. All 1,187 BC7 sRGB mip levels decoded. Normals,
+roughness and height come from the existing HD pack. This repository
+contains only the renderer and documentation for the experiment.
+
+Use the [painted material settings](RAY-QUERY.md#painted-mist) to select
+the DDS directory at startup. The 100 require no supplemental native
+layers. For the combined set of 120, enable the native option for the
+two older stock terrain layers. The optional split-alpha PNG supplies
+world-space rock pigment and flat marks for dry soil. Enable the scrub
+option only with the split-alpha version.
+
+In the 4K Badlands 1760/1792 pair, 22 new and ten earlier albedos were
+bound. The projected layer was also enabled on the second frame. The
+cliff, mound and soil changed by 12.93, 7.25 and 4.69 RGB levels on
+average. A passing effect obscured the crates. In the 1060/1092 Starter
+pair, 27 new albedos were bound with no projection. The path change was
+comparable to frame noise. Binding counts do not measure screen coverage.
+A second Badlands swap hit the HD memory guard and changed zero DDS
+images. Check the installed count before interpreting a pair. Loading
+the sparse override at startup avoids keeping both copies live at once.
 
 The 1080p Starter replay passed stop-on-error Vulkan validation, the
 12 mm path and shoulder check and the actor and scenery ink checks. It
@@ -94,6 +129,25 @@ loses too much middle-scale rock structure. The following work is proposed.
    Match the camera, resolution, clock, weather and texture set. Also use the
    [same-frame diagnostics](RAY-QUERY.md#painted-mist) to isolate the paint pass.
    The reference images and game captures stay outside the source branch.
+
+## Additional 4K checks
+
+* In the Badlands, look above the crates. The optional stone map now
+  drives a small warm/cool shift and a tapered dark stroke on the same
+  world-space ridge planes. The change fades with footprint and slope.
+  Keep the original map scale. Changing scale moved the painted forms
+  away from the earlier surface treatment.
+* At the coastal waterfall, look at the palm against the cliff. Some
+  glossy fronds were classified as solid scenery. The foliage fallback
+  uses a bounded yellow-green pigment range on tag 1. Check the trunk,
+  signs and mint paving for false positives. This is a material heuristic.
+* In the Academy hall check the wall fixtures, floor and bookshelves
+  with the camera facing reception and turned right. No outdoor texture
+  bindings are required for these checks. The player can still read as a
+  silhouette against the light near the entrance.
+* On the starter path, check fine contours, the lit muzzle, two eye
+  glints, crest and small feet. Use the same input frame to compare
+  shading. A locked camera does not lock eye animation or foliage.
 
 ## Checks
 

@@ -641,6 +641,10 @@ void vk_textures_reset(void) {
 static int hd_on = -1, hd_dump = -1;
 static bool hd_trace;
 static HdSet hd_sets[2];  // [0] button prompts, [1] HD pack (hd_read.c: sorted hashes of <dir>/*.png, *.dds)
+// Optional albedo overrides for an existing HD pack. Never treat a sparse
+// overlay as a standalone pack or give it priority over button prompts.
+static HdSet hd_painted;
+static const char *hd_painted_dir;
 static void hd_scan(HdSet *s, const char *dir) { LOG("[tex] %d textures in %s\n", hd_set_scan(s, dir), dir); }
 // the HD pack: only if its pack.txt names the hash its files are looked up by (hd_read.h hd_pack_check)
 static void hd_scan_pack(void) {
@@ -666,12 +670,20 @@ static void hd_init(void) {
     char dir[48];
     snprintf(dir, sizeof dir, "textures/prompts/%s", set ? set : "");
     if (set) hd_scan(&hd_sets[0], dir);
+    hd_painted_dir = ENV("LARECOMP_PAINTED_MATERIALS");
+    if (hd_painted_dir && *hd_painted_dir) hd_scan(&hd_painted, hd_painted_dir);
     if (hd_on) hd_scan_pack();
 }
 
 static const HdSet *hd_find(uint64_t h) {
     for (int i = 0; i < (hd_on > 0 ? 2 : 1); i++)
         if (hd_set_has(&hd_sets[i], h)) return &hd_sets[i];
+    // A terrain blend can include layers the HD pack never replaced.
+    // Only supplement a recognized pack, with an explicit second opt-in.
+    if (hd_on > 0 && hd_sets[1].n && hd_painted.n && hd_set_has(&hd_painted, h)) {
+        const char *native = ENV("LARECOMP_PAINTED_NATIVE");
+        if (native && atoi(native) == 1) return &hd_painted;
+    }
     return NULL;
 }
 static bool hd_has(uint64_t h) { return hd_find(h) != NULL; }
@@ -686,15 +698,18 @@ static bool hd_candidate(const NvnTexture *t, const TexBackend *b) {
 static bool hd_load_dds(NvnTexture *t, TexBackend *b, uint64_t h, const char *path);
 static bool hd_vram_room(uint64_t bytes);
 
-static bool hd_replace_png(NvnTexture *t, TexBackend *b, uint64_t h);
+static bool hd_load_png(NvnTexture *t, TexBackend *b, uint64_t h, const char *path);
+static bool hd_replace_png(NvnTexture *t, TexBackend *b, uint64_t h) {
+    char path[96];
+    snprintf(path, sizeof path, "%s/%016llx.png", hd_find(h)->dir, (unsigned long long)h);
+    return hd_load_png(t,b,h,path);
+}
 static bool hd_replace(NvnTexture *t, TexBackend *b, uint64_t h) {
     char path[96];
     snprintf(path, sizeof path, "%s/%016llx.dds", hd_find(h)->dir, (unsigned long long)h);
     return hd_load_dds(t, b, h, path) || hd_replace_png(t, b, h);
 }
-static bool hd_replace_png(NvnTexture *t, TexBackend *b, uint64_t h) {
-    char path[96];
-    snprintf(path, sizeof path, "%s/%016llx.png", hd_find(h)->dir, (unsigned long long)h);
+static bool hd_load_png(NvnTexture *t, TexBackend *b, uint64_t h, const char *path) {
     FILE *pf = fopen(path, "rb");  // (none: nothing said - the .dds was the pack's file)
     if (!pf) return false;
     fclose(pf);
@@ -919,7 +934,6 @@ static bool hdv_install(void *u, void *tex, HdReq *r) {
     hd_rt_ns += SDL_GetTicksNS() - t0, hd_rt_n++;
     return ok;
 }
-static bool hd_replace_png(NvnTexture *t, TexBackend *b, uint64_t h);
 static bool hdv_fallback(void *u, void *tex, uint64_t h) {  // (no .dds read: the .png of the same name, if any)
     (void)u;
     NvnTexture *t = tex;
@@ -983,7 +997,12 @@ static void hd_pair_swap(void) {
         char path[1024];
         int n=snprintf(path,sizeof path,"%s/%016llx.dds",dir,(unsigned long long)b->data_hash);
         if (n<0 || (size_t)n>=sizeof path) continue;
-        if (hd_load_dds(b->owner,b,b->data_hash,path)) {
+        bool got = hd_load_dds(b->owner,b,b->data_hash,path);
+        if (!got && n >= 4) {
+            memcpy(path+n-3,"png",4);
+            got = hd_load_png(b->owner,b,b->data_hash,path);
+        }
+        if (got) {
             LOG("[pair] installed %016llx\n",(unsigned long long)b->data_hash);
             replaced++;
         }
@@ -1321,7 +1340,24 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
             uint64_t t0 = SDL_GetTicksNS();
             char path[96];
             snprintf(path, sizeof path, "%s/%016llx.dds", hd_find(h)->dir, (unsigned long long)h);
-            bool got = hd_find(h) == &hd_sets[1] && hd_async_on() ? hdq_ask(&hdq, t, h, path) : hd_replace(t, b, h);
+            const HdSet *base = hd_find(h);
+            bool pack = base == &hd_sets[1], got = false;
+            if (base == &hd_painted || (pack && hd_painted.n && hd_set_has(&hd_painted, h))) {
+                // Use the full path, not HdSet's short directory field.
+                // A missing or invalid override falls back to the HD image.
+                char file[1024];
+                int n = snprintf(file, sizeof file, "%s/%016llx.dds", hd_painted_dir, (unsigned long long)h);
+                if (n > 4 && n < (int)sizeof file) {
+                    got = hd_load_dds(t, b, h, file);
+                    if (!got) {
+                        memcpy(file+n-3, "png", 4);
+                        got = hd_load_png(t, b, h, file);
+                    }
+                }
+                if (hd_trace || !got) LOG("[paint] material %016llx %s\n", (unsigned long long)h, got ? "loaded" : "using base");
+            }
+            if (!got && base != &hd_painted)
+                got = pack && hd_async_on() ? hdq_ask(&hdq, t, h, path) : hd_replace(t, b, h);
             hd_rt_ns += SDL_GetTicksNS() - t0, hd_rt_n++;
             if (got) return;
         }

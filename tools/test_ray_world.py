@@ -733,6 +733,11 @@ void main(){
        windowPane(0u,vec4(.5),clearFinish)) residual+=1.;
     vec4 reflector=vec4(.64,.56,.34,.58);
     vec3 warm=vec3(6.,5.,3.);
+    vec3 amberLamp=vec3(2.5,1.10,.36);
+    if(!hallBulb(.266,.647,amberLamp)||!hallBulb(.604,0.,vec3(2.5))||
+       hallBulb(.266,0.,amberLamp)||hallBulb(.604,.647,vec3(2.5))||
+       hallBulb(.604,0.,amberLamp)||hallBulb(.266,.647,vec3(.1))||
+       hallBulb(.431,0.,vec3(2.5)))residual+=1.;
     if(!recessedLight(reflector,.72,warm) ||
        recessedLight(reflector,.72,vec3(0)) ||
        recessedLight(reflector,.72,warm.bgr) ||
@@ -844,6 +849,10 @@ void main(){
         residual+=abs(eyeRoughness(tag,rCloth,.12)-rCloth);
     }
     if(eyeRoughness(5u,.25,0.)>=.19)residual+=1.;
+    float hall=hallFinish(32u,rCloth,0.,.46);
+    if(hall<rCloth||hall>hallFinish(32u,min(1.,rCloth+1./255.),0.,.46)||
+       hallFinish(32u,rCloth,.05,.46)!=rCloth||hallFinish(32u,rCloth,0.,0.)!=rCloth||
+       hallFinish(4u,rCloth,0.,.46)!=rCloth||hallFinish(32u,.42,0.,.46)<.5)residual+=1.;
     float widened=fabricRoughness(4u,rCloth,0.);
     if(widened<rCloth || widened>1. || fabricRoughness(4u,.35,0.)<.49)residual+=1.;
     if(widened>fabricRoughness(4u,min(1.,rCloth+1./255.),0.))residual+=1.;

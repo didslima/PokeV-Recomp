@@ -89,8 +89,28 @@ the general daylight grade. Actors bypass ground marks and aerial paint.
 The renderer uses the original traced lighting for each surface. The
 illustration pass works on the metered HDR image after reconstruction
 and before the interface. It leaves values
-at or below 1/64 scene-linear luminance unchanged and tapers off at night.
-Indoor lighting keeps its existing path.
+at or below 1/64 scene-linear luminance unchanged. The daylight grade
+fades out at night. A weaker contour can remain on lit actors and solid
+edges without brightening dark areas. See the room emission section for
+the enclosed hall lighting path.
+
+On the cast, the traced diffuse term and smoothed facing guide the
+transition between warm light and cool shadow. The coat treatment
+excludes skin, near-black markings and bright glints. A bounded local
+residual retains small changes in fabric and fur. Compare a white collar,
+the underside of a muzzle and the edge of a shaded arm. For moving
+subjects inspect the same input frame before judging line changes.
+Check the presented image separately for eye highlights and thin crests.
+
+The daylight pass measures the difference between the reconstructed PT
+surface and its depth-aware wash before applying the palette. It puts a
+bounded fraction back before drawing ink. The correction fades with
+distance and across large changes in luminance. Mint and turquoise
+surfaces that pass the grass color test get less vegetation paint, and
+distant field pigment fades with the view. Set
+`LARECOMP_WORLD_PAINT_DETAIL=0` to compare with the previous wash,
+vegetation response and night contour behavior. This switch leaves the
+texture set, PT history and metering alone.
 
 For an optional second scale of rock pigment, set
 `LARECOMP_WORLD_PAINT_STONE_MAP` to a seamless square PNG, 64 to 2048 pixels
@@ -100,10 +120,50 @@ field. Keep opposite borders equal and avoid directional light, sky, or
 shadows in the map. A 512 pixel tile with blur radii of roughly 0.5, 2.4 and
 8.5 pixels works as a starting point. The shader blends these channels
 according to the projected pixel size. It uses two oblique world projections
-over rock pixels, so the base material can retain its original UVs.
+over rock pixels, so the base material can retain its original UVs. Close
+walls blend toward a shorter repeat. The two projections stay fixed in
+world space as the camera travels. The renderer groups the resulting
+values into broad tones and preserves the local traced shadow floor.
 This layer affects illustrated color only. It adds no geometric relief and
 does not feed back into traced illumination. Leave the variable unset to
 disable it. The renderer reads the image once per launch.
+
+The ridge treatment varies mineral colors across large rock planes and
+reinforces the nearer side of occluding rock edges. It uses world-space
+position and traced illumination and preserves the local light value
+when blending pigments. Set `LARECOMP_WORLD_PAINT_RIDGE=0` to compare
+the previous color and line response. `--paint-lines 0` disables scenery
+lines while leaving the actor line setting alone.
+
+The Badlands spires use a separate, very glossy rock layer. Painted PT
+uses the native albedo, normal and roughness identities together to
+select it and blends a matte mineral response using the original layer
+weight. Replacing any one of these maps bypasses the correction. Set
+`LARECOMP_WORLD_PAINT_SHALE=0` to restore the stock material response.
+
+The optional alpha channel is a soil mask. White leaves the surface
+unchanged. Lower values add small pigment marks to sunlit earth. With
+`LARECOMP_WORLD_PAINT_SCRUB` greater than zero, supply two independently
+tileable masks stacked vertically in alpha. The upper half contains soil
+marks and the lower half contains grass strokes. The value controls the
+strength of the grass from zero (the default, single mask) to one. The
+strokes follow world coordinates and fade at grazing angles and distance.
+They add color only. This is a material and pigment test, so other dry
+terrain with similar colors can pick up the same strokes.
+
+To try a separate set of painted albedos, keep the regular HD pack active
+and set `LARECOMP_PAINTED_MATERIALS` to an absolute directory of
+`<16-digit-hash>.dds` or `<16-digit-hash>.png` files. Matching single-layer
+HD textures load the override synchronously. The loader tries DDS first,
+then PNG, then the regular pack. The material pair overlay also accepts
+both formats. Unset the variable and restart to remove the override.
+`LARECOMP_PAINTED_NATIVE=1` also allows supplemental layers the regular
+pack omits, provided that a recognized HD pack is active. The normal
+texture eligibility rules still apply. Leave this off for HD-only sets.
+Button prompts retain priority. The override does not require the stone
+map, change normal or roughness maps, or modify any pack files.
+Use `LARECOMP_TEX_HD_TRACE=1` to log successful loads. For an A/B
+capture leave the override unset and use the material pair settings below.
 
 The profile uses opaque material data, stencils, traced direct visibility
 and recognized terrain and vegetation programs. Temporary markers
@@ -602,7 +662,7 @@ frames. Other rendering paths may still use the base renderer.
 | `LARECOMP_WORLD_EXTERIOR` | 1 | Recognize the tested house backdrop and sample its windows in isolated mode |
 | `LARECOMP_WORLD_ROOM_EV` | automatic | Override indoor metering with a fixed exposure gain in stops, 0–14 |
 | `LARECOMP_WORLD_ROOM_BOUNCES` | inherited | Override the diffuse and glossy path limit only in recognized rooms, 1–6 |
-| `LARECOMP_WORLD_ROOM_EMISSION` | 0 | Enable geometry-based night emission from the starting house fabric shades |
+| `LARECOMP_WORLD_ROOM_EMISSION` | 0 | Enable starting house fabric shades at night and measured wall lamps in enclosed halls |
 | `LARECOMP_WORLD_SHADE_EV` | 1 | Scale emitted radiance from those shades in stops, −8 to +12 |
 | `LARECOMP_WORLD_ACTOR_FACING` | 0 | Orient actor shading normals consistently for primary lighting, bounce rays and reconstruction |
 | `LARECOMP_WORLD_FABRIC` | 0 | Widen selected dielectric outfit highlights in the traced material inputs |
@@ -1519,6 +1579,16 @@ effect of missing a small source on a noisy path. The floor only affects
 the exposure calculation. HUD and translucent effects are drawn later.
 For a fixed exposure comparison, set the room override.
 
+The Academy hall can have curtain geometry, no active exterior channel
+and zero directional power. With room emission enabled and at least two
+current apertures, the renderer checks stencil zero for warm and white
+bulbs by roughness, metal level and measured auxiliary RGB. The lamps use
+the existing lamp gain and room bounce count. Auxiliary light on the
+floor and walls is excluded. Painted PT broadens the varnish response
+on mid-roughness dielectric surfaces with stencil 32 in this case.
+Check both the entrance view and the right-hand shelves. A dark player
+against the lamps can still occur, especially near the entrance.
+
 For the starting house, enable `LARECOMP_WORLD_ROOM_EMISSION=1` with
 isolated lighting, history, mesh lighting, emission and both color and
 emission caches. Test with late-game progress. Story sequences can lock
@@ -1646,6 +1716,17 @@ and the comparison, then run `tools/test_ray_world.py --log game.log
 --leaves` with an outdoor view containing cutout plants. Set
 `LARECOMP_MATERIAL_FRAME` to the capture frame for the additional
 plant draw checks when those passes appear.
+
+Painted PT also covers known oak, cypress and cliff-grass draws whose
+coverage comes from a separate pass. These draws retain the cutout mask
+when packing the requested leaf opacity. A triangle without holes stays
+opaque. `SCARLET_WARM_LEAF` controls the warm backlit response (0.58 by
+default with the paint preset). Set it to zero to disable the response
+and return the separate masks to their original cutout-only behavior.
+Keep leaf transmission enabled for this check. Lowering paint strength
+alone retains the preset's transport for a matched shading comparison.
+Compare the sun-facing cypress tips against the shaded body and check the
+trunk and nearby mint paving for color leakage.
 
 Coarse silhouettes,
 faceted shadow boundaries and camera-dependent color at disocclusions

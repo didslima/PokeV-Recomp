@@ -261,6 +261,15 @@ int main(void) {
         char *fallback=world_geometry(mask,1,WORLD_SOLID|slot,false);
         assert(native && fallback);
         assert(strstr(native,"uintBitsToFloat(cb7[1].z)") && !strstr(fallback,"uintBitsToFloat(cb7[1].z)"));
+        // The separate mask must survive packing the leaf opacity. 507
+        // selects cutout only. A solid part of a card must remain opaque.
+        for (int j=0;j<2;j++) {
+            const char *shader=j ? native : fallback;
+            const char *mask=strstr(shader,"if(enabled[0]>=384u&&enabled[0]<=507u)");
+            const char *sample=mask ? strstr(mask,"if(c.a>=threshold)") : NULL;
+            const char *sheet=sample ? strstr(sample,"category==1&&any(notEqual(opacity,uvec2(~0u)))") : NULL;
+            assert(sheet && strstr(sheet,"if(sheet&&enabled[0]>=384u&&enabled[0]<=506u)"));
+        }
         free(native);
         free(fallback);
     }
