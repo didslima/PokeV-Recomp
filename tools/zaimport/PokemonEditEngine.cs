@@ -302,40 +302,53 @@ public static class PokemonEditEngine
     // ---- removing: a box slot is emptied, the party closes up (and keeps a Pokémon that can battle)
     public static EditResult Remove(byte[] original, string? game, IReadOnlyList<Edit> edits, out byte[] updated)
     {
-        if (edits.Count != 1 || edits[0] is not { Box: { } box, Slot: { } slot, Set: null } e)
-            throw new EditException("removing takes one Pokémon: its box, slot and fingerprint");
+        if (edits.Count == 0 || edits.Any(e => e is not { Box: { }, Slot: { }, Set: null }))
+            throw new EditException("removing takes Pokémon: each one's box, slot and fingerprint");
         var sav = Load(original, game);
         var before = SaveCheatEngine.LoadChecked(original, game).Sav!;
-        bool party = box == PartyBox;
-        if (party ? slot < 0 || slot >= sav.PartyCount
-                  : box < 0 || box >= sav.BoxCount || slot < 0 || slot >= sav.BoxSlotCount)
-            throw new EditException($"no such slot (box {box}, slot {slot})");
-        var pk = Get(sav, box, slot);
-        if (pk.Species == 0) throw new EditException("the slot is empty");
-        if (e.Fingerprint != Fingerprint(pk)) throw new EditException("that slot has changed since it was listed; list the save again");
-        if (!party && sav.IsBoxSlotLocked(box, slot))
-            throw new EditException("the slot is locked (a battle team registered for a competition)");
+        var gone = new HashSet<(int Box, int Slot)>();
+        bool party = edits.Any(e => e.Box == PartyBox);
+        // (The party closes up under the others' slots: one at a time there.)
+        if (party && edits.Count > 1) throw new EditException("the party's Pokémon are removed one at a time");
+        foreach (var e in edits)  // (all of them checked before any is taken out)
+        {
+            int box = e.Box!.Value, slot = e.Slot!.Value;
+            if (party ? slot < 0 || slot >= sav.PartyCount
+                      : box < 0 || box >= sav.BoxCount || slot < 0 || slot >= sav.BoxSlotCount)
+                throw new EditException($"no such slot (box {box}, slot {slot})");
+            var pk = Get(sav, box, slot);
+            if (pk.Species == 0) throw new EditException("the slot is empty");
+            if (e.Fingerprint != Fingerprint(pk)) throw new EditException("that slot has changed since it was listed; list the save again");
+            if (!party && sav.IsBoxSlotLocked(box, slot))
+                throw new EditException("the slot is locked (a battle team registered for a competition)");
+            if (!gone.Add((box, slot))) throw new EditException("the same slot is there twice");
+        }
         // The bytes of an empty slot are the game's, never PKHeX's blank (sav.BlankPKM, or what DeletePartySlot
         // leaves): Scarlet and Violet show that one as an Egg in the slot.
         var key = party ? KParty : KBox;
         var empty = EmptySlot(sav, party);
+        var emptied = new List<int>();
         if (party)
         {
+            int slot = edits[0].Slot!.Value;
             if (!Enumerable.Range(0, sav.PartyCount).Any(i => i != slot && Get(sav, PartyBox, i) is { IsEgg: false, Stat_HPCurrent: > 0 }))
                 throw new EditException("the party needs another Pokémon that can battle");
             sav.DeletePartySlot(slot);
+            emptied.Add(sav.PartyCount);  // (a party closes up: the slot left empty is its last one)
         }
-        // (A party closes up: the slot left empty is its last one.)
-        int at = party ? sav.PartyCount : box * sav.BoxSlotCount + slot;
-        empty.CopyTo(sav.Accessor.GetBlock(key).Data.Slice(at * SlotBytes, SlotBytes));
+        else
+            emptied.AddRange(gone.Select(g => g.Box * sav.BoxSlotCount + g.Slot));
+        foreach (int at in emptied)
+            empty.CopyTo(sav.Accessor.GetBlock(key).Data.Slice(at * SlotBytes, SlotBytes));
 
         updated = sav.Write().ToArray();
         var after = SaveCheatEngine.TryLoadSAV9SV(updated);
         if (after is null || !after.ChecksumsValid) throw new EditException("verification failed: checksums");
-        VerifyRemoved(before, after, box, slot);
-        if (!after.Accessor.GetBlock(key).Data.Slice(at * SlotBytes, SlotBytes).SequenceEqual(empty))
-            throw new EditException("verification failed: the emptied slot");
-        return new EditResult(true, false, 1, []);
+        VerifyRemoved(before, after, gone);
+        foreach (int at in emptied)
+            if (!after.Accessor.GetBlock(key).Data.Slice(at * SlotBytes, SlotBytes).SequenceEqual(empty))
+                throw new EditException("verification failed: an emptied slot");
+        return new EditResult(true, false, edits.Count, []);
     }
 
     private const int SlotBytes = 0x158;
@@ -371,9 +384,10 @@ public static class PokemonEditEngine
         return made;
     }
 
-    private static void VerifyRemoved(SAV9SV before, SAV9SV after, int box, int slot)
+    private static void VerifyRemoved(SAV9SV before, SAV9SV after, HashSet<(int Box, int Slot)> gone)
     {
         SameBlocks(before, after);
+        var (box, slot) = gone.First();
         bool party = box == PartyBox;
         if (after.PartyCount != before.PartyCount - (party ? 1 : 0))
             throw new EditException("verification failed: the party's size changed");
@@ -382,7 +396,7 @@ public static class PokemonEditEngine
                 throw new EditException($"verification failed: party slot {i}");
         for (int b = 0; b < before.BoxCount; b++)
             for (int s = 0; s < before.BoxSlotCount; s++)
-                if (b == box && s == slot ? Get(after, b, s).Species != 0
+                if (gone.Contains((b, s)) ? Get(after, b, s).Species != 0
                                           : !Get(after, b, s).Data.SequenceEqual(Get(before, b, s).Data))
                     throw new EditException($"verification failed: box {b}, slot {s}");
     }

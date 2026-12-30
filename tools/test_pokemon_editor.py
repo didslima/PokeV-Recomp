@@ -237,6 +237,22 @@ def check_game(t, src, game):
     after = t.list(save, game)
     mons.pop((0, 7))
     assert after == mons, 'removing from a box changed something else'
+    # several box slots at once: all of them or none, and the party one at a time
+    def several(*picked, ok=True):
+        return t.run('--save', save, '--game', game, '--remove',
+                     t.edits({'edits': [{k: m[k] for k in ('box', 'slot', 'fingerprint')} for m in picked]}), ok=ok)
+    mons = fresh()
+    a, b = [m for k, m in sorted(mons.items()) if k[0] >= 0 and not m['locked']][:2]
+    untouched = save.read_bytes()
+    assert 'twice' in several(a, a, ok=False)['error']
+    assert 'has changed' in several(a, dict(b, fingerprint='0' * 16), ok=False)['error']
+    assert 'one at a time' in several(mons[-1, 0], a, ok=False)['error']
+    assert save.read_bytes() == untouched
+    assert several(a, b)['changed'] == 2
+    mons.pop((a['box'], a['slot']))
+    mons.pop((b['box'], b['slot']))
+    assert t.list(save, game) == mons, 'removing two changed something else'
+    mons = fresh()
     second = mons[-1, 1]
     gone(mons[-1, 0])
     after = t.list(save, game)

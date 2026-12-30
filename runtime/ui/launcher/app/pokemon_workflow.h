@@ -13,6 +13,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -28,7 +29,7 @@ enum class PokemonJobKind {
     Apply,
     GiftCheck,  // wonder cards (.wc9): what they'd add
     GiftApply,  // added
-    Remove,     // one Pokémon taken out of the save
+    Remove,     // Pokémon taken out of the save
 };
 
 enum class PokemonLoadErrorKind {
@@ -84,8 +85,9 @@ struct PokemonEditorState {
     std::vector<std::string> cards;  // wonder cards' paths, and what they'd add: waiting for the player's yes
     std::vector<pk::Gift> gifts;
     std::string gifts_key;           // the save they were checked against
-    bool has_removing = false;       // the Pokémon whose removal is being asked about
-    PkSlot removing{-1, 0};
+    std::vector<PkSlot> removing;    // the Pokémon whose removal is being asked about
+    bool selecting = false;          // picking several of the open box's Pokémon, to remove them together
+    std::set<int> marked;            // the slots picked, in `box`
     unsigned jumps = 0;              // counts the gifts that moved the page to their box (the view drops its search)
 };
 
@@ -129,6 +131,11 @@ public:
     // ask_remove() picks a Pokémon to take out of the save; confirm_remove() does it, locked and backed up as an edit
     // is. Refused while there are unsaved edits (the party closes up: their slots would move).
     void ask_remove(PkSlot slot_pos);
+    void ask_remove_marked();
+    // Selecting is for the open box's slots alone: another box, another game or the save read again drops the marks
+    // (and set_selecting(false) ends it). toggle_mark() starts it; a locked or empty slot can't be marked.
+    void set_selecting(bool on);
+    void toggle_mark(int slot);
     bool confirm_remove();
     void cancel_remove();
 
