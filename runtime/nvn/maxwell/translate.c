@@ -1065,7 +1065,6 @@ static void emit_tmml(Ctx *c, uint64_t w) {
     static const int types[8] = {TEXTYPE_1D, TEXTYPE_1D_ARRAY, TEXTYPE_2D, TEXTYPE_2D_ARRAY, TEXTYPE_3D, -1,
                                  TEXTYPE_CUBE, TEXTYPE_CUBE_ARRAY};
     static const int ncoord[8] = {1, 1, 2, 2, 3, 3, 3, 3};
-    if (!c->glsl) { fail(c, "tmml (msl)"); return; }
     if (types[dim] < 0) { fail(c, "tmml 3d array"); return; }
     if (d == RZ) return;
     bool array = dim == 1 || dim == 3 || dim == 7;
@@ -1076,6 +1075,42 @@ static void emit_tmml(Ctx *c, uint64_t w) {
     for (int i = 0; i < 3; i++) {
         char rr[16];
         snprintf(co[i], sizeof co[i], "as_type<float>(%s)", reg(c, r == RZ ? RZ : r + i, rr));
+    }
+    if (!c->glsl) {
+        // MSL has no textureQueryLod: compute (clamped mip, unclamped LOD) from screen-space derivatives in fragment shaders.
+        if (c->stage != STAGE_FRAGMENT) {
+            sp(&c->body, "    { float2 lq = float2(0.0f);\n");
+        } else if (ncoord[dim] == 1) {
+            sp(&c->body, "    { float _s = float(t%d.get_width(0)); float _u = %s;\n"
+                         "      float _dx = dfdx(_u) * _s, _dy = dfdy(_u) * _s;\n"
+                         "      float _lod = 0.5f * log2(max(max(_dx * _dx, _dy * _dy), 1e-12f));\n"
+                         "      float2 lq = float2(clamp(_lod, 0.0f, float(max(int(t%d.get_num_mip_levels()) - 1, 0))), _lod);\n",
+               slot, co[0], slot);
+        } else if (ncoord[dim] == 2) {
+            sp(&c->body, "    { float2 _s = float2(t%d.get_width(0), t%d.get_height(0)); float2 _uv = float2(%s, %s);\n"
+                         "      float2 _dx = dfdx(_uv) * _s, _dy = dfdy(_uv) * _s;\n"
+                         "      float _lod = 0.5f * log2(max(max(dot(_dx, _dx), dot(_dy, _dy)), 1e-12f));\n"
+                         "      float2 lq = float2(clamp(_lod, 0.0f, float(max(int(t%d.get_num_mip_levels()) - 1, 0))), _lod);\n",
+               slot, slot, co[0], co[1], slot);
+        } else if (types[dim] == TEXTYPE_3D) {
+            sp(&c->body, "    { float3 _s = float3(t%d.get_width(0), t%d.get_height(0), t%d.get_depth(0)); float3 _uv = float3(%s, %s, %s);\n"
+                         "      float3 _dx = dfdx(_uv) * _s, _dy = dfdy(_uv) * _s;\n"
+                         "      float _lod = 0.5f * log2(max(max(dot(_dx, _dx), dot(_dy, _dy)), 1e-12f));\n"
+                         "      float2 lq = float2(clamp(_lod, 0.0f, float(max(int(t%d.get_num_mip_levels()) - 1, 0))), _lod);\n",
+               slot, slot, slot, co[0], co[1], co[2], slot);
+        } else {
+            sp(&c->body, "    { float2 lq = float2(0.0f);\n");  // cube / cube array approximation
+        }
+        int out = d;
+        for (int comp = 0; comp < 4 && out < RZ; comp++) {
+            if (!(mask >> comp & 1)) continue;
+            c->reg_used[out] = 1;
+            if (comp < 2) sp(&c->body, "      r%d = uint(int(lq[%d] * 256.0f));\n", out, comp ^ 1);
+            else sp(&c->body, "      r%d = 0u;\n", out);
+            out++;
+        }
+        sp(&c->body, "    }\n");
+        return;
     }
     char q[300];
     if (c->stage != STAGE_FRAGMENT) strcpy(q, "vec2(0.0f)");  // (no implicit derivatives outside fragment shaders)
@@ -1413,10 +1448,22 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
     } else if (OPM(0x50d8000000000000ull, 0xfff8000000000000ull)) {  // VOTE (per Ryujinx's Vote; warps of 32 = NVIDIA subgroups)
         int vp = (int)bits(w, 45, 3), mode = (int)bits(w, 48, 2);
         const char *src = P((int)bits(w, 39, 3), bits(w, 42, 1));
-        if (!c->glsl) { fail(c, "vote (msl)"); return; }
+        if (mode > 2) { fail(c, "vote mode %d", mode); return; }
+        if (!c->glsl) {  // (Apple GPUs execute 32-lane simdgroups; ballot returns simd_vote -> uint64_t vote_t)
+            if (vp != PT) {
+                c->pred_used[vp] = 1;
+                if (mode == 0) sp(&c->body, "    p%d = simd_all(%s);\n", vp, src);
+                else if (mode == 1) sp(&c->body, "    p%d = simd_any(%s);\n", vp, src);
+                else sp(&c->body, "    p%d = (simd_all(%s) || !simd_any(%s));\n", vp, src, src);
+            }
+            if (d != RZ) {
+                sprintf(t, "uint(static_cast<simd_vote::vote_t>(simd_ballot(%s)))", src);
+                set_reg(c, d, t);
+            }
+            return;
+        }
         static const char *const fn_w[] = {"wall", "wany", "wequal"}, *const fn_s[] = {"subgroupAll", "subgroupAny", "subgroupAllEqual"};
         const char *const *fn = warp_emu() ? fn_w : fn_s;  // (per 32-lane warp: the prelude's w* functions)
-        if (mode > 2) { fail(c, "vote mode %d", mode); return; }
         if (vp != PT) { c->pred_used[vp] = 1; sp(&c->body, "    p%d = %s(%s);\n", vp, fn[mode], src); }
         if (d != RZ) { sprintf(t, warp_emu() ? "wballot(%s)" : "subgroupBallot(%s).x", src); set_reg(c, d, t); }
     } else if (OPM(0xdf48000000000000ull, 0xfff8000000000000ull)) {  // TXQ
