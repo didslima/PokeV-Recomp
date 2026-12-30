@@ -532,14 +532,23 @@ void draw_mon_cell(PokemonWorkflow &wf, const PokemonViewCallbacks &cb, int box,
     const PkSlot at(box, slot);
     auto e = st.edits.find(at);
     auto pv = st.preview.find(at);
-    const bool selected = st.has_sel && st.sel == at;
+    // (While selecting, the highlight is the marks', not the Pokémon open in the editor.)
+    const bool marked = st.selecting && box == st.box && st.marked.count(slot);
+    const bool selected = st.selecting ? marked : st.has_sel && st.sel == at;
     const bool shiny = (e != st.edits.end()) ? e->second.shiny : m->v.shiny;
     const pk::Mon &shown = (pv != st.preview.end()) ? pv->second : *m;
 
     ImGui::SetCursorScreenPos(pos);
     ImGui::PushID(box * 100 + slot);
     if (ui_invisible_button("##mon", ImVec2(w, h), ImGuiButtonFlags_EnableNav)) {
-        wf.select_mon(at);
+        // While selecting (the button, or Ctrl+click) a box slot is marked instead of opened; the party isn't.
+        if (box >= 0 && box == st.box && (st.selecting || ImGui::GetIO().KeyCtrl)) {
+            // (A Ctrl+click that starts it takes the Pokémon already open along, as file managers do.)
+            if (!st.selecting && st.has_sel && st.sel.first == box && st.sel.second != slot) wf.toggle_mark(st.sel.second);
+            wf.toggle_mark(slot);
+        } else if (!st.selecting) {
+            wf.select_mon(at);
+        }
     }
     const bool hov = ImGui::IsItemHovered();
     const bool foc = ImGui::IsItemFocused();
@@ -547,8 +556,12 @@ void draw_mon_cell(PokemonWorkflow &wf, const PokemonViewCallbacks &cb, int box,
     if (ImGui::BeginPopupContextItem("##mon_menu")) {  // (right click)
         menu_open = true;
         if (ImGui::MenuItem(UI_TR("Remove", "Remover"), nullptr, false, !st.busy && !m->locked && st.edits.empty())) {
-            wf.select_mon(at);
-            wf.ask_remove(at);
+            if (marked) {  // (all that are marked, as the trash can)
+                wf.ask_remove_marked();
+            } else {
+                if (!st.selecting) wf.select_mon(at);
+                wf.ask_remove(at);
+            }
         }
         ImGui::EndPopup();
     }
@@ -582,6 +595,13 @@ void draw_mon_cell(PokemonWorkflow &wf, const PokemonViewCallbacks &cb, int box,
     }
     // Distinct cool info blue for unsaved edits so Scarlet's crimson accent never looks like the red illegal dot.
     if (e != st.edits.end()) dl->AddCircleFilled(ImVec2(b.x - ui_design::sc(9.0f), b.y - ui_design::sc(9.0f)), ui_design::scf(3.8f), ui_design::to_u32(t.status_info));
+    if (marked) {  // (a tick in the corner: the unsaved edits' dot is never there then, selecting needs none)
+        const ImVec2 c(b.x - ui_design::sc(10.0f), b.y - ui_design::sc(10.0f));
+        dl->AddCircleFilled(c, ui_design::sc(7.0f), ui_design::to_u32(slot_accent), 16);
+        const ImVec2 tick[3] = {ImVec2(c.x - ui_design::sc(3.5f), c.y), ImVec2(c.x - ui_design::sc(1.0f), c.y + ui_design::sc(2.5f)),
+                                ImVec2(c.x + ui_design::sc(3.5f), c.y - ui_design::sc(2.5f))};
+        dl->AddPolyline(tick, 3, ui_design::to_u32(t.bg_canvas), 0, ui_design::sc(1.8f));
+    }
 
     if (hov && !menu_open) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
@@ -1387,11 +1407,20 @@ bool pokemon_panes_fit(float avail_w) {
 }
 
 // Wonder cards: what they add, asked before anything is written
+// Lines a confirmation lists before "+ N more" (the dialog doesn't scroll).
+constexpr size_t kListed = 8;
+
 static void render_gift_question(PokemonWorkflow &wf) {
     const auto &st = wf.state();
     if (st.gifts.empty()) return;
     std::string body;
+    size_t listed = 0;
     for (const auto &g : st.gifts) {
+        if (listed == kListed) {
+            body += "+ " + std::to_string(st.gifts.size() - listed) + " " + UI_TR("more", "outros") + "\n";
+            break;
+        }
+        listed++;
         cjk_want_name(g.name.c_str());
         if (g.pokemon) {
             body += g.name + " · " + UI_TR("Lv.", "Nv.") + " " + std::to_string(g.level);
@@ -1421,18 +1450,37 @@ static void render_gift_question(PokemonWorkflow &wf) {
 
 static void render_remove_question(PokemonWorkflow &wf) {
     const auto &st = wf.state();
-    const pk::Mon *m = st.has_removing ? st.save.at(st.removing.first, st.removing.second) : nullptr;
-    if (!m) return;
-    std::string body = std::string(pk_shown_name(*m, m->v.nickname)) + " · " + UI_TR("Lv.", "Nv.") + " " +
-                       std::to_string(m->v.level) + " · " +
-                       (m->box < 0 ? std::string(UI_TR("Party", "Time")) : pk_box_label(st.save, m->box));
-    body += std::string("\n\n") + UI_TR("It leaves the save, along with the item it holds. The Pokédex keeps its entry.",
-                                        "Ele sai do save, junto com o item que segura. A Pokédex mantém o registro.");
-    if (m->species == 1007 || m->species == 1008)
+    if (st.removing.empty()) return;
+    const bool one = st.removing.size() == 1;
+    std::string body;
+    bool mount = false;
+    size_t listed = 0;
+    for (const PkSlot &at : st.removing) {
+        const pk::Mon *m = st.save.at(at.first, at.second);
+        if (!m) return;
+        mount |= m->species == 1007 || m->species == 1008;
+        if (listed == kListed) continue;
+        listed++;
+        body += std::string(pk_shown_name(*m, m->v.nickname)) + " · " + UI_TR("Lv.", "Nv.") + " " +
+                std::to_string(m->v.level);
+        if (one) body += " · " + (m->box < 0 ? std::string(UI_TR("Party", "Time")) : pk_box_label(st.save, m->box));
+        body += "\n";
+    }
+    if (st.removing.size() > listed)
+        body += "+ " + std::to_string(st.removing.size() - listed) + " " + UI_TR("more", "outros") + "\n";
+    body += std::string("\n") +
+            (one ? UI_TR("It leaves the save, along with the item it holds. The Pokédex keeps its entry.",
+                         "Ele sai do save, junto com o item que segura. A Pokédex mantém o registro.")
+                 : UI_TR("They leave the save, along with the items they hold. The Pokédex keeps their entries.",
+                         "Eles saem do save, junto com os itens que seguram. A Pokédex mantém os registros."));
+    if (mount)
         body += std::string("\n\n") + UI_TR("If this is the Pokémon you ride, removing it can break the game.",
                                             "Se este for o Pokémon que você usa como montaria, remover pode quebrar o jogo.");
+    const std::string title = one ? std::string(UI_TR("Remove this Pokémon?", "Remover este Pokémon?"))
+                                  : std::string(UI_TR("Remove the marked Pokémon?", "Remover os Pokémon marcados?")) +
+                                        " (" + std::to_string(st.removing.size()) + ")";
     if (!ImGui::IsPopupOpen("##pk_remove")) ImGui::OpenPopup("##pk_remove");
-    const auto res = ui::confirm_modal("##pk_remove", UI_TR("Remove this Pokémon?", "Remover este Pokémon?"), body.c_str(),
+    const auto res = ui::confirm_modal("##pk_remove", title.c_str(), body.c_str(),
                                        UI_TR("Remove", "Remover"), UI_TR("Cancel", "Cancelar"), true,
                                        UI_TR("A backup is made first.", "Um backup é feito antes."));
     if (res == ui::ConfirmResult::Confirmed) wf.confirm_remove();
@@ -1601,25 +1649,50 @@ void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fon
                 // selected Pokémon is one of those on screen: never one of a box that isn't shown.
                 const pk::Mon *picked = st.has_sel && (st.sel.first < 0 || st.sel.first == st.box || find.on())
                                             ? st.save.at(st.sel.first, st.sel.second) : nullptr;
-                const float trash_w = picked ? ui_design::sc(36.0f) : 0.0f;
-                const float trash_gap = picked ? ui_design::sc(ui_design::SP_2) : 0.0f;
+                // While selecting it takes the marked ones. The button for that is there with a box on screen that has
+                // Pokémon (never with a search's results, which are of many boxes).
+                const bool boxed = !find.on() && std::any_of(st.save.mons.begin(), st.save.mons.end(),
+                                                             [&](const pk::Mon &m) { return m.box == st.box; });
+                if (st.selecting && !boxed) wf.set_selecting(false);
+                const char *sel_lbl = st.selecting ? UI_TR("Cancel", "Cancelar") : UI_TR("Select", "Selecionar");
+                const bool trash = st.selecting || picked;
+                const float gap = ui_design::sc(ui_design::SP_2);
+                const float sel_w = boxed ? ImGui::CalcTextSize(sel_lbl).x + ui_design::sc(28.0f) : 0.0f;
+                const float trash_w = trash ? ui_design::sc(36.0f) : 0.0f;
                 ImGui::SameLine();
-                ui::align_right(gift_w + trash_gap + trash_w);
-                if (picked) {
-                    if (ui::button("##pk_trash", "", ui::ButtonVariant::Secondary,
-                                   !st.busy && !picked->locked && st.edits.empty(), ui_design::Icon::Trash, trash_w,
-                                   ui_design::sc(28.0f)))
-                        wf.ask_remove(st.sel);
+                ui::align_right(gift_w + (trash ? trash_w + gap : 0.0f) + (boxed ? sel_w + gap : 0.0f));
+                if (boxed) {
+                    if (ui::button("##pk_select", sel_lbl, ui::ButtonVariant::Secondary, !st.busy && st.edits.empty(),
+                                   std::nullopt, sel_w, ui_design::sc(28.0f)))
+                        wf.set_selecting(!st.selecting);
                     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                        ImGui::SetTooltip("%s", UI_TR("Remove the selected Pokémon", "Remover o Pokémon selecionado"));
-                    ImGui::SameLine(0.0f, trash_gap);
+                        ImGui::SetTooltip("%s", UI_TR("Mark several of this box's Pokémon to remove them (or Ctrl+click them).",
+                                                      "Marque vários Pokémon desta box para remover (ou use Ctrl+clique)."));
+                    ImGui::SameLine(0.0f, gap);
                 }
                 if (ui::button("##pk_gift", gift_lbl, ui::ButtonVariant::Secondary, !st.busy && st.edits.empty(),
                                std::nullopt, gift_w, ui_design::sc(28.0f)))
                     cb.pick_cards();
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                    ImGui::SetTooltip("%s", UI_TR("Needs a Scarlet / Violet wonder card file (.wc9).\nYou can also drag it onto this window. Item cards go to the Bag.",
-                                                  "Precisa de um arquivo wonder card (.wc9) de Scarlet / Violet.\nVocê também pode arrastá-lo para a janela. Cartões de item vão para a mochila."));
+                    ImGui::SetTooltip("%s", UI_TR("Needs Scarlet / Violet wonder card files (.wc9): one or several.\nYou can also drag them onto this window. Item cards go to the Bag.",
+                                                  "Precisa de arquivos wonder card (.wc9) de Scarlet / Violet: um ou vários.\nVocê também pode arrastá-los para a janela. Cartões de item vão para a mochila."));
+                if (trash) {  // (last: the one that deletes stays at the edge)
+                    ImGui::SameLine(0.0f, gap);
+                    const bool can = !st.busy && st.edits.empty() &&
+                                     (st.selecting ? !st.marked.empty() : !picked->locked);
+                    if (ui::button("##pk_trash", "", ui::ButtonVariant::Secondary, can, ui_design::Icon::Trash, trash_w,
+                                   ui_design::sc(28.0f))) {
+                        if (st.selecting) wf.ask_remove_marked();
+                        else wf.ask_remove(st.sel);
+                    }
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                        if (st.selecting)
+                            ImGui::SetTooltip("%s (%d)", UI_TR("Remove the marked Pokémon", "Remover os Pokémon marcados"),
+                                              static_cast<int>(st.marked.size()));
+                        else
+                            ImGui::SetTooltip("%s", UI_TR("Remove the selected Pokémon", "Remover o Pokémon selecionado"));
+                    }
+                }
             }
 
             const float cell_gap = ui_design::sc(6.0f);

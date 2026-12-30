@@ -48,6 +48,7 @@ bool PokemonWorkflow::select_slot(GameSlot slot) {
     st_.status_error = false;
     cancel_gifts();
     cancel_remove();
+    set_selecting(false);
     drop_edits_internal();
     return true;
 }
@@ -72,12 +73,26 @@ void PokemonWorkflow::select_mon(PkSlot slot_pos) {
     st_.has_sel = true;
 }
 
+void PokemonWorkflow::set_selecting(bool on) {
+    st_.selecting = on;
+    st_.marked.clear();
+}
+
+void PokemonWorkflow::toggle_mark(int slot) {
+    const pk::Mon *m = st_.save.at(st_.box, slot);
+    if (!m || m->locked || st_.busy) return;
+    st_.selecting = true;
+    if (!st_.marked.erase(slot)) st_.marked.insert(slot);
+}
+
 void PokemonWorkflow::set_box(int box) {
+    const int before = st_.box;
     if (st_.save.boxes <= 0) {
         st_.box = 0;
         return;
     }
     st_.box = ((box % st_.save.boxes) + st_.save.boxes) % st_.save.boxes;
+    if (st_.box != before) st_.marked.clear();
 }
 
 void PokemonWorkflow::set_show_illegal_moves(bool show) {
@@ -148,21 +163,30 @@ void PokemonWorkflow::ask_remove(PkSlot slot_pos) {
         st_.status_error = true;
         return;
     }
-    st_.removing = slot_pos;
-    st_.has_removing = true;
+    st_.removing = {slot_pos};
+}
+
+void PokemonWorkflow::ask_remove_marked() {
+    cancel_remove();
+    for (int slot : st_.marked) {
+        ask_remove({st_.box, slot});  // (its checks, for each)
+        if (st_.removing.empty()) return;
+    }
+    st_.removing.clear();
+    for (int slot : st_.marked) st_.removing.push_back({st_.box, slot});
 }
 
 bool PokemonWorkflow::confirm_remove() {
-    if (st_.busy || !st_.loaded || !st_.has_removing || !st_.edits.empty()) return false;
+    if (st_.busy || !st_.loaded || st_.removing.empty() || !st_.edits.empty()) return false;
     st_.status_msg.clear();
     st_.status_error = false;
     if (!start_job(PokemonJobKind::Remove)) return false;
-    st_.has_removing = false;
+    st_.removing.clear();  // (answered)
     return true;
 }
 
 void PokemonWorkflow::cancel_remove() {
-    st_.has_removing = false;
+    st_.removing.clear();
 }
 
 bool PokemonWorkflow::start_job(PokemonJobKind kind) {
@@ -201,10 +225,14 @@ bool PokemonWorkflow::start_job(PokemonJobKind kind) {
     }
     edits_json += "]}";
     if (kind == PokemonJobKind::Remove) {
-        const pk::Mon *m = st_.save.at(st_.removing.first, st_.removing.second);
-        if (!m) return false;
-        edits_json = "{\"edits\": [{\"box\": " + std::to_string(m->box) + ", \"slot\": " + std::to_string(m->slot) +
-                     ", \"fingerprint\": " + pk::quoted(m->fingerprint) + "}]}";
+        edits_json = "{\"edits\": [";
+        for (const PkSlot &at : st_.removing) {
+            const pk::Mon *m = st_.save.at(at.first, at.second);
+            if (!m) return false;
+            edits_json += std::string(&at == &st_.removing.front() ? "" : ", ") + "{\"box\": " + std::to_string(m->box) +
+                          ", \"slot\": " + std::to_string(m->slot) + ", \"fingerprint\": " + pk::quoted(m->fingerprint) + "}";
+        }
+        edits_json += "]}";
     }
 
     st_.busy = true;
@@ -518,6 +546,7 @@ void PokemonWorkflow::poll() {
                     toasts_.push(ToastKind::Success, "Pokémon removed", st_.status_msg);
                     st_.loaded = false;  // (read the save again)
                     st_.has_sel = false;
+                    set_selecting(false);
                     st_.key.clear();
                     st_.tried_key.clear();
                 } else {
