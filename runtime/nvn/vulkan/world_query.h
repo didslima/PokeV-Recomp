@@ -140,6 +140,13 @@
     "            continue;\n"\
     "        }\n"\
     "        float opacity=(materialTag>=251u||materialTag==127u)?1.:unpackUnorm4x8(mesh.v[i].w).a;\n"\
+    "#ifdef WORLD_CLIFF_TERMINATOR\n"\
+    "        // Continue traversal so other casters still occlude the sun.\n"\
+    "        if(payload&&cliffWeight>0.&&mesh.v[i+1].w==0u){\n"\
+    "            float tHit=rayQueryGetIntersectionTEXT(q,false);\n"\
+    "            if(tHit<4.8)opacity*=1.-cliffContinuity(origin,dir,tHit);\n"\
+    "        }\n"\
+    "#endif\n"\
     "        // Alpha bytes 128..250 are thin blade optical coverage.\n"\
     "        // Beer-Lambert through a sheet. Grazing paths see more tissue.\n"\
     "        if((mesh.v[i].w>>24)>=128u&&(mesh.v[i].w>>24)<=250u){\n"\
