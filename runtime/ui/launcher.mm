@@ -3762,6 +3762,16 @@ static void SDLCALL picked_fonts_shell(void *, const char *const *files, int) {
     pthread_mutex_unlock(&g_lock);
 }
 
+static std::string g_shell_firmware_pick, g_shell_firmware_keys_pick;  // (g_lock)
+
+static void SDLCALL picked_firmware_shell(void *userdata, const char *const *files, int) {
+    const std::vector<std::string> picks = launcher::dialog_paths(files);
+    if (picks.empty()) return;
+    pthread_mutex_lock(&g_lock);
+    (userdata != nullptr ? g_shell_firmware_keys_pick : g_shell_firmware_pick) = picks[0];
+    pthread_mutex_unlock(&g_lock);
+}
+
 static void SDLCALL picked_dlc_shell(void *userdata, const char *const *files, int) {
     const std::vector<std::string> picks = launcher::dialog_paths(files);
     if (picks.empty()) return;
@@ -3807,6 +3817,53 @@ static launcher::DlcImportResult dlc_import_for_shell(launcher::GameSlot slot, c
     res.needs_keys = !res.ok && g_dlc_need_keys;
     res.not_its_dlc = !res.ok && res.message.find("DLC packages") != std::string::npos &&
                       res.message.find("found in these files") != std::string::npos;  // (zaimport's: ZaImportLogic.Classify)
+    return res;
+}
+
+// The console's fonts from the player's firmware .zip into fonts/ (zaimport --firmware), on the controller's worker
+static launcher::DlcImportResult firmware_import_for_shell(const std::string &package, const std::string &keys_file,
+                                                           const launcher::JobContext &ctx) {
+    launcher::DlcImportResult res;
+    const size_t slash = package.find_last_of("/\\");
+    const std::string keys = keys_file.empty() ? find_keys(slash == std::string::npos ? "." : package.substr(0, slash), NULL)
+                             : keys_kind(keys_file) == KEYS_PROD ? keys_file : "";
+    log_err("[launcher] firmware fonts: prod.keys %s\n", keys.empty() ? "not found" : "found");
+    if (keys.empty()) {
+        res.needs_keys = true;
+        res.message = std::string(fail_head(FAIL_KEYS, true)) + ". " + fail_hint(FAIL_KEYS, true);
+        return res;
+    }
+    char tool[1100];
+    if (!rt_resource("zaimport/zaimport" PLAT_EXE_SUFFIX, "build/zaimport/zaimport" PLAT_EXE_SUFFIX, tool, sizeof tool)) {
+        res.message = "the game file importer is missing from this copy of PokeV-Recomp";
+        return res;
+    }
+    const char *log = "firmware-import.log";
+    const char *argv[] = {tool, "--firmware", keys.c_str(), "fonts", package.c_str(), NULL};
+    PlatProc p = plat_spawn(argv, log, false);
+    if (!p) { res.message = "the game file importer didn't start"; return res; }
+    int r;
+    while ((r = plat_proc_wait(p, false)) < 0) {
+        if (ctx.is_cancelled()) {  // (the window is closing)
+            plat_proc_kill(p);
+            remove(log);
+            return res;
+        }
+        SDL_Delay(50);
+    }
+    std::string last;  // (zaimport's last line: how many fonts, or why it failed)
+    if (FILE *f = fopen(log, "rb")) {
+        char line[512];
+        while (fgets(line, sizeof line, f)) {
+            line[strcspn(line, "\r\n")] = 0;
+            if (*line) last = line;
+        }
+        fclose(f);
+    }
+    remove(log);
+    log_err("[launcher] zaimport --firmware: exit %d, %s\n", r, last.c_str());
+    res.ok = r == 0;
+    if (!res.ok) res.message = !last.compare(0, 7, "error: ") ? last.substr(7) : "The firmware fonts couldn't be imported.";
     return res;
 }
 
@@ -4145,6 +4202,14 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         static const SDL_DialogFileFilter font_f[] = {{"Switch font (.bfttf, .ttf)", "bfttf;ttf"}};
         SDL_ShowOpenFileDialog(picked_fonts_shell, NULL, win, font_f, 1, NULL, true);
     };
+    ctrl_hooks.open_firmware_picker = [win]() {
+        static const SDL_DialogFileFilter fw_f[] = {{"Switch firmware (.zip)", "zip"}};
+        SDL_ShowOpenFileDialog(picked_firmware_shell, NULL, win, fw_f, 1, NULL, false);
+    };
+    ctrl_hooks.open_firmware_keys_picker = [win]() {
+        static const SDL_DialogFileFilter keys_f[] = {{"prod.keys", "keys;key;txt"}};
+        SDL_ShowOpenFileDialog(picked_firmware_shell, reinterpret_cast<void *>(1), win, keys_f, 1, NULL, false);
+    };
     ctrl_hooks.dlc_hooks.find_ryujinx_packages = [](launcher::GameSlot slot) {
         std::vector<std::string> found = ryujinx_dlc(launcher::slot_key(slot));
         static size_t had[launcher::kGameSlotCount];
@@ -4153,6 +4218,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         return found;
     };
     ctrl_hooks.dlc_hooks.import_packages = dlc_import_for_shell;
+    ctrl_hooks.import_firmware = firmware_import_for_shell;
     ctrl_hooks.dlc_hooks.open_package_picker = [win](launcher::GameSlot slot) {
         static const SDL_DialogFileFilter dlc_f[] = {{"DLC (.nsp, .xci, .nup)", "nsp;xci;nup"}};
         void *ud = (slot == launcher::GameSlot::Scarlet) ? reinterpret_cast<void *>(1) : nullptr;
@@ -4170,6 +4236,14 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         g_changing_folder = false;
         g_save_scanned = false;
         party_invalidate();
+    };
+    ctrl_hooks.firmware_tip_due = []() {
+        return !g_settings.firmware_tip_seen &&
+               (settings_ui_language() == UI_LANG_ZH || !strncmp(settings_language(), "zh", 2));
+    };
+    ctrl_hooks.firmware_tip_seen = []() {
+        g_settings.firmware_tip_seen = true;
+        settings_save();
     };
     ctrl_hooks.persist_ui_language = [](int ui_lang) {
         g_settings.ui_lang = ui_lang;
@@ -4527,6 +4601,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         launcher::GameSlot fresh_save_export_slot = launcher::GameSlot::Violet;
         std::vector<std::string> fresh_font_picks;
         std::vector<std::string> fresh_dlc;
+        std::string fresh_firmware, fresh_firmware_keys;
         launcher::GameSlot fresh_dlc_slot = launcher::GameSlot::Violet;
         std::string fresh_dlc_keys;
         bool fresh_copy_install = g_shell_copy_install;
@@ -4547,6 +4622,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
             fresh_save_export_slot = g_shell_save_export_slot;
             fresh_font_picks.swap(g_shell_font_picks);
             fresh_dlc.swap(g_shell_dlc_pick);
+            fresh_firmware.swap(g_shell_firmware_pick);
+            fresh_firmware_keys.swap(g_shell_firmware_keys_pick);
             fresh_dlc_slot = g_shell_dlc_slot;
             fresh_dlc_keys.swap(g_shell_dlc_keys_pick);
             fresh_dlc_keys_slot = g_shell_dlc_keys_slot;
@@ -4570,6 +4647,8 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         if (!use_legacy_shell && !fresh_font_picks.empty()) {
             controller.request_import_fonts(fresh_font_picks);
         }
+        if (!use_legacy_shell && !fresh_firmware.empty()) controller.request_import_firmware(fresh_firmware);
+        if (!use_legacy_shell && !fresh_firmware_keys.empty()) controller.request_import_firmware_keys(fresh_firmware_keys);
         if (!use_legacy_shell && !fresh_dlc.empty()) {
             controller.request_import_dlc(fresh_dlc_slot, fresh_dlc);
         }

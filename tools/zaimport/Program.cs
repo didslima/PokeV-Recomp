@@ -4,6 +4,7 @@
 // DLC's RomFS). Title keys come from the packages' tickets, else --title-keys or title.keys next to prod.keys (also
 // title.keys.txt: a name Windows' hidden extensions make easy to end up with).
 // zaimport --nup [--aoc-only] <out dir> <package.nup>...: the same files from .nup packages (no keys: see RunNup).
+// zaimport --firmware <prod.keys> <fonts dir> <firmware.zip>: the console's fonts (FirmwareFonts.cs).
 // --game <title id, hex>: only that game's packages (the launcher's --aoc-only: DLC for the game that is set up).
 // Progress on stdout: "progress <bytes done> <bytes total>"; a failure: exit 1 and "error: <reason>" as the last line.
 // Published self-contained (runtime/ui/launcher.mm runs it from zaimport/ next to the exe).
@@ -60,6 +61,9 @@ static int Run(string[] args)
         return SaveCheatEngine.Run(args[1..]);
     if (args.Length > 0 && args[0] == "--pokemon")
         return PokemonEditEngine.Run(args[1..]);
+    if (args.Length > 0 && args[0] == "--firmware")
+        return args.Length == 4 ? FirmwareFonts.Run(args[1], args[2], args[3])
+                                : Fail("usage: zaimport --firmware <prod.keys> <fonts dir> <firmware.zip>");
     string? titleKeys = null;  // (--title-keys: the launcher found it by its contents, whatever its name)
     bool aocOnly = false;      // (--aoc-only: incremental DLC import into <out dir>/aoc/ without base game)
     ulong game = 0;            // (--game: the base title id the packages must be of; 0: any)
