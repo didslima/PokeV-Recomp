@@ -190,6 +190,7 @@ static void reg_add(NvnTexture *t, TexBackend *b) {
 static void reg_remove(TexBackend *b) {
     if (!b->reg) return;
     int i = b->reg - 1;
+    if (i < 0 || i >= g_reg_n) { b->reg = 0; return; }
     NvnTexture *last = g_reg[--g_reg_n];
     g_reg[i] = last;
     if (last && last->backend) ((TexBackend *)last->backend)->reg = i + 1;
