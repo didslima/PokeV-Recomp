@@ -95,6 +95,7 @@ enum class PendingConfirmKind {
     NewGame,
     InstallUpdate,
     QuitLauncher,
+    FirmwareTip,  // (Chinese, and the console's fonts not imported: offered once)
 };
 
 struct PendingConfirmModal {
@@ -103,6 +104,15 @@ struct PendingConfirmModal {
     std::string target_path;
     std::string target_label;
     bool open_requested = false;
+};
+
+// "Add Firmware": how the last import of the console's fonts from a firmware .zip went, until the next one.
+struct FirmwareState {
+    bool busy = false;
+    bool failed = false;
+    bool needs_keys = false;  // no prod.keys was found: the button asks for it next, for the same .zip
+    std::string message;      // (failed) the reason
+    std::string package;      // the .zip it was given
 };
 
 struct LauncherAppState {
@@ -135,6 +145,7 @@ struct LauncherAppState {
     BuildStateSnapshot build;
     DlcSnapshot dlc;                                         // "Add DLC": the running import, how each game's last one went
     bool ryujinx_has_dlc[kGameSlotCount] = {false, false};  // (looked for only for a game without its DLC)
+    FirmwareState firmware;
     FontStatus font_status;
     std::vector<ModEntry> mods;
     DiagnosticsSummary diagnostics;

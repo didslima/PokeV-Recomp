@@ -336,6 +336,7 @@ void render_confirm_modal_host(LauncherController &ctrl) {
                          : (cm.kind == PendingConfirmKind::NewGame)         ? "##shell_confirm_new_game"
                          : (cm.kind == PendingConfirmKind::InstallUpdate)   ? "##shell_confirm_install_update"
                          : (cm.kind == PendingConfirmKind::QuitLauncher)    ? "##shell_confirm_quit_launcher"
+                         : (cm.kind == PendingConfirmKind::FirmwareTip)     ? "##shell_firmware_tip"
                                                                             : "##shell_confirm_clear_cache";
     const bool just_opened = cm.open_requested;
     if (cm.open_requested) {
@@ -414,6 +415,17 @@ void render_confirm_modal_host(LauncherController &ctrl) {
                                 UI_TR("Cancel", "Cancelar"), false,
                                 UI_TR("Saves, settings, mods and compiled game data are never modified.",
                                       "Saves, configurações, mods e dados compilados do jogo nunca são modificados."));
+    } else if (cm.kind == PendingConfirmKind::FirmwareTip) {
+        res = ui::confirm_modal(popup_id,
+                                UI_TR("Add your firmware for Chinese text",
+                                      "Adicione o firmware para o texto em chinês"),
+                                UI_TR("Without the console's own fonts, the game can show missing characters in Chinese. Choose your Switch firmware (.zip) to add them.",
+                                      "Sem as fontes do console, o jogo pode mostrar caracteres faltando em chinês. Escolha o firmware do seu Switch (.zip) para adicioná-las."),
+                                UI_TR("Add Firmware", "Adicionar Firmware"),
+                                UI_TR("Not now",
+                                      "Agora não"), false,
+                                UI_TR("This is not a broken install. You can also add it later under Games.",
+                                      "A instalação não está com defeito. Você também pode adicionar depois, em Jogos."));
     } else if (cm.kind == PendingConfirmKind::QuitLauncher) {
         res = ui::confirm_modal(popup_id,
                                 UI_TR("Close launcher?", "Fechar o launcher?"),
@@ -427,6 +439,8 @@ void render_confirm_modal_host(LauncherController &ctrl) {
         ctrl.confirm_pending_modal();
     } else if (res == ui::ConfirmResult::Cancelled) {
         ctrl.cancel_pending_modal();
+    } else if (!just_opened && !ImGui::IsPopupOpen(popup_id) && cm.kind == PendingConfirmKind::FirmwareTip) {
+        ImGui::OpenPopup(popup_id);  // (shown once ever: only the player's answer counts as having seen it)
     } else if (!just_opened && !ImGui::IsPopupOpen(popup_id)) {
         // Popup closed externally (e.g. window focus/reset); clear pending modal state so it cannot wedge.
         ctrl.cancel_pending_modal();

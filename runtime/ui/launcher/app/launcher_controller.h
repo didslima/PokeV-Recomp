@@ -24,6 +24,7 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -51,6 +52,16 @@ struct LauncherBackendHooks {
     std::function<FontStatus()> probe_fonts;
     std::function<FontImportResult(const std::vector<std::string> &paths)> import_fonts;
     std::function<int()> remove_fonts;
+
+    // Firmware fonts. The pickers (UI thread) answer through request_import_firmware() / _keys(); the import runs on a
+    // worker thread and writes into fonts/. `keys_file`: the prod.keys the player picked, "" to look for it.
+    std::function<void()> open_firmware_picker;
+    std::function<void()> open_firmware_keys_picker;
+    // The one-time offer of the firmware's fonts: due (Chinese start screen or game, and not offered before), and done.
+    std::function<bool()> firmware_tip_due;
+    std::function<void()> firmware_tip_seen;
+    std::function<DlcImportResult(const std::string &package, const std::string &keys_file, const JobContext &ctx)>
+        import_firmware;
 
     // Destructive / filesystem operations (invoked on JobRunner worker threads!).
     std::function<bool(const std::string &game_dir, std::string &out_err)> delete_game_files;
@@ -159,6 +170,9 @@ public:
     bool request_import_dlc(GameSlot slot, const std::vector<std::string> &packages);  // (picked)
     bool request_import_dlc_keys(GameSlot slot, const std::string &keys_file);         // (picked, for the same packages)
     void request_cancel_dlc();
+    bool request_add_firmware();  // the button: the .zip's dialog, or the prod.keys' dialog
+    bool request_import_firmware(const std::string &package);        // (picked)
+    bool request_import_firmware_keys(const std::string &keys_file);  // (picked, for the same .zip)
     // The DLC a setup found next to an extracted game, and how adding it went.
     void report_setup_dlc(GameSlot slot, const std::vector<std::string> &packages, const DlcImportResult &res);
 
@@ -253,6 +267,10 @@ private:
     std::unique_ptr<BuildWorkflow> build_workflow_;
     std::unique_ptr<SaveWorkflow> save_workflow_;
     std::unique_ptr<DlcWorkflow> dlc_workflow_;
+    static constexpr const char *kFirmwareJobKey = "firmware_import";
+    bool start_firmware_import(const std::string &package, const std::string &keys_file);
+    mutable std::mutex firmware_mu_;
+    FirmwareState firmware_;  // (firmware_mu_: the worker writes it, tick() copies it into the state)
     bool dlc_for_games_ = false;  // the open file dialog is request_add_dlc_games()'s
     JobRunner jobs_;
 };

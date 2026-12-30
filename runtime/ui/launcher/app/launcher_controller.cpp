@@ -1,4 +1,8 @@
 #include "launcher_controller.h"
+
+extern "C" {
+#include "log_private.h"
+}
 #include "../infra/install_location.h"
 
 #include <algorithm>
@@ -130,7 +134,7 @@ void LauncherController::shutdown() {
 bool LauncherController::is_maintenance_busy() const {
     return state_.copying_install || jobs_.is_running("delete_game_files") || jobs_.is_running("clear_build_cache") ||
            jobs_.is_running("mod_delete") || jobs_.is_running("hd_delete") ||
-           (dlc_workflow_ && dlc_workflow_->is_busy()) || jobs_.is_running(DlcWorkflow::kJobKey);
+           (dlc_workflow_ && dlc_workflow_->is_busy()) || jobs_.is_running(DlcWorkflow::kJobKey) || jobs_.is_running(kFirmwareJobKey);
 }
 
 bool LauncherController::is_save_busy() const {
@@ -246,6 +250,16 @@ void LauncherController::tick() {
     state_.maintenance_busy = is_maintenance_busy();
     state_.save_op_busy = is_save_busy();
     if (dlc_workflow_) state_.dlc = dlc_workflow_->snapshot();
+    {
+        std::lock_guard<std::mutex> lk(firmware_mu_);
+        state_.firmware = firmware_;
+    }
+    if (state_.confirm_modal.kind == PendingConfirmKind::None && hooks_.firmware_tip_due && hooks_.firmware_tip_due() &&
+        !state_.font_status.has_cjk && !state_.firmware.busy && !is_exclusive_action_blocked()) {
+        state_.confirm_modal = PendingConfirmModal{};
+        state_.confirm_modal.kind = PendingConfirmKind::FirmwareTip;
+        state_.confirm_modal.open_requested = true;
+    }
 
     if (!use_external_build_ && build_workflow_) {
         state_.build = build_workflow_->snapshot();
@@ -700,6 +714,7 @@ void LauncherController::clear_confirm_open_flag() {
 }
 
 void LauncherController::cancel_pending_modal() {
+    if (state_.confirm_modal.kind == PendingConfirmKind::FirmwareTip && hooks_.firmware_tip_seen) hooks_.firmware_tip_seen();
     state_.confirm_modal = PendingConfirmModal{};
 }
 
@@ -709,6 +724,13 @@ void LauncherController::confirm_pending_modal() {
     const std::string target_path = state_.confirm_modal.target_path;
     state_.confirm_modal = PendingConfirmModal{};
 
+    if (kind == PendingConfirmKind::FirmwareTip) {
+        if (hooks_.firmware_tip_seen) hooks_.firmware_tip_seen();
+        navigate_to(NavSection::Games);  // (where the button is, and how the import goes)
+        set_games_subtab(GamesSubTab::Installations);
+        request_add_firmware();
+        return;
+    }
     if (kind == PendingConfirmKind::InstallUpdate) {
         if (updater_) updater_->start_install();
         return;
@@ -867,6 +889,76 @@ void LauncherController::request_remove_fonts() {
         notifications_.push(ToastKind::Info, "Substitute font restored",
                             "Imported Nintendo fonts were removed from fonts/.");
     }
+}
+
+bool LauncherController::request_add_firmware() {
+    if (is_exclusive_action_blocked()) return false;
+    bool needs_keys;
+    {
+        std::lock_guard<std::mutex> lk(firmware_mu_);
+        needs_keys = firmware_.needs_keys;
+    }
+    const auto &open = needs_keys ? hooks_.open_firmware_keys_picker : hooks_.open_firmware_picker;
+    if (!open) return false;
+    open();
+    return true;
+}
+
+bool LauncherController::request_import_firmware(const std::string &package) {
+    return start_firmware_import(package, "");
+}
+
+bool LauncherController::request_import_firmware_keys(const std::string &keys_file) {
+    std::string package;
+    {
+        std::lock_guard<std::mutex> lk(firmware_mu_);
+        package = firmware_.package;
+    }
+    return !keys_file.empty() && start_firmware_import(package, keys_file);
+}
+
+bool LauncherController::start_firmware_import(const std::string &package, const std::string &keys_file) {
+    if (package.empty() || !hooks_.import_firmware || is_exclusive_action_blocked()) return false;
+    {
+        std::lock_guard<std::mutex> lk(firmware_mu_);
+        if (firmware_.busy) return false;
+        firmware_ = FirmwareState{};
+        firmware_.busy = true;
+        firmware_.package = package;
+        state_.firmware = firmware_;
+    }
+    auto task = [this, package, keys_file](const JobContext &ctx) -> JobResult {
+        DlcImportResult res;
+        try {
+            res = hooks_.import_firmware(package, keys_file, ctx);
+        } catch (const std::exception &ex) {
+            log_err("[launcher] firmware import failed: %s\n", ex.what());
+            res = DlcImportResult{};
+            res.message = "The firmware fonts couldn't be imported.";
+        }
+        {
+            std::lock_guard<std::mutex> lk(firmware_mu_);
+            firmware_.busy = false;
+            firmware_.failed = !res.ok && !ctx.is_cancelled();
+            firmware_.needs_keys = !res.ok && res.needs_keys;
+            firmware_.message = firmware_.failed ? res.message : "";
+        }
+        if (res.ok) {
+            notifications_.push(ToastKind::Success, "Game fonts imported",
+                                "Imported fonts will be used on the next game start.");
+        } else if (!ctx.is_cancelled()) {
+            notifications_.push(ToastKind::Error, "Could not import fonts", res.message);
+        }
+        refresh_pending_.store(true, std::memory_order_release);
+        return {res.ok, ctx.is_cancelled(), res.message};
+    };
+    if (!jobs_.start(kFirmwareJobKey, std::move(task))) {
+        std::lock_guard<std::mutex> lk(firmware_mu_);
+        firmware_.busy = false;
+        return false;
+    }
+    state_.maintenance_busy = true;
+    return true;
 }
 
 void LauncherController::request_open_game_folder(GameSlot slot) {

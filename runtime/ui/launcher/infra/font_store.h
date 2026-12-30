@@ -10,6 +10,7 @@ namespace launcher {
 struct FontStatus {
     bool has_standard = false;
     bool has_extended = false;
+    bool has_cjk = false;  // all of Chinese (Simplified, its Ext, Traditional) and Korean
 };
 
 struct FontImportResult {
@@ -21,7 +22,7 @@ struct FontImportResult {
 // Extracts lowercase filename from a POSIX ('/') or Windows ('\\') path (UTF-8 safe).
 std::string font_basename_lower(const std::string &path);
 
-// True if `lowercase_basename` is one of the recognized Switch standard/extended font filenames.
+// True if `lowercase_basename` is one of the recognized Switch font filenames.
 bool font_is_recognized_name(const std::string &lowercase_basename);
 
 // Probes `<fonts_dir>` for imported Switch text and button-icon fonts.

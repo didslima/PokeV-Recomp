@@ -82,7 +82,11 @@ void render_shared_assets_view(LauncherController &ctrl, const ui_design::FontSe
             ui::kv_row(UI_TR("Button icons", "Ícones dos botões"),
                        fs.has_extended ? UI_TR("imported", "importados")
                                        : UI_TR("substitute", "substitutos"),
-                       fs.has_extended ? std::optional<ImVec4>(t.status_success) : std::nullopt, false);
+                       fs.has_extended ? std::optional<ImVec4>(t.status_success) : std::nullopt);
+            ui::kv_row(UI_TR("Chinese and Korean", "Chinês e coreano"),
+                       fs.has_cjk ? UI_TR("Nintendo font (imported)", "fonte da Nintendo (importada)")
+                                  : UI_TR("substitute", "substituta"),
+                       fs.has_cjk ? std::optional<ImVec4>(t.status_success) : std::nullopt, false);
         }
         ImGui::EndChild();
         ImGui::PopStyleVar(3);

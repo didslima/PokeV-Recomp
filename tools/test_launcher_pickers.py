@@ -100,7 +100,9 @@ struct Rig {
     GameSlot slot = GameSlot::Violet;
     std::unique_ptr<LauncherController> c;
 
-    explicit Rig(const fs::path &d) : dir(d) {
+    int tip_seen = 0;
+
+    explicit Rig(const fs::path &d, bool tip = false) : dir(d) {
         for (const char *s : {"violet", "scarlet"}) put(dir / "save" / s / "save_0/main", std::string("old ") + s);
         LauncherBackendHooks h;
         h.probe_installation = [this](GameSlot s) {
@@ -126,6 +128,15 @@ struct Rig {
             else dlc_count = 1;
             return r;
         };
+        h.import_firmware = [this](const std::string &p, const std::string &k, const JobContext &) {
+            packages = {p}, keys = k, imports++;
+            DlcImportResult r;
+            r.ok = !k.empty(), r.needs_keys = k.empty();
+            if (r.needs_keys) r.message = "prod.keys not found";
+            return r;
+        };
+        h.firmware_tip_due = [this, tip] { return tip && !tip_seen; };
+        h.firmware_tip_seen = [this] { tip_seen++; };
         c = std::make_unique<LauncherController>(h);
         c->initialize("v0", dir.u8string(), "Vulkan", GameSlot::Violet, 0, false);
         frame();
@@ -134,7 +145,7 @@ struct Rig {
     void settle() {  // the dialog's answer, the job it may have started, and what the next frames make of both
         answered();
         frame();
-        for (const char *k : {DlcWorkflow::kJobKey, SaveWorkflow::kJobKey}) c->jobs().wait(k);
+        for (const char *k : {DlcWorkflow::kJobKey, SaveWorkflow::kJobKey, "firmware_import"}) c->jobs().wait(k);
         frame();
         frame();
     }
@@ -248,10 +259,47 @@ static void test_fonts_and_folder(const fs::path &tmp, How closed) {
     assert(r.c->state().setup_source_dir == "/games/other");
 }
 
+// The firmware: closed, then a .zip, then the prod.keys it asks for
+static void test_firmware(const fs::path &tmp, How closed) {
+    Rig r(tmp);
+    const How open = closed == How::Error ? How::Portal : closed;
+    const std::string zip = (tmp / "firmware.zip").u8string(), keys = (tmp / "prod.keys").u8string();
+    const size_t files = r.files();
+    sdl_answers(closed, {});
+    assert(r.c->request_add_firmware());
+    r.settle();
+    assert(r.imports == 0);
+    r.assert_untouched(files, 0);
+    sdl_answers(open, {zip});
+    assert(r.c->request_add_firmware());
+    r.settle();
+    assert(r.imports == 1 && r.packages == Names{zip} && r.keys.empty() && r.c->state().firmware.needs_keys);
+    sdl_answers(open, {keys});
+    assert(r.c->request_add_firmware());
+    r.settle();
+    assert(r.imports == 2 && r.packages == Names{zip} && r.keys == keys);
+    assert(!r.c->state().firmware.needs_keys && !r.c->state().firmware.failed && !r.c->state().firmware.busy);
+}
+
+// The one-time offer: due, shown once, and its button opens the firmware's dialog
+static void test_firmware_tip(const fs::path &tmp) {
+    for (bool accept : {false, true}) {
+        Rig r(tmp / (accept ? "yes" : "no"), true);
+        r.frame();
+        assert(r.c->state().confirm_modal.kind == PendingConfirmKind::FirmwareTip);
+        const int before = g_opened;
+        sdl_answers(How::Portal, {});
+        accept ? r.c->confirm_pending_modal() : r.c->cancel_pending_modal();
+        r.settle();
+        assert(r.tip_seen == 1 && g_opened == before + accept);
+        assert(r.c->state().confirm_modal.kind == PendingConfirmKind::None);
+    }
+}
+
 // A closed dialog leaves the callbacks' inboxes as they were: what was picked before, and not taken yet, stays
 static void test_inboxes(How closed) {
     auto ask = [](SDL_DialogFileCallback cb) { SDL_ShowOpenFileDialog(cb, NULL, NULL, NULL, 0, NULL, true); answered(); };
-    std::string *const one[] = {&g_src, &g_shell_game_folder_pick, &g_picked_dir, &g_save_pick, &g_export_pick, &g_shell_save_import_pick, &g_shell_save_export_pick, &g_shell_dlc_keys_pick};
+    std::string *const one[] = {&g_src, &g_shell_game_folder_pick, &g_picked_dir, &g_save_pick, &g_export_pick, &g_shell_save_import_pick, &g_shell_save_export_pick, &g_shell_dlc_keys_pick, &g_shell_firmware_pick, &g_shell_firmware_keys_pick};
     Names *const many[] = {&g_font_picks, &g_shell_font_picks, &g_shell_dlc_pick};
     GameSlot *const slots[] = {&g_shell_game_folder_slot, &g_shell_save_import_slot, &g_shell_save_export_slot, &g_shell_dlc_slot, &g_shell_dlc_keys_slot};
     for (auto *p : one) *p = "/before";
@@ -259,7 +307,7 @@ static void test_inboxes(How closed) {
     for (auto *p : slots) *p = GameSlot::Scarlet;
     sdl_answers(closed, {});
     for (auto cb : {picked, picked_save, picked_export, picked_fonts, picked_save_shell, picked_export_shell, picked_fonts_shell,
-                    picked_game_folder_shell, picked_dlc_shell, picked_dlc_keys_shell}) ask(cb);
+                    picked_game_folder_shell, picked_dlc_shell, picked_dlc_keys_shell, picked_firmware_shell}) ask(cb);
     for (auto *p : one) assert(*p == "/before");
     for (auto *p : many) assert(*p == Names{"/before"});
     for (auto *p : slots) assert(*p == GameSlot::Scarlet);
@@ -310,6 +358,8 @@ int main(int, char **argv) {
             test_saves(tmp / name / "saves" / slot_key(s), how, s);
         }
         test_fonts_and_folder(tmp / name / "fonts", how);
+        test_firmware(tmp / name / "firmware", how);
+        test_firmware_tip(tmp / name / "tip");
         test_inboxes(how);
         test_other_callbacks(how);
     }
@@ -339,7 +389,8 @@ def harness():
     old = ["picked_dlc", "picked_dlc_keys", "picked", "picked_save", "picked_fonts", "picked_mod", "picked_export"]
     new = cut("// One-shot picker inboxes", "// DlcWorkflow's import (worker thread)")
     # (a dialog added later belongs in here)
-    known = {*old, "picked_game_folder_shell", "picked_save_shell", "picked_export_shell", "picked_fonts_shell", "picked_dlc_shell", "picked_dlc_keys_shell"}
+    known = {*old, "picked_game_folder_shell", "picked_save_shell", "picked_export_shell", "picked_fonts_shell", "picked_dlc_shell", "picked_dlc_keys_shell",
+             "picked_firmware_shell"}
     found = {ln.split("(")[0].split()[-1] for ln in s.splitlines() if ln.startswith("static void SDLCALL ")}
     if found != known:
         sys.exit(f"FAIL: dialog callbacks not covered here: {sorted(found ^ known)}")
