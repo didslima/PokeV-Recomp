@@ -221,6 +221,7 @@ static bool opening_pass;  // begin_pass is ending the previous pass (end_pass m
 static void begin_pass(void);
 static void end_pass(void);
 static int pixel_format_kind(MTLPixelFormat pf);
+static bool undrawable(const NvnTexture *t);
 void renderer_texture_fraction(NvnTexture *t, float *fx, float *fy);
 static id<MTLCommandBuffer> cb(void);
 static NvnTexture *shader_texture_object(int stage, ShaderTexture *st_);
