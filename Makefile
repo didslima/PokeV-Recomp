@@ -150,6 +150,12 @@ RT_OBJ   += $(COOP_OBJ)
 # an RTEXTRA=-fprofile-instr-generate build with LARECOMP_PGO_DUMP_AT=<frame> (llvm-profdata merge): ~6 % less render
 # thread per draw in a Scarlet / Violet town at World detail 4x
 RTFLAGS  := -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -Iruntime -Iruntime/nvn $(DEPINC) $(OSFLAGS) $(RTEXTRA)
+# Optional SSE2 fast path for compatible HD PNGs. Keep SDL's decoder available
+# for other PNG formats and for builds without the extra dependency.
+ifeq ($(PACK_DEFLATE),1)
+RTFLAGS += -DLARECOMP_PACK_DEFLATE=1 $(shell pkg-config --cflags libdeflate 2>/dev/null)
+LDFLAGS += $(shell pkg-config --libs libdeflate 2>/dev/null || echo -ldeflate)
+endif
 # OpenSSL (TLS for runtime/services/ssl.c): auto-detected via pkg-config when available (override with HAVE_OPENSSL=0/1)
 HAVE_OPENSSL ?= $(shell pkg-config --exists openssl 2>/dev/null && echo 1 || echo 0)
 ifeq ($(HAVE_OPENSSL),1)

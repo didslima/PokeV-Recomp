@@ -79,6 +79,10 @@ def main():
                         help="use a local Scarlet HD pack, relief blending and matching terrain normals")
     parser.add_argument("--painted-mist", action="store_true",
                         help="enable the outdoor gouache treatment on top of the stylized PT preset")
+    parser.add_argument("--painted-pack", type=Path,
+                        help="external Painted PT folder with Combined120 and Maps (requires --scarlet-hd --painted-mist)")
+    parser.add_argument("--painted-expanded", action="store_true",
+                        help="use AllPainted instead of Combined120 in --painted-pack")
     for option, description in (("strength", "overall blend"), ("rock", "rock planes and creases"),
                                 ("air", "distance and sky palette"), ("field", "vegetation and soil"),
                                 ("cast", "trainer and creature shading"), ("ink", "character line weight"),
@@ -110,7 +114,7 @@ def main():
     parser.add_argument("--rain-clouds", type=float, help="cloud coverage target during rain (0 to 1)")
     parser.add_argument("--rain-wetness", type=float, help="wetness driven by observed rain draws (0 to 1)")
     parser.add_argument("--wetness", type=float, default=0., help="manual outdoor surface wetness (0 to 1)")
-    parser.add_argument("--path-mm", type=float, help="cap HD stepping stone relief at 1 to 70 mm")
+    parser.add_argument("--path-mm", type=float, help="cap HD stepping stone relief at 1 to 70 mm (35 with --scarlet-hd --painted-mist)")
     parser.add_argument("--path-height", action="store_true", help="displace stepping stones with a compatible HD alpha height map")
     parser.add_argument("--cliff-detail", type=int, help="layered rock color and normal relief on identified gray cliffs (0 to 100, default off)")
     parser.add_argument("--cliff-shape", type=int, help="experimental subdivision and displacement with --cliff-detail (0 to 100, default off)")
@@ -215,6 +219,23 @@ def main():
 
     env = os.environ.copy()
     env.update(PRESET)
+    if options.painted_expanded and not options.painted_pack:
+        parser.error("--painted-expanded requires --painted-pack")
+    if options.painted_pack:
+        if not (options.scarlet_hd and options.painted_mist):
+            parser.error("--painted-pack requires --scarlet-hd and --painted-mist")
+        root = options.painted_pack.resolve()
+        layer = root / ("AllPainted" if options.painted_expanded else "Combined120")
+        if not layer.is_dir() or not any(layer.glob("*.dds")):
+            parser.error(f"missing painted materials in {layer}")
+        env.update(LARECOMP_PAINTED_MATERIALS=str(layer), LARECOMP_PAINTED_NATIVE="1")
+        for key, name in (("TURF", "TurfLevels.png"), ("EARTH", "earthTile.png"), ("STONE", "badlands.png")):
+            path = root / "Maps" / name
+            if not path.is_file():
+                parser.error(f"missing painted map {path}")
+            env[f"LARECOMP_WORLD_PAINT_{key}_MAP"] = str(path)
+        for key in ("SCRUB", "RAISED_GRASS", "TURF_RELIEF"):
+            env.setdefault("LARECOMP_WORLD_PAINT_" + key, "1")
     if options.scarlet_hd:
         # Keep the built-in selectors active, even in a shell used for an earlier pack.
         env.pop("LARECOMP_WORLD_SURFACES", None)
@@ -261,6 +282,8 @@ def main():
         env["LARECOMP_SHADER_PREP"] = "0"
     if options.path_mm is not None:
         env["LARECOMP_WORLD_PATH_MM"] = str(options.path_mm)
+    elif options.scarlet_hd and options.painted_mist:
+        env.setdefault("LARECOMP_WORLD_PATH_MM", "35")
     if options.path_blend:
         env["LARECOMP_WORLD_PATH_BLEND"] = "1"
     if options.path_height or options.path_blend:

@@ -148,6 +148,14 @@ src = src.replace("            WORLD_FINISH_GLSL", finish_source)
 display = (root / "runtime/nvn/vulkan/world_display_glsl.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_DISPLAY_GLSL", display)
 with tempfile.TemporaryDirectory() as folder:
+    for filename in ("tuft.vert", "tuft.frag", "tuft_site.frag"):
+        path = Path(folder) / filename
+        body = src.split('if (!strcmp(name, "' + filename + '")) {', 1)[1].split("\n    }", 1)[0]
+        shader = "".join(ast.literal_eval(s) for s in re.findall(r'"(?:\\.|[^"\\])*"', body.split("return ", 1)[1]))
+        path.write_text(shader, encoding="utf-8")
+        spv = Path(folder) / (filename + ".spv")
+        subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
+        subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
     for name in ("paint_profile", "paint_pigment", "paint_block", "paint_world", "paint_copy", "world", "world_water", "world_dome", "world_air_sources", "world_beams", "world_beam_view", "world_adapt", "world_night_curve", "world_actor_exposure", "world_actor_tags", "world_actor_accents", "world_actor_palette", "world_gain", "bounce", "world_sun_history", "world_sun_view", "world_rr", "world_rr_hit", "world_rr_copy", "world_filter", "world_finish", "world_apply", "world_apply_lamp", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_dermal", "world_transmission", "world_gloss", "world_fixture", "world_facing", "world_fabric", "world_wet", "world_receiver", "world_rejected", "world_source_hits", "world_material", "world_emission"):
         path = Path(folder) / (name + ".frag")
         if name in ("world_apply", "world_apply_lamp"):

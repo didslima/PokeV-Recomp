@@ -709,18 +709,247 @@ static bool hd_replace(NvnTexture *t, TexBackend *b, uint64_t h) {
     snprintf(path, sizeof path, "%s/%016llx.dds", hd_find(h)->dir, (unsigned long long)h);
     return hd_load_dds(t, b, h, path) || hd_replace_png(t, b, h);
 }
+#if defined(LARECOMP_PACK_DEFLATE) && defined(__SSE2__)
+#include <libdeflate.h>
+#include <stdbool.h>
+#include <emmintrin.h>
+
+static uint32_t pack_be32(const uint8_t *p) {
+    return ((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|p[3];
+}
+static inline __m128i pack_channels(const uint8_t *p) {
+    int t;
+    memcpy(&t,p,4);
+    return _mm_unpacklo_epi8(_mm_cvtsi32_si128(t),_mm_setzero_si128());
+}
+static inline __m128i pack_choose(__m128i m,__m128i yes,__m128i no) {
+    return _mm_or_si128(_mm_and_si128(m,yes),_mm_andnot_si128(m,no));
+}
+// For Paeth the predictor is the median argument c only when c lies strictly
+// inside the middle third of [min(a,b),max(a,b)]. At either equality prefer
+// a or b. All intermediate sums fit in signed 16-bit lanes.
+static inline __m128i pack_paeth(__m128i a,__m128i b,__m128i c) {
+    __m128i lo=_mm_min_epi16(a,b),hi=_mm_max_epi16(a,b);
+    __m128i s=_mm_add_epi16(a,b);
+    __m128i v=_mm_add_epi16(c,_mm_add_epi16(c,c));
+    __m128i lower=_mm_add_epi16(s,lo),upper=_mm_add_epi16(s,hi);
+    return pack_choose(_mm_cmpgt_epi16(v,lower),
+                       pack_choose(_mm_cmpgt_epi16(upper,v),c,lo),hi);
+}
+// Byte-wise Paeth with exact tie handling. The nearer endpoint to p=a+b-c
+// is the endpoint opposite c. Choose it on and beyond either third.
+// Clamped gaps sum to at most 255. A saturated double can therefore
+// never produce a false equality with an opposite gap of 255.
+static inline __m128i pack_paeth8(__m128i a,__m128i b,__m128i c) {
+    __m128i lo=_mm_min_epu8(a,b),hi=_mm_max_epu8(a,b);
+    __m128i l=_mm_subs_epu8(c,lo), r=_mm_subs_epu8(hi,c);
+    __m128i z=_mm_setzero_si128();
+    __m128i left=_mm_cmpeq_epi8(_mm_subs_epu8(_mm_adds_epu8(l,l),r),z);
+    __m128i right=_mm_cmpeq_epi8(_mm_subs_epu8(_mm_adds_epu8(r,r),l),z);
+    return _mm_or_si128(_mm_andnot_si128(_mm_or_si128(left,right),c),
+                _mm_or_si128(_mm_and_si128(left,hi),_mm_and_si128(right,lo)));
+}
+static inline int pack_int(const uint8_t *p) {
+    int t; memcpy(&t,p,4); return t;
+}
+// Columns in row k lag by k pixels. Each step reads the previous step's
+// left pixel and previous row. No pixel or filter beyond the group is used.
+static inline void paeth_quad(uint8_t *dest,const uint8_t *up,const uint8_t *src,int pitch,int width) {
+    int stride=width*4+1;
+    __m128i a=_mm_setzero_si128(),c=a;
+    for(int q=0;q<width+3;q++){
+        __m128i b=_mm_slli_si128(a,4);
+        if(q<width)b=_mm_or_si128(b,_mm_cvtsi32_si128(pack_int(up+q*4)));
+        if(q>=3 && q<width){
+            const uint8_t *x=src+q*4;
+            int gap=stride-4;
+            __m128i d=_mm_set_epi32(pack_int(x+gap*3),pack_int(x+gap*2),pack_int(x+gap),pack_int(x));
+            a=_mm_add_epi8(pack_paeth8(a,b,c),d);
+            uint8_t *p=dest+q*4;
+            int step=pitch-4;
+            int p0=_mm_cvtsi128_si32(a),p1=_mm_cvtsi128_si32(_mm_srli_si128(a,4));
+            int p2=_mm_cvtsi128_si32(_mm_srli_si128(a,8)),p3=_mm_cvtsi128_si32(_mm_srli_si128(a,12));
+            memcpy(p,&p0,4);memcpy(p+step,&p1,4);memcpy(p+2*step,&p2,4);memcpy(p+3*step,&p3,4);
+        }else{
+            int pix[4]={0};
+            for(int j=0;j<4;j++)if(q>=j && q-j<width)pix[j]=pack_int(src+stride*j+4*(q-j));
+            a=_mm_add_epi8(pack_paeth8(a,b,c),_mm_loadu_si128((const __m128i*)pix));
+            _mm_storeu_si128((__m128i*)pix,a);
+            for(int j=0;j<4;j++)if(q>=j && q-j<width)memcpy(dest+pitch*j+4*(q-j),pix+j,4);
+        }
+        c=b;
+    }
+}
+
+// RGBA8 row reconstruction. byte addition already wraps mod 256; the
+// upper byte in each predictor word stays zero throughout the Paeth loop.
+static bool pack_unfilter(SDL_Surface *dst, const uint8_t *data) {
+    const size_t count=(size_t)dst->w*4;
+    for(int y=0;y<dst->h;++y,data+=count) {
+        uint8_t *out=(uint8_t*)dst->pixels+(size_t)y*dst->pitch;
+        const uint8_t *up=y ? out-dst->pitch : NULL;
+        unsigned f=*data++;
+        if(!y && (f==2 || f==4))f=(f==4);
+        if(f==0){if(out!=data)memmove(out,data,count);continue;}
+        size_t x=0;
+        if(f==2){
+            for(;x+16<=count;x+=16){
+                __m128i a=_mm_loadu_si128((const __m128i*)(up+x));
+                __m128i b=_mm_loadu_si128((const __m128i*)(data+x));
+                _mm_storeu_si128((__m128i*)(out+x),_mm_add_epi8(a,b));
+            }
+            for(;x<count;x++)out[x]=up[x]+data[x];
+            continue;
+        }
+        if(f==1){
+            __m128i carry=_mm_setzero_si128();
+            for(;x+16<=count;x+=16){
+                __m128i v=_mm_loadu_si128((const __m128i*)(data+x));
+                v=_mm_add_epi8(v,_mm_slli_si128(v,4));
+                v=_mm_add_epi8(v,_mm_slli_si128(v,8));
+                v=_mm_add_epi8(v,carry);
+                carry=_mm_shuffle_epi32(v,255);
+                _mm_storeu_si128((__m128i*)(out+x),v);
+            }
+            for(;x<count;++x)out[x]=data[x]+(x>=4?out[x-4]:0);
+            continue;
+        }
+        if(f!=4)return false;
+        if(y+3<dst->h && data[count]==4 && data[count*2+1]==4 && data[count*3+2]==4){
+            paeth_quad(out,up,data,dst->pitch,dst->w);
+            y+=3;
+            data+=3*(count+1);
+            continue;
+        }
+        // Two consecutive Paeth rows form a wavefront. Compute the
+        // upper pixel at x and lower pixel at x-1 in the two halves
+        // of a register; the lower row's b comes from the previous
+        // iteration, never from a not-yet-reconstructed byte.
+        if(y+1<dst->h && data[count]==4){
+            const uint8_t *next=data+count+1;
+            uint8_t *row2=out+dst->pitch;
+            __m128i zero=_mm_setzero_si128();
+            __m128i c=pack_channels(up);
+            __m128i a=_mm_add_epi8(c,pack_channels(data));
+            int init=_mm_cvtsi128_si32(_mm_packus_epi16(a,a));
+            memcpy(out,&init,4);
+            for(x=4;x<count;x+=4){
+                __m128i b=_mm_unpacklo_epi64(pack_channels(up+x),a);
+                __m128i d=_mm_unpacklo_epi64(pack_channels(data+x),pack_channels(next+x-4));
+                a=_mm_add_epi8(pack_paeth(a,b,c),d);
+                __m128i pixels=_mm_packus_epi16(a,zero);
+                int upper=_mm_cvtsi128_si32(pixels);
+                int lower=_mm_cvtsi128_si32(_mm_srli_si128(pixels,4));
+                memcpy(out+x,&upper,4);
+                memcpy(row2+x-4,&lower,4);
+                c=b;
+            }
+            __m128i tail=pack_paeth(_mm_srli_si128(a,8),a,_mm_srli_si128(c,8));
+            tail=_mm_add_epi8(tail,pack_channels(next+count-4));
+            int last=_mm_cvtsi128_si32(_mm_packus_epi16(tail,zero));
+            memcpy(row2+count-4,&last,4);
+            data+=count+1;
+            ++y;
+            continue;
+        }
+        __m128i a=_mm_setzero_si128(),c=a;
+        for(;x+16<=count;x+=16){
+            __m128i ab=_mm_loadu_si128((const __m128i*)(up+x));
+            __m128i delta=_mm_loadu_si128((const __m128i*)(data+x));
+            __m128i lo=_mm_unpacklo_epi8(ab,_mm_setzero_si128());
+            __m128i hi=_mm_unpackhi_epi8(ab,_mm_setzero_si128());
+            __m128i dl=_mm_unpacklo_epi8(delta,_mm_setzero_si128());
+            __m128i dh=_mm_unpackhi_epi8(delta,_mm_setzero_si128());
+            __m128i p0=_mm_add_epi8(pack_paeth(a,lo,c),dl);
+            __m128i b1=_mm_srli_si128(lo,8);
+            __m128i p1=_mm_add_epi8(pack_paeth(p0,b1,lo),_mm_srli_si128(dl,8));
+            __m128i p2=_mm_add_epi8(pack_paeth(p1,hi,b1),dh);
+            c=_mm_srli_si128(hi,8);
+            a=_mm_add_epi8(pack_paeth(p2,c,hi),_mm_srli_si128(dh,8));
+            __m128i v=_mm_packus_epi16(_mm_unpacklo_epi64(p0,p1),_mm_unpacklo_epi64(p2,a));
+            _mm_storeu_si128((__m128i*)(out+x),v);
+        }
+        for(;x<count;x+=4){
+            __m128i b=pack_channels(up+x);
+            a=_mm_add_epi8(pack_paeth(a,b,c),pack_channels(data+x));
+            c=b;
+            int pixel=_mm_cvtsi128_si32(_mm_packus_epi16(a,a));
+            memcpy(out+x,&pixel,4);
+        }
+    }
+    return true;
+}
+
+// Only the plain, non-interlaced RGBA8 layout in this local pack. Fall back
+// to the original codec for colour metadata, unusual filters and all other formats.
+static SDL_Surface *hd_plain_rgba8(FILE *pf,SDL_Surface *view) {
+    SDL_Surface *out=NULL;
+    struct libdeflate_decompressor *dec=NULL;
+    uint8_t *buf=NULL,*raw=NULL;
+    if(fseek(pf,0,SEEK_END))return NULL;
+    long n=ftell(pf);
+    if(n<57 || n>32*1024*1024 || fseek(pf,0,SEEK_SET))return NULL;
+    size_t size=(size_t)n;
+    buf=malloc(size);
+    if(!buf || fread(buf,1,size,pf)!=size)goto done;
+    if(memcmp(buf,"\x89PNG\r\n\x1a\n\0\0\0\rIHDR",16) || memcmp(buf+24,"\x08\x06\0\0\0",5)
+        || libdeflate_crc32(0,buf+12,17)!=pack_be32(buf+29))goto done;
+    uint32_t w=pack_be32(buf+16),h=pack_be32(buf+20);
+    if(!w || !h || w>2048 || h>2048 || w>HD_DDS_MAX_DIM || h>HD_DDS_MAX_DIM)goto done;
+    size_t at=33,used=0;
+    while(size-at>=12 && !memcmp(buf+at+4,"IDAT",4)){
+        size_t k=pack_be32(buf+at);
+        if(k>size-at-12 || libdeflate_crc32(0,buf+at+4,k+4)!=pack_be32(buf+at+k+8))goto done;
+        memmove(buf+used,buf+at+8,k);
+        at+=k+12;
+        used+=k;
+    }
+    if(!used || size-at!=12 || memcmp(buf+at,"\0\0\0\0IEND\xae\x42\x60\x82",12))goto done;
+    size_t bytes=(4*w+1)*h,consumed=0;
+    raw=malloc(bytes);
+    dec=libdeflate_alloc_decompressor();
+    if(!raw || !dec || libdeflate_zlib_decompress_ex(dec,buf,used,raw,bytes,&consumed,NULL)!=LIBDEFLATE_SUCCESS
+        || consumed!=used)goto done;
+    // Pitched memory view only. SDL never owns this allocation.
+    *view=(SDL_Surface){.w=(int)w,.h=(int)h,.pitch=(int)w*4+1,.pixels=raw+1};
+    if(pack_unfilter(view,raw)){
+        out=view;
+        raw=NULL;
+    }
+done:
+    if(dec)libdeflate_free_decompressor(dec);
+    free(buf);
+    free(raw);
+    return out;
+}
+
+#else
+static SDL_Surface *hd_plain_rgba8(FILE *pf,SDL_Surface *view){
+    (void)pf;
+    (void)view;
+    return NULL;
+}
+#endif
+static void hd_free_png(SDL_Surface *s,SDL_Surface *view){
+    if(s==view)free((uint8_t*)s->pixels-1);
+    else SDL_DestroySurface(s);
+}
 static bool hd_load_png(NvnTexture *t, TexBackend *b, uint64_t h, const char *path) {
     FILE *pf = fopen(path, "rb");  // (none: nothing said - the .dds was the pack's file)
     if (!pf) return false;
+    SDL_Surface view={0};
+    SDL_Surface *s=hd_plain_rgba8(pf,&view);
     fclose(pf);
-    SDL_Surface *s0 = SDL_LoadPNG(path);
-    if (!s0) { LOG("[tex] %s: %s\n", path, SDL_GetError()); return false; }
-    SDL_Surface *s = SDL_ConvertSurface(s0, SDL_PIXELFORMAT_ABGR8888);  // (R, G, B, A bytes)
-    SDL_DestroySurface(s0);
-    if (!s) return false;
+    if(!s){
+        SDL_Surface *s0 = SDL_LoadPNG(path);
+        if (!s0) { LOG("[tex] %s: %s\n", path, SDL_GetError()); return false; }
+        s = SDL_ConvertSurface(s0, SDL_PIXELFORMAT_ABGR8888);
+        SDL_DestroySurface(s0);
+        if (!s) return false;
+    }
     uint32_t w = (uint32_t)s->w, hh = (uint32_t)s->h, levels = 1;
     for (uint32_t m = w > hh ? w : hh; m > 1; m >>= 1) levels++;
-    if (w > HD_DDS_MAX_DIM || hh > HD_DDS_MAX_DIM || !hd_vram_room((uint64_t)w * hh * 4 * 4 / 3)) { SDL_DestroySurface(s); return false; }
+    if (w > HD_DDS_MAX_DIM || hh > HD_DDS_MAX_DIM || !hd_vram_room((uint64_t)w * hh * 4 * 4 / 3)) { hd_free_png(s,&view); return false; }
     VkFormat vf = vk_format_is_srgb(b->format) ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
     VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
                             .imageType = VK_IMAGE_TYPE_2D, .format = vf, .extent = {w, hh, 1}, .mipLevels = levels,
@@ -730,7 +959,7 @@ static bool hd_load_png(NvnTexture *t, TexBackend *b, uint64_t h, const char *pa
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
     VkImage img;
     VmaAllocation mem;
-    if (vmaCreateImage(g_vk.vma, &ci, &ai, &img, &mem, NULL) != VK_SUCCESS) { SDL_DestroySurface(s); return false; }
+    if (vmaCreateImage(g_vk.vma, &ci, &ai, &img, &mem, NULL) != VK_SUCCESS) { hd_free_png(s,&view); return false; }
     destroy_image(b);
     b->image = img, b->mem = mem, b->format = vf;
     b->width = w, b->height = hh, b->depth = 1, b->layers = 1, b->levels = levels, b->samples = 1;
@@ -740,7 +969,7 @@ static bool hd_load_png(NvnTexture *t, TexBackend *b, uint64_t h, const char *pa
     vk_image_init_layout(cb, img, VK_IMAGE_ASPECT_COLOR_BIT);
     VkSpan sp = vk_transient((uint64_t)w * hh * 4, 16);
     for (uint32_t y = 0; y < hh; y++) memcpy((uint8_t *)sp.ptr + (uint64_t)y * w * 4, (const uint8_t *)s->pixels + (uint64_t)y * s->pitch, (size_t)w * 4);
-    SDL_DestroySurface(s);
+    hd_free_png(s,&view);
     VkBufferImageCopy rg = {.bufferOffset = sp.off, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {w, hh, 1}};
     rec_CmdCopyBufferToImage(cb, sp.buf, img, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
     VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,

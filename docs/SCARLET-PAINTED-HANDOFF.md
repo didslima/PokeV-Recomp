@@ -1,5 +1,42 @@
 # Painted PT handoff for the 4090
 
+## Current 4090 review build
+
+Use `feature/painted-pt-4090-refine` for the December 30 pass. The local
+HD root supplies 12,611 files. Keep the external Painted PT folder separate.
+Point the launcher at the folder containing `Combined120`, `AllPainted` and
+`Maps`. These assets and the original game data stay outside Git.
+
+```sh
+python tools/play_traced.py --scarlet-hd --painted-mist --painted-pack path/to/Scarlet-Painted-20261230-4090 --diffuse-paths 1 --rr --surf --caustics --solar-arc --clouds .45 path/to/PokeV-Recomp.exe
+```
+
+The replay used Combined120. Add `--painted-expanded` before the executable
+to try the 213 overrides. The expanded set includes the first 120. The
+three maps are `Maps/TurfLevels.png`, `Maps/earthTile.png` and
+`Maps/badlands.png`. The external preset enables both grass layers.
+Set `LARECOMP_WORLD_PAINT_TURF_RELIEF=0` to disable the continuous
+short fibres or `LARECOMP_WORLD_PAINT_RAISED_GRASS=0` to disable the
+extra depth-tested tufts. The previous preset still works without the pack.
+
+The material pass adds ground-anchored, view-dependent short grass to
+eligible lit turf. The taller cards follow local slope and light after ray
+reconstruction. They do not enter the ray acceleration structure or cast
+independent traced shadows. Some short strokes bunch up in oblique views.
+The geometry can obscure the front of shoes. Check both the hillside and
+the overhead view when changing blade height. This build also includes
+the level-lawn material check, bark contact, dry ground, interior character
+lines, dome optimization and revised night and path settings.
+
+For the optional SSE2 PNG fast path use a clean build with
+`make PACK_DEFLATE=1` and libdeflate installed. Otherwise the SDL path
+remains available. Validate with `python tools/test_play_traced.py` and
+`python tools/test_ray_world.py`. The separate water filtering experiment
+traded fewer brightness reversals for lost reflection detail and stays
+outside the active renderer.
+
+## Earlier integration baseline
+
 The branch `feature/painted-pt-4090-integration` includes the 4090 renderer at
 `0257feb` and the thinner linework at `8883765`. Build the combined checkout
 using the [Windows instructions](BUILD-windows.md). Keep the existing game
@@ -16,7 +53,8 @@ python tools/play_traced.py --scarlet-hd --painted-mist --path-mm 12 --diffuse-p
 ```
 
 The 12 mm cap keeps the Starter stones from covering Quaxly's feet in the
-garden replay. Omitting it restores the 70 mm default. The separate 7 mm
+original garden replay. The current Painted PT HD preset uses 35 mm when
+the cap is omitted. Use `--path-mm 70` for the full height. The separate 7 mm
 paving stays unchanged. For the unpainted control, keep all flags and add
 `--paint-strength 0`. Use a disposable save for replays.
 

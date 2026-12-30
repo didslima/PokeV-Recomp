@@ -14,6 +14,8 @@
     "layout(binding=5) uniform usampler2D lateTags;\n" \
     "layout(binding=6) uniform sampler2D pigments;\n" \
     "layout(binding=7) uniform sampler2D stoneMap;\n" \
+    "layout(binding=8) uniform sampler2D earthMap;\n" \
+    "layout(binding=9) uniform sampler2D grassMap;\n" \
     "layout(push_constant) uniform Params {\n" \
     "    mat4 relative;\n" \
     "    vec4 eye;\n" \
@@ -162,6 +164,64 @@
     "               mix(hash2(i+vec2(0,1)),hash2(i+1.),f.x),f.y);\n" \
     "}\n" \
     "\n" \
+    "// A negative sentinel carries field strength and subpixel offsets only on\n" \
+    "// the surface relief path. The default field value passes through untouched.\n" \
+    "float fieldStrength(){\n" \
+    "    return pc.options.y<=-4096.?floor(-pc.options.y/4096.-1.)/512.:pc.options.y;\n" \
+    "}\n" \
+    "vec2 groundOffset(){\n" \
+    "    vec2 v=mod(floor(-pc.options.y/vec2(1.,64.)),64.);\n" \
+    "    return (v-32.)/64.;\n" \
+    "}\n" \
+    "// An overlapping pile of curved blades. Project each blade's rise and\n" \
+    "// lean back to the support through the eye ray. Cross-stroke filtering\n" \
+    "// uses the projected pixel footprint; no change to traced depth.\n" \
+    "vec3 napField(vec2 ground,vec3 look,float cosView,vec2 flow,float spacing,vec2 px,vec2 py){\n" \
+    "    vec2 g=ground/spacing;\n" \
+    "    vec2 lift=-look.xz*(.342/max(cosView,.20));\n" \
+    "    vec2 grid=g-.5*(.74*flow+lift);\n" \
+    "    vec2 home=floor(grid);\n" \
+    "    vec3 profile=vec3(0.);\n" \
+    "    for(int j=0;j<9;j++){\n" \
+    "        vec2 cell=home+vec2(j%3-1,j/3-1);\n" \
+    "        vec2 delta=grid-cell-.5;\n" \
+    "        float fade=1.-smoothstep(1.25,1.5,max(abs(delta.x),abs(delta.y)));\n" \
+    "        vec3 rnd=vec3(hash2(cell+5.),hash2(cell-47.),hash2(cell+123.));\n" \
+    "        vec2 start=cell+.19+.62*rnd.xy;\n" \
+    "        vec2 height=lift*(.72+.54*rnd.x);\n" \
+    "        vec2 arm=flow*(.57+.32*rnd.z)+height;\n" \
+    "        float len=max(.14,length(arm));\n" \
+    "        vec2 a=arm/len, side=vec2(-a.y,a.x);\n" \
+    "        vec2 rel=g-start;\n" \
+    "        float u=dot(rel,a)/len;\n" \
+    "        float w=dot(rel,side);\n" \
+    "        if(u<-.50||u>1.5||abs(w)>.83)continue;\n" \
+    "        float aa=clamp(.65*length(vec2(dot(side,px),dot(side,py)))/spacing,.012,.34);\n" \
+    "        float group=fract(5.15*rnd.x+1.6*rnd.y);\n" \
+    "        float arch=clamp(dot(side,height)*.21,-.205,.205);\n" \
+    "        float bend=arch+.054*(rnd.z-.5);\n" \
+    "        for(int i=0;i<4;i++){\n" \
+    "            float s=float(i)-1.5;\n" \
+    "            vec3 seed=fract((rnd.zxy+.8*group)*vec3(5.38,4.76,3.98)+s*vec3(.382,.565,.716));\n" \
+    "            float t=(u-.5+(seed.x-.5)*.49)*(.86+.49*seed.y)+.5;\n" \
+    "            float bell=max(0.,4.*t*(1.-t));\n" \
+    "            float across=w-bell*(bend+.12*(seed.z-.5))-.195*s+.105*(seed.y-.5);\n" \
+    "            across-=t*(.22*(seed.y-.5)+.028*s);\n" \
+    "            float width=(.061+.041*seed.y)*(.24+.76*bell)*(1.36-.78*t);\n" \
+    "            float mask=smoothstep(.00,.38,bell)*fade;\n" \
+    "            float strand=(1.-smoothstep(width-aa,width+aa,abs(across)))*min(1.,width/aa)*mask;\n" \
+    "            float fold=smoothstep(-aa-.02,aa+.02,across+.025);\n" \
+    "            float head=smoothstep(.07,.59,t);\n" \
+    "            float tint=(.77+.34*group)*(.52+.70*seed.z);\n" \
+    "            // Soft bright ridge and a partly occluded lower half. Overlapping\n" \
+    "            // strokes share a single shadow value to keep the surface matte.\n" \
+    "            float highlight=strand*(.11+.95*head)*(.49+.51*fold)*tint;\n" \
+    "            float shade=strand*(1.-head)*.46+mask*(1.-smoothstep(.064,.171+aa,abs(across+.084)))*.24;\n" \
+    "            profile=max(profile,vec3(highlight,shade,strand));\n" \
+    "        }\n" \
+    "    }\n" \
+    "    return profile;\n" \
+    "}\n" \
     "// Irregular, gently leaning column boundaries. A long face can keep\n" \
     "// one uninterrupted value even when its original albedo has many flecks.\n" \
     "vec3 fold(vec3 p,float footprint){\n" \
@@ -481,13 +541,16 @@
     "// copied. Their final stencil can therefore cover a terrain profile\n" \
     "// even when both depths agree. Profile 8 holds chromatic accents.\n" \
     "// Neutral eye glints and glossy cutouts stay protected at profile 0.\n" \
+    "bool bodyTag(uint tag,vec4 m){\n" \
+    "    return tag==6u&&kindOf(m)==0.&&m.g>0.&&pc.options.w<8388608.;\n" \
+    "}\n" \
     "bool lateActor(uint tag,float kind){\n" \
     "    return kind>0. && (tag==6u || (kind<6. && actorTag(tag)));\n" \
     "}\n" \
     "bool replaced(float z,float old){\n" \
     "    return abs(z-old)>max(.000001,z*.0001);\n" \
     "}\n" \
-    "float inkCoverage(ivec2 p,ivec2 size,float z,vec4 m,float distanceToEye,bool late,float power){\n" \
+    "float inkCoverage(ivec2 p,ivec2 size,float z,vec4 m,float distanceToEye,bool late,float power,bool softPen){\n" \
     "    vec4 a=texelFetch(pigments,p,0);\n" \
     "    float px=float(size.y)/1080.;\n" \
     "    float pen=px*mix(1.23,.86,smoothstep(3.,16.,distanceToEye));\n" \
@@ -503,13 +566,14 @@
     "        float radius=inner?max(.90,pen*.83):max(1.24,pen*1.52);\n" \
     "        float weight=inner?1.31:.46;\n" \
     "        ivec2 q=clamp(p+ivec2(round(dir*radius)),ivec2(0),size-1);\n" \
-    "        vec4 mat=texelFetch(profile,q,0);\n" \
     "        float other=texelFetch(depthNow,q,0).r;\n" \
-    "        bool ahead=replaced(other,texelFetch(depthBefore,q,0).r);\n" \
     "        uint t=texelFetch(lateTags,q,0).r;\n" \
-    "        ahead=ahead||lateActor(t,kindOf(mat));\n" \
-    "        bool covered=actorTag(t)||(!ahead&&kindOf(mat)>=6.);\n" \
     "        float dz=(z-other)/max(1.e-7,z);\n" \
+    "        if(softPen&&late&&kindOf(m)==0.&&m.g>0.&&t==6u&&dz<=.0008)continue;\n" \
+    "        vec4 mat=texelFetch(profile,q,0);\n" \
+    "        bool ahead=replaced(other,texelFetch(depthBefore,q,0).r);\n" \
+    "        ahead=ahead||lateActor(t,kindOf(mat))||(late&&kindOf(m)==0.&&m.g>0.&&bodyTag(t,mat));\n" \
+    "        bool covered=actorTag(t)||(!ahead&&kindOf(mat)>=6.);\n" \
     "        float fringe=covered?0.:smoothstep(-.002,.002,dz);\n" \
     "        ring+=weight*fringe;\n" \
     "        if(!covered)continue;\n" \
@@ -532,6 +596,60 @@
     "    if(kindOf(m)==8.)return power*.72*extent;\n" \
     "    float crease=.86*smoothstep(1.07,5.65,foldLine);\n" \
     "    float thin=.68*smoothstep(1.47,6.44,detail);\n" \
+    "    if(late&&kindOf(m)==0.&&m.g>0.){\n" \
+    "        // Use wider symmetric taps than the silhouette nib. Do not mark\n" \
+    "        // linear lighting gradients or trace a cast shadow by itself.\n" \
+    "        float base=luminance(a.rgb);\n" \
+    "        float value=sqrt(max(.0,luminance(texelFetch(hdr,p,0).rgb)));\n" \
+    "        if(softPen){\n" \
+    "            // Bound the centre correction so an eye or a lit edge cannot\n" \
+    "            // pull the contour into the adjacent material. The output RGB\n" \
+    "            // is never averaged, only the scalar used to find each trough.\n" \
+    "            const ivec2 step4[4]=ivec2[4](ivec2(1,0),ivec2(0,1),ivec2(-1,0),ivec2(0,-1));\n" \
+    "            vec2 deltaInk=vec2(0.);\n" \
+    "            for(int j=0;j<4;j++){\n" \
+    "                ivec2 tap=clamp(p+step4[j],ivec2(0),size-1);\n" \
+    "                if(texelFetch(lateTags,tap,0).r!=6u)continue;\n" \
+    "                float col=luminance(texelFetch(pigments,tap,0).rgb);\n" \
+    "                float lit=sqrt(max(.0,luminance(texelFetch(hdr,tap,0).rgb)));\n" \
+    "                deltaInk+=vec2(clamp(col-base,-.045,.045),clamp(lit-value,-.023,.023));\n" \
+    "            }\n" \
+    "            base+=.145*deltaInk.x;\n" \
+    "            value+=.145*deltaInk.y;\n" \
+    "        }\n" \
+    "        float trough=0.,seam=0.;\n" \
+    "        for(int j=0;j<4;j++){\n" \
+    "            float theta=float(j)*.785398163;\n" \
+    "            ivec2 offset=ivec2(round(vec2(cos(theta),sin(theta))*max(2.,2.25*px)));\n" \
+    "            ivec2 l=clamp(p-offset,ivec2(0),size-1);\n" \
+    "            ivec2 r=clamp(p+offset,ivec2(0),size-1);\n" \
+    "            if(texelFetch(lateTags,l,0).r!=6u||texelFetch(lateTags,r,0).r!=6u)continue;\n" \
+    "            vec4 al=texelFetch(pigments,l,0),ar=texelFetch(pigments,r,0);\n" \
+    "            float left=luminance(al.rgb)-base,right=luminance(ar.rgb)-base;\n" \
+    "            float vl=sqrt(max(.0,luminance(texelFetch(hdr,l,0).rgb)))-value;\n" \
+    "            float vr=sqrt(max(.0,luminance(texelFetch(hdr,r,0).rgb)))-value;\n" \
+    "            float dark=(softPen?smoothstep(.001,.025,min(vl,vr)):smoothstep(.002,.026,min(vl,vr)));\n" \
+    "            float tint=(softPen?smoothstep(.001,.043,min(left,right)):smoothstep(.005,.046,min(left,right)));\n" \
+    "            float turn=smoothstep(.13,.5,max(abs(al.a-a.a),abs(ar.a-a.a)));\n" \
+    "            float trace=dark*(.11+.54*turn+.35*tint);\n" \
+    "            trough+=max(tint*(.48+.52*dark),trace);\n" \
+    "            float jump=smoothstep(.12,.27,max(left,right));\n" \
+    "            seam+=jump*smoothstep(.014,.093,max(vl,vr));\n" \
+    "        }\n" \
+    "        // Thin interior accents, softer outer contour. Keep minor\n" \
+    "        // oscillations under the threshold on almost uniform surfaces.\n" \
+    "        float fold=(softPen?.44*smoothstep(.20,2.4,trough):.49*smoothstep(.28,1.88,trough));\n" \
+    "        float join=(softPen?.37*smoothstep(.60,2.9,seam):.41*smoothstep(.75,2.7,seam));\n" \
+    "        if(softPen){\n" \
+    "            // Preserve the contour. Only bring weak, coherent interior folds\n" \
+    "            // towards the previous line density. No new edge at the silhouette.\n" \
+    "            float outer=power*.79*extent;\n" \
+    "            float body=power*max(.84*crease,max(fold,join));\n" \
+    "            float gain=.29*(1.-sat((body-.30)/.25));\n" \
+    "            return max(outer,body*(1.+gain*(1.-smoothstep(.0,.08,outer))));\n" \
+    "        }\n" \
+    "        return power*max(.79*extent,max(.84*crease,max(fold,join)));\n" \
+    "    }\n" \
     "    return power*max(extent,max(crease,thin));\n" \
     "}\n" \
     "vec3 layInk(vec3 c,float ink){\n" \
@@ -630,7 +748,29 @@
     "    return c*mix(1.,clamp(tone/max(.13,value),.84,1.12),.77*(1.-blue)*ink);\n" \
     "}\n" \
     "\n" \
-    "void main(){\n" \
+    "bool barkArea(ivec2 p,ivec2 size,vec3 dye,float d,float depth){\n" \
+    "    // Full material pigment, independent of how dark the PT shadow is.\n" \
+    "    // In particular reject warm planks, signs and saturated fence posts.\n" \
+    "    if(dye.r-dye.g>.038 || abs(dye.r-dye.b)>.061)return false;\n" \
+    "    int across=int(clamp(.105*float(size.y)/max(1.,d),3.,30.));\n" \
+    "    ivec2 edge=ivec2(across,0);\n" \
+    "    int above=max(1,across/2);\n" \
+    "    ivec2 center=p-ivec2(0,above);\n" \
+    "    if(center.y<0||p.x<across||p.x+across>=size.x)return false;\n" \
+    "    // At least one shoulder should continue on the same broad surface,\n" \
+    "    // with an intermediate tap to reject gaps and pickets.\n" \
+    "    for(int dir=-1;dir<=1;dir+=2){\n" \
+    "        ivec2 q=center+edge*dir;\n" \
+    "        vec4 m=texelFetch(profile,q,0);\n" \
+    "        if(kindOf(m)!=1. || m.g>.345)continue;\n" \
+    "        float z=texelFetch(depthNow,q,0).r;\n" \
+    "        if(abs(z-depth)*d>.36*max(depth,.000001))continue;\n" \
+    "        vec3 c=texelFetch(pigments,q,0).rgb;\n" \
+    "        if(abs(c.r-c.b)>.070 || abs(c.r-c.g)>.045)continue;\n" \
+    "        if(kindOf(texelFetch(profile,(center+q)/2,0))==1.)return true;\n" \
+    "    }\n" \
+    "    return false;\n" \
+    "}void main(){\n" \
     "    ivec2 p=ivec2(gl_FragCoord.xy), size=textureSize(hdr,0);\n" \
     "    vec3 scene=texelFetch(hdr,p,0).rgb;\n" \
     "    float z=texelFetch(depthNow,p,0).r,opaque=texelFetch(depthBefore,p,0).r;\n" \
@@ -663,7 +803,7 @@
     "        return;\n" \
     "    }\n" \
     "    uint tag=texelFetch(lateTags,p,0).r;\n" \
-    "    bool late=!water&&lateActor(tag,kind);\n" \
+    "    bool late=!water&&(lateActor(tag,kind)||bodyTag(tag,m));\n" \
     "    // A forward white accent can overwrite scenery without changing\n" \
     "    // depth. Protect its neutral core even when the opaque profile is\n" \
     "    // still the path. Saturated crests keep their contour.\n" \
@@ -673,6 +813,233 @@
     "    bool actor=(!water&&kind>=6.&&kind<=7.)||late;\n" \
     "    bool inkAudit=pc.options.w<=-2.;\n" \
     "    float weights=inkAudit?-pc.options.w-2.:pc.options.w;\n" \
+    "    bool originalPaint=weights>=8388608.;\n" \
+    "    if(originalPaint)weights-=8388608.;\n" \
+    "    bool enabledMeadow=!originalPaint && !inkAudit && !actor && !water && textureSize(grassMap,0).x==2048;    // Wood foot facing the grass. Only bridge two surfaces in physical contact.\n" \
+    "    if(enabledMeadow && kind==1. && z>0. && h.w>0. && d<82. && day>0.){\n" \
+    "        vec3 bark=texelFetch(pigments,p,0).rgb;\n" \
+    "        if(m.g<.315 && bark.r>.117 && bark.r<.338 && bark.g<=bark.r+.018 && abs(ng.y)<.93){\n" \
+    "            float pitch=max(.003,min(length(dx),length(dy)));\n" \
+    "            int endY=min(size.y-p.y-1,int(clamp(.68/pitch,4.,96.)));\n" \
+    "            int lo=0,hi=endY;\n" \
+    "            if(hi>0 && kindOf(texelFetch(profile,p+ivec2(0,hi),0))==3.){\n" \
+    "                for(int j=0;j<7 && hi>lo+1;j++){\n" \
+    "                    int mid=(hi+lo)/2;\n" \
+    "                    if(kindOf(texelFetch(profile,p+ivec2(0,mid),0))==3.)hi=mid;\n" \
+    "                    else lo=mid;\n" \
+    "                }\n" \
+    "                ivec2 q=p+ivec2(0,hi);\n" \
+    "                vec3 turf=texelFetch(pigments,q,0).rgb;\n" \
+    "                float tz=texelFetch(depthNow,q,0).r;\n" \
+    "                if(tz>0. && abs(tz-texelFetch(depthBefore,q,0).r)<max(.000001,tz*.0001) && turf.g>turf.b*1.35 && turf.g>turf.r-.01){\n" \
+    "                    vec4 rel=pc.relative*vec4(((vec2(q)+.5)/vec2(size)*2.-1.)*vec2(1,-1),tz,1.);\n" \
+    "                    vec3 span=rel.xyz/max(rel.w,1.e-7)-delta;\n" \
+    "                    float y0=float(hi)*pitch;\n" \
+    "                    float root=(1.-smoothstep(.41,1.05,length(span)))*(1.-smoothstep(.22,.62,y0));\n" \
+    "                    root*=1.-smoothstep(.264,.315,m.g);\n" \
+    "                    float t=root*sat(day*strength*fieldStrength());\n" \
+    "                    if(t>.001 && barkArea(p,size,bark,d,z)){\n" \
+    "                        vec2 foot=point.xz+span.xz;\n" \
+    "                        vec2 u=point.xz+vec2(.21,-.05)*y0;\n" \
+    "                        float ridge=wash(u*vec2(3.1,4.6)+wash(u*1.6)*.53);\n" \
+    "                        float grain=wash(u*vec2(14.,21.));\n" \
+    "                        float vein=smoothstep(.40,.81,.74*ridge+.26*grain);\n" \
+    "                        float flute=.37*vein-.43*smoothstep(.06,.68,1.-ridge)-.23*(1.-smoothstep(0.,.18,y0));\n" \
+    "                        vec3 wood=scene*(1.+flute*t);\n" \
+    "                        vec3 turfLight=texelFetch(hdr,q,0).rgb;\n" \
+    "                        // Tips curl along the bark, shading their own stems.\n" \
+    "                        // Paint overlapping little clusters rather than a fringe.\n" \
+    "                        // A blade's attachment is fixed to a 3D foot, with a wider\n" \
+    "                        // silhouette when its stalk is viewed from the side.\n" \
+    "                        float spread=wash(foot*vec2(2.2,1.7)+.42);\n" \
+    "                        float clump=smoothstep(.22,.62,spread);\n" \
+    "                        float plant=.069+.30*clump;\n" \
+    "                        float v=y0/plant;\n" \
+    "                        float line=dot(foot,vec2(.65,1.47));\n" \
+    "                        float tuft=0.;\n" \
+    "                        float crown=.0;\n" \
+    "                        for(int k=-1;k<=1;k++){\n" \
+    "                            float id=floor(line)+float(k);\n" \
+    "                            float seed=hash2(vec2(id,3.8));\n" \
+    "                            float lean=.22+.17*seed;\n" \
+    "                            for(int j=0;j<5;j++){\n" \
+    "                                float i=float(j)-2.;\n" \
+    "                                float f=hash2(vec2(id,i));\n" \
+    "                                float h1=v/(.57+.58*f);\n" \
+    "                                float centre=id+.38+i*.122+seed*.25+(f-.5)*.084;\n" \
+    "                                centre+=h1*(i*.052+.045)+h1*h1*lean;\n" \
+    "                                float offset=abs(line-centre);\n" \
+    "                                float w=(.052+.034*seed)*(.45+.65*sin(3.14*min(1.,h1)))*(1.-h1*h1);\n" \
+    "                                float aa=clamp(.97*pitch,.008,.075);\n" \
+    "                                float tip=(1.-smoothstep(w-aa,w+aa,offset))*(1.-smoothstep(.75,1.,h1));\n" \
+    "                                if(tip>tuft){\n" \
+    "                                    tuft=tip;\n" \
+    "                                    crown=(.41+1.53*smoothstep(.04,.77,h1))*(.8+.43*f);\n" \
+    "                                }\n" \
+    "                            }\n" \
+    "                        }\n" \
+    "                        tuft*=smoothstep(.04,.32,spread);\n" \
+    "                        vec3 tips=turfLight*vec3(1.09,1.23,.66)*crown;                        result=vec4(mix(wood,tips,tuft*t),0.);\n" \
+    "                        return;\n" \
+    "                    }\n" \
+    "                }\n" \
+    "            }\n" \
+    "        }\n" \
+    "    }    \n" \
+    "    bool flatLawn=false;\n" \
+    "    if(enabledMeadow && kind==5. && tag==1u && abs(ng.y)>.96 && z>0. && h.w>0. && day>0.){\n" \
+    "        // A wide, flat patch must support the plane across multiple samples.\n" \
+    "        // Tolerate one obstruction such as a nearby taller grass blade.\n" \
+    "        const ivec2 offset[4]=ivec2[4](ivec2(4,0),ivec2(-4,0),ivec2(0,4),ivec2(0,-4));\n" \
+    "        int votes=0;\n" \
+    "        for(int i=0;i<4;i++){\n" \
+    "            ivec2 q=clamp(p+offset[i],ivec2(0),size-1);\n" \
+    "            float dz=texelFetch(depthNow,q,0).r-z-dot(vec2(q-p),depthSlope);\n" \
+    "            votes+=int(abs(dz)*d<.042*z);\n" \
+    "        }\n" \
+    "        flatLawn=votes>=3;\n" \
+    "    }\n" \
+    "    if(enabledMeadow && (kind==3. || flatLawn) && z>0. && h.w>0. && day>0.){\n" \
+    "        vec3 base=texelFetch(pigments,p,0).rgb;\n" \
+    "        float grass=smoothstep(.22,.44,1.-base.b/max(.05,base.g))*smoothstep(-.02,.04,base.g-base.r);\n" \
+    "        grass*=smoothstep(.32,.68,abs(ng.y));\n" \
+    "        if(grass>0.){\n" \
+    "            // No mesh-local UV or screen-space rotation. Both paths sample\n" \
+    "            // exactly the same hand at a boundary. Slope stays in world units.\n" \
+    "            vec2 ground=vec2(point.z,-point.x);\n" \
+    "            \n" \
+    "            // The brushes always have the same size in the world. The fine\n" \
+    "            // layer falls away as it becomes smaller than a screen pixel.\n" \
+    "            vec2 site=mat2(.5592,.8290,-.8290,.5592)*ground;\n" \
+    "            site+=1.46*(vec2(wash(ground*.043),wash(ground*.051+31.7))-.5);\n" \
+    "            vec2 px=mat2(.5592,.8290,-.8290,.5592)*vec2(dx.z,-dx.x);\n" \
+    "            vec2 py=mat2(.5592,.8290,-.8290,.5592)*vec2(dy.z,-dy.x);\n" \
+    "            vec2 major=dot(px,px)>dot(py,py)?px:py;\n" \
+    "            float radius=max(min(length(px),length(py)),length(major)*.31);\n" \
+    "            float small=1.-smoothstep(6.5,15.,d);\n" \
+    "            float tall=smoothstep(18.,39.,d);\n" \
+    "            vec3 bands=vec3(small,1.-small-tall,tall);\n" \
+    "            bands/=max(.80,length(bands));\n" \
+    "            \n" \
+    "            float fibre=0., support=0.;\n" \
+    "            for(int k=0;k<3;k++){\n" \
+    "                if(bands[k]<.001)continue;\n" \
+    "                float period=k==0?2.16:(k==1?5.9:15.2);\n" \
+    "                float lod=log2(max(.001,radius*2046./period));\n" \
+    "                vec3 f=clamp(vec3(lod)-vec3(.2,1.6,3.0),0.,1.);\n" \
+    "                vec4 weight=vec4(1.-f.x,f.x-f.y,f.y-f.z,f.z);\n" \
+    "                vec4 levels=vec4(0.);\n" \
+    "                for(int j=0;j<3;j++){\n" \
+    "                    vec2 uv=fract((site+major*float(j-1)*.32)/period);\n" \
+    "                    levels+=textureLod(grassMap,(uv*2046.+1.)/2048.,0.);\n" \
+    "                }\n" \
+    "                float cover=bands[k]*(1.-smoothstep(4.05,5.55,lod));\n" \
+    "                fibre+=(dot(levels/3.,weight)-.50)*cover;\n" \
+    "                \n" \
+    "                support+=cover;\n" \
+    "            }\n" \
+    "            float amount=grass*sat(fieldStrength()*strength*day)*(1.-smoothstep(68.,126.,d));\n" \
+    "            // Keep the traced light, GI, contact and existing relief. Attenuate\n" \
+    "            // only the source albedo's own contrasting stipple on the turf.\n" \
+    "            float grain=clamp((luminance(base)-.302)*2.65,-.26,.26)*sat(support);\n" \
+    "            // Find a local foot of dark bark. Never project an actor's outline or a\n" \
+    "            // distant trunk onto foreground meadow, even when silhouettes overlap.\n" \
+    "            float pitch=max(.002,min(length(dx),length(dy)));\n" \
+    "            float nearBark=0., flare=0.;\n" \
+    "            float footRadius=clamp(.54/pitch,4.,48.);\n" \
+    "            if(d<80.){\n" \
+    "                for(int i=0;i<5;i++){\n" \
+    "                    vec2 dir=vec2(float(i-2)*.49,-1.);\n" \
+    "                    ivec2 q=p+ivec2(round(dir*footRadius*.59));\n" \
+    "                    if(any(lessThan(q,ivec2(0)))||any(greaterThanEqual(q,size)))continue;\n" \
+    "                    if(kindOf(texelFetch(profile,q,0))!=1.)continue;\n" \
+    "                    vec3 bark=texelFetch(pigments,q,0).rgb;\n" \
+    "                    if(bark.r<.117||bark.r>.338||bark.g>bark.r+.018||texelFetch(profile,q,0).g>=.315)continue;\n" \
+    "                    float tz=texelFetch(depthNow,q,0).r;\n" \
+    "                    if(tz<=0.||abs(tz-texelFetch(depthBefore,q,0).r)>max(.000001,tz*.0001))continue;\n" \
+    "                    vec4 rel=pc.relative*vec4(((vec2(q)+.5)/vec2(size)*2.-1.)*vec2(1,-1),tz,1.);\n" \
+    "                    vec3 span=rel.xyz/max(rel.w,1.e-7)-delta;\n" \
+    "                    float supportBark=(1.-smoothstep(.20,.99,length(span)))*smoothstep(-.05,.095,span.y);\n" \
+    "                    if(supportBark<=0.||!barkArea(q,size,bark,d,tz))continue;\n" \
+    "                    nearBark=max(nearBark,supportBark);\n" \
+    "                    flare+=supportBark*.24;\n" \
+    "                }\n" \
+    "            }\n" \
+    "            float socket=sat(nearBark*.67+flare*.94);\n" \
+    "            float buttress=socket*smoothstep(.31,.77,wash(point.xz*4.9+point.y*.9));\n" \
+    "            // Project a short curved grass segment from its rooted position in\n" \
+    "            // the turf tangent plane. World-space roots persist across camera\n" \
+    "            // motion. No raster offset outside the visible receiving surface.\n" \
+    "            mat2 groundBasis=mat2(dx.xz,dy.xz);\n" \
+    "            vec3 v=-delta/max(.001,d);\n" \
+    "            vec3 face=ng*sign(ng.y);\n" \
+    "            float den=dot(v,face);\n" \
+    "            float strokes=0.,shins=0.;\n" \
+    "            if(abs(determinant(groundBasis))>.00000001&&den>.028&&d<81.){\n" \
+    "                mat2 toPixel=inverse(groundBasis);\n" \
+    "                const float S=.39;\n" \
+    "                vec2 roots=point.xz/S;\n" \
+    "                \n" \
+    "                float growth=.72+.38*wash(point.xz*.84)+.6*socket;\n" \
+    "                vec2 sweep=normalize(vec2(.12+.88*(wash(point.xz*.61)-.5),1.));\n" \
+    "                for(int j=0;j<4;j++){\n" \
+    "                    vec2 cell=floor(roots-.5)+vec2(j&1,j>>1);\n" \
+    "                    float seed=hash2(cell+61.);\n" \
+    "                    vec2 pos=cell+vec2(.5)+vec2(hash2(cell+97.),seed)*.72-.36;\n" \
+    "                    float rise=(.053+.066*hash2(cell+47.))*growth;\n" \
+    "                    vec2 lay=sweep*(.143+.15*seed);\n" \
+    "                    vec2 lift=-v.xz*(rise*face.y/max(.119,den));\n" \
+    "                    vec2 axis=toPixel*(lift+lay);\n" \
+    "                    float length1=max(.01,length(axis));\n" \
+    "                    vec2 axisX=axis/length1;\n" \
+    "                    vec2 axisY=vec2(-axisX.y,axisX.x);\n" \
+    "                    vec2 loc=toPixel*((roots-pos)*S);\n" \
+    "                    float shift=dot(loc,axisX)/length1;\n" \
+    "                    float y1=dot(loc,axisY);\n" \
+    "                    float act=1.-smoothstep(.73,.98,max(abs(roots.x-cell.x-.5),abs(roots.y-cell.y-.5)));\n" \
+    "                    float brush=min(4.,.017/pitch)*(.67+.53*hash2(cell+83.));\n" \
+    "                    float cut=dot(toPixel*lift,axisY)*.23;\n" \
+    "                    for(int i=0;i<3;i++){\n" \
+    "                        float f=float(i)-1.;\n" \
+    "                        float u=(shift-.13*f+.04)*(.85+.42*hash2(cell+float(i)*17.));\n" \
+    "                        float bell=max(0.,1.-4.*(u-.5)*(u-.5));\n" \
+    "                        float bend=bell*(cut+f*.72*brush+brush*(seed-.33)*1.44);\n" \
+    "                        float sep=abs(y1-f*brush*(2.85+1.3*seed+u)-bend);\n" \
+    "                        float width=brush*(.11+.77*bell)*(1.32-.81*u);\n" \
+    "                        float tip=smoothstep(.02,.30,bell)*(1.-smoothstep(width-.68,width+.68,sep));\n" \
+    "                        float mark=tip*act*min(1.,brush*1.8)*smoothstep(1.3,4.2,length1);\n" \
+    "                        strokes=max(strokes,mark*(.72+.35*seed)*(.45+.65*u));\n" \
+    "                        shins=max(shins,mark*(1.-u)*(1.-u));\n" \
+    "                    }\n" \
+    "                }\n" \
+    "            }\n" \
+    "            float lip=strokes*(.52+.32*wash(point.xz*.78)+.43*socket)-.20*shins;\n" \
+    "            float body=(1.-1.04*grain)-.21*socket-.39*buttress;\n" \
+    "            vec3 tint=vec3(body)+vec3(1.25,1.,.71)*(clamp(fibre*.62,-.13,.32)+lip);\n" \
+    "            tint*=vec3(1.018,1.006,1.018);\n" \
+    "if(pc.options.y<=-4096. && den>.018 && d<106.){\n" \
+    "                float correction=dot(groundOffset(),depthSlope);\n" \
+    "                vec4 supportH=h+pc.relative[2]*correction;\n" \
+    "                vec2 rooted=pc.eye.xz+supportH.xz/max(supportH.w,1.e-7);\n" \
+    "                vec2 flow=normalize(vec2(.20+1.03*(wash(rooted*.54)-.5),1.));\n" \
+    "                vec3 pile=vec3(0.);\n" \
+    "                float closeWeight=1.-smoothstep(6.5,13.,d);\n" \
+    "                float farWeight=smoothstep(21.,41.,d);\n" \
+    "                vec3 share=vec3(closeWeight,1.-closeWeight-farWeight,farWeight);\n" \
+    "                for(int tier=0;tier<3;tier++){\n" \
+    "                    if(share[tier]<.001)continue;\n" \
+    "                    float spacing=tier==0?.152:tier==1?.352:.72;\n" \
+    "                    pile+=share[tier]*napField(rooted,v,den,flow,spacing,dx.xz,dy.xz);\n" \
+    "                }\n" \
+    "                float brightness=clamp(.98*pile.x-.59*pile.y+.024*pile.z,-.29,.66);\n" \
+    "                vec3 tuft=vec3(body)+vec3(1.04,.99,.87)*clamp(.15*fibre,-.06,.12);\n" \
+    "                tuft+=vec3(1.13,1.02,.76)*brightness+.17*lip;\n" \
+    "                float cover=smoothstep(.018,.083,den)*(1.-smoothstep(72.,106.,d));\n" \
+    "                tint=mix(tint,tuft,cover);\n" \
+    "            }\n" \
+    "            result=vec4(scene*mix(vec3(1.),max(tint,vec3(.30)),amount),0.);            return;\n" \
+    "        }\n" \
+    "    }\n" \
     "    float inkPower=mod(weights,256.)/255.;\n" \
     "    float landPower=mod(floor(weights/256.),256.)/255.;\n" \
     "    float scrubPower=mod(floor(weights/65536.),64.)/63.;\n" \
@@ -682,7 +1049,7 @@
     "    // on lit edges, never raise the shadow floor to reveal a line.\n" \
     "    float nightInk=preserve?.52*night*smoothstep(.018,.11,y)*(1.-smoothstep(.48,.91,y)):0.;\n" \
     "    if(actor&&!glint&&z>0.&&h.w>0.&&y>.015625&&inkPower>0.)\n" \
-    "        ink=inkCoverage(p,size,z,m,d,late,sat(inkPower*strength*pc.options.z*(day+nightInk)));\n" \
+    "        ink=inkCoverage(p,size,z,m,d,late,sat(inkPower*strength*pc.options.z*(day+nightInk)),!originalPaint);\n" \
     "    if(inkAudit){\n" \
     "        result=vec4(ink,float(tag)/255.,late?1.:actor?.6:water?.31:0.,1.);\n" \
     "        if(actor||water||z<=0.)return;\n" \
@@ -692,7 +1059,7 @@
     "        if(water||z<=0.||nightInk<=0.)return;\n" \
     "        if(actor){result=vec4(layInk(scene,ink),0.);return;}\n" \
     "        if(landPower<=0.||(kind!=1.&&kind!=2.&&kind!=4.))return;\n" \
-    "        float penWeight=kind==1.?1.:kind==2.?pc.rock:.86*pc.options.y;\n" \
+    "        float penWeight=kind==1.?1.:kind==2.?pc.rock:.86*fieldStrength();\n" \
     "        float line=landEdge(p,size,z,m,kind,d,ridge)*penWeight*landPower;\n" \
     "        float cover=sat(line*nightInk*strength);\n" \
     "        if(inkAudit){result.r=cover;return;}\n" \
@@ -758,8 +1125,14 @@
     "    float fog=smoothstep(24.,296.,d);\n" \
     "    float slope=1.-smoothstep(.65,.97,abs(ng.y));\n" \
     "    float stone=kind==2.?(.75+.25*slope)*smoothstep(2.,11.,d)*pc.rock:0.;\n" \
-    "    float field=(kind==3.||kind==4.||kind==5.)?pc.options.y:0.;\n" \
+    "    float field=(kind==3.||kind==4.||kind==5.)?fieldStrength():0.;\n" \
     "    vec3 dye=texelFetch(pigments,p,0).rgb;\n" \
+    "    // Let close masonry keep its normal-map grain. Favor horizontal\n" \
+    "    // caps and pavers, with a gentler correction on vertical faces.\n" \
+    "    float nearFinish=kind==1.?(1.-smoothstep(9.,19.,d))*mix(.32,1.,smoothstep(.62,.91,abs(ng.y))):0.;\n" \
+    "    // The ground class also includes snow and far silhouettes. Only\n" \
+    "    // reduce the repeating strokes on nearby warm earth and sand.\n" \
+    "    float earthFinish=kind==4.?smoothstep(.035,.14,dye.r-dye.b)*(1.-smoothstep(14.,42.,d)):0.;\n" \
     "    if(preserve&&field>0.&&kind!=4.&&dye.g>max(dye.r,dye.b)){\n" \
     "        // The turf fallback also accepts glazed mint tiles. Use their\n" \
     "        // authored blue/green balance, independent of PT and weather.\n" \
@@ -778,6 +1151,7 @@
     "            avg=mix(avg,broad,.51*stone+.31*field);\n" \
     "        }\n" \
     "        float washAmount=sat(.98*stone+.88*field+(kind==1.?.57:0.));\n" \
+    "        washAmount*=1.-.78*nearFinish-.27*earthFinish;\n" \
     "        c=sqrt(max(vec3(0),mix(scene,avg.rgb,washAmount)));\n" \
     "        key=mix(key,avg.a,washAmount);\n" \
     "    }\n" \
@@ -798,6 +1172,8 @@
     "    // of a single material without imposing a common bright grade.\n" \
     "    vec3 surface=mix(c,dye*irradiance,.19*colorWeight);\n" \
     "    float ratio=clamp(tone/max(.10,irradiance),.80,1.13);\n" \
+    "    float finish=nearFinish*smoothstep(.24,.48,diffuse);\n" \
+    "    ratio=mix(ratio,1.,.75*finish);\n" \
     "    vec3 matte=surface*mix(1.,ratio,.55*colorWeight);\n" \
     "    matte*=mix(vec3(1.01,.993,.983),vec3(1.016,1.,.981),light);\n" \
     "    if(stone>0.){\n" \
@@ -914,8 +1290,8 @@
     "        float base=diffuse*7.2;\n" \
     "        float stepTone=(floor(base)+smoothstep(.28,.72,fract(base)))/7.2;\n" \
     "        float pop=clamp(stepTone/max(.11,diffuse),.87,1.12);\n" \
-    "        groundColor*=1.+dab+strokeSign*marks*(1.-leaf);\n" \
-    "        groundColor*=mix(1.,pop,mix(.36,.68,grass));\n" \
+    "        groundColor*=1.+(dab+strokeSign*marks*(1.-leaf))*(1.-.55*earthFinish);\n" \
+    "        groundColor*=mix(1.,pop,mix(.36,.68,grass)*(1.-.54*earthFinish));\n" \
     "        groundColor*=1.+(smoothstep(.38,.595,tuft)-.5)*grass*.104;\n" \
     "        groundColor*=mix(vec3(1.),vec3(.93,.905,.815),grass*mix(1.,foliageGreen,leaf));\n" \
     "        if(kind==4.){\n" \
@@ -924,6 +1300,20 @@
     "            float dry=smoothstep(.055,.185,dye.r-dye.b)*smoothstep(.18,.62,key);\n" \
     "            vec3 ochre=vec3(1.21,1.02,.746)*diffuse;\n" \
     "            groundColor=mix(groundColor,ochre,.56*dry);\n" \
+    "            if(!originalPaint&&textureSize(earthMap,0).x>1&&d<68.){\n" \
+    "                float warm=smoothstep(.130,.245,dye.r-dye.b)*smoothstep(.043,.120,dye.r-dye.g);\n" \
+    "                float body=smoothstep(.36,.52,dye.r)*(1.-smoothstep(.748,.858,dye.r));\n" \
+    "                float amount=warm*body*smoothstep(.49,.81,abs(ng.y))*(1.-smoothstep(37.,68.,d));\n" \
+    "                if(amount>0.){\n" \
+    "                    vec2 site=ground/9.3;\n" \
+    "                    vec4 pigment4=textureLod(earthMap,fract(site),0.)-vec4(128./255.);\n" \
+    "                    float lod=clamp(log2(max(.001,footprint*2048./9.3)),0.,3.);\n" \
+    "                    vec3 f=clamp(vec3(lod)-vec3(0.,1.,2.),0.,1.);\n" \
+    "                    float rock=mix(mix(mix(pigment4.r,pigment4.g,f.x),pigment4.b,f.y),pigment4.a,f.z);\n" \
+    "                    float band=amount*(1.-smoothstep(.028,.085,footprint));\n" \
+    "                    groundColor*=1.+band*clamp(rock*1.48,-.34,.32);\n" \
+    "                }\n" \
+    "            }\n" \
     "            // A white alpha channel leaves soil unchanged. Filter short\n" \
     "            // pigment marks out at grazing incidence and at distance.\n" \
     "            if(textureSize(stoneMap,0).x>1&&dry>0.){\n" \
@@ -933,7 +1323,7 @@
     "                float speck=1.-textureLod(stoneMap,coord,0.).a;\n" \
     "                float clear=1.-smoothstep(.056,.245,footprint);\n" \
     "                float density=wash(ground*.17+point.y*.115);\n" \
-    "                float cover=dry*clear*smoothstep(.22,.57,density);\n" \
+    "                float cover=dry*clear*smoothstep(.22,.57,density)*(1.-.48*earthFinish);\n" \
     "                groundColor*=1.-vec3(.22,.29,.34)*cover*speck;\n" \
     "                // Optional split alpha. The lower half holds a second\n" \
     "                // seamless field of painted tufts. Keep it anchored in\n" \
@@ -955,35 +1345,22 @@
     "                }\n" \
     "            }\n" \
     "        }\n" \
-    "        // Leaf sheets already have silhouettes. Use changes in traced light\n" \
-    "        // inside them to shape the canopy instead of outlining cutouts.\n" \
+    "        // Shape the existing leaf pigment with a scalar. A separate shadow\n" \
+    "        // palette would tint the whole shaded side of sunlit evergreens.\n" \
     "        if(leaf>0.&&foliageGreen>0.){\n" \
     "            float body=max(.08,diffuse);\n" \
     "            float lightRatio=body/max(.12,grey);\n" \
     "            float level=.66*body+.19*min(1.,lightRatio*.57)+.15*key;\n" \
-    "            float warmth=smoothstep(.22,.62,level);\n" \
-    "            vec3 shade=vec3(.568,1.,.671);\n" \
-    "            vec3 jade=vec3(.718,1.,.396);\n" \
-    "            vec3 lime=vec3(.983,1.,.383);\n" \
     "            float broken=(brush-.5)*(1.-smoothstep(.032,.15,footprint));\n" \
     "            float plane=level+broken*.085;\n" \
     "            float lightBand=smoothstep(.251,.329,plane);\n" \
     "            float sunBand=smoothstep(.431,.508,plane);\n" \
-    "            vec3 tint=mix(mix(shade,jade,lightBand),lime,sunBand);\n" \
-    "            tint*=body/max(.08,luminance(tint));\n" \
-    "            // Narrow transitions between broader paint values, preserving\n" \
-    "            // the lit or shaded side of the traced form and the hue of fruit.\n" \
     "            float stepLight=body*5.7;\n" \
     "            float brushValue=(floor(stepLight)+smoothstep(.23,.77,fract(stepLight)))/5.7;\n" \
     "            float ratio=clamp(brushValue/body,.83,1.14);\n" \
     "            float shaped=mix(1.,ratio,.73)*(.874+.086*lightBand+.049*sunBand);\n" \
-    "            vec3 leafColor=mix(c,tint,.71)*shaped;\n" \
-    "            leafColor*=1.+broken*(.099+.083*warmth);\n" \
-    "            float hot=smoothstep(.55,.93,body);\n" \
-    "            leafColor=mix(leafColor,c,.18*hot);\n" \
-    "            leafColor*=1.-.065*hot;\n" \
-    "            float tintGate=foliageGreen*(1.-smoothstep(.82,1.2,body));\n" \
-    "            groundColor=mix(groundColor,leafColor,tintGate);\n" \
+    "            float gate=foliageGreen*(1.-smoothstep(.6,.95,body));\n" \
+    "            groundColor*=mix(1.,shaped,.68*gate);\n" \
     "        }\n" \
     "        c=mix(matte,groundColor,sat(field));\n" \
     "        // Fade pigment, not the wash that filters distant LOD dithering.\n" \
@@ -991,7 +1368,7 @@
     "    }else{\n" \
     "        float stepValue=diffuse*9.;\n" \
     "        float plane=(floor(stepValue)+smoothstep(.305,.695,fract(stepValue)))/9.;\n" \
-    "        c=matte*mix(1.,clamp(plane/max(.09,diffuse),.86,1.09),.69*colorWeight);\n" \
+    "        c=matte*mix(1.,clamp(plane/max(.09,diffuse),.86,1.09),mix(.69,.09,finish)*colorWeight);\n" \
     "    }\n" \
     "    vec3 horizon=vec3(1.01,.99,.968)*luminance(c);\n" \
     "    c=mix(c,horizon,.16*fog*air);\n" \
@@ -1012,7 +1389,7 @@
     "        // sharpen the final image or differentiate the contour itself.\n" \
     "        float loss=luminance(src)-luminance(washed);\n" \
     "        float distanceFade=1.-smoothstep(15.,kind==2.?116.:74.,d);\n" \
-    "        float retain=kind==1.?.91:kind==2.?.72:kind==4.?.86:kind==5.?.34:.54;\n" \
+    "        float retain=kind==1.?mix(.91,.42,finish):kind==2.?.72:kind==4.?.86:kind==5.?.34:.54;\n" \
     "        float gate=1.-smoothstep(.085,.20,abs(loss));\n" \
     "        float amount=retain*distanceFade*gate*sat(strength*day*keep)*smoothstep(.018,.055,y);\n" \
     "        vec3 delta=src-washed;\n" \
@@ -1026,7 +1403,7 @@
     "    }\n" \
     "    float boundary=0.;\n" \
     "    if(landPower>0.&&(kind==1.||kind==2.||kind==4.)){\n" \
-    "        float penWeight=kind==1.?1.:kind==2.?pc.rock:pc.options.y;\n" \
+    "        float penWeight=kind==1.?1.:kind==2.?pc.rock:fieldStrength();\n" \
     "        boundary=landEdge(p,size,z,m,kind,d,ridge)*penWeight;\n" \
     "        if(kind==4.)boundary*=.86;\n" \
     "    }\n" \

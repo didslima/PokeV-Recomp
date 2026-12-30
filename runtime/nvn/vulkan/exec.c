@@ -5594,6 +5594,9 @@ static VkSpan far_blur_copy(ShaderInfo *si, Range r, uint64_t *sizep) {
     return vk_transient_copy(tmp, size, 256);
 }
 
+// One-based frame stamp. Only the enclosed, fixture-lit PT path sets it.
+static uint64_t hall_grade_frame;
+
 static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32_t gx, uint32_t gy, uint32_t gz) {
     TLS_LOCALS();
 #define st_cur() st_l_
@@ -5675,6 +5678,19 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
     // (lazy heap chunks) pointers in it import their chunks: scanned once per shared copy (LARECOMP_VK_NO_SCAN_ONCE=1:
     // at every draw, as before)
     if (stage == 1 && k == 3 && pp_n) {
+        // The native display pass adds an outdoor night bias after tracing.
+        // Neutralize only this blue translation on the draw-local copy.
+        // Preserve the matrix, exposure, transitions and original guest data.
+        if (g_cur_fs_hash==0xee1726d3a6be2536ull && hall_grade_frame==vk_frame_counter()+1 &&
+            size>=20*16 && r.size>=size) {
+            const float *bias=(const float *)(uintptr_t)r.addr+19*4;
+            if (bias[2]>0.f && bias[2]<.10f && fabsf(bias[0]+.52746f*bias[2])<.0001f &&
+                fabsf(bias[1]-.07449f*bias[2])<.0001f && bias[3]==1.f) {
+                VkSpan graded=vk_transient_copy((const void *)(uintptr_t)r.addr,size,256);
+                memset((float *)graded.ptr+19*4,0,3*sizeof(float));
+                return ubo_span(graded,size);
+            }
+        }
         uint64_t fsz = size;
         VkSpan fb = far_blur_copy(si, r, &fsz);
         if (fb.buf) return ubo_span(fb, fsz);
@@ -9236,7 +9252,7 @@ static bool water_path_enabled(void) {
 // compact copy of only the inputs needed by the optional painted treatment.
 static struct {
     uint64_t frame;
-    TexBackend *profile, *pigment, *dump[6];
+    TexBackend *profile, *pigment, *dump[7];
     float amount;
 } paint;
 static TexBackend *pair_finish;
@@ -12049,24 +12065,24 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
     for (int i = 0; i < used; i++)
         if (cache[i].fs == fs && cache[i].kind == kind && cache[i].f == dsfmt && cache[i].cf == cfmt) return cache[i].p;
     if (!post_layout) {
-        VkDescriptorSetLayoutBinding b[8];  // world transport includes the camera meter
-        for (uint32_t i = 0; i < 8; i++)
-            b[i] = (VkDescriptorSetLayoutBinding){i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
-        VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 8, .pBindings = b};
+        VkDescriptorSetLayoutBinding b[10];  // world transport includes the camera meter
+        for (uint32_t i = 0; i < 10; i++)
+            b[i] = (VkDescriptorSetLayoutBinding){i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT), NULL};
+        VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 10, .pBindings = b};
         VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &post_set_layout));
-        VkPushConstantRange r = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 128};  // (32 bytes but for GTAO's camera: 128)
+        VkPushConstantRange r = {(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT), 0, 128};  // (32 bytes but for GTAO's camera: 128)
         VkPipelineLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
                                          .pSetLayouts = &post_set_layout, .pushConstantRangeCount = 1, .pPushConstantRanges = &r};
         VK_CHECK(vkCreatePipelineLayout(g_vk.dev, &ci, NULL, &post_layout));
     }
     VkPipelineShaderStageCreateInfo stages[2] = {
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT,
-         .module = vk_builtin_shader("post.vert"), .pName = "main"},
+         .module = vk_builtin_shader(kind==8 ? "tuft.vert" : "post.vert"), .pName = "main"},
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
          .module = vk_builtin_shader(fs), .pName = "main"}};
     VkPipelineVertexInputStateCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo ia = {.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
-                                                 .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
+                                                 .topology = kind==8 ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
     VkPipelineViewportStateCreateInfo vs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1};
     VkPipelineRasterizationStateCreateInfo rs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
                                                  .polygonMode = VK_POLYGON_MODE_FILL, .lineWidth = 1};
@@ -12078,7 +12094,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
                                                     .dstColorBlendFactor = VK_BLEND_FACTOR_ZERO, .colorBlendOp = VK_BLEND_OP_ADD,
                                                     .srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO, .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
                                                     .alphaBlendOp = VK_BLEND_OP_ADD, .colorWriteMask = 0xF};
-    else if (kind == 5)  // (colour = mix(dst, src, src alpha); alpha kept: the water's reflections)
+    else if (kind == 5 || kind == 8)  // (colour = mix(dst, src, src alpha); alpha kept: the water's reflections)
         cba = (VkPipelineColorBlendAttachmentState){.blendEnable = VK_TRUE, .srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA,
                                                     .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, .colorBlendOp = VK_BLEND_OP_ADD,
                                                     .srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO, .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
@@ -12093,6 +12109,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
                                                     .dstColorBlendFactor = VK_BLEND_FACTOR_SRC1_COLOR, .colorBlendOp = VK_BLEND_OP_ADD,
                                                     .srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO, .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
                                                     .alphaBlendOp = VK_BLEND_OP_ADD, .colorWriteMask = 0xF};
+    if (kind == 8) cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
     VkPipelineColorBlendStateCreateInfo cb = {.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 1,
                                               .pAttachments = &cba};
     VkDynamicState dyn[3] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
@@ -12128,11 +12145,13 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // Post image `i` at w x h (RGBA8, kept until the size changes). 0, 1: SMAA edges / weights, 2: SMAA output,
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
+static unsigned tuftSampleFrame;
+static TexBackend *tuftDebug;
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
     // 108-111: film normal, nighttime glossy receiver, LED mask and RGB adjustment.
     // 100-101: profile and HDR paint. 102-104: captures. 105-106: rock guide and reflectance. 107: ink audit.
     // 112-113: optional painted stone pattern and its disabled descriptor.
-    static TexBackend img[114]; // 98-99: actor palette.
+    static TexBackend img[121]; // 118-119: grass site history. 98-99: actor palette.
     // 97: exposure stencil. 95-96: diffuse plane comparison.
     // 93-94: raw lobes. 92: daylight meter. 91: wet ground.
     // 90: rough body comparison. 88-89: actor normals and audit. 86-87: dermal controls.
@@ -12211,6 +12230,80 @@ static VkImageView paint_stone_view(uint64_t frame) {
     static bool logged;
     if (!logged) {
         LOG("[paint] stone map bound %u at %llu\n",tile->width,(unsigned long long)frame);
+        logged=true;
+    }
+    return post_view(tile);
+}
+static VkImageView paint_grass_view(uint64_t frame) {
+    static TexBackend *tile;
+    static bool tried;
+    static uint64_t after;
+    if (!tried) {
+        tried=true;
+        const char *path=ENV("LARECOMP_WORLD_PAINT_TURF_MAP");
+        if (path && *path) {
+            const char *at=ENV("LARECOMP_MATERIAL_PAIR");
+            if (at && atol(at)>0) after=(uint64_t)atol(at);
+            SDL_Surface *src=SDL_LoadPNG(path);
+            if (src && src->w==src->h && src->w==2048) {
+                SDL_Surface *s=SDL_ConvertSurface(src,SDL_PIXELFORMAT_ABGR8888);
+                if (s && s->pitch==4*s->w) {
+                    uint32_t size=(uint32_t)s->w;
+                    tile=post_image(117,size,size);
+                    VkSpan data=vk_transient_copy(s->pixels,size*size*4,16);
+                    VkBufferImageCopy copy={.bufferOffset=data.off,.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},
+                                            .imageExtent={size,size,1}};
+                    vk_full_barrier(vk_cmd());
+                    rec_CmdCopyBufferToImage(vk_cmd(),data.buf,tile->image,VK_IMAGE_LAYOUT_GENERAL,1,&copy);
+                    vk_full_barrier(vk_cmd());
+                }
+                SDL_DestroySurface(s);
+            }
+            SDL_DestroySurface(src);
+            if (!tile) LOG("[paint] turf map unavailable, using base materials\n");
+        }
+    }
+    if (!tile || frame<=after) return post_view(post_image(113,1,1));
+    static bool logged;
+    if (!logged) {
+        LOG("[paint] turf map bound %u at %llu\n",tile->width,(unsigned long long)frame);
+        logged=true;
+    }
+    return post_view(tile);
+}
+static VkImageView paint_earth_view(uint64_t frame) {
+    static TexBackend *tile;
+    static bool tried;
+    static uint64_t after;
+    if (!tried) {
+        tried=true;
+        const char *path=ENV("LARECOMP_WORLD_PAINT_EARTH_MAP");
+        if (path && *path) {
+            const char *at=ENV("LARECOMP_MATERIAL_PAIR");
+            if (at && atol(at)>0) after=(uint64_t)atol(at);
+            SDL_Surface *src=SDL_LoadPNG(path);
+            if (src && src->w==src->h && src->w>=64 && src->w<=2048) {
+                SDL_Surface *s=SDL_ConvertSurface(src,SDL_PIXELFORMAT_ABGR8888);
+                if (s && s->pitch==4*s->w) {
+                    uint32_t size=(uint32_t)s->w;
+                    tile=post_image(116,size,size);
+                    VkSpan data=vk_transient_copy(s->pixels,size*size*4,16);
+                    VkBufferImageCopy copy={.bufferOffset=data.off,.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},
+                                            .imageExtent={size,size,1}};
+                    vk_full_barrier(vk_cmd());
+                    rec_CmdCopyBufferToImage(vk_cmd(),data.buf,tile->image,VK_IMAGE_LAYOUT_GENERAL,1,&copy);
+                    vk_full_barrier(vk_cmd());
+                }
+                SDL_DestroySurface(s);
+            }
+            SDL_DestroySurface(src);
+            if (!tile) LOG("[paint] earth map unavailable, using base materials\n");
+        }
+    }
+    if (!tile || frame<=after) return post_view(post_image(113,1,1));
+    static bool logged;
+    if (!logged) {
+        LOG("[paint] earth map bound %u at %llu\n",tile->width,(unsigned long long)frame);
         logged=true;
     }
     return post_view(tile);
@@ -13013,6 +13106,7 @@ static VkSampler post_mip_sampler(void) {
 }
 static void post_pass_ex(VkCommandBuffer cb, const char *fs, const VkImageView *srcs, int n, TexBackend *dst, const float pc[8],
                          bool clear, TexBackend *sten, int kind) {
+    gp_mark(cb,"post %s",fs);
     if (!sten && kind < 3) kind = 0;
     uint32_t aw = post_area_w && post_area_w < dst->width ? post_area_w : dst->width;
     uint32_t ah = post_area_h && post_area_h < dst->height ? post_area_h : dst->height;
@@ -13038,8 +13132,8 @@ static void post_pass_ex(VkCommandBuffer cb, const char *fs, const VkImageView *
     }
     rec_CmdBeginRendering(cb, &ri);
     VkDescriptorSet ds = vk_alloc_set(post_set_layout);
-    VkDescriptorImageInfo ii[8];
-    VkWriteDescriptorSet w[8];
+    VkDescriptorImageInfo ii[10];
+    VkWriteDescriptorSet w[10];
     for (int i = 0; i < n; i++) {
         ii[i] = (VkDescriptorImageInfo){post_mips_last && (i == 3 || i == 6) ? post_mip_sampler() : vk_default_sampler(i != 5 && i >= post_nearest_count), srcs[i],
                                         VK_IMAGE_LAYOUT_GENERAL};
@@ -13054,11 +13148,13 @@ static void post_pass_ex(VkCommandBuffer cb, const char *fs, const VkImageView *
     VkRect2D sc = {{0, 0}, {aw, ah}};  // (the viewport stays the whole image: gl_FragCoord is the pixel)
     rec_CmdSetViewport(cb, 0, 1, &vp);
     rec_CmdSetScissor(cb, 0, 1, &sc);
-    if (post_pc_big) rec_CmdPushConstants(cb, post_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 128, post_pc_big);
-    else rec_CmdPushConstants(cb, post_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, pc);
+    if (post_pc_big) rec_CmdPushConstants(cb, post_layout, (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT), 0, 128, post_pc_big);
+    else rec_CmdPushConstants(cb, post_layout, (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT), 0, 32, pc);
     fullscreen_vertex_bind(cb);
-    rec_CmdDraw(cb, 3, 1, 0, 0);
+    if(kind==8) rec_CmdDraw(cb, 6, 573*573, 0, 0);
+    else rec_CmdDraw(cb, 3, 1, 0, 0);
     rec_CmdEndRendering(cb);
+    gp_mark(cb,"after %s",fs);
 }
 
 // ================================================================== GTAO (ambient occlusion)
@@ -13729,11 +13825,24 @@ void vk_save_skin_pair(uint64_t frame) {
         renderer_save_texture_tex(terminal_pair[1],"build/terminal_after.png");
         terminal_pair[0]=terminal_pair[1]=NULL;
     }
+    if (tuftDebug) {
+        renderer_save_texture_tex(tuftDebug,"build/grass_geometry.png");
+        tuftDebug=NULL;
+    }
+    if (tuftSampleFrame && paint.dump[2] && paint.dump[6]) {
+        char path[128];
+        snprintf(path,sizeof(path),"build/%05u-off.png",tuftSampleFrame);
+        renderer_save_texture_tex(paint.dump[2],path);
+        snprintf(path,sizeof(path),"build/%05u-on.png",tuftSampleFrame);
+        renderer_save_texture_tex(paint.dump[6],path);
+        paint.dump[2]=paint.dump[6]=NULL;
+        tuftSampleFrame=0;
+    }
     if (paint.dump[0]) {
         static const char *names[] = {"build/paint_profile.png","build/paint_before.png",
                                       "build/paint_after.png","build/paint_depth.png",
-                                      "build/paint_pigment.png","build/paint_ink.png"};
-        for (int i=0;i<6;i++) {
+                                      "build/paint_pigment.png","build/paint_ink.png","build/paint_resolve.png"};
+        for (int i=0;i<7;i++) {
             if (paint.dump[i]) renderer_save_texture_tex(paint.dump[i],names[i]);
             paint.dump[i]=NULL;
         }
@@ -14149,6 +14258,7 @@ static void ssgi_apply(TexBackend *tb) {
                world_pc[24]==0 && world_pc[25]==0 && world_pc[26]==0 &&
                gtao_env("LARECOMP_WORLD_ROOM_EMISSION",0) &&
                gtao_env("LARECOMP_WORLD_EMISSION",1) && !gtao_env("LARECOMP_WORLD_DARK_TEST",0);
+        hall_grade_frame=closedHall ? fHall+1 : 0;
         if (closedHall)
             world_pc[28]=fminf(6.f,fmaxf(1.f,gtao_env("LARECOMP_WORLD_ROOM_BOUNCES",world_pc[28])));
         bool cloth_finish=world_relight && gtao_env("LARECOMP_WORLD_FABRIC",0);
@@ -15499,24 +15609,99 @@ static void water_apply_pending(void) {
             post_nearest_count=4;
             post_pass(vk_cmd(),"paint_block.frag",guide,4,blocks,NULL,false);
             VkImageView inputs[]={target,dnow,dpre,guide[0],post_view(blocks),world_stencil,post_view(paint.pigment),
-                                  paint_stone_view(vk_frame_counter())};
+                                  paint_stone_view(vk_frame_counter()),paint_earth_view(vk_frame_counter()),paint_grass_view(vk_frame_counter())};
             // Binding 5 is always point sampled, including the late stencil.
             post_nearest_count=4;
-            post_pass(vk_cmd(),"paint_world.frag",inputs,8,layer,NULL,false);
+            bool nap=gtao_env("LARECOMP_WORLD_PAINT_TURF_RELIEF",0.f)>0.f && cfg[29]>0.f;
+            const float meadowWeight=cfg[29];
+            if (nap) {
+                // Fit the field weight and two 1/64-pixel viewport offsets
+                // within the existing push constant layout (24 integer bits).
+                float jitterX=fminf(63.f,fmaxf(0.f,32.f+roundf(64.f*fsr2_jx)));
+                float jitterY=fminf(63.f,fmaxf(0.f,32.f+roundf(64.f*fsr2_jy)));
+                float field=fminf(4094.f,roundf(512.f*meadowWeight));
+                cfg[29]=-4096.f*(field+1.f)-64.f*jitterY-jitterX;
+            }
+            post_pass(vk_cmd(),"paint_world.frag",inputs,10,layer,NULL,false);
+            cfg[29]=meadowWeight;
             VkImageView result=post_view(layer);
             uint64_t frame=vk_frame_counter();
             bool audit=frame && frame==(uint64_t)gtao_env("LARECOMP_WORLD_PAINT_DUMP",0);
-            if (audit) {
+            uint64_t tuftStart=(uint64_t)gtao_env("LARECOMP_GRASS_PAIR_START",0.f);
+            uint64_t tuftEnd=(uint64_t)gtao_env("LARECOMP_GRASS_PAIR_END",0.f);
+            bool tuftMotion=!audit && tuftStart && frame>=tuftStart && frame<=tuftEnd && frame-tuftStart<90 && (frame-tuftStart)%3==0;
+            TexBackend *compareGrass=NULL;
+            if(tuftMotion || audit){
+                if(tuftMotion)tuftSampleFrame=(unsigned)frame;
+                paint.dump[2]=post_image(103,tb->width,tb->height);
+                if(nap){
+                    compareGrass=post_image_f(120,tb->width,tb->height,VK_FORMAT_R16G16B16A16_SFLOAT);
+                    post_nearest_count=4;
+                    post_pass(vk_cmd(),"paint_world.frag",inputs,10,compareGrass,NULL,false);
+                }else post_pass(vk_cmd(),"bounce_view.frag",&result,1,paint.dump[2],NULL,false);
+            }
+            if(audit){
                 paint.dump[0]=paint.profile;
                 paint.dump[4]=paint.pigment;
-                for (int i=1;i<=3;i++) paint.dump[i]=post_image(101+i,tb->width,tb->height);
+                paint.dump[1]=post_image(102,tb->width,tb->height);
+                paint.dump[3]=post_image(104,tb->width,tb->height);
                 post_pass(vk_cmd(),"bounce_view.frag",&target,1,paint.dump[1],NULL,false);
-                post_pass(vk_cmd(),"bounce_view.frag",&result,1,paint.dump[2],NULL,false);
+            }
+            if(cfg[29]>0.f && cfg[19]>0.f && gtao_env("LARECOMP_WORLD_PAINT_RAISED_GRASS",0.f)>0.f) {
+                // Each site retains a filtered height, slope and light. Discard
+                // history across camera cuts, missing passes and teleports.
+                static uint64_t lastGroundFrame;
+                static float lastGroundEye[3];
+                int idx=(int)(frame&1);
+                TexBackend *sites=post_image_f(118+idx,573,573,VK_FORMAT_R32G32B32A32_SFLOAT);
+                bool reuse=lastGroundFrame && frame==lastGroundFrame+1;
+                for(int j=0;j<3;j++)if(fabsf(cfg[16+j]-lastGroundEye[j])>1.8f)reuse=false;
+                float meadowPC[32];
+                memcpy(meadowPC,cfg,sizeof meadowPC);
+                meadowPC[28]=reuse ? 1.f : 0.f;
+                meadowPC[30]=fsr2_jx;
+                meadowPC[31]=fsr2_jy;
+                VkImageView lawnInputs[]={target,dnow,dpre,guide[0],post_view(blocks),world_stencil,post_view(paint.pigment),
+                    reuse ? post_view(post_image_f(119-idx,573,573,VK_FORMAT_R32G32B32A32_SFLOAT)) : target};
+                post_pc_big=meadowPC;
+                post_nearest_count=8;
+                post_pass(vk_cmd(),"tuft_site.frag",lawnInputs,8,sites,NULL,false);
+                lawnInputs[7]=post_view(sites);
+                post_nearest_count=8;
+                post_pass_ex(vk_cmd(),"tuft.frag",lawnInputs,8,layer,NULL,false,NULL,8);
+                if(compareGrass){
+                    post_nearest_count=8;
+                    post_pass_ex(vk_cmd(),"tuft.frag",lawnInputs,8,compareGrass,NULL,false,NULL,8);
+                }
+                if(audit && gtao_env("LARECOMP_GRASS_GEOMETRY_DUMP",0.f)>0.f){
+                    // Same geometry, depth and coverage. Color by height class
+                    // on an empty image, separate from the display attachment.
+                    meadowPC[28]=-1.f;
+                    tuftDebug=post_image(114,tb->width,tb->height);
+                    post_nearest_count=8;
+                    post_pass_ex(vk_cmd(),"tuft.frag",lawnInputs,8,tuftDebug,NULL,true,NULL,8);
+                }
+                post_pc_big=cfg;
+                lastGroundFrame=frame;
+                memcpy(lastGroundEye,cfg+16,sizeof lastGroundEye);
+                post_nearest_count=4;
+            }
+            if(compareGrass){
+                VkImageView oldGrass=post_view(compareGrass);
+                post_pass(vk_cmd(),"bounce_view.frag",&oldGrass,1,paint.dump[2],NULL,false);
+            }
+            if(tuftMotion){
+                paint.dump[6]=post_image(115,tb->width,tb->height);
+                post_pass(vk_cmd(),"bounce_view.frag",&result,1,paint.dump[6],NULL,false);
+            }
+            if(audit){
+                paint.dump[6]=post_image(115,tb->width,tb->height);
+                post_pass(vk_cmd(),"bounce_view.frag",&result,1,paint.dump[6],NULL,false);
                 paint.dump[5]=post_image(107,tb->width,tb->height);
                 cfg[31]=-2.f-cfg[31];
-                post_pass(vk_cmd(),"paint_world.frag",inputs,8,paint.dump[5],NULL,false);
+                post_pass(vk_cmd(),"paint_world.frag",inputs,10,paint.dump[5],NULL,false);
                 cfg[31]=-1.f;
-                post_pass(vk_cmd(),"paint_world.frag",inputs,8,paint.dump[3],NULL,false);
+                post_pass(vk_cmd(),"paint_world.frag",inputs,10,paint.dump[3],NULL,false);
             }
             // Blend kind 7 retains the target alpha and skips unpainted pixels.
             post_pass_ex(vk_cmd(),"paint_copy.frag",&result,1,tb,NULL,false,NULL,7);

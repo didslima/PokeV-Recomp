@@ -5,6 +5,7 @@ import io
 import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -25,6 +26,34 @@ class TracedLaunch(unittest.TestCase):
                              [self.game, *(extra or ("--play", "--game-slot", "scarlet"))])
             return run.call_args.kwargs["env"]
 
+    def test_external_painted_pack(self):
+        preset = ("--scarlet-hd", "--painted-mist")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            args = (*preset, "--painted-pack", tmp)
+            for bad in (("--painted-expanded",), ("--painted-pack", tmp), args):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    self.launch(*bad)
+            for name in ("Combined120", "AllPainted"):
+                (root / name).mkdir()
+                (root / name / "0000000000000000.dds").touch()
+            (root / "Maps").mkdir()
+            for name in ("TurfLevels.png", "earthTile.png", "badlands.png"):
+                (root / "Maps" / name).touch()
+            env = self.launch(*args)
+            self.assertEqual(env["LARECOMP_PAINTED_MATERIALS"], str(root / "Combined120"))
+            self.assertEqual(env["LARECOMP_WORLD_PAINT_TURF_MAP"], str(root / "Maps" / "TurfLevels.png"))
+            for key in ("SCRUB", "RAISED_GRASS", "TURF_RELIEF"):
+                self.assertEqual(env["LARECOMP_WORLD_PAINT_" + key], "1")
+            switch = "LARECOMP_WORLD_PAINT_TURF_RELIEF"
+            env = self.launch(*args, "--painted-expanded", inherited={switch: "0"})
+            self.assertEqual(env["LARECOMP_PAINTED_MATERIALS"], str(root / "AllPainted"))
+            self.assertEqual(env[switch], "0")
+            self.assertEqual(env["LARECOMP_WORLD_PAINT_RAISED_GRASS"], "1")
+            (root / "Maps" / "earthTile.png").unlink()
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.launch(*args)
+
     def test_path_mm(self):
         self.assertNotIn("LARECOMP_WORLD_PATH_MM", self.launch("--scarlet-hd"))
         for mm in ("1", "12", "70"):
@@ -34,6 +63,17 @@ class TracedLaunch(unittest.TestCase):
         for bad in ("0", "nan", "71"):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 self.launch("--path-mm", bad)
+
+    def test_painted_path_cap(self):
+        preset = ("--scarlet-hd", "--painted-mist")
+        key = "LARECOMP_WORLD_PATH_MM"
+        self.assertNotIn(key, self.launch("--painted-mist"))
+        env = self.launch(*preset)
+        self.assertEqual(env[key], "35")
+        self.assertEqual(env["SCARLET_PAVEMENT_MM"], "7")
+        self.assertEqual(self.launch(*preset, inherited={key: "12"})[key], "12")
+        override = self.launch(*preset, "--path-mm", "70", inherited={key: "12"})
+        self.assertEqual(float(override[key]), 70.)
 
     def test_scarlet_hd(self):
         for args in ((), ("--painted-mist",)):

@@ -411,8 +411,9 @@ On the six-varying path pass, the geometry shader divides each nearby
 triangle into 22 segments per edge. It uses the same displaced points
 for rasterization and the live ray scene. Heights below 0.10 are flat,
 those above 0.94 reach 70 mm, and the sand blend and distance fade
-reduce the displacement. Use `--path-mm 12` to cap the rise on the
-Starter path when raised stones intersect small feet. This adjusts both
+reduce the displacement. The combined `--scarlet-hd --painted-mist` preset
+caps the Starter path at 35 mm. Use `--path-mm 12` for the earlier shallow
+setting if raised stones intersect small feet. This adjusts both
 raster and ray geometry. The cap accepts 1 to 70 mm and leaves smaller
 paving and harbor surfaces unchanged. Flat subtriangles add no extra ray geometry.
 The original face covers cracks and is the sole retained proxy when

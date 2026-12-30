@@ -1122,7 +1122,98 @@ static const char *builtin_src(const char *name, int *stage) {
         *stage = STAGE_FRAGMENT;
         return
             "#version 460\n"
-            WORLD_CLOUD_DENSITY
+             \
+            "float cloudRand(vec3 p){\n" \
+            "    p=fract(p*vec3(.1031,.1030,.0973));\n" \
+            "    p+=dot(p,p.yzx+33.33);\n" \
+            "    return fract((p.x+p.y)*p.z);\n" \
+            "}\n" \
+            "float cloudNoise(vec3 p){\n" \
+            "    vec3 i=floor(p),u=fract(p);\n" \
+            "    u=u*u*(3.-2.*u);\n" \
+            "    vec4 a=vec4(cloudRand(i),cloudRand(i+vec3(1,0,0)),cloudRand(i+vec3(0,1,0)),cloudRand(i+vec3(1,1,0)));\n" \
+            "    i.z+=1.;\n" \
+            "    vec4 b=vec4(cloudRand(i),cloudRand(i+vec3(1,0,0)),cloudRand(i+vec3(0,1,0)),cloudRand(i+vec3(1,1,0)));\n" \
+            "    vec4 t=mix(a,b,u.z);\n" \
+            "    return mix(mix(t.x,t.y,u.x),mix(t.z,t.w,u.x),u.y);\n" \
+            "}\n" \
+            "const float cloudBase=980.,cloudDepth=420.;\n" \
+            "// A lattice of offset, round lobes. Radius plus jitter is below one\n" \
+            "// cell so the same four neighbors suffice across cell boundaries.\n" \
+            "float cloudLobes(vec2 p,float h){\n" \
+            "    vec2 cell=floor(p),uv=fract(p);\n" \
+            "    float field=0.;\n" \
+            "    for(int i=0;i<4;i++){\n" \
+            "        vec2 corner=vec2(i&1,i>>1);\n" \
+            "        vec2 id=cell+corner;\n" \
+            "        vec2 shift=vec2(cloudRand(vec3(id,9.)),cloudRand(vec3(id,17.)))-.5;\n" \
+            "        float seed=cloudRand(vec3(id,31.));\n" \
+            "        vec2 d=uv-corner-shift*.48;\n" \
+            "        float dy=(h-.30-.32*seed)*1.45;\n" \
+            "        float cap=max(0.,1.-(dot(d,d)+dy*dy)/(.32+.23*seed));\n" \
+            "        // Round the saddle where billows meet, without inflating the\n" \
+            "        // footprint at a cell boundary or lifting an empty parcel.\n" \
+            "        float hi=max(field,cap),lo=min(field,cap);\n" \
+            "        field=hi+.18*lo*(1.-hi)*(1.-smoothstep(0.,.34,hi-lo));\n" \
+            "    }\n" \
+            "    return field;\n" \
+            "}\n" \
+            "float cloudMass(vec3 p,vec2 cfg,float span){\n" \
+            "    float h=(p.y-cloudBase)/cloudDepth;\n" \
+            "    if(h<=0.||h>=1.)return 0.;\n" \
+            "    vec3 q=vec3(p.x+cfg.y*6.,p.y,p.z+cfg.y*2.)/vec3(710.,580.,710.);\n" \
+            "    vec3 r=vec3(.8*q.x+.6*q.z,q.y,.8*q.z-.6*q.x);\n" \
+            "    // Two scales of organization leave clear lanes between cloud banks.\n" \
+            "    float bank=cloudNoise(q*.33);\n" \
+            "    float broad=.49*bank+.27*cloudNoise(q*.91);\n" \
+            "    float resolved=1.-smoothstep(12.,64.,span);\n" \
+            "    float edge=.15*pow(abs(2.*h-1.),2.)+.018*h;\n" \
+            "    float bias=.42*(cfg.x-.5)-.604-edge;\n" \
+            "    // Maximum possible density variation at this footprint, padded for rounding.\n" \
+            "    float bound=.0161+.009+.03*(1.-resolved)+.0235;\n" \
+            "    float base=broad+bias;\n" \
+            "    if(base+.3821 < -bound)return 0.;\n" \
+            "    if(base>bound)return smoothstep(0.,.11,h)*(1.-smoothstep(.88,1.,h));\n" \
+            "    float puff=cloudNoise(r.zxy*6.8+17.);\n" \
+            "    float rim=.5;\n" \
+            "    if(resolved>0.)rim=mix(.5,cloudNoise((q.yzx+.042*puff)*19.4+3.),resolved);\n" \
+            "    float cap=cloudLobes(r.xz*1.03+.072*(puff-.5),h);\n" \
+            "    float middle=base+.205*cap+.054*puff+.024*rim;\n" \
+            "    if(middle+.0991 < -bound)return 0.;\n" \
+            "    if(middle>bound)return smoothstep(0.,.11,h)*(1.-smoothstep(.88,1.,h));\n" \
+            "    // Large lobes share a bank. Smaller lobes interrupt the contour.\n" \
+            "    float shoulder=cloudLobes(r.xz*2.85+vec2(.71,.34),h);\n" \
+            "    float shape=broad+.205*cap+.099*shoulder+.054*puff+.024*rim;\n" \
+            "    // Stretch small scallops vertically to resolve overhead silhouettes.\n" \
+            "    float detail=1.-smoothstep(5.,29.,span);\n" \
+            "    if(detail>0. && abs(shape+.42*(cfg.x-.5)-.604-edge)<.08){\n" \
+            "        vec3 st=r*vec3(46.,12.,46.)+vec3(rim,-puff,rim)*.85;\n" \
+            "        float flake=cloudNoise(st);\n" \
+            "        shape+=detail*(.026*(flake-.5)+.021*(rim-.5));\n" \
+            "    }\n" \
+            "    float width=.016+.009*(1.-detail)+.03*(1.-resolved);\n" \
+            "    float body=smoothstep(-width,width,shape+.42*(cfg.x-.5)-.604-edge);\n" \
+            "    return body*smoothstep(0.,.11,h)*(1.-smoothstep(.88,1.,h));\n" \
+            "}\n" \
+            "float cloudDensity(vec3 p,vec2 cfg){return cloudMass(p,cfg,0.);}\n" \
+            "float cloudLight(vec3 p,vec3 l,vec2 cfg,int taps){\n" \
+            "    if(cfg.x<=0.||l.y<.015||p.y>=cloudBase+cloudDepth)return 1.;\n" \
+            "    p+=l*max(0.,(cloudBase-p.y)/l.y);\n" \
+            "    // At low elevations three fixed taps produce stripes on cloud walls.\n" \
+            "    // Add fractional intervals so the last sample enters continuously.\n" \
+            "    float path=max(0.,cloudBase+cloudDepth-p.y)/l.y;\n" \
+            "    float intervals=float(taps)+min(15.,max(0.,path-860.)/130.);\n" \
+            "    float stepLen=path/intervals;\n" \
+            "    float optical=0.;\n" \
+            "    for(int j=0;j<int(ceil(intervals));j++){\n" \
+            "        float span=min(1.,intervals-float(j));\n" \
+            "        vec3 q=p+l*((float(j)+.5*span)*stepLen);\n" \
+            "        optical+=cloudDensity(q,cfg)*stepLen*span*.009;\n" \
+            "        if(optical>8.)break;\n" \
+            "    }\n" \
+            "    return exp(-optical);\n" \
+            "}\n" \
+            "float cloudShadow(vec3 p,vec3 l,vec2 cfg){return cloudLight(p,l,cfg,6);}\n"
             "layout(binding=0) uniform sampler2D surface;\n"
             "layout(binding=1) uniform sampler2D scattered;\n"
             "layout(push_constant) uniform Params {mat4 invVP;vec4 eye;vec4 sun;vec4 dims;vec4 opts;} pc;\n"
@@ -3979,6 +4070,293 @@ static const char *builtin_src(const char *name, int *stage) {
     }
     // ---- post passes before the present (Video tab "Anti-aliasing" / "Upscaler"): exec.c vk_present_draw.
     // Each draws a fullscreen triangle into an image the size of its output; push constants: two vec4.
+    if (!strcmp(name, "tuft.vert")) {
+        *stage = STAGE_VERTEX;
+        return "#version 460\n"
+            "layout(binding=0) uniform sampler2D hdr;\n"
+            "layout(binding=1) uniform sampler2D depthNow;\n"
+            "layout(binding=2) uniform sampler2D depthBefore;\n"
+            "layout(binding=3) uniform sampler2D profile;\n"
+            "layout(binding=6) uniform sampler2D pigments;\n"
+            "layout(push_constant) uniform Params {mat4 relative;vec4 eye;uvec2 scene;float time;float night;uvec2 mesh;float waterMix;float rock;vec4 options;} pc;\n"
+            "layout(binding=7) uniform sampler2D roots;\n"
+            "vec3 splitState(float x){\n"
+            " uint u=floatBitsToUint(x);\n"
+            " return vec3(vec2(u&1023u,(u>>10u)&1023u)/255.75-2.,float((u>>20u)&1023u)/1023.);\n"
+            "}\n"
+            "layout(location=0) out vec2 local;\n"
+            "layout(location=1) flat out vec4 light;\n"
+            "layout(location=2) flat out vec4 info;\n"
+            "vec3 hash(vec2 p){\n"
+            " uvec3 n=uvec3(ivec3(p.x,p.y,p.x+p.y))*1664525u+1013904223u;\n"
+            " n.x+=n.y*n.z; n.y+=n.z*n.x; n.z+=n.x*n.y;\n"
+            " n ^= n>>16u;\n"
+            " n.x+=n.y*n.z; n.y+=n.z*n.x; n.z+=n.x*n.y;\n"
+            " return vec3(n>>8u)*(1./16777216.);\n"
+            "}\n"
+            "float patches(vec2 p){\n"
+            " vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);\n"
+            " return mix(mix(hash(i).x,hash(i+vec2(1,0)).x,f.x),mix(hash(i+vec2(0,1)).x,hash(i+1.).x,f.x),f.y);\n"
+            "}\n"
+            "void main(){\n"
+            " gl_Position=vec4(-2.,0.,0.,1.);\n"
+            " const float stepSize=.34;\n"
+            " const mat2 lattice=mat2(.895205,.445654,-.445654,.895205);\n"
+            " // Visit the outer rings first. A distant tip must not cover closer blades.\n"
+            " int id=573*573-1-gl_InstanceIndex;\n"
+            " int ring=int(.5*(sqrt(float(id))+1.));\n"
+            " int edge=max(1,2*ring), u=id-(edge-1)*(edge-1);\n"
+            " int i=u%edge-ring;\n"
+            " vec2 ij=u<edge?vec2(i,-ring):u<2*edge?vec2(ring,i):u<3*edge?vec2(-i,ring):vec2(-ring,-i);\n"
+            " vec2 cell=floor(transpose(lattice)*pc.eye.xz/stepSize)+ij;\n"
+            " vec3 seed=hash(cell),r=hash(cell+12522.);\n"
+            " vec2 ground=lattice*(cell+seed.xy)*stepSize;\n"
+            " vec2 rel=ground-pc.eye.xz;\n"
+            " float dist=length(rel);\n"
+            " if(dist>96.||dist<1.6)return;\n"
+            " mat4 vp=inverse(pc.relative);\n"
+            " vec4 site=texelFetch(roots,ivec2(mod(cell,573.)),0);\n"
+            " vec3 state=splitState(site.w);\n"
+            " if(state.z<=.001)return;\n"
+            " vec2 lightBark=unpackHalf2x16(floatBitsToUint(site.z));\n"
+            " vec3 raw=vec3(unpackHalf2x16(floatBitsToUint(site.y)),lightBark.x);\n"
+            " bool mown=lightBark.y<-.1;\n"
+            " float bark=clamp(mown?(-lightBark.y-.25)/.75:lightBark.y,0.,1.);\n"
+            " float zone=patches(ground*vec2(.18,.26)+.65*patches(ground*.51))*.68+.32*patches(ground*.81);\n"
+            " // Broken swathes along sloping ground. Derive a second, coarser scale\n"
+            " // from the same world coordinates, independent of screen position.\n"
+            " float bank=mown?0.:smoothstep(.15,.26,length(state.xy));\n"
+            " float drift=patches(ground*vec2(.090,.20)+.35*patches(ground*.42));\n"
+            " float stand=bank*smoothstep(.28,.73,drift);\n"
+            " float high=smoothstep(.525,.70,zone+.085*(r.x-.5)+.22*stand);\n"
+            " high=max(high,stand*.80);\n"
+            " high=max(high,bark*(.45+.40*seed.x));\n"
+            " float height=(.082+.050*r.z+high*(.26+.2*seed.y))*mix(.62,1.,smoothstep(4.,18.,dist));\n"
+            " float width=mix(.52,.64,high)*(.79+.41*r.y);\n"
+            " if(mown){\n"
+            "  height*=mix(.45,.65,bark);\n"
+            "  width*=.64;\n"
+            "  high*=.78;\n"
+            " }\n"
+            " float alpha=smoothstep(1.6,3.8,dist)*(1.-smoothstep(76.,96.,dist));\n"
+            " alpha*=clamp(pc.options.y*abs(pc.eye.w),0.,1.);\n"
+            " vec3 right=normalize(vec3(-rel.y,0.,rel.x));\n"
+            " right*=sign((vp*vec4(right,0)).x);\n"
+            " vec2 corner=vec2(gl_VertexIndex&1,(gl_VertexIndex>>1)-1);\n"
+            " vec3 along=right*(corner.x-.5)*width;\n"
+            " // Fold the lower strip onto the local turf plane for a tapered contact.\n"
+            " if(corner.y<0.)along.xz-=normalize(rel)*mix(.045,.185,high);\n"
+            " // When viewed steeply from above, the shortest blades can turn\n"
+            " // into single-pixel slivers. Bend only their upper edge along\n"
+            " // the lawn. Root positions, contacts and tall swathes stay put.\n"
+            " if(corner.y>0.){\n"
+            "  float down=smoothstep(.55,1.30,(pc.eye.y-site.x)/dist);\n"
+            "  float bend=down*(1.-smoothstep(.15,.55,high));\n"
+            "  along.xz+=(rel/dist)*min(.145,1.13*height)*bend;\n"
+            " }\n"
+            " float slopeY=dot(state.xy,along.xz);\n"
+            " vec3 pos=vec3(rel.x,site.x-pc.eye.y+clamp(slopeY,-.15,.15)+.005,rel.y)+along;\n"
+            " pos.y+=height*max(corner.y,0.);\n"
+            " gl_Position=vp*vec4(pos,1.);\n"
+            " gl_Position.y=-gl_Position.y;\n"
+            " local=corner;\n"
+            " light=vec4(raw,alpha*state.z);\n"
+            " info=vec4(seed.z,high,r.x,seed.x);\n"
+            "}\n";
+    }
+    if (!strcmp(name, "tuft.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 460\n"
+            "layout(push_constant) uniform Params {mat4 relative;vec4 eye;uvec2 scene;float time;float night;uvec2 mesh;float waterMix;float rock;vec4 options;} pc;\n"
+            "layout(binding=1) uniform sampler2D depthNow;\n"
+            "layout(location=0) in vec2 local;\n"
+            "layout(location=1) flat in vec4 light;\n"
+            "layout(location=2) flat in vec4 info;\n"
+            "layout(location=0) out vec4 outColor;\n"
+            "void main(){\n"
+            " vec2 aa=fwidth(local);\n"
+            " float z=texelFetch(depthNow,ivec2(gl_FragCoord.xy),0).r;\n"
+            " if(z>gl_FragCoord.z*1.0001)discard;\n"
+            " float high=info.y;\n"
+            " if(local.y<0.){\n"
+            "  float contact=1.-smoothstep(.06,1.,length(vec2((local.x-.42)*2.5,local.y)));\n"
+            "  float value=high*light.a*contact;\n"
+            "  if(value<.02||abs(z-gl_FragCoord.z)>.002*z)discard;\n"
+            "  outColor=vec4(vec3(.026,.034,.023)*light.rgb,value*.29);\n"
+            "  if(pc.options.x<0.)outColor=vec4(1.,.51,.10,value);\n"
+            "  return;\n"
+            " }\n"
+            " float best=0., brightness=0.,warmth=0.;\n"
+            " int count=4+int(4.5*high+1.9*info.x);\n"
+            " float wind=(info.z-.5)*.15;\n"
+            " for(int i=0;i<count;i++){\n"
+            "  float s=info.x*12.+float(i);\n"
+            "  vec3 r=fract(vec3(s)*vec3(.75487766,.56984,.319172)+info.z*vec3(13.13,32.11,21.13));\n"
+            "  float spread=(float(i)+.5)/float(count)-.5;\n"
+            "  float x=mix(.27,.40,high)+spread*mix(.36,.65,high)+.09*(r.x-.5);\n"
+            "  float h=(.61+.36*r.y)*(1.-.73*spread*spread);\n"
+            "  float t=(local.y-.063*r.z)/h;\n"
+            "  float lean=mix(.39,.12,high)+wind+.22*spread+.15*(r.x-.5);\n"
+            "  float bent=lean*t*(1.17-.17*t)+(.078*r.y-.038)*t*(1.-t)*4.;\n"
+            "  float d=local.x-x-bent;\n"
+            "  float width=mix(.035,.047,high)*(.67+.66*r.z)*max(0.,1.-t*t);\n"
+            "  float feather=.46*max(.0001,aa.x+abs(lean)*aa.y);\n"
+            "  float mask=clamp(.5+(width-abs(d))/(2.*feather),0.,1.)*clamp(width/feather,0.,1.);\n"
+            "  mask*=smoothstep(-.02,.16,t)*(1.-smoothstep(.93,1.+aa.y,t));\n"
+            "  if(mask>best){\n"
+            "   best=mask;\n"
+            "   float fold=smoothstep(-.008,.006,d+.005);\n"
+            "   float tips=smoothstep(.36,.46,t+5.*d+.22*(r.x-.5));\n"
+            "   float value=(.46+.47*tips+.32*fold+.16*smoothstep(.11,.48,t))*(.67+.55*r.y);\n"
+            "   value*=mix(.63,1.,smoothstep(.04,.19,(width-abs(d))/max(.001,width)));\n"
+            "   brightness=mix(.75+.81*smoothstep(.1,.60,t)+.25*(r.y-.5),value,high);\n"
+            "   warmth=r.z*clamp(t+.32,0.,1.);\n"
+            "  }\n"
+            " }\n"
+            " if(best<.04)discard;\n"
+            " vec3 pigment=mix(vec3(.85,.93,.87),vec3(1.18,1.05,.81),warmth);\n"
+            " outColor=vec4(light.rgb*pigment*brightness,light.a*best*mix(.81,1.,high));\n"
+            " if(pc.options.x<0.)outColor.rgb=mix(vec3(.14,.46,.88),vec3(.30,1.,.69),high);\n"
+            "}\n";
+    }
+    if (!strcmp(name, "tuft_site.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 460\n"
+            "layout(binding=0) uniform sampler2D hdr;\n"
+            "layout(binding=1) uniform sampler2D depthNow;\n"
+            "layout(binding=2) uniform sampler2D depthBefore;\n"
+            "layout(binding=3) uniform sampler2D profile;\n"
+            "layout(binding=5) uniform usampler2D tags;\n"
+            "layout(binding=6) uniform sampler2D pigments;\n"
+            "layout(push_constant) uniform Params {mat4 relative;vec4 eye;uvec2 scene;float time;float night;uvec2 mesh;float waterMix;float rock;vec4 options;} pc;\n"
+            "layout(binding=7) uniform sampler2D roots;\n"
+            "vec3 splitState(float x){\n"
+            " uint u=floatBitsToUint(x);\n"
+            " return vec3(vec2(u&1023u,(u>>10u)&1023u)/255.75-2.,float((u>>20u)&1023u)/1023.);\n"
+            "}\n"
+            "layout(location=0) out vec4 site;\n"
+            "vec4 history;\n"
+            "vec3 old;\n"
+            "float combineState(vec3 data){\n"
+            " uvec3 u=uvec3(round(clamp(vec3(data.xy*.25+.5,data.z),0.,1.)*1023.));\n"
+            " return uintBitsToFloat(u.x|(u.y<<10u)|(u.z<<20u));\n"
+            "}\n"
+            "vec3 hash(vec2 p){\n"
+            " uvec3 n=uvec3(ivec3(p.x,p.y,p.x+p.y))*1664525u+1013904223u;\n"
+            " n.x+=n.y*n.z; n.y+=n.z*n.x; n.z+=n.x*n.y;\n"
+            " n ^= n>>16u;\n"
+            " n.x+=n.y*n.z; n.y+=n.z*n.x; n.z+=n.x*n.y;\n"
+            " return vec3(n>>8u)*(1./16777216.);\n"
+            "}\n"
+            "void main(){\n"
+            " ivec2 slot=ivec2(gl_FragCoord.xy);\n"
+            " history=pc.options.x>0.?texelFetch(roots,slot,0):vec4(0.);\n"
+            " old=splitState(history.w);\n"
+            " site=vec4(0.);\n"
+            " if(old.z>.145){\n"
+            "  site=history;\n"
+            "  site.w=combineState(vec3(old.xy,old.z-.145));\n"
+            " }\n"
+            " const float stepSize=.34;\n"
+            " const mat2 lattice=mat2(.895205,.445654,-.445654,.895205);\n"
+            " vec2 center=floor(transpose(lattice)*pc.eye.xz/stepSize);\n"
+            " vec2 ij=mod(vec2(slot)-center+286.,573.)-286.;\n"
+            " vec2 cell=floor(transpose(lattice)*pc.eye.xz/stepSize)+ij;\n"
+            " vec3 seed=hash(cell),r=hash(cell+12522.);\n"
+            " vec2 ground=lattice*(cell+seed.xy)*stepSize;\n"
+            " vec2 rel=ground-pc.eye.xz;\n"
+            " float dist=length(rel);\n"
+            " if(dist>96.||dist<1.6)return;\n"
+            " mat4 vp=inverse(pc.relative);\n"
+            " vec4 axis=vp[1],origin=vp*vec4(rel.x,0.,rel.y,1.);\n"
+            " if(origin.w<.04*dist||abs(origin.x)>origin.w*1.65+1.)return;\n"
+            " vec2 size=vec2(textureSize(depthNow,0));\n"
+            " vec2 offset=pc.options.zw/size;\n"
+            " float hi=dist*.82+4., lo=-hi;\n"
+            " for(int k=0;k<14;k++){\n"
+            "  float y=(lo+hi)*.5;\n"
+            "  vec4 q=origin+axis*y;\n"
+            "  vec2 uv=q.xy/max(.0001,q.w)*vec2(.5,-.5)+.5+offset;\n"
+            "  float z=textureLod(depthNow,clamp(uv,vec2(.0002),vec2(.9998)),0.).x;\n"
+            "  if(uv.y<0.||(uv.y<=1.&&z*q.w<q.z)) hi=y; else lo=y;\n"
+            " }\n"
+            " float y=.5*(lo+hi);\n"
+            " vec4 q=origin+axis*y;\n"
+            " vec2 uv=q.xy/q.w*vec2(.5,-.5)+.5+offset;\n"
+            " if(q.w<=0.||any(lessThan(uv,vec2(0)))||any(greaterThanEqual(uv,vec2(1))))return;\n"
+            " ivec2 px=ivec2(uv*size);\n"
+            " float z=texelFetch(depthNow,px,0).x;\n"
+            " if(z<=0.||abs(z-texelFetch(depthBefore,px,0).x)>.002*z)return;\n"
+            " vec4 h=pc.relative*vec4((((vec2(px)+.5)/size-offset)*2.-1.)*vec2(1,-1),z,1.);\n"
+            " vec3 loc=h.xyz/max(.00001,h.w);\n"
+            " if(distance(loc.xz,rel)>max(.085,dist*.012)||abs(loc.y-y)>.14)return;\n"
+            " float kind=round(texelFetch(profile,px,0).r*8.);\n"
+            " if(kind!=3.&&kind!=5.)return;\n"
+            " vec3 c=texelFetch(pigments,px,0).rgb;\n"
+            " if(c.g<c.r-.007||c.g<max(.012,c.b*1.39))return;\n"
+            " uint tag=texelFetch(tags,px,0).r;\n"
+            " if(tag>1u)return;\n"
+            " // Lawn roughness can put the mown turf in either group. Glossy hedges\n"
+            " // share 5, but do not have a level, uniformly green support patch.\n"
+            " float mown=smoothstep(.392,.462,c.b/c.g)*(1.-smoothstep(.54,.65,c.b/c.g))*\n"
+            "            (1.-smoothstep(.57,.72,c.r/c.g));\n"
+            " if(kind==5. && (tag!=1u||mown<.59))return;\n"
+            " // Verify support on a lawn. In particular do not root on upright leaf cards.\n"
+            " vec4 grad=vec4(texelFetch(depthNow,clamp(px+ivec2(2,0),ivec2(0),ivec2(size)-1),0).x,\n"
+            " texelFetch(depthNow,clamp(px-ivec2(2,0),ivec2(0),ivec2(size)-1),0).x,\n"
+            " texelFetch(depthNow,clamp(px+ivec2(0,2),ivec2(0),ivec2(size)-1),0).x,\n"
+            " texelFetch(depthNow,clamp(px-ivec2(0,2),ivec2(0),ivec2(size)-1),0).x);\n"
+            " vec2 slope=.25*(grad.xz-grad.yw);\n"
+            " vec3 dx=pc.relative[0].xyz*(2./size.x)+pc.relative[2].xyz*slope.x-loc*(pc.relative[0].w*(2./size.x)+pc.relative[2].w*slope.x);\n"
+            " vec3 dy=pc.relative[1].xyz*(-2./size.y)+pc.relative[2].xyz*slope.y-loc*(pc.relative[1].w*(-2./size.y)+pc.relative[2].w*slope.y);\n"
+            " vec3 plane=normalize(cross(dx,dy));\n"
+            " float up=abs(plane.y);\n"
+            " if(kind==5.){\n"
+            "  if(!(up>.976)||any(greaterThan(abs(grad.xz+grad.yw-2.*z)*dist,vec2(z*.05))))return;\n"
+            "  int votes=0;\n"
+            "  for(int j=0;j<4;j++){\n"
+            "   ivec2 off=ivec2((j&1)*2-1,(j&2)-1)*5;\n"
+            "   ivec2 pt=clamp(px+off,ivec2(0),ivec2(size)-1);\n"
+            "   vec3 v=texelFetch(pigments,pt,0).rgb;\n"
+            "   float dz=texelFetch(depthNow,pt,0).r-z-dot(vec2(off),slope);\n"
+            "   float group=round(texelFetch(profile,pt,0).r*8.);\n"
+            "   if((group==3.||group==5.)&&abs(dz)*dist<z*.04&&v.g>1.55*v.r&&v.b>.42*v.g&&v.b<.55*v.g)votes++;\n"
+            "  }\n"
+            "  if(votes<3)return;\n"
+            " }\n"
+            " if(!(up>.01))return;\n"
+            " if(kind==3. && up<.47)return;\n"
+            " vec3 raw=texelFetch(hdr,px,0).rgb;\n"
+            " // Short clumps around the foot of rough bark. Require similar depth.\n"
+            " float bark=0.;\n"
+            " for(int j=-1;j<=1;j++){\n"
+            "  ivec2 pt=clamp(px+ivec2(vec2(.26*float(j),-.36)*(.62*size.x/dist)),ivec2(0),ivec2(size)-1);\n"
+            "  vec4 mat=texelFetch(profile,pt,0);\n"
+            "  if(round(mat.r*8.)!=1.||mat.g>.315)continue;\n"
+            "  vec3 b=texelFetch(pigments,pt,0).rgb;\n"
+            "  if(b.r<.117||b.r>.338||b.g>b.r+.018)continue;\n"
+            "  float span=(z/max(1.e-7,texelFetch(depthNow,pt,0).x)-1.)*dist;\n"
+            "  bark=max(bark,smoothstep(-.23,.09,span)*(1.-smoothstep(.42,1.04,span)));\n"
+            " }\n"
+            "\n"
+            " // Pack the managed-lawn mask and bark response into nonoverlapping ranges.\n"
+            " if(mown>.60)bark=-.25-.75*bark;\n"
+            " vec2 slopeXZ=clamp(-plane.xz/plane.y,-2.,2.);\n"
+            " float groundY=pc.eye.y+loc.y+dot(slopeXZ,rel-loc.xz);\n"
+            " float confidence=.32;\n"
+            " if(old.z>0. && abs(history.x-groundY)<.18){\n"
+            "   float w=.15+.50*(1.-old.z);\n"
+            "   groundY=mix(history.x,groundY,w);\n"
+            "   slopeXZ=mix(old.xy,slopeXZ,w);\n"
+            "   vec2 lightBark=unpackHalf2x16(floatBitsToUint(history.z));\n"
+            "   vec3 saved=vec3(unpackHalf2x16(floatBitsToUint(history.y)),lightBark.x);\n"
+            "   raw=mix(saved,raw,.20+.25*(1.-old.z));\n"
+            "   bark=mix(lightBark.y,bark,.16);\n"
+            "   confidence=min(1.,old.z+.28);\n"
+            " }\n"
+            " site=vec4(groundY,uintBitsToFloat(packHalf2x16(clamp(raw.rg,0.,4.))),uintBitsToFloat(packHalf2x16(vec2(clamp(raw.b,0.,4.),bark))),combineState(vec3(slopeXZ,confidence)));\n"
+            "}\n";
+    }
     if (!strcmp(name, "post.vert")) {
         *stage = STAGE_VERTEX;
         return "#version 450\n"
