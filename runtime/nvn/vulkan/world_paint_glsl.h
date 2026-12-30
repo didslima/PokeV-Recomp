@@ -1187,6 +1187,12 @@
     "        // screen-space sharpening gets added back to the distant rock.\n" \
     "        float structure=clamp(planes.y-planes.z,-.047,.047);\n" \
     "        float broadValue=mix(diffuse,planes.y+structure*.10,mix(.65,.94,distant));\n" \
+    "        // On nearby iron-rich walls, the low-poly face normal draws a\n" \
+    "        // second, false shadow across continuous sunlit sandstone. Use\n" \
+    "        // the traced light relative to the local rock reflectance.\n" \
+    "        float sandstone=smoothstep(.08,.19,dye.r-dye.b)*smoothstep(.045,.12,dye.r-dye.g)\n" \
+    "                        *(1.-smoothstep(80.,160.,d));\n" \
+    "        key=mix(key,.60*smoothstep(.57,1.58,broadValue/grey),sandstone);\n" \
     "        float paintLight=key+.10*(broadValue-.44)+facets;\n" \
     "        float face=smoothstep(.187,.279,paintLight);\n" \
     "        float sun=smoothstep(.49,.57,paintLight);\n" \
@@ -1256,6 +1262,19 @@
     "            float gain=(.26+.42*earth)*smoothstep(3.,28.,d);\n" \
     "            stoneColor=mix(stoneColor,hue*(value/luminance(hue)),gain);\n" \
     "        }\n" \
+    "        // Keep the brushwork within the lit or shaded value family.\n" \
+    "        // Leave the stronger plane grouping on distant ridges intact.\n" \
+    "        float value=max(.001,luminance(stoneColor));\n" \
+    "        vec3 localHue=mix(stoneColor/value,nativeHue,.66);\n" \
+    "        float change=value/max(.01,broadValue)-1.;\n" \
+    "        float localValue=broadValue*(1.+.65*change/(1.+3.*abs(change)));\n" \
+    "        if(preserve){\n" \
+    "            // Return a bounded part of the detail removed by the wash.\n" \
+    "            // Fade before the fine strata become subpixel at range.\n" \
+    "            float detail=clamp(luminance(src)-broadValue,-.050,.050);\n" \
+    "            localValue+=.52*detail*(1.-smoothstep(54.,104.,d));\n" \
+    "        }\n" \
+    "        stoneColor=mix(stoneColor,localHue*localValue,sandstone);\n" \
     "        c=mix(matte,stoneColor,sat(stone));\n" \
     "    }else if(field>0.){\n" \
     "        float grass=kind==4.?0.:1.;\n" \
@@ -1300,6 +1319,10 @@
     "            float dry=smoothstep(.055,.185,dye.r-dye.b)*smoothstep(.18,.62,key);\n" \
     "            vec3 ochre=vec3(1.21,1.02,.746)*diffuse;\n" \
     "            groundColor=mix(groundColor,ochre,.56*dry);\n" \
+    "            // Keep the value of the brush marks but recover the traced\n" \
+    "            // chroma before adding the independent gravel and turf.\n" \
+    "            float tint=.86*earthFinish*smoothstep(.035,.16,diffuse);\n" \
+    "            groundColor=mix(groundColor,washed*(luminance(groundColor)/max(.02,diffuse)),tint);\n" \
     "            if(!originalPaint&&textureSize(earthMap,0).x>1&&d<68.){\n" \
     "                float warm=smoothstep(.130,.245,dye.r-dye.b)*smoothstep(.043,.120,dye.r-dye.g);\n" \
     "                float body=smoothstep(.36,.52,dye.r)*(1.-smoothstep(.748,.858,dye.r));\n" \
