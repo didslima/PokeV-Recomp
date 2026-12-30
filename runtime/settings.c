@@ -678,6 +678,44 @@ void settings_load(void) {
     LOG("[settings] loaded %s\n", SETTINGS_FILE);
 }
 
+// One-line snapshot of the active video / compatibility settings at boot, so bug reports don't need follow-up questions
+// about what was turned on when the session started.
+void settings_log_active(void) {
+    static const char *const up_names[] = {"bilinear", "metalfx", "fsr1", "xess"};
+    static const char *const compat_names[GPU_COMPAT_N] = {
+        "dyn_vertex", "overlap", "straight", "xfb_mirror", "robust2", "tex_prefetch", "shader_prep", "pages_outside"};
+    int up = g_settings.upscaler >= 0 && g_settings.upscaler <= UPSCALE_XESS ? g_settings.upscaler : 0;
+    int sh = g_settings.sharpen >= 0 && g_settings.sharpen < SHARPEN_N ? g_settings.sharpen : 0;
+    char hdr[48] = "off", gtao[24] = "off", ssgi[24] = "off", water[24] = "off", compat[192] = "";
+    if (g_settings.hdr) snprintf(hdr, sizeof hdr, "on(%d/%d)", g_settings.hdr_peak, g_settings.hdr_paper);
+    if (g_settings.gtao) snprintf(gtao, sizeof gtao, "%d(%d%%)", g_settings.gtao, g_settings.gtao_strength);
+    if (g_settings.ssgi) snprintf(ssgi, sizeof ssgi, "%d(%d%%)", g_settings.ssgi, g_settings.ssgi_strength);
+    if (g_settings.water_ssr) snprintf(water, sizeof water, "on(m%d)", g_settings.water_mode);
+    size_t cl = 0;
+    for (int i = 0; i < GPU_COMPAT_N && cl + 24 < sizeof compat; i++) {
+        if (g_settings.gpu_compat[i] == GPU_AUTO) continue;
+        cl += (size_t)snprintf(compat + cl, sizeof compat - cl, "%s%s=%s", cl ? "," : "", compat_names[i],
+                               g_settings.gpu_compat[i] == GPU_ON ? "on" : "off");
+    }
+    LOG("[settings] active: res=%s%s up=%s%s aa=%s taa=%s fg=%s sharp=%s hdr=%s fps60=%d(lock=%d) pace=%s op=%s drs=%d "
+        "aspect=%s aniso16=%d tex_hd=%d gtao=%s ssgi=%s water=%s bloom=%d far_blur=%d shadow=%dx%d npc=%d "
+        "world=%d/%d/%d/%d/%d compat=[%s]\n",
+        res_name(g_settings.res_mode), g_settings.res_auto ? "(auto)" : "", up_names[up],
+        g_settings.upscaler_auto ? "(auto)" : "", g_settings.antialias == AA_SMAA ? "smaa" : "off",
+        g_settings.taa == TAA_FSR2 ? "fsr2" : g_settings.taa == TAA_DLAA ? "dlaa" : "game",
+        g_settings.frame_generation == FG_DLSS ? "dlss" : g_settings.frame_generation == FG_FSR3 ? "fsr3" : "off",
+        sharpen_names[sh], hdr, g_settings.fps60 ? 1 : 0, g_settings.fps60_lock ? 1 : 0,
+        g_settings.present_fifo ? "fifo" : "mailbox",
+        g_settings.opmode == 2 ? "handheld" : g_settings.opmode == 1 ? "docked" : "auto",
+        g_settings.game_drs ? 1 : 0, g_settings.aspect == ASPECT_ORIGINAL ? "16:9" : "unlocked",
+        g_settings.aniso16 ? 1 : 0, g_settings.tex_hd ? 1 : 0, gtao, ssgi, water,
+        g_settings.bloom < 0 ? 0 : g_settings.bloom == 0 ? 100 : g_settings.bloom,
+        g_settings.far_blur < 0 ? -1 : g_settings.far_blur < 1 ? 1 : g_settings.far_blur,
+        g_settings.shadow_res, g_settings.shadow_sharp, g_settings.npc_shown,
+        g_settings.world_parts[0], g_settings.world_parts[1], g_settings.world_parts[2],
+        g_settings.world_parts[3], g_settings.world_parts[4], compat[0] ? compat : "auto");
+}
+
 static bool write_settings(FILE *f) {
     fprintf(f, "# PokeV-Recomp settings (edited from the in-game menu: F1, Esc, or Minus+Plus on a controller)\n");
     fprintf(f, "aspect = %s\n", g_settings.aspect == ASPECT_ORIGINAL ? "original" : "unlocked");

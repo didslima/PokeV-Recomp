@@ -128,6 +128,10 @@ extern bool maxwell_flat_default;
 // that rounds a coordinate between two texels unlike Maxwell picks the same texels (translate.c gather_bias). 0: as
 // written. The runtime sets it before the first translation (Vulkan: AMD / Intel on Windows, exec.c vk_exec_init).
 extern uint32_t maxwell_gather_bias_bits;
+// Optional log sink for translator diagnostics (cache resets, unmodelled CC tests / .CC writes); NULL in standalone
+// tools/tests (silent unless LARECOMP_SHADER_DIAG_LOG is set). The runtime wires it to play.log (exec.c).
+extern void (*maxwell_diag_log)(const char *line);
+const char *maxwell_translator_id(void);
 // Lazy mode, fragment: a shader without discard / depth output / stores declares early fragment tests (its GMiss
 // atomics would turn them off); one with discard / depth output (no stores) counts no misses - the
 // runtime imports the bound storage buffers' chunks before the draw. true (LARECOMP_VK_GMEM_FS_MISS=1): every shader

@@ -978,12 +978,16 @@ static void create_device(void) {
     }
     VkPipelineCacheCreateInfo pc = {.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO, .initialDataSize = sz,
                                     .pInitialData = data};
-    if (vkCreatePipelineCache(g_vk.dev, &pc, NULL, &g_vk.pcache) != VK_SUCCESS) {
+    VkResult pcr = vkCreatePipelineCache(g_vk.dev, &pc, NULL, &g_vk.pcache);
+    if (pcr != VK_SUCCESS) {
+        if (pc.initialDataSize) LOG("[vk] pipeline cache load failed (VkResult %d, %zu bytes): starting empty\n", (int)pcr, pc.initialDataSize);
         pc.initialDataSize = 0;
+        pc.pInitialData = NULL;
         VK_CHECK(vkCreatePipelineCache(g_vk.dev, &pc, NULL, &g_vk.pcache));
     }
     free(data);
     if (pc.initialDataSize) LOG("[vk] pipeline cache: loaded %zu bytes\n", pc.initialDataSize);
+    else if (!fp) LOG("[vk] pipeline cache: empty (cold start)\n");
     pcache_saved = pc.initialDataSize;
     pthread_t t;  // (kept every few minutes while it grows, not only at a clean exit)
     pthread_create(&t, NULL, pipeline_cache_saver, NULL);
