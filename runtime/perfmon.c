@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <math.h>
 #include <wctype.h>
 
@@ -554,15 +555,21 @@ enum { FT_MAX = 64 };
 typedef struct { void *h; uint64_t prev; char label[48]; } FtThread;
 static FtThread g_ft[FT_MAX];
 static int g_ft_n;
-static bool g_ft_skip;  // (a sample was skipped: the next one only starts the frame again)
+// A failed trylock can mark a missed frame while ft_swap resets the baseline under the lock.
+static _Atomic bool g_ft_skip;
 // (the set is rebuilt on the "perf line" thread with no lock held - its labels take the kernel's locks, its handles
 // are opened one by one - and swapped in under g_ft_mu, which the frame's thread only tries: busy, that frame's
 // sample is skipped rather than waited for)
 static pthread_mutex_t g_ft_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t g_ft_once = PTHREAD_ONCE_INIT;
+static bool g_ft_enabled;
+static void ft_init(void) {
+    const char *e = getenv("LARECOMP_PC_THREADS");
+    g_ft_enabled = e && atoi(e) != 0;
+}
 static bool pc_threads_on(void) {
-    static int on = -1;
-    if (on < 0) { const char *e = getenv("LARECOMP_PC_THREADS"); on = e && atoi(e) != 0; }
-    return on;
+    pthread_once(&g_ft_once, ft_init);
+    return g_ft_enabled;
 }
 void perfmon_slow_threads(char *out, size_t n) {
     if (out && n) snprintf(out, n, "-");
@@ -571,8 +578,7 @@ void perfmon_slow_threads(char *out, size_t n) {
     int nt = 0;
     if (pthread_mutex_trylock(&g_ft_mu)) { g_ft_skip = true; return; }
     if (!g_ft_n) { pthread_mutex_unlock(&g_ft_mu); return; }  // (none yet, or none on this system: "-")
-    bool restart = g_ft_skip;
-    g_ft_skip = false;
+    bool restart = atomic_exchange(&g_ft_skip, false);
     for (int i = 0; i < g_ft_n; i++) {
         uint64_t c = plat_thread_open_cpu_ns(g_ft[i].h);
         double ms = c >= g_ft[i].prev ? (c - g_ft[i].prev) / 1e6 : 0;
