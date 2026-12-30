@@ -57,6 +57,7 @@ bool rando_tab_took_back(void);  // rando_tab.mm: B went back from the Triforce 
 #include "../hle/sv_nuzlocke.h"
 #include "../hle/sv_nuzlocke_mark.h"
 #include "nuzlocke_mark_image.h"
+#include "nuzlocke_rules_text.h"
 #include "../input_bind.h"
 #include "../paths.h"
 extern "C" bool vk_dlaa_wanted(void);  // (runtime/nvn/vulkan/dlaa.c: F1 > Temporal anti-aliasing DLAA)
@@ -1529,13 +1530,13 @@ static void tab_game(bool in_game) {
 static void sv_cheats_draw(float scale) {
     opt_begin("##sv_cheats", scale);
     opt_section(TR("Training", "Treino"));
-    const bool nuz_on = rt_sv_nuzlocke_strict();
+    const bool nuz_on = rt_sv_nuzlocke_rule(NUZ_EXP);
     if (nuz_on) {
         bool forced_off = false;
         ImGui::BeginDisabled(true);
         opt_toggle(TR("Exp. Share", "Exp. Share"), &forced_off, true,
-                   TR("Forced off while a Nuzlocke run is active. Only Pokémon that enter battle earn experience.",
-                      "Forçado desligado durante uma jornada Nuzlocke. Só os Pokémon que entram em batalha ganham experiência."));
+                   TR("Forced off by the Nuzlocke run. Turn its rule off in the Nuzlocke tab to choose here.",
+                      "Forçado desligado pela jornada Nuzlocke. Desligue a regra na aba Nuzlocke para escolher aqui."));
         ImGui::EndDisabled();
     } else {
         opt_toggle(TR("Exp. Share", "Exp. Share"), &g_settings.exp_share, true,
@@ -1738,10 +1739,12 @@ static void prologue_draw(ImGuiIO &io, float scale) {
         ImGui::PushTextWrapPos(0);
         ImGui::TextUnformatted(TR("Nuzlocke: from your first Poké Balls on, a Pokémon that faints is dead for good, and nothing "
                                   "revives it. If the whole party dies, it's game over. One catch per area, a level cap up to the "
-                                  "next boss, no items in battle and no Link Play. The choice is for this whole adventure.",
+                                  "next boss, no items in battle and no Link Play. The choice is for this whole adventure; most rules can be "
+                                  "turned off later (F1 > Nuzlocke).",
                                   "Nuzlocke: a partir das primeiras Poké Balls, o Pokémon que desmaiar morre de vez, e nada o "
                                   "revive. Se o time inteiro morrer, é game over. Uma captura por área, limite de nível até o "
-                                  "próximo chefe, sem itens em batalha e sem Link Play. A escolha vale para esta aventura toda."));
+                                  "próximo chefe, sem itens em batalha e sem Link Play. A escolha vale para esta aventura toda; a maioria das "
+                                  "regras pode ser desligada depois (F1 > Nuzlocke)."));
         ImGui::Spacing();
         int mode = -1;
         if (ImGui::Button("Normal", ImVec2(-FLT_MIN, 0))) mode = 0;
@@ -1973,7 +1976,14 @@ static void tab_tower(bool in_game) {
     opt_end();
 }
 
-// The Nuzlocke run of this save (runtime/hle/sv_nuzlocke.c): only shown while it has one. Nothing of the run can be changed here.
+// The Nuzlocke run of this save (runtime/hle/sv_nuzlocke.c): only shown while it has one. Of the run, only which rules it
+// plays by can be changed here (NuzlockeRule: all but permanent death and no Link Play), and only while it is still on.
+static void nuzlocke_rule(int rule, bool locked) {
+    const NuzlockeText text = nuzlocke_rule_text(rule);
+    bool on = rt_sv_nuzlocke_rule_on(rule);
+    if (locked) opt_disable_next();
+    if (opt_toggle(text.label, &on, true, text.desc)) rt_sv_nuzlocke_set_rule(rule, on);
+}
 static void tab_nuzlocke(void) {
     static NuzlockeStatus st;
     static double read_at = -10;
@@ -2003,7 +2013,8 @@ static void tab_nuzlocke(void) {
     opt_action(TR("Families caught", "Famílias capturadas"), b,
                TR("Evolutionary families you have caught a Pokémon of, Tera Raids and shiny ones too. They count even if it died or left.",
                   "Famílias evolutivas de que você já capturou um Pokémon, inclusive em Tera Raids e shiny. Contam mesmo se ele morreu ou saiu."), false);
-    if (st.cap && st.boss) snprintf(b, sizeof b, TR("Lv. %d (%s)", "Nv. %d (%s)"), st.cap, st.boss);
+    if (!rt_sv_nuzlocke_rule_on(NUZ_CAP)) snprintf(b, sizeof b, "%s", TR("off", "desligado"));
+    else if (st.cap && st.boss) snprintf(b, sizeof b, TR("Lv. %d (%s)", "Nv. %d (%s)"), st.cap, st.boss);
     else if (st.cap) snprintf(b, sizeof b, TR("Lv. %d", "Nv. %d"), st.cap);
     else snprintf(b, sizeof b, "-");
     opt_action(TR("Level cap", "Limite de nível"), b,
@@ -2014,25 +2025,18 @@ static void tab_nuzlocke(void) {
                    TR("A small mark in the bottom left corner while you play. Only to be seen: the rules are the same without it.",
                       "Uma pequena marca no canto inferior esquerdo enquanto você joga. É só visual: sem ela as regras são as mesmas.")))
         settings_save();
+    const bool locked = st.over || st.given_up;  // (no run left for a rule to apply to)
     opt_section(TR("Rules", "Regras"));
-    const char *on = TR("on", "ligado");
-    opt_action(TR("Permanent death", "Morte permanente"), on,
-               TR("A Pokémon that faints can't be healed again: wild Pokémon, trainers and Tera Raids alike.",
-                  "O Pokémon que desmaia não pode mais ser curado: contra selvagens, treinadores e em Tera Raids."), false);
-    opt_action(TR("One catch per area", "Uma captura por área"), on,
-               TR("A shiny Pokémon may always be caught and doesn't use up the area.", "Um Pokémon shiny pode sempre ser capturado e não gasta a área."), false);
-    opt_action(TR("No duplicates", "Sem repetidos"), on,
-               TR("A Pokémon of a family you already caught can't be caught, and doesn't use up the area. Shiny ones can.",
-                  "Um Pokémon de uma família que você já capturou não pode ser capturado e não gasta a área. Os shiny podem."), false);
-    opt_action(TR("No switching between opponents", "Sem troca entre adversários"), on,
-               TR("The game doesn't ask whether to switch when an opponent's Pokémon faints.",
-                  "O jogo não pergunta se você quer trocar quando um Pokémon do adversário é derrotado."), false);
-    opt_action(TR("No items in battle", "Sem itens em batalha"), on,
-               TR("The bag can't be used in battle. Poké Balls still work.", "A mochila não pode ser usada em batalha. As Poké Balls continuam valendo."), false);
-    opt_action(TR("Exp. Share", "Exp. Share"), TR("off", "desligado"),
-               TR("Forced off during a Nuzlocke run. Only Pokémon that enter battle earn experience.",
-                  "Forçado desligado durante a jornada Nuzlocke. Só os Pokémon que entram em batalha ganham experiência."), false);
-    opt_action("Link Play", TR("blocked", "bloqueado"), TR("The run is played alone.", "A jornada é jogada sem outros jogadores."), false);
+    const NuzlockeText death = nuzlocke_death_text();
+    opt_action(death.label, TR("always", "sempre"), death.desc, false);
+    for (int r = 0; r < NUZ_RULES; r++) nuzlocke_rule(r, locked);
+    const NuzlockeText solo = nuzlocke_solo_text();
+    opt_action(solo.label, TR("always", "sempre"), solo.desc, false);
+    opt_section(TR("How the rules work", "Como as regras funcionam"));
+    for (int i = 0; i < NUZLOCKE_HOW; i++) {
+        const NuzlockeText how = nuzlocke_how_text(i);
+        opt_action(how.label, "", how.desc, false);
+    }
     if (st.events) opt_section(TR("Recent events", "Últimos acontecimentos"));
     NuzlockeEvent e;
     for (int i = 0; i < 10 && rt_sv_nuzlocke_event(i, &e); i++) {

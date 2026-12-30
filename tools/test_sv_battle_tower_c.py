@@ -15,7 +15,7 @@ C = r'''
 #include "TOWER_C"
 Settings g_settings;
 static bool strict;  // the Nuzlocke mode's rules apply (sv_nuzlocke.c)
-bool rt_sv_nuzlocke_strict(void) { return strict; }
+bool rt_sv_nuzlocke_rule(int rule) { (void)rule; return strict; }
 bool plat_self_read(uint64_t a, void *to, size_t n, size_t *got) {  // (a pipe: reading a bad address is an error, not a fault)
     static int p[2];
     if (!p[1]) assert(!pipe(p));

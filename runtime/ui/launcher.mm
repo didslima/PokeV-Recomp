@@ -2141,8 +2141,8 @@ static CheatEntry g_cheats[] = {
      false, 0, 0, true, 0, false, false, true},
     // Exp. Share toggle: g_settings.exp_share (runtime/sv_plugin.c), also in F1 > Cheats. Forced off in Nuzlocke.
     {"exp_share", CHEAT_CAT_TRAINING, "Exp. Share", "Exp. Share",
-     "Share battle experience with the whole party (on by default). Turn off so only Pokémon that enter battle earn experience. Always off in Nuzlocke mode.",
-     "Divide a experiência da batalha com o time inteiro (ligado por padrão). Desligue para que só os Pokémon que entram em batalha ganhem experiência. Sempre desligado no modo Nuzlocke.",
+     "Share battle experience with the whole party (on by default). Turn off so only Pokémon that enter battle earn experience. Off in Nuzlocke mode unless that rule is turned off.",
+     "Divide a experiência da batalha com o time inteiro (ligado por padrão). Desligue para que só os Pokémon que entram em batalha ganhem experiência. Desligado no modo Nuzlocke, a menos que essa regra seja desativada.",
      false, 0, 0, true, 0, false, false, true},
     // Trade evolutions by level: g_settings.sv_trade_evo_level (runtime/hle/sv_cheats.c), also in F1 > Cheats.
     {"trade_evolution", CHEAT_CAT_TRAINING, "Trade evolutions by level", "Evoluções por troca por nível",
@@ -5046,6 +5046,16 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 shell_cb.tools.probe_nuzlocke = [](launcher::GameSlot s) {
                     const std::string p = save_root_for_slot(launcher::slot_key(s)) + "/save_0/nuzlocke.txt";
                     return launcher::nuzlocke_read_file(p);
+                };
+                shell_cb.tools.set_nuzlocke_rule = [](launcher::GameSlot s, int rule, bool on) {
+                    const std::string p = save_root_for_slot(launcher::slot_key(s)) + "/save_0/nuzlocke.txt";
+                    return launcher::nuzlocke_set_rule(p, rule, on);
+                };
+                shell_cb.tools.get_nuzlocke_rules_off = []() { return (unsigned)g_settings.nuzlocke_rules_off; };
+                shell_cb.tools.set_nuzlocke_new_rule = [](int rule, bool on) {
+                    if (on) g_settings.nuzlocke_rules_off &= ~(1 << rule);
+                    else g_settings.nuzlocke_rules_off |= 1 << rule;
+                    settings_save();
                 };
                 shell_cb.tools.get_nuzlocke_watermark = []() { return g_settings.nuzlocke_watermark; };
                 shell_cb.tools.set_nuzlocke_watermark = [](bool on) {

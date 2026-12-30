@@ -1,4 +1,5 @@
 #include "nuzlocke_reader.h"
+#include "../../../hle/sv_nuzlocke.h"
 #include "../infra/utf8_path.h"
 
 #include <cstdio>
@@ -6,6 +7,11 @@
 #include <cstring>
 #include <fstream>
 #include <sstream>
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace launcher {
 
@@ -25,6 +31,8 @@ std::string trim_cr(std::string s) {
     while (!s.empty() && (s.back() == '\r' || s.back() == '\n')) s.pop_back();
     return s;
 }
+
+const char *const kRuleNames[NUZ_RULES] = NUZLOCKE_RULE_NAMES;
 
 }  // namespace
 
@@ -84,6 +92,9 @@ NuzlockeSummary nuzlocke_parse_text(const std::string &content) {
             seen_over = true;
         } else if (line == "given up") {
             seen_given_up = true;
+        } else if (line.rfind("off ", 0) == 0) {
+            for (int r = 0; r < NUZ_RULES; r++)
+                if (line.substr(4) == kRuleNames[r]) out.rules_off |= 1u << r;
         } else if (line.rfind("area ", 0) == 0) {
             out.areas.push_back(line.substr(5));
         } else if (line.rfind("family ", 0) == 0) {
@@ -129,6 +140,47 @@ NuzlockeSummary nuzlocke_read_file(const std::string &path) {
     std::ostringstream ss;
     ss << f.rdbuf();
     return nuzlocke_parse_text(ss.str());
+}
+
+bool nuzlocke_set_rule(const std::string &path, int rule, bool on) {
+    if (rule < 0 || rule >= NUZ_RULES) return false;
+    std::string content;
+    {
+        std::ifstream f(utf8_path(path), std::ios::binary);
+        if (!f) return false;
+        std::ostringstream ss;
+        ss << f.rdbuf();
+        content = ss.str();
+    }
+    const NuzlockeSummary was = nuzlocke_parse_text(content);
+    if (was.format_version != 2 || !was.checksum_valid) return false;
+    const std::string off = std::string("off ") + kRuleNames[rule];
+    std::string out;
+    for (size_t pos = 0; pos < content.size();) {
+        const size_t nl = content.find('\n', pos), next = nl == std::string::npos ? content.size() : nl + 1;
+        const std::string line = trim_cr(content.substr(pos, next - pos));
+        pos = next;
+        if (line.rfind("check ", 0) == 0) break;
+        if (line != off) out += line + "\n";
+    }
+    if (!on) out += off + "\n";
+    char check[20];
+    std::snprintf(check, sizeof check, "check %08x\n", fnv1a_32(out.data(), out.size()));
+    out += check;
+    // (as the game writes it: whole, to .new, which then takes the old one's place)
+    const std::string fresh = path + ".new";
+    FILE *f = utf8_fopen(fresh, "wb");
+    if (!f) return false;
+    bool ok = std::fwrite(out.data(), 1, out.size(), f) == out.size() && !std::fflush(f);
+#ifdef _WIN32
+    ok = ok && !_commit(_fileno(f));
+#else
+    ok = ok && !fsync(fileno(f));
+#endif
+    ok = !std::fclose(f) && ok;
+    std::error_code ec;
+    if (ok) std::filesystem::rename(utf8_path(fresh), utf8_path(path), ec);  // (replaces, on Windows too)
+    return ok && !ec;
 }
 
 }  // namespace launcher

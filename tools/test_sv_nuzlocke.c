@@ -20,6 +20,7 @@ static unsigned guest_level_test(unsigned species, unsigned form, unsigned exp);
 #include <unistd.h>
 
 const char *g_save_dir = "save";
+Settings g_settings;
 static uint64_t now = 1;
 uint64_t plat_now_ns(void) { return now; }
 static int tower_state = TOWER_OFF, rules_hooked;
@@ -420,6 +421,28 @@ static void rules(void) {
     named(flags, LAST_FLAG, LUA_FALSE, 0), named(counts, BOSSES[3].flag, 0, 0), frames(16), assert(!cap);  // one isn't there: no cap
     named(counts, BOSSES[3].flag, 0x03, 0), frames(32), assert(cap == 20);
 
+    // ---- rules turned off (F1 or the start screen): each on its own, kept in the record
+    {
+        for (int i = 0; i < NUZ_RULES; i++) assert(rt_sv_nuzlocke_rule_on(i) && rt_sv_nuzlocke_rule(i));  // all, unless said
+        place("PLACENAME_r"), wild_species = 300, wild_form = 0;
+        assert(fight(true, false, true) && !fight(true, false, false));
+        rt_sv_nuzlocke_set_rule(NUZ_AREAS, false), area_said = -1;
+        assert(!rt_sv_nuzlocke_rule(NUZ_AREAS) && fight(true, false, false) && area_said == -1);  // no area line either
+        rt_sv_nuzlocke_set_rule(NUZ_AREAS, true), assert(!fight(true, false, false));
+        rt_sv_nuzlocke_set_rule(NUZ_CAP, false);
+        assert(rt_sv_nuzlocke_exp(A, 100, 90000) == 90000);
+        for (int i = 0; i < NUZ_RULES; i++) rt_sv_nuzlocke_set_rule(i, false);
+        char *o = record();
+        assert(strstr(o, "\noff areas\n") && strstr(o, "\noff expshare\n")), free(o);
+        again(), hp(A, 80, 80, 0);
+        for (int i = 0; i < NUZ_RULES; i++) assert(!rt_sv_nuzlocke_rule_on(i) && !rt_sv_nuzlocke_rule(i));
+        assert(rt_sv_nuzlocke_active() && rt_sv_nuzlocke_strict() && is_dead(0x55550001) == false && ndead == 1);  // death stays
+        for (int i = 0; i < NUZ_RULES; i++) rt_sv_nuzlocke_set_rule(i, true);
+        o = record(), assert(!strstr(o, "\noff ")), free(o);
+        again(), hp(A, 80, 80, 0), frames(32), assert(cap == 20 && rt_sv_nuzlocke_rule(NUZ_CAP));
+        wild_species = 300;
+    }
+
     // ---- the record: whole, half written, edited, of the first version
     NuzlockeStatus st;
     rt_sv_nuzlocke_status(&st);
@@ -552,7 +575,10 @@ int main(int argc, char **argv) {
     rt_sv_nuzlocke_choose(false, false), rt_sv_nuzlocke_saved();
     assert(!mode && !over && !ndead && items_work() && access("save/save_0/nuzlocke.txt", F_OK));
     assert(hp(A, 80, 0, 0) == 0 && hp(A, 0, 80, 0) == 80 && items_work());
+    g_settings.nuzlocke_rules_off = 1 << NUZ_BAG | 1 << 20;  // (chosen on the start screen for new runs)
     rt_sv_nuzlocke_choose(true, false);
+    assert(!rt_sv_nuzlocke_rule_on(NUZ_BAG) && rt_sv_nuzlocke_rule_on(NUZ_SET));
+    g_settings.nuzlocke_rules_off = 0;
     assert(hp(A, 80, 80, 0) == 80 && !items_work() && access("save/save_0/nuzlocke.txt", F_OK));
     rt_sv_nuzlocke_saved(), rt_sv_nuzlocke_saved();
     sv_nuzlocke_reset(), make_items(), make_moves(0x400), starts = 0;
