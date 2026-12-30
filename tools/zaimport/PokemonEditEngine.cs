@@ -13,6 +13,7 @@ using PKHeX.Core;
 //   --pokemon --save <main> --game <slot> --list [--lang en] every Pokémon, with PKHeX's legality verdict
 //   --pokemon --save <main> --game <slot> --check <edits.json>  what the edits would give; the save isn't written
 //   --pokemon --save <main> --game <slot> --apply <edits.json>  the same, written: all of the edits or none
+//   --pokemon --save <main> --game <slot> --remove <edits.json> the one Pokémon the file names (no "set") taken out
 // The answer is one JSON object on stdout ("ok": false and "error" on failure, exit code 1). An edit names its slot and
 // the fingerprint --list gave it, so a save changed meanwhile is never edited blindly; fields left out stay as they are:
 //   {"edits": [{"box": 0, "slot": 3, "fingerprint": "...", "set": {"level": 50, "moves": [33, 45, 0, 0]}}]}
@@ -122,14 +123,14 @@ public static class PokemonEditEngine
                 case "--game": game = Next().Trim().ToLowerInvariant(); break;
                 case "--lang": lang = Next(); break;
                 case "--list" or "--catalog": Mode(); break;
-                case "--check" or "--apply": Mode(); edits = Next(); break;
+                case "--check" or "--apply" or "--remove": Mode(); edits = Next(); break;
                 default: throw new EditException($"unknown argument '{a}'");
             }
         }
         if (!GameLanguage.IsLanguageValid(lang))
             throw new EditException($"unsupported language '{lang}'");
         if (mode is null)
-            throw new EditException("one of --list, --catalog, --check, --apply is needed");
+            throw new EditException("one of --list, --catalog, --check, --apply, --remove is needed");
         if (mode == "--catalog")
             return Catalog(lang);
         if (string.IsNullOrWhiteSpace(save))
@@ -139,7 +140,9 @@ public static class PokemonEditEngine
             return List(bytes, game, lang);
 
         var parsed = ParseEdits(ReadFile(edits!, "edits file", MaxEditsFile));
-        var result = Apply(bytes, game, parsed, lang, out byte[] updated);
+        byte[] updated;
+        var result = mode == "--remove" ? Remove(bytes, game, parsed, out updated)
+                                        : Apply(bytes, game, parsed, lang, out updated);
         if (mode == "--check" || result.Changed == 0)
             return result;
         if (SaveCheatEngine.WriteAtomic(save, updated) is { } err)
@@ -294,6 +297,105 @@ public static class PokemonEditEngine
         Verify(before, after, wanted);
         return new EditResult(true, false, changed,
             wanted.Keys.Select(k => Describe(after, Get(after, k.Box, k.Slot), k.Box, k.Slot, lang)).ToList());
+    }
+
+    // ---- removing: a box slot is emptied, the party closes up (and keeps a Pokémon that can battle)
+    public static EditResult Remove(byte[] original, string? game, IReadOnlyList<Edit> edits, out byte[] updated)
+    {
+        if (edits.Count != 1 || edits[0] is not { Box: { } box, Slot: { } slot, Set: null } e)
+            throw new EditException("removing takes one Pokémon: its box, slot and fingerprint");
+        var sav = Load(original, game);
+        var before = SaveCheatEngine.LoadChecked(original, game).Sav!;
+        bool party = box == PartyBox;
+        if (party ? slot < 0 || slot >= sav.PartyCount
+                  : box < 0 || box >= sav.BoxCount || slot < 0 || slot >= sav.BoxSlotCount)
+            throw new EditException($"no such slot (box {box}, slot {slot})");
+        var pk = Get(sav, box, slot);
+        if (pk.Species == 0) throw new EditException("the slot is empty");
+        if (e.Fingerprint != Fingerprint(pk)) throw new EditException("that slot has changed since it was listed; list the save again");
+        if (!party && sav.IsBoxSlotLocked(box, slot))
+            throw new EditException("the slot is locked (a battle team registered for a competition)");
+        // The bytes of an empty slot are the game's, never PKHeX's blank (sav.BlankPKM, or what DeletePartySlot
+        // leaves): Scarlet and Violet show that one as an Egg in the slot.
+        var key = party ? KParty : KBox;
+        var empty = EmptySlot(sav, party);
+        if (party)
+        {
+            if (!Enumerable.Range(0, sav.PartyCount).Any(i => i != slot && Get(sav, PartyBox, i) is { IsEgg: false, Stat_HPCurrent: > 0 }))
+                throw new EditException("the party needs another Pokémon that can battle");
+            sav.DeletePartySlot(slot);
+        }
+        // (A party closes up: the slot left empty is its last one.)
+        int at = party ? sav.PartyCount : box * sav.BoxSlotCount + slot;
+        empty.CopyTo(sav.Accessor.GetBlock(key).Data.Slice(at * SlotBytes, SlotBytes));
+
+        updated = sav.Write().ToArray();
+        var after = SaveCheatEngine.TryLoadSAV9SV(updated);
+        if (after is null || !after.ChecksumsValid) throw new EditException("verification failed: checksums");
+        VerifyRemoved(before, after, box, slot);
+        if (!after.Accessor.GetBlock(key).Data.Slice(at * SlotBytes, SlotBytes).SequenceEqual(empty))
+            throw new EditException("verification failed: the emptied slot");
+        return new EditResult(true, false, 1, []);
+    }
+
+    private const int SlotBytes = 0x158;
+
+    // What this save holds where nobody is: the most common bytes of its own empty box (or party) slots, which
+    // differ from save to save. PKHeX's blank is left out (a slot something else emptied with it is the Egg). A save
+    // with no empty slot to copy gets the plainest one seen in real saves.
+    private static byte[] EmptySlot(SAV9SV sav, bool party)
+    {
+        var blank = new byte[SlotBytes];
+        sav.BlankPKM.WriteEncryptedDataParty(blank);
+        var data = sav.Accessor.GetBlock(party ? KParty : KBox).Data;
+        int first = party ? sav.PartyCount : 0, count = party ? 6 : sav.BoxCount * sav.BoxSlotCount;
+        var seen = new Dictionary<string, int>();
+        for (int i = first; i < count; i++)
+        {
+            if (!party && Get(sav, i / sav.BoxSlotCount, i % sav.BoxSlotCount).Species != 0) continue;
+            var raw = data.Slice(i * SlotBytes, SlotBytes);
+            if (raw.SequenceEqual(blank) || raw.IndexOfAnyExcept((byte)0) < 0) continue;
+            var k = Convert.ToHexString(raw);
+            seen[k] = seen.GetValueOrDefault(k) + 1;
+        }
+        if (seen.Count > 0) return Convert.FromHexString(seen.MaxBy(p => p.Value).Key);
+
+        // (Decrypted: level 1 and its stats; in a box also two bytes of the data and their checksum.)
+        var d = new byte[SlotBytes];
+        d[0x148] = 1;
+        d[0x14A] = 11;
+        for (int o = 0x14C; o <= 0x154; o += 2) d[o] = 5;
+        if (!party) { d[0x06] = 5; d[0x16] = 1; d[0x124] = 4; }
+        var made = new byte[SlotBytes];
+        new PK9(d).WriteEncryptedDataParty(made);
+        return made;
+    }
+
+    private static void VerifyRemoved(SAV9SV before, SAV9SV after, int box, int slot)
+    {
+        SameBlocks(before, after);
+        bool party = box == PartyBox;
+        if (after.PartyCount != before.PartyCount - (party ? 1 : 0))
+            throw new EditException("verification failed: the party's size changed");
+        for (int i = 0; i < after.PartyCount; i++)
+            if (!Get(after, PartyBox, i).Data.SequenceEqual(Get(before, PartyBox, party && i >= slot ? i + 1 : i).Data))
+                throw new EditException($"verification failed: party slot {i}");
+        for (int b = 0; b < before.BoxCount; b++)
+            for (int s = 0; s < before.BoxSlotCount; s++)
+                if (b == box && s == slot ? Get(after, b, s).Species != 0
+                                          : !Get(after, b, s).Data.SequenceEqual(Get(before, b, s).Data))
+                    throw new EditException($"verification failed: box {b}, slot {s}");
+    }
+
+    private static void SameBlocks(SAV9SV before, SAV9SV after)
+    {
+        var a = before.AllBlocks;
+        var b = after.AllBlocks;
+        if (a.Count != b.Count) throw new EditException("verification failed: the save's blocks changed");
+        for (int i = 0; i < a.Count; i++)
+            if (a[i].Key != b[i].Key || a[i].Type != b[i].Type ||
+                a[i].Key is not (KBox or KParty) && !a[i].Data.SequenceEqual(b[i].Data))
+                throw new EditException($"verification failed: block {a[i].Key:X8} changed");
     }
 
     private static void Verify(SAV9SV before, SAV9SV after, Dictionary<(int Box, int Slot), byte[]> wanted)

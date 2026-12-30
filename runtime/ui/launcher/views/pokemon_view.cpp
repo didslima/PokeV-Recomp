@@ -10,6 +10,7 @@
 #include "../components/game_switcher.h"
 #include "../components/inputs.h"
 #include "../components/primitives.h"
+#include "../components/dialogs.h"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -542,6 +543,15 @@ void draw_mon_cell(PokemonWorkflow &wf, const PokemonViewCallbacks &cb, int box,
     }
     const bool hov = ImGui::IsItemHovered();
     const bool foc = ImGui::IsItemFocused();
+    bool menu_open = false;
+    if (ImGui::BeginPopupContextItem("##mon_menu")) {  // (right click)
+        menu_open = true;
+        if (ImGui::MenuItem(UI_TR("Remove", "Remover"), nullptr, false, !st.busy && !m->locked && st.edits.empty())) {
+            wf.select_mon(at);
+            wf.ask_remove(at);
+        }
+        ImGui::EndPopup();
+    }
     ImGui::PopID();
 
     if (selected) {
@@ -573,7 +583,7 @@ void draw_mon_cell(PokemonWorkflow &wf, const PokemonViewCallbacks &cb, int box,
     // Distinct cool info blue for unsaved edits so Scarlet's crimson accent never looks like the red illegal dot.
     if (e != st.edits.end()) dl->AddCircleFilled(ImVec2(b.x - ui_design::sc(9.0f), b.y - ui_design::sc(9.0f)), ui_design::scf(3.8f), ui_design::to_u32(t.status_info));
 
-    if (hov) {
+    if (hov && !menu_open) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         ImGui::SetTooltip("%s · %s %d · %s",
                           pk_shown_name(*m, (e != st.edits.end()) ? e->second.nickname : m->v.nickname),
@@ -1376,6 +1386,59 @@ bool pokemon_panes_fit(float avail_w) {
     return avail_w >= ui_design::sc(300.0f + ui_design::SP_4 + 320.0f);
 }
 
+// Wonder cards: what they add, asked before anything is written
+static void render_gift_question(PokemonWorkflow &wf) {
+    const auto &st = wf.state();
+    if (st.gifts.empty()) return;
+    std::string body;
+    for (const auto &g : st.gifts) {
+        cjk_want_name(g.name.c_str());
+        if (g.pokemon) {
+            body += g.name + " · " + UI_TR("Lv.", "Nv.") + " " + std::to_string(g.level);
+            if (g.shiny) body += std::string(" · ") + UI_TR("Shiny", "Shiny");
+            body += " · " + pk_box_label(st.save, g.box) + "\n";
+            if (!g.caught_before && g.caught_after) body += std::string("    ") + UI_TR("New in the Pokédex", "Novo na Pokédex") + "\n";
+            if (!g.legal) body += std::string("    ") + UI_TR("Not legal", "Ilegal") + "\n";
+        } else {
+            for (const auto &item : g.items) {
+                cjk_want_name(item.name.c_str());
+                if (item.added) body += item.name + " ×" + std::to_string(item.added) + "\n";
+                else body += item.name + " · " + UI_TR("the Bag can't hold more", "a mochila não comporta mais") + "\n";
+            }
+        }
+    }
+    const char *title = st.slot == GameSlot::Scarlet
+                            ? UI_TR("Add to your Scarlet save?", "Adicionar ao seu save de Scarlet?")
+                            : UI_TR("Add to your Violet save?", "Adicionar ao seu save de Violet?");
+    if (!ImGui::IsPopupOpen("##pk_gifts")) ImGui::OpenPopup("##pk_gifts");
+    const auto res = ui::confirm_modal("##pk_gifts", title, body.c_str(), UI_TR("Add", "Adicionar"),
+                                       UI_TR("Cancel", "Cancelar"), false,
+                                       UI_TR("This edits the save (a backup is made first). It isn't the game's Mystery Gift.",
+                                             "Isso edita o save (um backup é feito antes). Não é o Mystery Gift do jogo."));
+    if (res == ui::ConfirmResult::Confirmed) wf.apply_gifts();
+    else if (res == ui::ConfirmResult::Cancelled) wf.cancel_gifts();
+}
+
+static void render_remove_question(PokemonWorkflow &wf) {
+    const auto &st = wf.state();
+    const pk::Mon *m = st.has_removing ? st.save.at(st.removing.first, st.removing.second) : nullptr;
+    if (!m) return;
+    std::string body = std::string(pk_shown_name(*m, m->v.nickname)) + " · " + UI_TR("Lv.", "Nv.") + " " +
+                       std::to_string(m->v.level) + " · " +
+                       (m->box < 0 ? std::string(UI_TR("Party", "Time")) : pk_box_label(st.save, m->box));
+    body += std::string("\n\n") + UI_TR("It leaves the save, along with the item it holds. The Pokédex keeps its entry.",
+                                        "Ele sai do save, junto com o item que segura. A Pokédex mantém o registro.");
+    if (m->species == 1007 || m->species == 1008)
+        body += std::string("\n\n") + UI_TR("If this is the Pokémon you ride, removing it can break the game.",
+                                            "Se este for o Pokémon que você usa como montaria, remover pode quebrar o jogo.");
+    if (!ImGui::IsPopupOpen("##pk_remove")) ImGui::OpenPopup("##pk_remove");
+    const auto res = ui::confirm_modal("##pk_remove", UI_TR("Remove this Pokémon?", "Remover este Pokémon?"), body.c_str(),
+                                       UI_TR("Remove", "Remover"), UI_TR("Cancel", "Cancelar"), true,
+                                       UI_TR("A backup is made first.", "Um backup é feito antes."));
+    if (res == ui::ConfirmResult::Confirmed) wf.confirm_remove();
+    else if (res == ui::ConfirmResult::Cancelled) wf.cancel_remove();
+}
+
 void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                          const PokemonViewCallbacks &cb) {
     const auto &lst = ctrl.state();
@@ -1411,6 +1474,8 @@ void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fon
         find_page = 0;
     };
     if (followed) reset_search();
+    static unsigned seen_jumps = 0;
+    if (st.jumps != seen_jumps) seen_jumps = st.jumps, reset_search();  // (a search would hide the box it went to)
 
     const float total_w = ImGui::GetContentRegionAvail().x;
     const float total_h = ImGui::GetContentRegionAvail().y;
@@ -1529,6 +1594,33 @@ void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fon
             else if (fonts.caption) ImGui::PushFont(fonts.caption);
             ImGui::TextColored(ui_design::game_accent(is_scarlet), "%s", UI_TR("PARTY", "TIME"));
             if (fonts.kicker || fonts.caption) ImGui::PopFont();
+            if (cb.pick_cards) {
+                const char *gift_lbl = UI_TR("Add Pokémon", "Adicionar Pokémon");
+                const float gift_w = ImGui::CalcTextSize(gift_lbl).x + ui_design::sc(28.0f);
+                // The trash can is the controller's way to Remove (the right click is the mouse's), there while the
+                // selected Pokémon is one of those on screen: never one of a box that isn't shown.
+                const pk::Mon *picked = st.has_sel && (st.sel.first < 0 || st.sel.first == st.box || find.on())
+                                            ? st.save.at(st.sel.first, st.sel.second) : nullptr;
+                const float trash_w = picked ? ui_design::sc(36.0f) : 0.0f;
+                const float trash_gap = picked ? ui_design::sc(ui_design::SP_2) : 0.0f;
+                ImGui::SameLine();
+                ui::align_right(gift_w + trash_gap + trash_w);
+                if (picked) {
+                    if (ui::button("##pk_trash", "", ui::ButtonVariant::Secondary,
+                                   !st.busy && !picked->locked && st.edits.empty(), ui_design::Icon::Trash, trash_w,
+                                   ui_design::sc(28.0f)))
+                        wf.ask_remove(st.sel);
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                        ImGui::SetTooltip("%s", UI_TR("Remove the selected Pokémon", "Remover o Pokémon selecionado"));
+                    ImGui::SameLine(0.0f, trash_gap);
+                }
+                if (ui::button("##pk_gift", gift_lbl, ui::ButtonVariant::Secondary, !st.busy && st.edits.empty(),
+                               std::nullopt, gift_w, ui_design::sc(28.0f)))
+                    cb.pick_cards();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("%s", UI_TR("Needs a Scarlet / Violet wonder card file (.wc9).\nYou can also drag it onto this window. Item cards go to the Bag.",
+                                                  "Precisa de um arquivo wonder card (.wc9) de Scarlet / Violet.\nVocê também pode arrastá-lo para a janela. Cartões de item vão para a mochila."));
+            }
 
             const float cell_gap = ui_design::sc(6.0f);
             const float cell_w = (cw - cell_gap * 5.0f) / 6.0f;
@@ -1644,6 +1736,8 @@ void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fon
     // ===================================================================== RIGHT PANE: Full PKHeX.Core Editor
     if (!stacked) ImGui::SameLine(0.0f, col_gap);
     render_editor_pane(wf, fonts, cb, right_w, std::max(total_h, ui_design::sc(260.0f)), icon_budget);
+    render_gift_question(wf);
+    render_remove_question(wf);
 }
 
 }  // namespace launcher::views

@@ -46,6 +46,8 @@ bool PokemonWorkflow::select_slot(GameSlot slot) {
     st_.error.clear();
     st_.status_msg.clear();
     st_.status_error = false;
+    cancel_gifts();
+    cancel_remove();
     drop_edits_internal();
     return true;
 }
@@ -111,6 +113,58 @@ bool PokemonWorkflow::apply_edits() {
     return start_job(PokemonJobKind::Apply);
 }
 
+bool PokemonWorkflow::check_gifts(const std::vector<std::string> &paths) {
+    if (st_.busy || !st_.loaded || paths.empty()) return false;
+    cancel_gifts();
+    if (!st_.edits.empty()) {
+        st_.status_msg = "Save or undo your edits before adding a gift.";
+        st_.status_error = true;
+        return false;
+    }
+    st_.cards = paths;
+    st_.status_msg.clear();
+    st_.status_error = false;
+    return start_job(PokemonJobKind::GiftCheck);
+}
+
+bool PokemonWorkflow::apply_gifts() {
+    if (st_.busy || !st_.loaded || st_.gifts.empty() || !st_.edits.empty()) return false;
+    if (!start_job(PokemonJobKind::GiftApply)) return false;
+    st_.gifts.clear();  // (answered)
+    return true;
+}
+
+void PokemonWorkflow::cancel_gifts() {
+    st_.cards.clear();
+    st_.gifts.clear();
+    st_.gifts_key.clear();
+}
+
+void PokemonWorkflow::ask_remove(PkSlot slot_pos) {
+    cancel_remove();
+    if (st_.busy || !st_.loaded || !st_.save.at(slot_pos.first, slot_pos.second)) return;
+    if (!st_.edits.empty()) {
+        st_.status_msg = "Save or undo your edits before removing a Pokémon.";
+        st_.status_error = true;
+        return;
+    }
+    st_.removing = slot_pos;
+    st_.has_removing = true;
+}
+
+bool PokemonWorkflow::confirm_remove() {
+    if (st_.busy || !st_.loaded || !st_.has_removing || !st_.edits.empty()) return false;
+    st_.status_msg.clear();
+    st_.status_error = false;
+    if (!start_job(PokemonJobKind::Remove)) return false;
+    st_.has_removing = false;
+    return true;
+}
+
+void PokemonWorkflow::cancel_remove() {
+    st_.has_removing = false;
+}
+
 bool PokemonWorkflow::start_job(PokemonJobKind kind) {
     if (st_.busy) return false;
 
@@ -121,8 +175,13 @@ bool PokemonWorkflow::start_job(PokemonJobKind kind) {
     const std::string main_path = sr + "/save_0/main";
     // For Apply, always verify against the save key we actually loaded in --list (catches external
     // modifications made between --list and --apply even before acquiring SaveEditGuard).
+    const bool writes = (kind == PokemonJobKind::Apply || kind == PokemonJobKind::GiftApply ||
+                         kind == PokemonJobKind::Remove);
+    const bool gift = (kind == PokemonJobKind::GiftCheck || kind == PokemonJobKind::GiftApply);
+    const std::vector<std::string> cards = st_.cards;
     const std::string cur_key =
-        (kind == PokemonJobKind::Apply && !st_.key.empty())
+        (kind == PokemonJobKind::GiftApply) ? st_.gifts_key  // (the save the player was shown)
+        : ((kind == PokemonJobKind::Apply || kind == PokemonJobKind::Remove) && !st_.key.empty())
             ? st_.key
             : (deps_.save_key ? deps_.save_key(target_slot) : std::string{});
     const std::string ui_lang = deps_.ui_lang_code ? deps_.ui_lang_code() : std::string("en");
@@ -141,12 +200,18 @@ bool PokemonWorkflow::start_job(PokemonJobKind kind) {
         }
     }
     edits_json += "]}";
+    if (kind == PokemonJobKind::Remove) {
+        const pk::Mon *m = st_.save.at(st_.removing.first, st_.removing.second);
+        if (!m) return false;
+        edits_json = "{\"edits\": [{\"box\": " + std::to_string(m->box) + ", \"slot\": " + std::to_string(m->slot) +
+                     ", \"fingerprint\": " + pk::quoted(m->fingerprint) + "}]}";
+    }
 
     st_.busy = true;
     st_.active_job = kind;
 
-    auto task = [this, kind, target_slot, slot_str, sr, main_path, cur_key, lang, want_catalog, rev,
-                 edits_json](const JobContext &ctx) -> JobResult {
+    auto task = [this, kind, writes, gift, cards, target_slot, slot_str, sr, main_path, cur_key, lang, want_catalog,
+                 rev, edits_json](const JobContext &ctx) -> JobResult {
         PendingResult res;
         res.ready = true;
         res.kind = kind;
@@ -168,8 +233,8 @@ bool PokemonWorkflow::start_job(PokemonJobKind kind) {
                 return false;
             }
             // Allow cooperative cancellation for read-only List/Check; never kill Apply mid-save-write.
-            ZaImportCallResult r = (kind == PokemonJobKind::Apply)
-                                       ? client_.run_pokemon(args, sr)
+            ZaImportCallResult r = gift ? client_.run_gift(args, sr)
+                                   : writes ? client_.run_pokemon(args, sr)
                                        : client_.run_pokemon_cancellable(args, sr, [&ctx]() { return ctx.is_cancelled(); });
             if (r.exit_code == -2) {
                 err_kind = PokemonLoadErrorKind::None;
@@ -260,7 +325,7 @@ bool PokemonWorkflow::start_job(PokemonJobKind kind) {
         } else {
             const std::string edits_file = sr + "/.pokemon-edits.json";
             auto run_edit = [&]() {
-                if (kind == PokemonJobKind::Apply) {
+                if (writes) {
                     const std::string live_key = deps_.save_key ? deps_.save_key(target_slot) : std::string{};
                     if (live_key != cur_key) {
                         res.error = "the save changed meanwhile: nothing was written";
@@ -270,6 +335,18 @@ bool PokemonWorkflow::start_job(PokemonJobKind kind) {
                         res.error = "the backup couldn't be made: nothing was changed";
                         return;
                     }
+                }
+                if (gift) {
+                    std::vector<std::string> args = {"--save", main_path, "--game", slot_str, "--lang", lang,
+                                                     writes ? "--apply" : "--check"};
+                    args.insert(args.end(), cards.begin(), cards.end());
+                    res.ok = run_pk(args, out, res.error_kind, res.error);
+                    if (res.ok && !pk::read_gifts(out, res.gifts)) {
+                        res.ok = false;
+                        res.error_kind = PokemonLoadErrorKind::InvalidResponse;
+                        res.error = kUnexpected;
+                    }
+                    return;
                 }
                 FILE *f = utf8_fopen(edits_file, "wb");
                 if (!f) {
@@ -281,7 +358,10 @@ bool PokemonWorkflow::start_job(PokemonJobKind kind) {
                 if (wrote) {
                     res.ok = run_pk(
                         {"--save", main_path, "--game", slot_str, "--lang", lang,
-                         kind == PokemonJobKind::Apply ? "--apply" : "--check", edits_file},
+                         kind == PokemonJobKind::Remove  ? "--remove"
+                         : kind == PokemonJobKind::Apply ? "--apply"
+                                                         : "--check",
+                         edits_file},
                         out, res.error_kind, res.error);
                 } else {
                     res.error = "the save folder can't be written";
@@ -296,7 +376,7 @@ bool PokemonWorkflow::start_job(PokemonJobKind kind) {
                 }
             };
 
-            if (kind == PokemonJobKind::Apply && deps_.with_save_edit_lock) {
+            if (writes && deps_.with_save_edit_lock) {
                 bool lock_busy = false;
                 if (!deps_.with_save_edit_lock(sr, lock_busy, run_edit) || lock_busy) {
                     res.ok = false;
@@ -393,6 +473,60 @@ void PokemonWorkflow::poll() {
                 for (const auto &m : done.mons) {
                     st_.preview[{m.box, m.slot}] = m;
                 }
+            }
+        } else if (done.kind == PokemonJobKind::GiftCheck) {
+            if (mine) {
+                if (done.ok) {
+                    st_.gifts = std::move(done.gifts);
+                    st_.gifts_key = done.key;
+                } else {
+                    st_.status_msg = std::string("Not added: ") + done.error;
+                    st_.status_error = true;
+                    toasts_.push(ToastKind::Error, "Gift not added", done.error);
+                }
+            }
+        } else if (done.kind == PokemonJobKind::GiftApply) {
+            if (mine) {
+                st_.status_error = !done.ok;
+                if (done.ok) {
+                    st_.status_msg = std::string("Added and verified. Backup: ") + done.backup;
+                    toasts_.push(ToastKind::Success, "Gift added to the save", st_.status_msg);
+                    for (const auto &g : done.gifts) {  // (to the box it went to; an item card has none)
+                        if (!g.pokemon) continue;
+                        st_.box = g.box;
+                        st_.sel = {g.box, g.slot};
+                        st_.has_sel = true;
+                        st_.jumps++;
+                        break;
+                    }
+                    st_.loaded = false;  // (read the save again)
+                    st_.key.clear();
+                    st_.tried_key.clear();
+                } else {
+                    st_.status_msg = std::string("Not added: ") + done.error;
+                    toasts_.push(ToastKind::Error, "Gift not added", done.error);
+                }
+            }
+            if ((done.ok || !done.backup.empty()) && deps_.on_save_mutated) {
+                deps_.on_save_mutated(done.slot);
+            }
+        } else if (done.kind == PokemonJobKind::Remove) {
+            if (mine) {
+                st_.status_error = !done.ok;
+                if (done.ok) {
+                    st_.status_msg = std::string("Removed and verified. Backup: ") + done.backup;
+                    toasts_.push(ToastKind::Success, "Pokémon removed", st_.status_msg);
+                    st_.loaded = false;  // (read the save again)
+                    st_.has_sel = false;
+                    st_.key.clear();
+                    st_.tried_key.clear();
+                } else {
+                    st_.status_msg = std::string("Not removed: ") + done.error;
+                    toasts_.push(ToastKind::Error, "Pokémon not removed", done.error);
+                }
+            }
+            if ((done.ok || !done.backup.empty()) && deps_.on_save_mutated) {
+                deps_.on_save_mutated(done.slot);
             }
         } else if (done.kind == PokemonJobKind::Apply) {
             if (mine) {

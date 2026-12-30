@@ -39,6 +39,13 @@ public:
     virtual ZaImportCallResult run_pokemon(const std::vector<std::string> &args,
                                            const std::string &log_dir) = 0;
 
+    // Runs `zaimport --gift ...`: the player's wonder cards, `--check` or `--apply` (never killed: it may be writing).
+    virtual ZaImportCallResult run_gift(const std::vector<std::string> &args, const std::string &log_dir) {
+        (void)args;
+        (void)log_dir;
+        return {};
+    }
+
     // Optional cooperative-cancellation entrypoints for read-only queries (`--query`, `--list`, `--catalog`, `--check`).
     // Mutating operations (`--apply`, `--remove`) intentionally never kill the helper mid-write.
     virtual ZaImportCallResult query_cheat_cancellable(const std::string &save_main_path,
@@ -72,6 +79,8 @@ public:
                                      const std::string &log_dir) override;
     ZaImportCallResult run_pokemon(const std::vector<std::string> &args,
                                    const std::string &log_dir) override;
+    ZaImportCallResult run_gift(const std::vector<std::string> &args,
+                                const std::string &log_dir) override;
     ZaImportCallResult query_cheat_cancellable(const std::string &save_main_path,
                                                const std::string &slot_name,
                                                const std::string &cheat_id,

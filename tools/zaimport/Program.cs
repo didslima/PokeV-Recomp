@@ -64,6 +64,8 @@ static int Run(string[] args)
     if (args.Length > 0 && args[0] == "--firmware")
         return args.Length == 4 ? FirmwareFonts.Run(args[1], args[2], args[3])
                                 : Fail("usage: zaimport --firmware <prod.keys> <fonts dir> <firmware.zip>");
+    if (args.Length > 0 && args[0] == "--gift")
+        return GiftEngine.Run(args[1..]);
     string? titleKeys = null;  // (--title-keys: the launcher found it by its contents, whatever its name)
     bool aocOnly = false;      // (--aoc-only: incremental DLC import into <out dir>/aoc/ without base game)
     ulong game = 0;            // (--game: the base title id the packages must be of; 0: any)

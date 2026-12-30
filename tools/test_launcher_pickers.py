@@ -25,6 +25,7 @@ import test_launcher_ui as ui  # noqa: E402  (find_cxx, find_sanitizer_cxx)
 HEAD = dlc.COMMON + r'''
 #include "launcher/app/launcher_controller.h"
 #include "launcher/infra/dialog_paths.h"
+#include "pokemon_data.h"
 #include <pthread.h>
 using Names = std::vector<std::string>;
 
@@ -74,6 +75,8 @@ static Names g_font_picks, g_dlc_pick, g_mods_installed;
 static std::vector<std::pair<Names, std::string>> g_dlc_started;
 static void dlc_start(const Names &pkgs, const std::string &keys) { if (!pkgs.empty()) g_dlc_started.push_back({pkgs, keys}); }
 static void mod_install(const std::string &path) { g_mods_installed.push_back(path); }
+struct CardSink { void check_gifts(const Names &) {} };  // (the Pokemon page's workflow, for the frame's hand-over)
+static CardSink g_card_sink, *pokemon_workflow = &g_card_sink;
 '''
 
 TESTS = r'''
@@ -305,14 +308,20 @@ static void test_inboxes(How closed) {
     for (auto *p : one) *p = "/before";
     for (auto *p : many) *p = {"/before"};
     for (auto *p : slots) *p = GameSlot::Scarlet;
+    g_shell_card_picks = {"/before"};
     sdl_answers(closed, {});
-    for (auto cb : {picked, picked_save, picked_export, picked_fonts, picked_save_shell, picked_export_shell, picked_fonts_shell,
+    for (auto cb : {picked_cards_shell, picked, picked_save, picked_export, picked_fonts, picked_save_shell, picked_export_shell, picked_fonts_shell,
                     picked_game_folder_shell, picked_dlc_shell, picked_dlc_keys_shell, picked_firmware_shell}) ask(cb);
     for (auto *p : one) assert(*p == "/before");
     for (auto *p : many) assert(*p == Names{"/before"});
     for (auto *p : slots) assert(*p == GameSlot::Scarlet);
     for (auto *p : one) p->clear();
     for (auto *p : many) p->clear();
+    assert(g_shell_card_picks == Names{"/before"});
+    sdl_answers(closed == How::Error ? How::Portal : closed, {"/c/a.wc9", "/c/b.wc9"});
+    ask(picked_cards_shell);
+    assert(g_shell_card_picks == (Names{"/before", "/c/a.wc9", "/c/b.wc9"}));
+    g_shell_card_picks.clear();
 }
 
 // The callbacks of the pages before the redesign (LARECOMP_LEGACY_LAUNCHER=1) and of the mods page
@@ -390,7 +399,8 @@ def harness():
     new = cut("// One-shot picker inboxes", "// DlcWorkflow's import (worker thread)")
     # (a dialog added later belongs in here)
     known = {*old, "picked_game_folder_shell", "picked_save_shell", "picked_export_shell", "picked_fonts_shell", "picked_dlc_shell", "picked_dlc_keys_shell",
-             "picked_firmware_shell"}
+             "picked_firmware_shell",
+             "picked_cards_shell"}
     found = {ln.split("(")[0].split()[-1] for ln in s.splitlines() if ln.startswith("static void SDLCALL ")}
     if found != known:
         sys.exit(f"FAIL: dialog callbacks not covered here: {sorted(found ^ known)}")
