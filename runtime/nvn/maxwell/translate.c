@@ -3326,7 +3326,8 @@ static ShaderInfo *translate(const uint8_t *blob, size_t max_size, int stage, co
            c->uses_lane ? ", uint lane [[thread_index_in_simdgroup]]" : "",
            c->uses_layer ? ", uint rt_layer [[render_target_array_index]]" : "", args.buf ? args.buf : "");
     } else {
-        sp(&s, "kernel void main0(uint3 tid [[thread_position_in_threadgroup]], uint3 ctaid [[threadgroup_position_in_grid]]%s) {\n",
+        sp(&s, "kernel void main0(uint3 tid [[thread_position_in_threadgroup]], uint3 ctaid [[threadgroup_position_in_grid]]%s%s) {\n",
+           c->uses_lane ? ", uint lane [[thread_index_in_simdgroup]]" : "",  // (S2R lane id / masks, FSWZADD)
            args.buf ? args.buf : "");
     }
     free(args.buf);
