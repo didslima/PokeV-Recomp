@@ -6,7 +6,8 @@
 //     nintendo_udsg-r_ext_zh-cn_003 (its Ext), nintendo_udjxh-db_zh-tw_003 (Chinese Traditional),
 //     nintendo_udsg-r_ko_003 (Korean), nintendo_ext_003 (NintendoExt button glyphs)
 //  3. a substitute of that same language where the OS has one - a gothic like UD Shin Go is much closer to the
-//     game's look than Arial. Without one (a Linux without a CJK font, say) the type serves Standard, which is
+//     game's look than Arial. Chinese Simplified Ext tries the main Chinese Simplified font before Standard.
+//     Without a font for the language (a Linux without a CJK font, say) the type serves Standard, which is
 //     what a game asking for a language whose font is missing gets on the console too - but then that language's
 //     characters are the substitute's, so Chinese / Korean text can show missing glyphs.
 //     Standard's Japanese gothics are skipped when the game plays in Russian: Japanese fonts carry Cyrillic as
@@ -322,6 +323,8 @@ const char *pl_prompt_set(void) {
 // SharedFontType: 0 Standard, 1 ChineseSimple, 2 ChineseSimpleExt, 3 ChineseTraditional, 4 Korean, 5 NintendoExt
 static const Font *font_for(uint64_t type) {
     load_fonts();
+    // If the Chinese extension is missing, its main font can cover glyphs that Standard lacks (issue #285).
+    if (type == F_ZH_CN_EXT && !fonts[F_ZH_CN_EXT].addr && fonts[F_ZH_CN].addr) return &fonts[F_ZH_CN];
     // a type this OS gave us no font for (a Linux without a CJK font, say): Standard, as a missing dump does too
     if (type >= N_FONT_TYPES || !fonts[type].addr) return &fonts[F_STD];
     return &fonts[type];
