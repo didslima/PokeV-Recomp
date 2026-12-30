@@ -108,6 +108,8 @@ static void common_state_getter(Service *s, IpcReq *req, IpcResp *resp) {
     }
 }
 
+volatile int g_photo_request;  // the next present saves the game image to photos/ (runtime/nvn/photo.h)
+
 static void self_controller(Service *s, IpcReq *req, IpcResp *resp) {
     (void)s;
     switch (req->cmd) {
@@ -115,6 +117,9 @@ static void self_controller(Service *s, IpcReq *req, IpcResp *resp) {
     case 9: resp->copy_handles[resp->ncopy++] = new_signaled_event(); break;  // GetLibraryAppletLaunchableEvent
     case 40: OUT(uint64_t, 0) = 1; resp_size(resp, 8); break;  // CreateManagedDisplayLayer
     case 69: OUT(uint8_t, 0) = 0; resp_size(resp, 1); break;
+    case 120:  // SaveCurrentScreenshot(AlbumReportOption): the in-game camera's picture
+        __atomic_store_n(&g_photo_request, 1, __ATOMIC_RELEASE);
+        break;
     default: UNHANDLED("ISelfController");
     }
 }

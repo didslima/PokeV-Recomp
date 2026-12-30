@@ -248,7 +248,7 @@ static bool is_protected_user_rel_w(const std::wstring &rel_low) {
     }
     static const wchar_t *const k_dirs[] = {
         L"recompdata\\", L"save\\", L"extracted\\", L"games\\", L"mods\\", L"rando\\", L"cache\\",
-        L"screenshots\\", L"fonts\\",
+        L"screenshots\\", L"photos\\", L"fonts\\",
     };
     for (const wchar_t *d : k_dirs) {
         size_t n = wcslen(d);

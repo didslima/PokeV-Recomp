@@ -161,6 +161,7 @@ These are estimates. Integrated graphics can run the game at a lower resolution:
 | **F10** | Performance overlay |
 | **F11** | Fullscreen |
 | **F12** | Screenshot, saved in `screenshots/` |
+| In-game camera | Pictures, saved in `photos/` |
 
 You move with **W A S D** and look around with the mouse. Change any of the game's controls in **F1 > Controls**.
 

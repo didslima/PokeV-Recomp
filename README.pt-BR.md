@@ -163,6 +163,7 @@ São estimativas. Vídeo integrado consegue rodar o jogo em resolução menor: u
 | **F10** | Painel de desempenho |
 | **F11** | Tela cheia |
 | **F12** | Captura de tela, salva em `screenshots/` |
+| Câmera do jogo | Fotos, salvas em `photos/` |
 
 Você anda com **W A S D** e olha em volta com o mouse. Mude qualquer controle do jogo em **F1 > Controles**.
 
