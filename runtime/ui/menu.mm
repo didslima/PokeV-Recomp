@@ -1589,12 +1589,15 @@ extern "C" unsigned vk_present_fps(unsigned *generated);
 #else
 static unsigned vk_present_fps(unsigned *generated) { *generated = 0; return 0; }
 #endif
-static void fps_pill_text(const PerfStats &s, char *buf, size_t n) {
+static void fps_pill_text(char *buf, size_t n) {
     static char shown[64];
     static double at;
     double now = SDL_GetTicks() / 1000.0;
     if (shown[0] && now >= at && now - at < 0.5) { snprintf(buf, n, "%s", shown); return; }
     at = now;
+    // Both the cache key and the draw path ask for this text. Take the lock only on a refresh.
+    PerfStats s;
+    perfmon_snapshot(&s);
     float cur_fps = s.fps > 0 ? s.fps : ImGui::GetIO().Framerate;
     float cur_ms = s.frame_ms_avg > 0 ? s.frame_ms_avg : (cur_fps > 0 ? 1000.0f / cur_fps : 16.6f);
     unsigned generated;
@@ -2300,13 +2303,11 @@ static float perf_gb(float mb) { return mb < 0 ? -1.0f : mb / 1024.0f; }
 static void perfmon_draw(const ImVec2 &display, float scale) {
     int mode = perfmon_get_mode();
     if (!mode && !g_settings.show_fps) return;
-    PerfStats s;
-    perfmon_snapshot(&s);
 
     if (mode == 1 || (mode == 0 && g_settings.show_fps)) {
         // Mode 1: Compact FPS pill in the top-right corner (TotK style)
         char buf[64];
-        fps_pill_text(s, buf, sizeof buf);
+        fps_pill_text(buf, sizeof buf);
         ImDrawList *dl = g_open.load() ? ImGui::GetBackgroundDrawList() : ImGui::GetForegroundDrawList();
         ImVec2 sz = ImGui::CalcTextSize(buf);
         float pad = 6.0f * scale;
@@ -2317,6 +2318,8 @@ static void perfmon_draw(const ImVec2 &display, float scale) {
     }
 
     if (mode == 2) {
+        PerfStats s;
+        perfmon_snapshot(&s);
         // Mode 2: Full TotK Recomp Performance Monitor (3 auto-sized tables + graph + hardware footer)
         ImGui::SetNextWindowPos(ImVec2(display.x - 12.0f * scale, 12.0f * scale), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
         ImGui::SetNextWindowBgAlpha(0.65f);
@@ -2569,11 +2572,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
             bool events = !q_events.empty();
             pthread_mutex_unlock(&q_lock);
             char pill[64] = "";
-            if (g_settings.show_fps) {
-                PerfStats ps;
-                perfmon_snapshot(&ps);
-                fps_pill_text(ps, pill, sizeof pill);
-            }
+            if (g_settings.show_fps) fps_pill_text(pill, sizeof pill);
             if (!events) {
                 char mk[48] = "-";  // (the mark never changes but with the picture's place)
                 if (mark) snprintf(mk, sizeof mk, "%.0f %.0f %.0f", g_picture_rect[0], g_picture_rect[1] + g_picture_rect[3], g_picture_rect[3]);
