@@ -10,6 +10,7 @@ hooks realloc() to inject allocation failures, and verifies:
 - Separate entries per (mesh, program, draw_index) up to 8 draws.
 - Wind-animated draws (Violet's grass, mo_wind_keep): the kept constant buffers are never stored as last frame's,
   and last frame's are valid without the characters' mirror conditions.
+- Automatic plant motion reuses a slot only for identical camera and weather buffers.
 - The shared 2048-entry table: a full table gives no entry to a new draw (no room, logged), and entries not drawn
   in the last 2 frames are taken over, so a character drawn after a frame of many grass draws still gets one.
 """
@@ -52,13 +53,14 @@ static void *test_realloc(void *ptr, size_t size) {
 
 typedef struct { uint64_t addr, size; } Range;
 typedef struct { uint32_t cbuf_mask; } VertexInfo;
-typedef struct { VertexInfo *vi; } Prog;
+typedef struct { VertexInfo *vi; bool plant_motion; } Prog;
 
 static struct {
     Range ubuf[1][18];
 } st;
 
 static uint64_t xm_moves = 1;
+static bool mo_wind_auto;
 static uint32_t g_wkeep;  // (run_capture's draw: a wind draw's kept constant buffers, 0 for a character's)
 static struct {
     uint64_t prev_frame, prev_moves;
@@ -201,7 +203,24 @@ int main(void) {
     assert(run_capture(0x20000000, &pr1, 34, 256, &have_prev, &eh) && eh != NULL && !have_prev);
     assert(got > 2000);  // (the earlier cases' entries, still fresh at 30-31, take the rest)
 
-    printf("PASS: objmv_cbuf realloc failure, recovery, per-draw key, wind and full-table tests\n");
+    // 8. Repeated flower draws keep slot 3. Slots 4 and 5 must both match.
+    mo_wind_auto = true;
+    pr2.plant_motion = true;
+    g_wkeep = (1u << 3) | (1u << 31);
+    MvCbuf *plant = NULL, *next = NULL;
+    assert(run_capture(0x40000000, &pr2, 40, 256, NULL, &plant));
+    buf0[0] ^= 1;
+    assert(run_capture(0x40000000, &pr2, 40, 256, NULL, &next) && next == plant);
+    buf1[0] ^= 1;
+    assert(run_capture(0x40000000, &pr2, 40, 256, NULL, &next) && next != plant);
+    buf1[0] ^= 1;
+    buf2[0] ^= 1;
+    assert(run_capture(0x40000000, &pr2, 40, 256, NULL, &next) && next != plant);
+    buf2[0] ^= 1;
+    mo_wind_auto = false;
+    assert(run_capture(0x40000000, &pr2, 40, 256, NULL, &next) && next != plant);
+
+    printf("PASS: objmv_cbuf realloc failure, recovery, per-draw key, wind, plant reuse and full-table tests\n");
     return 0;
 }
 '''
