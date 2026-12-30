@@ -911,7 +911,6 @@ static void emit_atom(Ctx *c, uint64_t w, bool red) {
     int64_t off = sbits(w, 28, 20);
     bool wide = bits(w, 48, 1);
     int size = (int)(red ? bits(w, 20, 3) : bits(w, 49, 3)), op = (int)(red ? bits(w, 23, 3) : bits(w, 52, 4));
-    if (!c->glsl) { fail(c, "atom (msl)"); return; }
     if (size > 2) { fail(c, "atom size %d", size); return; }
     if (op > 8) { fail(c, "atom op %d", op); return; }
     c->info->uses_gmem = true;
@@ -925,6 +924,46 @@ static void emit_atom(Ctx *c, uint64_t w, bool red) {
     strcpy(vh, size == 2 ? R(b + 1) : "0u");
     sp(&c->body, "    { ulong ea = %s; ulong ga = ea - 0x%llxul; bool ok = ga < 0x%llxul; uint old = 0u, old_hi = 0u;\n", addr,
        (unsigned long long)maxwell_gmem_base, (unsigned long long)maxwell_gmem_size);
+    bool sgn = size == 1;
+    if (!c->glsl) {  // MSL: device atomic_uint over the guest-memory buffer (no gfast_ map on Metal)
+        static const char *const msl_fn[] = {
+            "atomic_fetch_add_explicit", "atomic_fetch_min_explicit", "atomic_fetch_max_explicit",
+            NULL, NULL,
+            "atomic_fetch_and_explicit", "atomic_fetch_or_explicit", "atomic_fetch_xor_explicit",
+            "atomic_exchange_explicit"};
+        sp(&c->body, "      if (ok) { volatile device atomic_uint *ap = (volatile device atomic_uint *)(gmem + (ga & ~3ul));\n");
+        if (msl_fn[op] && !(sgn && (op == 1 || op == 2))) {
+            if (size == 2) {
+                char hi_val[128];
+                if (op == 0) snprintf(hi_val, sizeof hi_val, "(uint(%s) + ((old + uint(%s) < old) ? 1u : 0u))", vh, v);
+                else snprintf(hi_val, sizeof hi_val, "uint(%s)", vh);
+                sp(&c->body, "        old = %s(ap, %s, memory_order_relaxed); old_hi = %s(ap + 1, %s, memory_order_relaxed);\n",
+                   msl_fn[op], v, msl_fn[op], hi_val);
+            } else {
+                sp(&c->body, "        old = %s(ap, %s, memory_order_relaxed);\n", msl_fn[op], v);
+            }
+        } else {
+            char nv[300];
+            if (op == 1) sprintf(nv, "uint(min(int(o_), int(%s)))", v);
+            else if (op == 2) sprintf(nv, "uint(max(int(o_), int(%s)))", v);
+            else if (op == 3) sprintf(nv, "(o_ >= %s ? 0u : o_ + 1u)", v);
+            else sprintf(nv, "(o_ == 0u || o_ > %s ? %s : o_ - 1u)", v, v);
+            sp(&c->body, "        uint o_ = atomic_load_explicit(ap, memory_order_relaxed);\n"
+                         "        for (;;) { uint nv_ = %s; if (atomic_compare_exchange_weak_explicit(ap, &o_, nv_, memory_order_relaxed, memory_order_relaxed)) break; }\n"
+                         "        old = o_;\n", nv);
+        }
+        sp(&c->body, "      }\n");
+        if (d != RZ) {
+            c->reg_used[d] = 1;
+            sp(&c->body, "      r%d = old;\n", d);
+            if (size == 2 && d + 1 < RZ) {
+                c->reg_used[d + 1] = 1;
+                sp(&c->body, "      r%d = old_hi;\n", d + 1);
+            }
+        }
+        sp(&c->body, "    }\n");
+        return;
+    }
     bool fast = c->stage == STAGE_COMPUTE;
     if (fast) {
         c->info->uses_gmem_map = true;
@@ -932,7 +971,6 @@ static void emit_atom(Ctx *c, uint64_t w, bool red) {
     }
     static const char *const direct[] = {"atomicAdd", "atomicMin", "atomicMax", NULL, NULL, "atomicAnd", "atomicOr",
                                          "atomicXor", "atomicExchange"};
-    bool sgn = size == 1;
     static const char *const gma[] = {"GMA_ADD", "GMA_MIN", "GMA_MAX", NULL, NULL, "GMA_AND", "GMA_OR", "GMA_XOR", "GMA_XCH"};
     const bool lazy = maxwell_gmem_chunk_shift && maxwell_gmem_lazy;  // (chunks imported lazily: no gmem_ buffer, the GMA_ functions)
     for (int k = 0; k < (fast ? 2 : 1); k++) {

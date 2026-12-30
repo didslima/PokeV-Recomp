@@ -524,6 +524,20 @@ static int tex_set_get(NvnTexture *t) {
     pthread_mutex_unlock(&tex_lock);
     return s;
 }
+// Atomic 1 -> 2 transition under tex_lock so concurrent nvnTextureFinalize calls cannot double-enqueue rq_destroy_texture.
+static bool tex_set_mark_finalized(NvnTexture *t) {
+    pthread_mutex_lock(&tex_lock);
+    bool ok = false;
+    if (tex_cap) {
+        uint32_t h = tex_slot(t);
+        if (tex_set[h].t == t && tex_set[h].state == 1) {
+            tex_set[h].state = 2;
+            ok = true;
+        }
+    }
+    pthread_mutex_unlock(&tex_lock);
+    return ok;
+}
 static void tex_set_drop(NvnTexture *t) {
     pthread_mutex_lock(&tex_lock);
     if (tex_cap) { uint32_t h = tex_slot(t); if (tex_set[h].t == t && tex_set[h].state) { tex_set[h].state = 0; tex_n--; } }
@@ -555,13 +569,12 @@ void nvn_texture_destroy(NvnTexture *t) {
 }
 NVN(nvnTextureFinalize) {
     NvnTexture *t = HOST(NvnTexture, A(0));
-    if (t && tex_set_get(t) != 1) {  // (finalized already, or never ours: its memory may be gone - not touched)
+    if (t && !tex_set_mark_finalized(t)) {  // (finalized already, or never ours: its memory may be gone - not touched)
         static int nlog;
         if (nlog++ < 20) LOG("[nvn] texture %p finalized again (or not one of ours): ignored\n", (void *)t);
         t = NULL;
     }
     if (t) {
-        tex_set_put(t, 2);
         if (rq_on()) rq_destroy_texture(t);  // after the queued lists that refer to it
         else { exec_lock_take(); nvn_texture_destroy(t); exec_lock_give(); }  // (not while a list on another thread reads it)
     }
