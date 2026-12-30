@@ -865,6 +865,17 @@ static DWORD WINAPI prof_main(void *arg) {
     InterlockedExchange(&g_prof_busy, 0);
     return 0;
 }
+bool plat_focus_times(uint64_t *user_ns, uint64_t *kernel_ns) {
+    HANDLE h = g_focus_tid ? OpenThread(THREAD_QUERY_INFORMATION, FALSE, g_focus_tid) : NULL;
+    if (!h) return false;
+    FILETIME cr, ex, k, u;
+    bool ok = GetThreadTimes(h, &cr, &ex, &k, &u) != 0;
+    CloseHandle(h);
+    if (!ok) return false;
+    *user_ns = (((uint64_t)u.dwHighDateTime << 32) | u.dwLowDateTime) * 100;
+    *kernel_ns = (((uint64_t)k.dwHighDateTime << 32) | k.dwLowDateTime) * 100;
+    return true;
+}
 bool plat_profile_focus(double dur, const char *path) {
     if (!g_focus_tid || InterlockedCompareExchange(&g_prof_busy, 1, 0)) return false;
     ProfJob *j = malloc(sizeof *j);
@@ -928,8 +939,9 @@ static DWORD WINAPI gprof_main(void *arg) {
                 MODULEINFO mi;
                 char path[MAX_PATH];
                 if (K32GetModuleInformation(GetCurrentProcess(), mods[i], &mi, sizeof mi) && GetModuleFileNameA(mods[i], path, sizeof path)) {
-                    fprintf(f, "M %llx %lx %s\n", (unsigned long long)(uintptr_t)mi.lpBaseOfDll, mi.SizeOfImage, path);
                     const char *b = strrchr(path, 0x5C);  // (the file name after the last backslash)
+                    // (the name alone: a player attaches this file, and the path has their user name in it, #180)
+                    fprintf(f, "M %llx %lx %s\n", (unsigned long long)(uintptr_t)mi.lpBaseOfDll, mi.SizeOfImage, b ? b + 1 : path);
                     if (b && !_stricmp(b + 1, "lasgame.dll")) glo = (uint64_t)(uintptr_t)mi.lpBaseOfDll, ghi = glo + mi.SizeOfImage;
                 }
             }
@@ -1038,8 +1050,10 @@ static size_t stack_sampler_to(double dur, bool all, const char *path) {
             for (DWORD i = 0; i < need / sizeof *mods && i < 512; i++) {
                 MODULEINFO mi;
                 char path[MAX_PATH];
-                if (K32GetModuleInformation(GetCurrentProcess(), mods[i], &mi, sizeof mi) && GetModuleFileNameA(mods[i], path, sizeof path))
-                    fprintf(f, "M %llx %lx %s\n", (unsigned long long)(uintptr_t)mi.lpBaseOfDll, mi.SizeOfImage, path);
+                if (K32GetModuleInformation(GetCurrentProcess(), mods[i], &mi, sizeof mi) && GetModuleFileNameA(mods[i], path, sizeof path)) {
+                    const char *b = strrchr(path, 0x5C);  // (the file name alone, as in the game profile: #180)
+                    fprintf(f, "M %llx %lx %s\n", (unsigned long long)(uintptr_t)mi.lpBaseOfDll, mi.SizeOfImage, b ? b + 1 : path);
+                }
             }
         for (size_t i = 0; i < n; i++) {
             fputc('S', f);

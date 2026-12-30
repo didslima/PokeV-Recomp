@@ -33,6 +33,8 @@ int plat_written_pages(uint64_t addr, uint64_t size, uint64_t *pages, int max, u
 bool plat_mem_usage(uint64_t *process, uint64_t *guest);
 // (profiling, LARECOMP_SAMPLE_EXEC: Windows) the calling thread is the one to sample; a no-op elsewhere
 void plat_sample_focus(void);
+// (the "[diag]" line) the focus thread's CPU time so far, in user and in kernel mode. Windows only: not defined elsewhere.
+bool plat_focus_times(uint64_t *user_ns, uint64_t *kernel_ns);
 // (the "[pc]" log line) the focus thread's call stacks for dur seconds into path (stacks.txt's format), on a thread
 // of its own. false: none (another still running, no focus thread yet, or not Windows)
 bool plat_profile_focus(double dur, const char *path);

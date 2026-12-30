@@ -641,6 +641,93 @@ static void wait_text(char *buf, size_t sz, double wait, const double *wk) {
     else snprintf(buf, sz, " +wait %.1f (%s)", wait, kw_name[k1]);
 }
 
+#ifdef _WIN32
+// ---- The "[diag]" line, for a session that gets slower as it goes (issue #286: a Legion Go, the render thread's time a
+// frame up by half in one scene). It goes with every "[pc]" line and tells the three suspects apart: memory pressure
+// (page faults, the disk's page reads, the working set against the private bytes), the CPU slowed down for power or heat
+// (Windows' own figure and a measured one, mains or battery), and something in the renderer piling up (neither moves; the
+// render profiles below). On in test versions (a "-" in the version); LARECOMP_SLOW_DIAG=1 / =0 decides.
+static bool diag_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        extern const char *rt_version(void);  // runtime/ui/launcher.mm
+        const char *e = getenv("LARECOMP_SLOW_DIAG");
+        on = e ? atoi(e) != 0 : strchr(rt_version(), '-') != NULL;
+    }
+    return on;
+}
+
+// The clock this core runs at, in GHz: a chain of multiplies, each waiting for the one before (3 cycles each on every
+// x86-64 core this runs on; an add chain can be folded away at rename). Best of 3, ~0.3 ms each: an interrupt or a
+// preemption only makes one slower.
+static double diag_spin_ghz(void) {
+    uint64_t best = UINT64_MAX;
+    enum { N = 50000 };
+    for (int r = 0; r < 3; r++) {
+        uint64_t x = 3, t0 = now_ns();
+        for (int i = 0; i < N; i++)
+            __asm__ volatile("imul %0,%0; imul %0,%0; imul %0,%0; imul %0,%0; imul %0,%0; imul %0,%0; imul %0,%0; imul %0,%0" : "+r"(x));
+        uint64_t d = now_ns() - t0;
+        if (d && d < best) best = d;
+    }
+    return best != UINT64_MAX ? (double)N * 8 * 3 / (double)best : 0;
+}
+
+// (a PDH counter of one instance; -1: none)
+static double diag_counter(PDH_HCOUNTER c) {
+    DWORD n = 0;
+    PDH_FMT_COUNTERVALUE_ITEM_W *it = pdh_items(c, &n);
+    double v = it && n && it[0].FmtValue.CStatus <= PDH_CSTATUS_NEW_DATA ? it[0].FmtValue.doubleValue : -1;
+    free(it);
+    return v;
+}
+
+// ("perf line" thread) the rates are since the line before; nf: the frames between the two
+static void diag_line(double t, int nf) {
+    static PDH_HQUERY q;
+    static PDH_HCOUNTER c_perf, c_reads;
+    static int tried;
+    static uint64_t prev_ns, prev_faults, prev_user, prev_kern;
+    if (!tried && pdh.add) {  // (pdh: the sampler's library, loaded long before the first line)
+        tried = 1;
+        if (pdh.open(NULL, 0, &q) == ERROR_SUCCESS) {
+            if (pdh.add(q, L"\\Processor Information(_Total)\\% Processor Performance", 0, &c_perf) != ERROR_SUCCESS) c_perf = NULL;
+            if (pdh.add(q, L"\\Memory\\Page Reads/sec", 0, &c_reads) != ERROR_SUCCESS) c_reads = NULL;
+        }
+    }
+    bool got = q && pdh.collect(q) == ERROR_SUCCESS;
+    double perf = got ? diag_counter(c_perf) : -1, reads = got ? diag_counter(c_reads) : -1;
+
+    PROCESS_MEMORY_COUNTERS_EX pm = {.cb = sizeof pm};
+    if (!K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pm, sizeof pm)) pm.PageFaultCount = 0;
+    MEMORYSTATUSEX ms = {.dwLength = sizeof ms};
+    if (!GlobalMemoryStatusEx(&ms)) ms.ullAvailPhys = ms.ullTotalPageFile = ms.ullAvailPageFile = 0;
+    SYSTEM_POWER_STATUS ps;
+    const char *power = "power ?";
+    int battery = -1;
+    if (GetSystemPowerStatus(&ps)) {
+        power = ps.ACLineStatus == 1 ? "on mains" : ps.ACLineStatus == 0 ? "on battery" : "power ?";
+        if (ps.BatteryLifePercent <= 100) battery = ps.BatteryLifePercent;
+    }
+    uint64_t user = 0, kern = 0;
+    bool rt = plat_focus_times(&user, &kern);
+    uint64_t now = now_ns();
+    if (prev_ns) {  // (the first line only sets the starting point)
+        double s = (now - prev_ns) / 1e9;
+        LOG("[diag] t=%.0f page faults %.0f/s, disk page reads %.0f/s | process %llu MB private, %llu MB resident |"
+            " system free %llu MB, commit %llu/%llu MB | CPU clock: Windows %.0f%% of base, measured %.2f GHz |"
+            " %s, battery %d%% | render thread: user %.1f + kernel %.1f ms a frame\n", t,
+            (uint32_t)(pm.PageFaultCount - prev_faults) / s, reads, (unsigned long long)(pm.PrivateUsage >> 20),
+            (unsigned long long)(pm.WorkingSetSize >> 20), (unsigned long long)(ms.ullAvailPhys >> 20),
+            (unsigned long long)((ms.ullTotalPageFile - ms.ullAvailPageFile) >> 20),
+            (unsigned long long)(ms.ullTotalPageFile >> 20), perf, diag_spin_ghz(), power, battery,
+            rt && user >= prev_user ? (user - prev_user) / 1e6 / nf : -1,
+            rt && kern >= prev_kern ? (kern - prev_kern) / 1e6 / nf : -1);
+    }
+    prev_ns = now, prev_faults = pm.PageFaultCount, prev_user = user, prev_kern = kern;
+}
+#endif
+
 // The "[pc]" line's own work, on a thread of its own ("perf line"): every 10 s it snapshots every thread of the system
 // (plat_threads_cpu: CreateToolhelp32Snapshot, then each of the game's ~150 opened), reads the game's thread labels
 // and waits, may start a profile, and writes the line. On the frame's own thread (vk_frame_end) that cost a frame its
@@ -819,19 +906,25 @@ static void pc_line(PcJob *J) {
     // 45 s apart - the same spot early and late in a session shows what got dearer per draw after a tour (2026-11-27:
     // 2.8 us a draw at a Pokémon Center just loaded, 3.4 after a tour through the map). Off unless
     // LARECOMP_PC_PROFILE=1 (with the game's, below): sampling stops and resumes the threads thousands of times in
-    // those 8 s, and the files grow (~3 MB each). The last 40 profiles are kept.
+    // those 8 s, and the files grow (~3 MB each). The last 40 profiles are kept. With the "[diag]" line on (a test
+    // version) and no LARECOMP_PC_PROFILE, this one is on too, 6 of them 3 minutes apart: issue #286's slowdown only
+    // showed after some 5 minutes, past the 4 of the usual schedule.
     {
-        static int on = -1, taken;
+        static int on = -1, taken, most = 4;
+        static double gap = 45;
         static double last = -1e9;
         static char stamp[32];
         if (on < 0) {
             const char *e = getenv("LARECOMP_PC_PROFILE");
             on = e && atoi(e) != 0;
+#ifdef _WIN32
+            if (!e && diag_on()) on = 1, most = 6, gap = 180;
+#endif
             time_t now0 = time(NULL);
             struct tm tm0;
             if (localtime_r(&now0, &tm0)) strftime(stamp, sizeof stamp, "%Y-%m-%d_%H-%M-%S", &tm0);
         }
-        if (on && t >= 40 && r >= 12.0 && taken < 4 && t - last >= 45) {
+        if (on && t >= 40 && r >= 12.0 && taken < most && t - last >= gap) {
             char path[160];
             SDL_CreateDirectory("logs/profiles");
             snprintf(path, sizeof path, "logs/profiles/render-%s-t%04.0f.txt", stamp, t);
@@ -904,6 +997,9 @@ static void pc_line(PcJob *J) {
     LOG("[pc] t=%.0f %.1f fps (median %.1f ms, 1%% low %.1f, worst %.0f ms, %d hitches) | per frame %.1f ms: GPU %.1f, render %.1f,"
         " present thread %.1f -> limit: %s | threads ms/frame: %s | %s | %s | %s\n", t, fps, median, p99 > 0 ? 1000.0 / p99 : 0,
         worst, hitches, frame_ms, g, r, m, lim, thr[0] ? thr : "-", mach, cam, vcs[0] ? vcs : "vcache -");
+#ifdef _WIN32
+    if (diag_on()) diag_line(t, nf);
+#endif
     char lat[600];
     if (perfmon_lat_summary && perfmon_lat_summary(lat, sizeof lat)) LOG("[pc] latency t=%.0f: %s\n", t, lat);
 }

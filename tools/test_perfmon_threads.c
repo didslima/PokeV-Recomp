@@ -19,6 +19,10 @@
 Settings g_settings;
 bool kernel_thread_label(uint32_t tid, char *out, size_t n) { (void)tid, (void)out, (void)n; return false; }
 bool kernel_thread_waits(uint32_t tid, uint64_t *out) { (void)tid, (void)out; return false; }
+#ifdef _WIN32  // (the "[diag]" line's)
+const char *rt_version(void) { return "v0.0.0"; }
+bool plat_focus_times(uint64_t *user_ns, uint64_t *kernel_ns) { (void)user_ns, (void)kernel_ns; return false; }
+#endif
 bool plat_profile_focus(double dur, const char *path) { (void)dur, (void)path; return false; }
 bool plat_profile_threads(double dur, const uint32_t *tids, const char *const *labels, int n, const char *path) {
     (void)dur, (void)tids, (void)labels, (void)n, (void)path;
