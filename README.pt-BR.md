@@ -39,6 +39,9 @@ Charcadet em Zapapico e adiciona Sprigatito, Fuecoco e Quaxly às Tera Raids. Um
 A partir da v0.33.0, ela também traz os Pokémon de Hisui para a natureza de Paldea, coloca os Paradoxos do Disco Índigo
 da outra versão, Walking Wake e Iron Leaves nas Tera Raids, e permite conquistar sozinho os lendários do Snacksworth (beta).
 
+A v0.33.0 também adiciona a **Enquete do dia** à tela inicial: vote no seu favorito entre dois Pokémon e veja o que todos
+escolheram.
+
 Prefere o jogo original? Escolha **Vanilla**. Você pode mudar a opção ou selecionar recursos individuais em
 **Aprimoramentos**, na tela inicial. Os Pokémon capturados continuam no seu save se você voltar para Vanilla.
 
