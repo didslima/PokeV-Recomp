@@ -2136,9 +2136,9 @@ static CheatEntry g_cheats[] = {
     // seed: legal); event and black raids, raid partners and the den's seed in the save are never touched.
     {"tera_raid_shiny", CHEAT_CAT_SHINY, "Tera Raid Shiny Cheat", "Tera Raid Shiny Cheat",
      "Normal Paldea Tera Raids, offline: the raid Pokémon is shiny. Same species, stars and Tera Type; its IVs, nature, "
-     "ability and size are those of the shiny version. Not event or black raids.",
+     "ability and size are those of the shiny version. Not event or black raids, except the enhancement's Walking Wake and Iron Leaves (from the next start).",
      "Tera Raids normais de Paldea, offline: o Pokémon da raid é shiny. Mesma espécie, estrelas e Tera Type; IVs, "
-     "natureza, habilidade e tamanho são os da versão shiny. Não vale para raids de evento ou pretas.",
+     "natureza, habilidade e tamanho são os da versão shiny. Não vale para raids de evento ou pretas, exceto o Walking Wake e o Iron Leaves do aprimoramento (a partir da próxima abertura do jogo).",
      false, 0, 0, true, 0, false, false, true},
     // Exp. Share toggle: g_settings.exp_share (runtime/sv_plugin.c), also in F1 > Cheats. Forced off in Nuzlocke.
     {"exp_share", CHEAT_CAT_TRAINING, "Exp. Share", "Exp. Share",
@@ -2694,8 +2694,8 @@ static bool profile_prompt(float s, launcher::LauncherController &controller) {
         ImGui::TextUnformatted(TR("How do you want to play Scarlet and Violet?", "Como você quer jogar Scarlet e Violet?"));
         ImGui::Spacing();
         ImGui::TextWrapped("%s", TR("Vanilla: the original game, unchanged.", "Vanilla: o jogo original, sem mudanças."));
-        ImGui::TextWrapped("%s", TR("Complete Edition: the other version's exclusive wild Pokémon and Paradox Pokémon appear too, both of Charcadet's armors can be traded for, and Paldea's three starters and the other version's Indigo Disk Paradoxes are in Tera Raids.",
-                                    "Edição Completa: os Pokémon selvagens exclusivos e os Pokémon Paradoxo da outra versão também aparecem, dá para trocar pelas duas armaduras do Charcadet, e os três iniciais de Paldea e os Paradoxos do Disco Índigo da outra versão estão em Tera Raids."));
+        ImGui::TextWrapped("%s", TR("Complete Edition: the other version's exclusive wild Pokémon and Paradox Pokémon appear too, both of Charcadet's armors can be traded for, and Paldea's three starters, the other version's Indigo Disk Paradoxes, Walking Wake and Iron Leaves are in Tera Raids.",
+                                    "Edição Completa: os Pokémon selvagens exclusivos e os Pokémon Paradoxo da outra versão também aparecem, dá para trocar pelas duas armaduras do Charcadet, e os três iniciais de Paldea, os Paradoxos do Disco Índigo da outra versão, Walking Wake e Iron Leaves estão em Tera Raids."));
         ImGui::Spacing();
         ImGui::TextDisabled("%s", TR("It applies to both games. You can change this any time in Enhancements.",
                                      "Vale para os dois jogos. Dá para mudar quando quiser em Aprimoramentos."));

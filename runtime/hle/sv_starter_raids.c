@@ -1,5 +1,5 @@
-// Pokémon Scarlet / Violet: event Tera Raids of this recompilation's own, two switches of the start screen's Enhancements
-// page (both off by default):
+// Pokémon Scarlet / Violet: event Tera Raids of this recompilation's own, three switches of the start screen's Enhancements
+// page (all off by default):
 // - LARECOMP_SV_STARTER_RAIDS=1: Paldea's three starters. Nothing else in the game gives them but the one chosen on the
 //   first day: they are in none of its wild tables and in none of its raids. Each day three crystals of each of the three
 //   (STARTER_EACH) are among Paldea's 69, with the glow of an event: with one of each, a player looked into ten crystals and
@@ -9,7 +9,12 @@
 //   been met in Perrin's quest (both events "End" in the save: nothing of the story comes early), never shiny, as there.
 //   Looked at as the save is read: they are there from the start of the game after. LARECOMP_SV_PARADOX_RAIDS_ANY=1 (tests
 //   only): without the quest.
-// The save keeps one event, so the two share it: what is on is made into one, with its own number.
+// - LARECOMP_SV_WAKE_LEAVES_RAIDS=1: Walking Wake and Iron Leaves, both in both games, two crystals of each a day. The game
+//   only ever gave them in event raids sent by Nintendo (Wake to Scarlet, Leaves to Violet), for those who were there.
+//   Never shiny, as then, unless the Tera Raid Shiny Cheat is on (Cheats > Shiny, offline; sv_tera_raid_shiny.c leaves
+//   event raids alone, so it is said in our table: such a one never existed, PKHeX and HOME refuse it). Only once the save has the 5-star raids open (those events had 5 stars alone: the end of the
+//   game). LARECOMP_SV_WAKE_LEAVES_RAIDS_ANY=1 (tests only): before that too.
+// The save keeps one event, so they all share it: what is on is made into one, with its own number.
 //
 // The game has event raids of its own, and keeps the event it was last sent IN THE SAVE: a table of Pokémon, a table of
 // how many crystals each group of them gets, two of rewards, and the event's number. It draws from them at each change of
@@ -27,19 +32,22 @@
 #include "../rt.h"
 #include "enhancements.h"
 #include "sv_save_format.h"
+#include "sv_tera_raid_shiny.h"
 #include <sys/stat.h>
 #include <unistd.h>
 
 #define KEPT "raid_event_before.bin"
 #define KEPT_HEAD "raid event 1\n"
-// Ours: no other's (they are dates and a number too), one per content: the starters, the Paradoxes, both. Its raids are
+// Ours: no other's (they are dates and a number too), one per content: each mix of the three. Its raids are
 // numbered after it (so 100 apart). To change with the tables below (and the one before goes in ours(): a save with it gets
-// the new tables, and what KEPT holds stays the save's own event)
-enum { WITH_STARTERS = 1, WITH_PARADOXES = 2 };
-static const uint32_t EVENT_IDS[4] = {0, 2026122670u, 2026123100u, 2026123200u};
+// the new tables, and what KEPT holds stays the save's own event). Walking Wake and Iron Leaves shiny: SHINY more, so that
+// the cheat turned on or off makes the event anew
+enum { WITH_STARTERS = 1, WITH_PARADOXES = 2, WITH_WAKE_LEAVES = 4, MIXES = 8, SHINY = 50 };
+static const uint32_t EVENT_IDS[MIXES] = {0, 2026122670u, 2026123100u, 2026123200u, 2026123300u, 2026123400u, 2026123500u, 2026123600u};
 // (2026122610 and 2026122650: test builds', whose crystals of the first day had ordinary Pokémon in them, see GROUP_OF_KEY)
 static bool ours(uint32_t id) {
-    return id == EVENT_IDS[1] || id == EVENT_IDS[2] || id == EVENT_IDS[3] || id == 2026122610u || id == 2026122650u;
+    for (int i = 1; i < MIXES; i++) if (id == EVENT_IDS[i] || (i & WITH_WAKE_LEAVES && id == EVENT_IDS[i] + SHINY)) return true;
+    return id == 2026122610u || id == 2026122650u;
 }
 int fs_replace_file(const char *from, const char *to);  // runtime/services/fs.c
 
@@ -97,14 +105,15 @@ static const struct { uint8_t level, best_ivs, hidden; uint16_t hp; uint8_t shie
     {45, 3, 1, 1200, 40, 6567695200088031575ull, 6567695200088031575ull},
     {75, 4, 1, 2000, 30, 11960183969377646130ull, 11960183969377646130ull}};
 static const uint16_t STARTERS[3] = {906, 909, 912};  // Sprigatito, Fuecoco, Quaxly
-enum { NSTARS = 5, SPECIES = 5, STARTER_EACH = 3, PARADOX_EACH = 2, CRYSTALS_OURS = 3 * STARTER_EACH + 2 * PARADOX_EACH };
-enum { ANY_TERA = 1, IVS_BEST = 1, NO_RARE = 1 };
+static const uint16_t WAKE_LEAVES[2] = {980, 987};  // by the game's own numbers (1009, 1010 in the Pokédex)
+enum { NSTARS = 5, SPECIES = 7, STARTER_EACH = 3, PARADOX_EACH = 2, CRYSTALS_OURS = 3 * STARTER_EACH + 4 * PARADOX_EACH };
+enum { ANY_TERA = 1, IVS_BEST = 1, NO_RARE = 1, RARE = 2 };  // (rareType, 0: the game's odds)
 
 // What the event has: its species, each a group of its own, and how many crystals a day that one gets
 typedef struct {
     uint32_t id;
     int n;
-    struct { uint16_t species; uint8_t each; bool no_shiny; } of[SPECIES];
+    struct { uint16_t species; uint8_t each, rare; } of[SPECIES];
 } Content;
 
 // The other game's two, by the game's own numbers (not the Pokédex's: 1020 to 1023 there). 0: neither game
@@ -115,12 +124,15 @@ static const uint16_t *paradoxes(void) {
     if (g_program_id == 0x01008F6008C5E000ull) return IN_VIOLET;
     return NULL;
 }
-static Content content(int with) {
-    Content c = {EVENT_IDS[with], 0, {{0, 0, false}}};
+static Content content(int with, bool shiny) {
+    shiny = shiny && with & WITH_WAKE_LEAVES;
+    Content c = {EVENT_IDS[with] + (shiny ? SHINY : 0), 0, {{0, 0, 0}}};
     if (with & WITH_STARTERS)
         for (int i = 0; i < 3; i++) c.of[c.n].species = STARTERS[i], c.of[c.n++].each = STARTER_EACH;
     if (with & WITH_PARADOXES)
-        for (int i = 0; i < 2; i++) c.of[c.n].species = paradoxes()[i], c.of[c.n].each = PARADOX_EACH, c.of[c.n++].no_shiny = true;
+        for (int i = 0; i < 2; i++) c.of[c.n].species = paradoxes()[i], c.of[c.n].each = PARADOX_EACH, c.of[c.n++].rare = NO_RARE;
+    if (with & WITH_WAKE_LEAVES)
+        for (int i = 0; i < 2; i++) c.of[c.n].species = WAKE_LEAVES[i], c.of[c.n].each = PARADOX_EACH, c.of[c.n++].rare = shiny ? RARE : NO_RARE;
     return c;
 }
 
@@ -131,7 +143,7 @@ static void make_enemies(Out *o, const Content *c) {
     // species, form, sex, item, level, ball, moves' kind, 4 moves, Tera type, nature, ability, IVs' kind, IVs, how many best,
     // EVs, shiny, size's kind, size
     static const uint8_t MON[] = {44, 0, 0, 0, 4, 0, 0, 8, 12, 16, 20, 24, 0, 28, 32, 36, 46, 40, 0, 0, 0};
-    static const uint8_t NEVER_SHINY[] = {44, 0, 0, 0, 4, 0, 0, 8, 12, 16, 20, 24, 0, 28, 32, 36, 46, 40, 48, 0, 0};  // (and shiny)
+    static const uint8_t WITH_RARE[] = {44, 0, 0, 0, 4, 0, 0, 8, 12, 16, 20, 24, 0, 28, 32, 36, 46, 40, 48, 0, 0};  // (and shiny)
     // HP, shield: at which HP, time, for how long, damage to break it, (penalty: 2), damage through it: any, Tera, Terastallized; 6 extra actions
     static const uint8_t BOSS[] = {4, 6, 7, 8, 10, 0, 0, 11, 12, 13, 16, 20, 24, 28, 32, 36, 0, 0, 0};
     static const uint8_t NONE[7] = {0};
@@ -139,18 +151,18 @@ static void make_enemies(Out *o, const Content *c) {
     uint32_t entries = list(o, (uint32_t)total), raids[SPECIES * NSTARS], mons[SPECIES * NSTARS], bosses[NSTARS];
     for (int i = 0; i < total; i++) {
         int star = i % NSTARS;
-        bool no_shiny = c->of[i / NSTARS].no_shiny;
+        uint8_t rare = c->of[i / NSTARS].rare;
         uint32_t e = table(o, ENTRY, 1, 8, 4), r = raids[i] = table(o, RAID, sizeof RAID, 48, 8);
         uint8_t *p = o->p + r;
         point(o, entries + 4 * (uint32_t)i, e), point(o, e + 4, r);
         w32(p + 4, c->id + 1 + (uint32_t)i), w64(p + 8, STARS[star].fixed), w64(p + 16, STARS[star].drawn);
         w32(p + 24, (uint32_t)star + 1);
         p[44] = (uint8_t)(i / NSTARS + 1), p[45] = 20, p[46] = 1, p[47] = STARS[star].level;  // (1: as often as it is met)
-        uint32_t m = mons[i] = table(o, no_shiny ? NEVER_SHINY : MON, sizeof MON, no_shiny ? 52 : 48, 4);
+        uint32_t m = mons[i] = table(o, rare ? WITH_RARE : MON, sizeof MON, rare ? 52 : 48, 4);
         point(o, r + 28, m), p = o->p + m;
         w32(p + 4, STARS[star].level), w32(p + 24, ANY_TERA), w32(p + 28, STARS[star].hidden), w32(p + 32, IVS_BEST);
         w16(p + 44, c->of[i / NSTARS].species), p[46] = STARS[star].best_ivs;
-        if (no_shiny) w32(p + 48, NO_RARE);
+        if (rare) w32(p + 48, rare);
     }
     for (int k = 0; k < NSTARS; k++) {
         uint8_t *p = o->p + (bosses[k] = table(o, BOSS, sizeof BOSS, 40, 4));
@@ -205,6 +217,13 @@ static bool story_done(const Save *s, const char *event) {
     if (!find_block(s, (uint32_t)h, &b) || b.len < 4 || b.len > sizeof state) return false;
     block_xor(&b, state, b.p + b.head);
     return !memcmp(state, "End", 4);
+}
+
+// Has the save the 5-star raids open? A yes or no of its own (a block that is its type alone: 2 yes, 1 no)
+#define FIVE_STARS_KEY 0x9535f471u
+static bool five_stars(const Save *s) {
+    Block b;
+    return find_block(s, FIVE_STARS_KEY, &b) && b.type == 2;
 }
 
 // The event in the save goes and `event` (all five blocks, one after another) comes; its first n crystals are there at
@@ -266,6 +285,7 @@ void sv_starter_raids_save_read(const char *path, uint8_t *p, uint64_t size) {
     if (size < 1024 || size > 64 << 20) return;
     bool starters = rt_enhancement_on("LARECOMP_SV_STARTER_RAIDS");
     bool paradox = rt_enhancement_on("LARECOMP_SV_PARADOX_RAIDS") && paradoxes();
+    bool wake = rt_enhancement_on("LARECOMP_SV_WAKE_LEAVES_RAIDS") && paradoxes();  // (paradoxes(): either game)
     char kept[1100], backup[1100];
     Save s = {malloc(size), 0};
     uint8_t *event = calloc(1, EVENT_BYTES + 4), *at = event;
@@ -273,7 +293,7 @@ void sv_starter_raids_save_read(const char *path, uint8_t *p, uint64_t size) {
     if (!s.p || !event) goto done;
     memcpy(s.p, p, size);
     if (!save_open(&s, size) || !event_blocks(&s, b) || !change(&s, NULL, NULL, 0)) {
-        if (starters || paradox) LOG("[raids] the save isn't as expected: left as it is\n");
+        if (starters || paradox || wake) LOG("[raids] the save isn't as expected: left as it is\n");
         goto done;
     }
     uint8_t id[4];
@@ -285,7 +305,15 @@ void sv_starter_raids_save_read(const char *path, uint8_t *p, uint64_t size) {
             paradox = false;
         }
     }
-    Content c = content((starters ? WITH_STARTERS : 0) | (paradox ? WITH_PARADOXES : 0));
+    if (wake) {
+        const char *any = getenv("LARECOMP_SV_WAKE_LEAVES_RAIDS_ANY");
+        if (!(any && !strcmp(any, "1")) && !five_stars(&s)) {
+            LOG("[raids] Walking Wake and Iron Leaves wait: the 5-star raids aren't open in this save yet\n");
+            wake = false;
+        }
+    }
+    Content c = content((starters ? WITH_STARTERS : 0) | (paradox ? WITH_PARADOXES : 0) | (wake ? WITH_WAKE_LEAVES : 0),
+                        rt_sv_tera_raid_shiny_on());
     bool on = c.n;
     bool other = ours(rd32(id)) && rd32(id) != c.id;  // (ours, with something else in it: nothing of it to keep)
     if (on ? rd32(id) == c.id : !ours(rd32(id))) goto done;  // (already there, or never was)
@@ -309,7 +337,8 @@ void sv_starter_raids_save_read(const char *path, uint8_t *p, uint64_t size) {
         }
         memset(at = event, 0, EVENT_BYTES);
         for (int i = 0; i < EVENT_BLOCKS; at += BLOCKS[i++].len) if (!make(i, at, &c)) goto done;
-        LOG("[raids] in Paldea's Tera Raids:%s%s%s\n", starters ? " its starters" : "", paradox ? " the other game's Paradoxes" : "",
+        LOG("[raids] in Paldea's Tera Raids:%s%s%s%s\n", starters ? " its starters" : "", paradox ? " the other game's Paradoxes" : "",
+            wake ? (rt_sv_tera_raid_shiny_on() ? " Walking Wake and Iron Leaves (shiny)" : " Walking Wake and Iron Leaves") : "",
             other ? " (instead of what was there of ours)" : any ? " (the save's own event is kept)" : "");
     } else {
         bool back = kept_read(kept, event);
