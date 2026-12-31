@@ -9,6 +9,10 @@ bool bind_settings_load(const char *key, const char *val) { (void)key; (void)val
 void bind_settings_save(FILE *file) { (void)file; }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "save-pt")) {
+        settings_load();
+        return settings_save_checked() ? 0 : 1;
+    }
     if (argc == 2 && !strcmp(argv[1], "install-dirs")) {
         settings_load();
         assert(!strcmp(g_settings.game_dir_violet, "/SSD A/Violet"));

@@ -1,11 +1,51 @@
 # Vulkan path tracing
 
+## Enable path tracing in the Video settings
+
+Path tracing (PT) is experimental and off by default. You need a Vulkan GPU
+and driver with ray queries, acceleration structures, buffer device addresses
+and geometry shaders. This pack was tested with Scarlet.
+
+1. Open **Video** in the launcher settings or press **F1** in game and open **Video**.
+   Scroll to **Path tracing** at the bottom of the page, below **Compatibility**.
+2. Select **Download pack** to open [Scarlet PBR on Nexus Mods](https://www.nexusmods.com/pokemonscarletandviolet/mods/85).
+   Download the complete pack in your browser. The app does not download any files.
+3. Select **Open folder**. Extract the files into that folder. You should see
+   `pack.txt`, the `.dds` files and the `.png` files together in `textures/hd`
+   under the active data directory. If the archive already includes folders,
+   copy the contents of its HD folder. Keep a backup of any previous pack.
+4. Select **PBR textures** to check again. When it says **Ready**, select **Look**.
+   **Realistic PT** uses traced lighting, shadows and reflections. **Painted PT**
+   uses the same pack and adds illustrated edges, shading and brushwork.
+5. Close the settings to save, quit the application completely and reopen it.
+   Returning to the title screen alone cannot reconfigure the Vulkan device.
+   To switch back, choose **Off** and repeat this step.
+
+Start with **1** light sample, the **Built-in** denoiser and **35 mm** path relief.
+More samples cost GPU time. **12 mm** reduces foot clipping on stepping stones.
+**70 mm** can hide small feet. On Windows, **NVIDIA RR** requests Ray Reconstruction
+with a built-in fallback. In Painted PT, lower **Paint strength** for more surface detail.
+Optional painted maps are detected under `textures/painted/Combined120` and
+`textures/painted/Maps` on restart. Both looks work with just the PBR pack.
+
+| What the menu says | What to do |
+|---|---|
+| Missing or Nested folder | Check that the manifest is at `textures/hd/pack.txt`. Move the files up if you see `hd/hd` or `hd/textures/hd`. |
+| Incomplete or Incompatible | Extract the complete compatible pack again. The standard HD upscaler alone cannot generate the required maps. |
+| Unavailable | Check your GPU and Vulkan driver. |
+| External | Start the app directly to use the menu. A scripted renderer launch has priority. |
+
+The quick check reads the manifest, counts at least 12,610 distinct map names
+and checks representative colour, normal, material and height files.
+It runs again at startup when PT is selected. If it fails, the app keeps
+standard lighting. For a full integrity check, use the verifier below.
+
 ## Play Scarlet with the integrated preset
 
 From the repository root, pass the path to your built executable. Use
 your normal data directory and an existing Scarlet installation. The
-preset applies to the child process only. Launching normally leaves
-path tracing off.
+preset applies to the child process only and overrides the saved look.
+Launching normally uses the saved Video settings.
 
 Add `--stylized` before the executable to combine the soft outdoor
 actor ramp (0.72), skin, coat, eye and fabric responses, extra native

@@ -46,6 +46,20 @@ with tempfile.TemporaryDirectory() as directory:
                    sdl_ldflags,
                    cwd=ROOT, check=True)
     paths = directory / 'folders.ini'
+    # Parse, normalize and persist all five controls twice using the native parser.
+    for raw, expected in [
+            ('', ('off', 1, 35, 100, 0)),
+            ('pt_look = painted\npt_paths = 3\npt_relief_mm = 12\npt_paint_percent = 60\npt_rr = 1\n',
+             ('painted', 3, 12, 60, 1)),
+            ('pt_look = realistic\npt_relief_mm = 70\n', ('realistic', 1, 70, 100, 0)),
+            ('pt_look = invalid\npt_paths = 0\npt_relief_mm = 90\npt_paint_percent = 101\npt_rr = 2\n',
+             ('off', 1, 35, 100, 0))]:
+        paths.write_text(raw)
+        for _ in range(2):
+            subprocess.run([str(exe), 'save-pt'], env=dict(os.environ, LARECOMP_SETTINGS=str(paths)), check=True)
+            lines = paths.read_text().splitlines()
+            for key, value in zip(('look', 'paths', 'relief_mm', 'paint_percent', 'rr'), expected):
+                assert f'pt_{key} = {value}' in lines, (key, lines)
     paths.write_text("game_dir_violet = /SSD A/Violet\ngame_dir_scarlet = /SSD B/Scarlet\n")
     for _ in range(2):
         subprocess.run([str(exe), 'install-dirs'], env=dict(os.environ, LARECOMP_SETTINGS=str(paths)), check=True)

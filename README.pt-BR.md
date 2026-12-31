@@ -130,6 +130,13 @@ aqui. Um `.nup` que já tem a DLC não precisa de mais nada.
 
 **4. Clique em Jogar.** Pressione **F1** a qualquer momento para abrir as configurações.
 
+**O traçado de caminhos opcional para Scarlet** fica no fim de **F1 → Vídeo** no Vulkan.
+Escolha **Baixar pacote** para obter as [texturas PBR no Nexus Mods](https://www.nexusmods.com/pokemonscarletandviolet/mods/85).
+Use **Abrir pasta** e extraia os arquivos de modo que `textures/hd/pack.txt` fique junto das texturas.
+Selecione **Texturas PBR** para verificar a instalação. Quando aparecer **Pronto**, escolha **Realistic PT**
+ou **Painted PT**, feche as configurações e reinicie o aplicativo.
+[Guia em inglês](docs/RAY-QUERY.md#enable-path-tracing-in-the-video-settings).
+
 **Geração de quadros (2x, experimental)** fica em **F1 > Vídeo**, desligada por padrão. Escolha AMD FSR 3 ou NVIDIA DLSS.
 A geração de quadros DLSS exige uma GeForce RTX série 40 ou mais recente compatível e um reinício após a seleção.
 Obtenha a biblioteca de modelo no [SDK NVIDIA DLSS](https://github.com/NVIDIA/DLSS/releases).

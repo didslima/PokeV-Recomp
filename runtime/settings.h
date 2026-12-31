@@ -49,6 +49,12 @@ extern const char *const g_language_names[N_LANGUAGES];  // for the menu ("Auto"
 // Read when the game mounts its files: a change applies from the next start.
 enum { UNITS_AUTO = 0, UNITS_IMPERIAL = 1, UNITS_METRIC = 2, N_UNITS };
 
+enum { PT_OFF, PT_REALISTIC, PT_PAINTED };
+typedef struct {
+    int look, paths, relief_mm, paint_percent;
+    bool rr;
+} PtOptions;
+
 typedef struct {
     int aspect;          // ASPECT_*: unlocked = fill the window (wider/taller views), original = 16:9 with bars
     bool fullscreen;
@@ -96,6 +102,7 @@ typedef struct {
     bool water_caustics; // water: moving light patterns on the floor under it
     bool water_vivid;    // water: a more turquoise, slightly glowing look (stylized; off: the game's colours)
     bool tex_hd, tex_dump;  // HD texture packs (textures/hd) on; dump the game's textures (textures/dump): vulkan/textures.c
+    PtOptions pt;  // Vulkan device and material choices, read at process start
     int shadow_res;    // 1-4: shadow maps drawn at that many times the game's size, from the next start (vulkan/textures.c)
     int shadow_sharp;  // 1-4: the game's shadow filter that many times narrower, up to shadow_res (vulkan/exec.c)
     bool dpad_move;      // the d-pad (and arrow keys) move Link like the stick

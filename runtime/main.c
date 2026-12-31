@@ -15,6 +15,7 @@
 #include "game_identity.h"
 #include "save_lock.h"
 #include "settings.h"
+#include "pt_preset.h"
 #include "hle.h"
 #include "kernel.h"
 #include "rando.h"
@@ -490,6 +491,14 @@ int main(int argc, char **argv) {
         cli_game_slot = slot;
     }
     rt_paths_init();  // the data root becomes the working directory (runtime/paths.h)
+#ifndef RT_METAL
+    // The launcher can create the Vulkan device before boot(). A return
+    // to the title screen does not recreate the process or its ENV caches.
+    if (!prepare) {
+        settings_load();
+        pt_startup();
+    }
+#endif
     static char resolved_root[1024];
     if (!explicit_root) {
         if (prepare) {

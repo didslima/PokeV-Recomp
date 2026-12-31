@@ -57,6 +57,7 @@ Settings g_settings = {
     .sv_shiny_rate_violet = 64,   // Per-game multiplier for Pokémon Violet
     .sv_shiny_rate_scarlet = 64,  // Per-game multiplier for Pokémon Scarlet
     .tex_hd = true,
+    .pt = { .look = PT_OFF, .paths = 1, .relief_mm = 35, .paint_percent = 100 },
     .shadow_res = 1,
     .shadow_sharp = 1,
     .gtao = 0,
@@ -541,6 +542,12 @@ void settings_load(void) {
         else if (!strcmp(key, "operation_mode")) g_settings.opmode = !strcmp(val, "handheld") ? 2 : !strcmp(val, "docked") ? 1 : 0;
         else if (!strcmp(key, "dynamic_res")) g_settings.game_drs = !strcmp(val, "game");
         else if (!strcmp(key, "tex_hd")) g_settings.tex_hd = atoi(val) != 0;
+        else if (!strcmp(key, "pt_look")) g_settings.pt.look = !strcmp(val, "painted") ? PT_PAINTED :
+                                                              !strcmp(val, "realistic") ? PT_REALISTIC : PT_OFF;
+        else if (!strcmp(key, "pt_paths")) { int v = atoi(val); g_settings.pt.paths = v >= 1 && v <= 3 ? v : 1; }
+        else if (!strcmp(key, "pt_relief_mm")) { int v = atoi(val); g_settings.pt.relief_mm = v == 12 || v == 70 ? v : 35; }
+        else if (!strcmp(key, "pt_paint_percent")) { int v = atoi(val); g_settings.pt.paint_percent = v >= 10 && v <= 100 ? v : 100; }
+        else if (!strcmp(key, "pt_rr")) g_settings.pt.rr = atoi(val) == 1;
         else if (!strcmp(key, "shadow_resolution")) { int v = atoi(val); g_settings.shadow_res = v < 1 ? 1 : v > 4 ? 4 : v; }
         else if (!strcmp(key, "shadow_sharpness")) { int v = atoi(val); g_settings.shadow_sharp = v < 1 ? 1 : v > 4 ? 4 : v; }
         else if (!strcmp(key, "ambient_occlusion")) { int v = atoi(val); g_settings.gtao = v < 0 ? 0 : v > 3 ? 3 : v; }
@@ -760,6 +767,10 @@ static bool write_settings(FILE *f) {
     fprintf(f, "operation_mode = %s\n", g_settings.opmode == 2 ? "handheld" : g_settings.opmode == 1 ? "docked" : "auto");
     fprintf(f, "dynamic_res = %s\n", g_settings.game_drs ? "game" : "off");
     fprintf(f, "tex_hd = %d\n", g_settings.tex_hd);
+    fprintf(f, "pt_look = %s\n", g_settings.pt.look == PT_PAINTED ? "painted" :
+                                 g_settings.pt.look == PT_REALISTIC ? "realistic" : "off");
+    fprintf(f, "pt_paths = %d\npt_relief_mm = %d\npt_paint_percent = %d\npt_rr = %d\n",
+            g_settings.pt.paths, g_settings.pt.relief_mm, g_settings.pt.paint_percent, g_settings.pt.rr);
     fprintf(f, "shadow_resolution = %d\n", g_settings.shadow_res);
     fprintf(f, "shadow_sharpness = %d\n", g_settings.shadow_sharp);
     fprintf(f, "ambient_occlusion = %d\n", g_settings.gtao);

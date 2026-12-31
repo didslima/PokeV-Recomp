@@ -310,6 +310,7 @@ jobs:
             tools/test_hang_watch.py
             tools/test_hd_pack.py
             tools/test_hd_read.py
+            tools/test_pt_preset.py
             tools/test_kernel_spin.py
             tools/test_link_battle_exp.py
             tools/test_lua_abort_message.py

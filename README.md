@@ -128,6 +128,13 @@ that already has the DLC needs nothing else.
 
 **4. Click Play.** Press **F1** at any time for the settings.
 
+**Optional path tracing for Scarlet** is at the bottom of **F1 → Video** on Vulkan.
+Choose **Download pack** for the [PBR textures on Nexus Mods](https://www.nexusmods.com/pokemonscarletandviolet/mods/85).
+Use **Open folder** and extract the files so `textures/hd/pack.txt` sits alongside the texture files.
+Select **PBR textures** to check the installation. When it says **Ready**, choose **Realistic PT** or
+**Painted PT**, close the settings, then quit and reopen the app.
+[Setup and troubleshooting](docs/RAY-QUERY.md#enable-path-tracing-in-the-video-settings).
+
 **Frame Generation (2x, experimental)** is under **F1 > Video**, off by default. Choose AMD FSR 3 or NVIDIA DLSS.
 DLSS Frame Generation requires a supported GeForce RTX 40-series or newer GPU and a restart after selecting it.
 Get the model library from the [NVIDIA DLSS SDK](https://github.com/NVIDIA/DLSS/releases).

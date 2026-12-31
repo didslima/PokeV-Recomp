@@ -13,6 +13,7 @@
 #include "../../platform.h"
 #include "../../rt.h"  // (HEAP_MAX: lazy_heap_predicted)
 #include "../../settings.h"
+#include "../../pt_preset.h"
 #include "../../ui/menu.h"
 #include "framegen.h"
 #include "../rqueue.h"
@@ -665,7 +666,7 @@ static void create_device(void) {
                 has_ext(ep, ne, VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
     const char *ray_opt = ENV("LARECOMP_RAY_QUERY");
     bool ray_requested = ray_opt && atoi(ray_opt);
-    bool ray_ext = ray_requested && has_ext(ep, ne, VK_KHR_RAY_QUERY_EXTENSION_NAME) &&
+    bool ray_ext = has_ext(ep, ne, VK_KHR_RAY_QUERY_EXTENSION_NAME) &&
                    has_ext(ep, ne, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
                    has_ext(ep, ne, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
     vk_dlaa_device_exts(g_vk.inst, g_vk.phys, ep, ne, ext, &n_ext, 40);  // (DLAA: what NGX needs; room left for the ones added below)
@@ -707,7 +708,9 @@ static void create_device(void) {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR, .pNext = &have_as};
     if (ray_ext) have.pNext = &have_rq;
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &have);
-    g_vk.ray_query = ray_ext && have_as.accelerationStructure && have_rq.rayQuery && have12.bufferDeviceAddress;
+    bool ray_capable = ray_ext && have_as.accelerationStructure && have_rq.rayQuery && have12.bufferDeviceAddress;
+    pt_device_capabilities(ray_capable && have.features.geometryShader);
+    g_vk.ray_query = ray_requested && ray_capable;
     if (ray_requested && !g_vk.ray_query) LOG("[ray] unavailable on this device, keeping raster lighting\n");
     x_rb2 = x_rb2 && have.features.robustBufferAccess && have_rb2.robustBufferAccess2 && have_rb2.robustImageAccess2;
     if (x_rb2) ext[n_ext++] = VK_EXT_ROBUSTNESS_2_EXTENSION_NAME;
@@ -2020,7 +2023,9 @@ void vk_frame_end(const char *shot_path) {
         snprintf(j->path, sizeof j->path, "%s", shot_path);
         j->px = malloc((size_t)j->w * j->h * 4);
         memcpy(j->px, shot.ptr, (size_t)j->w * j->h * 4);
-        SDL_Thread *t = SDL_CreateThread(shot_thread, "png", j);
+        // A one-shot menu capture exits immediately after vk_frame_end.
+        // Finish the PNG before _exit can interrupt the encoder.
+        SDL_Thread *t = getenv("LARECOMP_EXIT_AFTER_SHOT") ? NULL : SDL_CreateThread(shot_thread, "png", j);
         if (t) SDL_DetachThread(t);
         else shot_thread(j);
     }
@@ -2724,6 +2729,7 @@ void ui_window_init(void) {
     vk_shaders_init();
     if (g_vk.ray_query) g_vk.ray_query = vk_ray_probe();
     if (g_vk.ray_query && g_vk.gs) vk_ray_capture_init();
+    pt_device_status(vk_ray_world, vk_rr_available());
 }
 
 SDL_Window *ui_window(void) { return window; }
