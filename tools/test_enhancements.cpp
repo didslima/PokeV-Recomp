@@ -21,7 +21,8 @@ using namespace launcher;
 #define PARADOXES "LARECOMP_SV_PARADOX_RAIDS"
 #define HISUI "LARECOMP_SV_HISUI_FORMS"
 #define LEGENDARY "LARECOMP_SV_OPPOSITE_LEGENDARY"
-static const char *const ALL[] = {EXCLUSIVES, PAST, FUTURE, ARMOR, STARTERS, PARADOXES, LEGENDARY, HISUI};
+#define SNACKS "LARECOMP_SV_SNACK_LEGENDARIES"
+static const char *const ALL[] = {EXCLUSIVES, PAST, FUTURE, ARMOR, STARTERS, PARADOXES, SNACKS, LEGENDARY, HISUI};
 static std::string root;
 extern "C" const char *rt_data_root(void) { return root.c_str(); }
 
@@ -42,7 +43,7 @@ static std::set<std::string> booted(const char *slot) {
 int main(int argc, char **argv) {
     assert(argc == 2);
     root = argv[1];
-    const std::set<std::string> none, complete = {EXCLUSIVES, PAST, FUTURE, ARMOR, STARTERS, PARADOXES, HISUI};
+    const std::set<std::string> none, complete = {EXCLUSIVES, PAST, FUTURE, ARMOR, STARTERS, PARADOXES, SNACKS, HISUI};
     for (const char *game : {"scarlet", "violet"}) {
         // the original game: nothing chosen yet, Vanilla (also with choices kept from Custom), a damaged file
         profile(nullptr), assert(booted(game) == none);
@@ -55,7 +56,7 @@ int main(int argc, char **argv) {
         // Custom: what was picked and no more, one the program doesn't know left alone
         cfg.active_profile = GameplayProfileKind::Custom;
         const std::pair<const char *, std::set<std::string>> one[] = {{"unified-encounters", {EXCLUSIVES}}, {"paradox-pokemon", {PAST, FUTURE}},
-            {"armor-exchange", {ARMOR}}, {"starter-raids", {STARTERS}}, {"paradox-raids", {PARADOXES}},
+            {"armor-exchange", {ARMOR}}, {"starter-raids", {STARTERS}}, {"paradox-raids", {PARADOXES}}, {"snack-legendaries", {SNACKS}},
             {kHisuiFormsId, {HISUI}}, {kOppositeLegendaryId, {LEGENDARY}}, {"of-a-newer-version", {}}};
         for (const auto &o : one) {
             cfg.custom_enabled_ids = {o.first};
@@ -67,7 +68,7 @@ int main(int argc, char **argv) {
     GameplayProfileConfig cfg;
     cfg.active_profile = GameplayProfileKind::CompleteEdition;
     assert(save_gameplay_profile_file(root + "/gameplay_profiles.ini", cfg));
-    for (const char *off : {"0", "2", "yes"}) setenv(ARMOR, off, 1), assert(booted("violet") == (std::set<std::string>{EXCLUSIVES, PAST, FUTURE, STARTERS, PARADOXES, HISUI}));
+    for (const char *off : {"0", "2", "yes"}) setenv(ARMOR, off, 1), assert(booted("violet") == (std::set<std::string>{EXCLUSIVES, PAST, FUTURE, STARTERS, PARADOXES, SNACKS, HISUI}));
     unsetenv(ARMOR), assert(booted("violet") == complete);
     rt_enhancements_clear();
     for (const char *e : ALL) assert(!rt_enhancement_on(e));

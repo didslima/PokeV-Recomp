@@ -45,7 +45,7 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
 - `runtime/hle/sv_iv_judge.c`: the Boxes' Judge from the start of the game, with the IVs as numbers (F1 > Cheats, off by
   default; `LARECOMP_SV_IV_JUDGE=1/0`). The save's own flag for it is never changed.
 - `runtime/ui/launcher/domain/enhancements.cpp`: the gameplay enhancements of the start screen's Enhancements page (unified
-  encounters, Paradox Pokémon, armor exchanges, starters and DLC Paradoxes in Tera Raids, the other version's legendary) and the runtime switch(es) each one is.
+  encounters, Paradox Pokémon, armor exchanges, starters and DLC Paradoxes in Tera Raids, Snacksworth's legendaries, the other version's legendary) and the runtime switch(es) each one is.
   The choice is a profile in `gameplay_profiles.ini`, read at each boot (`rt_enhancements_load`, also without the start
   screen); the runtime asks `rt_enhancement_on("LARECOMP_SV_...")` (`runtime/hle/enhancements.h`): the variable goes first
   where it is set (exactly `1` on, else off). Default Vanilla: none; the first Play asks once,
@@ -59,6 +59,9 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
   exchanges in one game, by who is talked to. The other game's person is let in and placed on the free one of two spots
   (the map's, and one by the fountain); this game's own is never moved. The game saves where they stand, so the same save
   in the other game shows its own person by the fountain. `[crossver]` log lines. `tools/test_sv_cross_version.py`.
+  Also there: Snacksworth's 25 legendaries all by solo quests (`LARECOMP_SV_SNACK_LEGENDARIES=1`, off by default, on the
+  Enhancements page as beta, part of Complete Edition): the two solo marks of the game's table answered true to the script that reads it (at each talk).
+  Alone, the game has 13 of them (the rest are group quests). `[legends]` log lines.
 - `runtime/hle/sv_starter_raids.c`: event Tera Raids of our own, two switches, both off by default, on the Enhancements page:
   Paldea's starters, three crystals of each a day (`LARECOMP_SV_STARTER_RAIDS=1`), and the other game's two Indigo Disk
   Paradoxes, two of each a day, never shiny (`LARECOMP_SV_PARADOX_RAIDS=1`; only once this game's own two of Perrin's quest

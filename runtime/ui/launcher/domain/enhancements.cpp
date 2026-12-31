@@ -18,6 +18,7 @@ const struct { const char *id, *env; } kSwitches[] = {
     {"armor-exchange", "LARECOMP_SV_CROSS_VERSION_ARMOR"},
     {"starter-raids", "LARECOMP_SV_STARTER_RAIDS"},
     {"paradox-raids", "LARECOMP_SV_PARADOX_RAIDS"},
+    {"snack-legendaries", "LARECOMP_SV_SNACK_LEGENDARIES"},
     {kOppositeLegendaryId, "LARECOMP_SV_OPPOSITE_LEGENDARY"},
     {kHisuiFormsId, "LARECOMP_SV_HISUI_FORMS"},
 };
@@ -63,6 +64,10 @@ const std::vector<EnhancementDescriptor> &built_in_enhancements() {
         make("paradox-raids", UI_TR("The other version's Paradoxes in Tera Raids", "Paradoxos da outra versão em Tera Raids"),
              UI_TR("Gouging Fire and Raging Bolt in Violet, Iron Boulder and Iron Crown in Scarlet: after you meet your own two in Perrin's quest, two glowing crystals of each are in Paldea each day, from the next time you start the game. Never shiny, as in the quest.",
                    "Gouging Fire e Raging Bolt no Violet, Iron Boulder e Iron Crown no Scarlet: depois de encontrar os seus dois na missão da Perrin, há dois cristais brilhantes de cada um em Paldea por dia, a partir da próxima vez que você abrir o jogo. Nunca shiny, como na missão."),
+              EnhancementCategory::Encounters, true),
+        make("snack-legendaries", UI_TR("Snacksworth's legendaries, alone (beta)", "Lendários do Snacksworth sozinho (beta)"),
+             UI_TR("In the Indigo Disk, all of Snacksworth's legendaries are earned by solo quests, without a Union Circle: also the other version's, and Rayquaza, Kyurem and Necrozma.",
+                   "No Indigo Disk, todos os lendários do Snacksworth são conquistados por missões solo, sem Union Circle: também os da outra versão, além de Rayquaza, Kyurem e Necrozma."),
              EnhancementCategory::Encounters, true),
         // (not in Complete Edition while it is a prototype: nobody has tried it in the game on Windows or macOS)
         make(kOppositeLegendaryId, UI_TR("The other version's legendary", "O lendário da outra versão"),

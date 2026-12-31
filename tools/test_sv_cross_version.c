@@ -220,7 +220,36 @@ static void test_person(void) {
     logs = 0;
 }
 
+// ---- Snacksworth's table: the solo marks, told as true to its reader and to nobody else
+#define SNACKS "LARECOMP_SV_SNACK_LEGENDARIES"
+static const Fn READER = {60398, 75, 56};
+void sv_cross_version_reset(void);
+static int told(Fn f, int tag, uint32_t n) {  // the getter's boolean, as the script gets it
+    c_call(called(base(), f, 0), 0, tag);
+    rt_sv_move_arrival(L, 0x7001234560ull, cci, n);
+    return *B(result + 8);
+}
+static void test_snacks(void) {
+    static const Fn A = {60398, 75, 56}, Bm = {60398, 75, 60};
+    static const Fn OTHERS[] = {{60398, 75, 64}, {60398, 75, 68}, {60398, 75, 55}, {60398, 74, 56}, {60397, 75, 56}, {61040, 76, 56}};
+    logs = 0;
+    unsetenv(SNACKS), assert(told(A, 0x01, 1) == 0x01 && told(Bm, 0x01, 1) == 0x01);
+    setenv(SNACKS, "0", 1), assert(told(A, 0x01, 1) == 0x01 && !logs);
+    setenv(SNACKS, "1", 1);
+    assert(told(A, 0x01, 1) == 0x11 && told(Bm, 0x01, 1) == 0x11 && logs == 1);
+    assert(told(A, 0x11, 1) == 0x11 && logs == 1);  // (true already)
+    for (size_t i = 0; i < sizeof OTHERS / sizeof *OTHERS; i++) assert(told(OTHERS[i], 0x01, 1) == 0x01);  // (the group marks too)
+    assert(told(READER, 0x01, 0) == 0x01 && told(READER, 0x01, 2) == 0x01);
+    assert(told(READER, 3, 1) == 3 && told(READER, 0, 1) == 0);  // (no boolean: not a mark)
+    assert(logs == 1);
+    setenv(SNACKS, "0", 1), assert(told(A, 0x01, 1) == 0x01);
+    sv_cross_version_reset(), setenv(SNACKS, "1", 1), assert(told(A, 0x01, 1) == 0x11 && logs == 2);  // (said again in a new game)
+    logs = 0;
+}
+
 int main(void) {
+    test_snacks();
+    unsetenv(SNACKS);
     test_person();
     unsetenv(FLAG);
     u64 man = event("sub_025", MAN), woman = event("sub_025", WOMAN);
