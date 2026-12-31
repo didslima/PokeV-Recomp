@@ -97,6 +97,9 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
   whether the player has a Koraidon / Miraidon in the party or the 32 boxes, whatever it came from
   (`sv_opposite_save_owned`; the one they ride, form argument 1, isn't counted); then nobody stands there either.
   The save's format: `sv_save_format.h`. `tools/test_sv_opposite_save.py`.
+- `runtime/ui/battle_poll.cpp` + `tools/presence-worker/battle.js`: the start screen's "Daily Poll" (`battle` in the code: two Pokémon, one vote,
+  counts only for who has voted, 3 days of history, pairs listed in the worker; `battle_poll` in the settings). A button in
+  the status bar opens it (`launcher/views/battle_view.cpp`). The worker needs a deploy to change. `tools/test_battle_poll.py`.
 - `runtime/nvn/vulkan/device.c`: present, `[mem]` and `[scale]` log lines, screenshots.
 - `runtime/nvn/maxwell/translate.c`: Maxwell shader -> GLSL/MSL.
 - `runtime/ui/launcher.mm`: the start screen (game-file setup, save import, update check).

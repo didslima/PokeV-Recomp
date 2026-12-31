@@ -189,6 +189,8 @@ typedef struct {
     char net_redirect_host[128];  // optional hostname/endpoint redirect for NPLN/Nintendo hosts (only when net_enabled)
     char net_ca_file[512];        // optional additional CA PEM file for TLS verification (never disables verification)
     bool online_presence;         // anonymous 1-per-machine online counter in the launcher (on by default; click pill to toggle)
+    bool battle_poll;             // the start screen's "battle of the day" card (battle_poll.h; on by default)
+    int battle_seen;              // the last day whose battle was looked at (a dot on its button until then)
 } Settings;
 
 
