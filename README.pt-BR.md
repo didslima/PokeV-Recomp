@@ -36,6 +36,9 @@ Encontre os Pokémon selvagens exclusivos da outra versão em Paldea, Kitakami e
 também traz os Pokémon Paradoxo do passado e do futuro para a Área Zero, permite trocar pelas duas armaduras de
 Charcadet em Zapapico e adiciona Sprigatito, Fuecoco e Quaxly às Tera Raids. Um só jogo pode ter Armarouge e Ceruledge.
 
+A partir da v0.33.0, ela também traz os Pokémon de Hisui para a natureza de Paldea, coloca os Paradoxos do Disco Índigo
+da outra versão, Walking Wake e Iron Leaves nas Tera Raids, e permite conquistar sozinho os lendários do Snacksworth (beta).
+
 Prefere o jogo original? Escolha **Vanilla**. Você pode mudar a opção ou selecionar recursos individuais em
 **Aprimoramentos**, na tela inicial. Os Pokémon capturados continuam no seu save se você voltar para Vanilla.
 
@@ -239,7 +242,8 @@ Não, mas você precisa ter liberado o Torneio da Academia (Academy Ace Tourname
 
 Sim, a partir da v0.28.0. Escolha **Edição Completa** em **Aprimoramentos**, na tela inicial: os Pokémon selvagens e os Pokémon
 Paradoxo da outra versão também aparecem, e dá para trocar pelas duas armaduras do Charcadet. A partir da v0.29.0, Sprigatito,
-Fuecoco e Quaxly também estão nas Tera Raids. **Vanilla** é o jogo original.
+Fuecoco e Quaxly também estão nas Tera Raids. A partir da v0.33.0, também os Paradoxos do Disco Índigo da outra versão, Walking Wake e Iron Leaves; os Pokémon de
+Hisui aparecem na natureza, e os lendários do Snacksworth podem ser conquistados sozinho (beta). **Vanilla** é o jogo original.
 
 </details>
 
