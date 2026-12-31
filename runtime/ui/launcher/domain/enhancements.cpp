@@ -18,6 +18,7 @@ const struct { const char *id, *env; } kSwitches[] = {
     {"armor-exchange", "LARECOMP_SV_CROSS_VERSION_ARMOR"},
     {"starter-raids", "LARECOMP_SV_STARTER_RAIDS"},
     {kOppositeLegendaryId, "LARECOMP_SV_OPPOSITE_LEGENDARY"},
+    {kHisuiFormsId, "LARECOMP_SV_HISUI_FORMS"},
 };
 
 struct Text { const char *en, *pt; };
@@ -45,6 +46,10 @@ const std::vector<EnhancementDescriptor> &built_in_enhancements() {
         make("paradox-pokemon", UI_TR("Paradox Pokémon of both versions", "Pokémon Paradoxo das duas versões"),
              UI_TR("The other version's Paradox Pokémon also appear in Area Zero.",
                    "Os Pokémon Paradoxo da outra versão também aparecem na Área Zero."),
+             EnhancementCategory::Encounters, true),
+        make(kHisuiFormsId, UI_TR("Hisuian Pokémon", "Pokémon de Hisui"),
+             UI_TR("Hisuian forms, and Pokémon first seen in Hisui such as Wyrdeer and Ursaluna, also appear in the wild in Paldea. The ones you catch stay in your save.",
+                   "Formas de Hisui, e Pokémon vistos primeiro em Hisui como Wyrdeer e Ursaluna, também aparecem na natureza em Paldea. Os que você capturar ficam no seu save."),
              EnhancementCategory::Encounters, true),
         make("armor-exchange", UI_TR("Both armor exchanges", "As duas trocas de armadura"),
              UI_TR("In Zapapico, both people are there: one trades for the Auspicious Armor, the other for the Malicious Armor. Charcadet can evolve into Armarouge and Ceruledge in one game.",

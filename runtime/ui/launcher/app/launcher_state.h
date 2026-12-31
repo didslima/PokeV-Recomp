@@ -141,6 +141,7 @@ struct LauncherAppState {
     ResolvedGameplayProfile resolved_profile[kGameSlotCount];
     // The other version's legendary (kOppositeLegendaryId) needs a file made from the player's game files first
     enum class ScenePrep { None, Making, Ready, Failed } opposite_scene[kGameSlotCount] = {};
+    ScenePrep hisui_table[kGameSlotCount] = {};  // (kHisuiFormsId: the same, for its encounter table)
 
     BuildStateSnapshot build;
     DlcSnapshot dlc;                                         // "Add DLC": the running import, how each game's last one went

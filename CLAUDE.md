@@ -64,6 +64,11 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
   from it each day, also offline: ours is put in the bytes the game has just read, never in the file. The save's own event
   goes to `save_0/raid_event_before.bin` and comes back when off. Its tables changed: a new `EVENT_ID`, the old one in
   `ours()`. `[starters]` log lines. `tools/test_sv_starter_raids.py`.
+- `runtime/hle/sv_hisui_forms.c`: Hisuian forms and 899-904 in Paldea's wild (`LARECOMP_SV_HISUI_FORMS=1`, off by default,
+  on the Enhancements page). The game's Paldea table with 22 rows added, a layer after the mods
+  (`cache/hisui_forms/`, made by `tools/za/sv_hisui_forms.py` from the player's files: each row a copy of one of the
+  game's, half as frequent; no mod's data). `sv_encounters.c` doesn't count those rows (`sv_hisui_row`). Rows changed: new
+  `TABLE_SIZE` / `TABLE_FNV`. `[hisui]` log lines. `tools/test_sv_hisui_forms.py`.
 - `runtime/hle/sv_opposite_legendary.c`: a prototype (`LARECOMP_SV_OPPOSITE_LEGENDARY=1`, off by default, on the Enhancements page but not in Complete Edition):
   Area Zero's second legendary (event `sub_018`) once more as the other game's, after this game's own is caught (from
   the next start of the game: the scene is read once). Its scene file is a layer (`cache/opposite_legendary/`, made by

@@ -325,7 +325,10 @@ void render_enhancements_view(LauncherController &ctrl, const ui_design::FontSet
                                                                                                        : d.description_pt.c_str()));
                         ImGui::PopStyleColor();
                         using Prep = LauncherAppState::ScenePrep;
-                        const Prep prep = item.effective && d.id == kOppositeLegendaryId ? st.opposite_scene[idx] : Prep::None;
+                        const Prep prep = !item.effective                ? Prep::None
+                                          : d.id == kOppositeLegendaryId ? st.opposite_scene[idx]
+                                          : d.id == kHisuiFormsId        ? st.hisui_table[idx]
+                                                                         : Prep::None;
                         if (prep == Prep::Making || prep == Prep::Failed) {
                             ImGui::PushStyleColor(ImGuiCol_Text, prep == Prep::Making ? t.status_info : t.status_warning);
                             ImGui::TextWrapped("%s", prep == Prep::Making

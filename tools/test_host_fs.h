@@ -103,6 +103,7 @@ static void tell_test(Told *t, const char *path, uint64_t addr, uint64_t off, ui
     snprintf(t->path, sizeof t->path, "%s", path);
 }
 const char *sv_opposite_layer(void) { return opposite_layer; }
+const char *sv_hisui_layer(void) { return NULL; }
 void sv_opposite_scene_read(uint64_t addr, const char *path, uint64_t off, uint64_t size) { tell_test(&scene_told, path, addr, off, size); }
 void sv_opposite_save_read(const char *path, uint64_t addr, uint64_t size) { tell_test(&read_told, path, addr, 0, size); }
 // (the starters' raids, sv_starter_raids.c, change what the game has read: after the one above has seen it)
