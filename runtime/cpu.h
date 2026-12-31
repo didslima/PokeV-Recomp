@@ -33,7 +33,8 @@ typedef struct __attribute__((aligned(16))) Cpu {
     uint64_t fpcr;           // 320: guest FPCR/FPSR (portable FP/SIMD lowering only; the asm path uses the host's)
     uint64_t fpsr;           // 328
     uint64_t excl_val2;      // 336: high half of an LDXP/LDAXP pair
-    uint8_t _pad[512 - 344];
+    uint8_t host_fz;         // 344: mirrors host FPCR.FZ (bit 24) on AArch64 so FP ops skip mrs FPCR
+    uint8_t _pad[512 - 345];
     __uint128_t v[32];       // 512
     // Thread-local dispatch cache and setjmp tracking (stored on Cpu to eliminate Windows TLS overhead/crashes)
     DispatchCacheEntry dcache[DCACHE];
@@ -99,9 +100,14 @@ typedef GUEST_MEM uint64_t __attribute__((aligned(1), may_alias)) u64u;
 typedef GUEST_MEM uint8_t __attribute__((may_alias)) u8a;
 
 // Function-entry profiler (runtime/fnprof.c, LARECOMP_FNPROF): one predictable branch per call when off.
+// Compile generated code with -DLARECOMP_NO_FNPROF to remove the GOT load + cold call from every function entry.
 extern volatile int g_fnprof;
 void fnprof_hit(uint64_t addr, uint64_t lr, uint64_t x0);
+#ifdef LARECOMP_NO_FNPROF
+#define FN_ENTER(a) ((void)0)
+#else
 #define FN_ENTER(a) do { if (__builtin_expect(g_fnprof, 0)) fnprof_hit(a, c->x[30], c->x[0]); } while (0)
+#endif
 
 #define LD8(a)  (*(const u8a *)(uintptr_t)(a))
 #define LD16(a) (*(const u16u *)(uintptr_t)(a))

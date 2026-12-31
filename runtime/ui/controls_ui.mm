@@ -15,6 +15,7 @@
 extern "C" {
 #include "../input_bind.h"
 #include "../settings.h"
+#include "../touch_pad.h"
 void launcher_prompts_refresh(void);  // runtime/ui/launcher.mm
 int input_pad_family(void);              // runtime/hle/input.c
 int settings_on_steam_deck(void);        // runtime/settings.c
@@ -72,6 +73,24 @@ static int slot_cat(int slot) {
 // the list with plain ImGui widgets, and the list takes the page's whole height: nobody could reach them - #44.)
 static void stick_mouse_rows() {
     bool changed = false;
+#ifdef __ANDROID__
+    opt_section(TR("Touch screen", "Tela de toque"));
+    {
+        const char *const names[] = {TR("Automatic", "Automático"), TR("Always", "Sempre"), TR("Off", "Desligado")};
+        changed |= opt_choice(TR("On-screen controls", "Controles na tela"), &g_settings.touch_controls, names, 3, TOUCH_AUTO,
+                              TR("Automatic: they hide while a controller is being used and come back when the screen is "
+                                 "touched.",
+                                 "Automático: somem enquanto um controle está em uso e voltam ao tocar na tela."));
+        float v = (float)g_settings.touch_size;
+        if (opt_slider(TR("Size", "Tamanho"), &v, 70, 130, 10, 100, "%.0f%%",
+                       TR("How big the buttons and sticks are.", "O tamanho dos botões e analógicos.")))
+            g_settings.touch_size = (int)v, changed = true;
+        v = (float)g_settings.touch_opacity;
+        if (opt_slider(TR("Opacity", "Opacidade"), &v, 15, 100, 5, 50, "%.0f%%",
+                       TR("How solid the controls are drawn over the game.", "Quão visíveis os controles ficam sobre o jogo.")))
+            g_settings.touch_opacity = (int)v, changed = true;
+    }
+#endif
     opt_section(TR("Sticks", "Analógicos"));
     changed |= opt_slider(TR("Dead zone", "Zona morta"), &g_settings.stick_deadzone, 0.0f, 40.0f, 1.0f, 15.0f, "%.0f%%",
                           TR("A stick nearer the centre than this counts as released. Raise it if something moves on "

@@ -103,7 +103,15 @@ void RenderHost::compute_scales(float &out_raster, float &out_fb, float &out_ui)
     // M4-H3: On macOS Retina / Wayland fractional scaling, fb == disp and ImGui's DisplayFramebufferScale
     // handles logical->physical scaling (ui_scale = 1.0). On Windows HiDPI where pw == lw (fb == 1.0)
     // and disp > 1.0, apply disp as ui_scale so fonts & chrome scale UP instead of downsampling!
-    const float ui = (fb <= 1.01f && disp > 1.01f) ? std::clamp(disp, 1.0f, 2.5f) : 1.0f;
+    float ui = (fb <= 1.01f && disp > 1.01f) ? std::clamp(disp, 1.0f, 2.5f) : 1.0f;
+#ifdef __ANDROID__
+    // Phone landscape surfaces (e.g. 2992x1344) report ~3x density; keep >=720 logical px tall so the shell fits.
+    if (lh > 0) {
+        const float max_h_ui = static_cast<float>(lh) / 720.0f;
+        const float max_w_ui = static_cast<float>(lw) / 1120.0f;
+        ui = std::clamp(std::min(ui, std::min(max_h_ui, max_w_ui)), 1.0f, 2.5f);
+    }
+#endif
     out_fb = fb;
     out_ui = ui;
     out_raster = std::clamp(fb * ui, 1.0f, 3.0f);

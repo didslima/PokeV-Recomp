@@ -9,7 +9,11 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#ifdef __ANDROID__
+#include <volk.h>  // (every Vulkan function through volk: Android's loader exports 1.1 only before API 33)
+#else
 #include <vulkan/vulkan.h>
+#endif
 #if __has_include(<vma/vk_mem_alloc.h>)
 #include <vma/vk_mem_alloc.h>
 #else
@@ -119,6 +123,12 @@ static inline void vkc_CmdSetPrimitiveRestartEnable(VkCommandBuffer cb, VkBool32
 #include "../maxwell/shader.h"
 
 void vk_device_fault_report(void);
+#ifdef __ANDROID__
+void vk_android_load(void);  // android_driver.c: load libvulkan.so (or optional Turnip via libadrenotools) into volk
+#define VK_SC_MAX 16         // Mali drivers can return >8 swapchain images
+#else
+#define VK_SC_MAX 8
+#endif
 void vk_checkpoint(VkCommandBuffer cb, uint64_t mark);  // (the thread that records cb: the recorder)
 bool vk_checkpoints_on(void);
 uint32_t vk_checkpoints(uint64_t *mark, uint32_t *stage, uint32_t max);  // (after a device loss) what each stage reached
@@ -149,6 +159,13 @@ typedef struct {
     bool gs;              // geometry shaders
     bool map_placed, unmap_reserve;  // VK_EXT_map_memory_placed: driver memory mapped at a given address (exec.c guest_heap_dmabuf)
     bool ssbo_chunks;  // stores and atomics from fragment and vertex shaders (exec.c: the heap in chunks counts misses)
+    bool vertex_stores;  // vertexPipelineStoresAndAtomics (else transform feedback uses VK_EXT_transform_feedback)
+    bool ext_xfb;        // VK_EXT_transform_feedback enabled (hardware XFB fallback; LARECOMP_VK_HW_XFB=0/1 overrides)
+#ifdef VK_EXT_transform_feedback
+    PFN_vkCmdBindTransformFeedbackBuffersEXT cmd_bind_xfb_buffers;
+    PFN_vkCmdBeginTransformFeedbackEXT cmd_begin_xfb;
+    PFN_vkCmdEndTransformFeedbackEXT cmd_end_xfb;
+#endif
     bool lazy_heap, bda;  // the heap imported chunk by chunk (device.c lazy_heap_predicted), buffer device addresses enabled for it
     bool gmem_addr;       // the guest window import's device address logged (AMD page faults, #39 #72: exec.c gmem_import)
     bool heap_probe;      // one import tried at the start, lazy chunks if it runs out of memory (exec.c whole_import_probe_oom)
@@ -163,16 +180,16 @@ typedef struct {
     VkFormat sc_format;
     VkExtent2D sc_extent;
     uint32_t sc_count;
-    VkImage sc_images[8];
-    VkImageView sc_views[8];
+    VkImage sc_images[VK_SC_MAX];
+    VkImageView sc_views[VK_SC_MAX];
     // HDR output (F1 > Video > HDR; device.c create_swapchain): the window's own images; sc_images / sc_views are then
     // SDR images everything draws into, turned into HDR at vk_frame_end (exec.c vk_hdr_encode)
     bool hdr, hdr_capable;  // (on; the display offers it now)
     VkFormat hdr_format;
     VkColorSpaceKHR hdr_space;
-    VkImage hdr_images[8];
-    VkImageView hdr_views[8];
-    VmaAllocation sdr_mem[8];
+    VkImage hdr_images[VK_SC_MAX];
+    VkImageView hdr_views[VK_SC_MAX];
+    VmaAllocation sdr_mem[VK_SC_MAX];
     VkImage hdr_base;  // the window image before the overlay (vk_hdr_mark_base): what ImGui drew is told apart from it
     VmaAllocation hdr_base_mem;
     VkImageView hdr_base_view;
@@ -235,6 +252,7 @@ typedef struct TexBackend {
     uint32_t movie_w, movie_h;
     uint8_t astc_bw, astc_bh;  // ASTC without GPU support: decoded to RGBA8 on upload (runtime/nvn/astc.c)
     bool astc_srgb;
+    uint8_t bc_kind;           // BC1-BC7 without GPU support: decoded on upload (runtime/nvn/bc.c)
     int tp;              // runtime/nvn/texpatch.c: 0 not checked yet, -1 none, else known UI texture + 1
     uint32_t tp_gen;     // texpatch_generation() it was last uploaded with
     int reg;  // slot in textures.c's live list + 1 (a reboot destroys them all)
@@ -250,6 +268,10 @@ typedef struct TexBackend {
     uint64_t vgen;
 } TexBackend;
 void vk_tex_vgen_bump(TexBackend *b);
+extern _Atomic uint64_t vk_vgen_next;
+#define VK_DEAD_VIEWS 1024
+extern uint32_t vk_view_gen;
+extern VkImageView vk_dead_views[VK_DEAD_VIEWS];
 
 static inline bool vk_format_is_srgb(VkFormat f) {
     switch (f) {

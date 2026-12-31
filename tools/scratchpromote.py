@@ -39,6 +39,23 @@ ALL = (1 << (len(REGS) + 1)) - 1
 ABI_SCRATCH = 0
 ABI_KEPT = 0
 
+_ASM_TAG = re.compile(r'/\*a:r=([^|]*)\|w=([^*]*)\*/')
+
+
+def _asm_tag_masks(s):
+    m = _ASM_TAG.search(s)
+    if not m:
+        return None
+    rm = wm = 0
+    for t in m.group(1).split(','):
+        if t == 'sp': rm |= BIT['sp']
+        elif t.isdigit() and int(t) in BIT: rm |= BIT[int(t)]
+    for t in m.group(2).split(','):
+        if t == 'sp': wm |= BIT['sp']
+        elif t.isdigit() and int(t) in BIT: wm |= BIT[int(t)]
+    return rm, wm
+
+
 _TOK = re.compile(r'c->x\[(\d+)\](\s*=(?!=))?|c->sp\b(\s*=(?!=))?'
                   r'|(?P<ret>\breturn\b)'
                   r'|(?P<call>\b(?:(?P<abi>f_[0-9a-f]+|rt_dispatch|rt_call)|rt_svc|rt_brk|rt_setjmp_site)\(c[,)])'
@@ -89,9 +106,11 @@ def _parse1(ln):
             if in_ret is None:
                 ev.append(('sync', ln.index(';', m.end()) + 1, cond, m.group('abi') is not None))
         elif m.group('asm'):
-            # (a full sync, not a bl's: the batch reads and writes whichever registers it names. Its string has no ';'
-            # - its lines are joined by \n\t - so its statement ends at the first one)
-            ev.append(('sync', ln.index(';', m.end()) + 1, cond, False))
+            # With lifter.py's /*a:r=...,w=...*/ tag, sync only the GPRs the batch reads/writes.
+            # Without a tag, fall back to a full sync (safe for older/synthetic asm blocks).
+            end = ln.index(';', m.end()) + 1
+            am = _asm_tag_masks(ln[end:])
+            ev.append(('sync', end, cond, False, am))
         elif m.group('udf'):
             ev.append(('exit', m.start(), cond, False))
         elif m.group('cond'):
@@ -176,10 +195,17 @@ def promote(lines):
             if e[0] == 'w':
                 d |= e[1]
             elif e[0] in ('sync', 'exit'):
-                if record:
-                    wb[(i, k)] = d & ~ABI_SCRATCH if e[3] else d
-                if e[0] == 'sync' or not e[2]:
-                    d = 0
+                am = e[4] if len(e) > 4 else None
+                if am is not None:
+                    rm, wm = am
+                    if record:
+                        wb[(i, k)] = d & (rm | wm)
+                    d &= ~(rm | wm)
+                else:
+                    if record:
+                        wb[(i, k)] = d & ~ABI_SCRATCH if e[3] else d
+                    if e[0] == 'sync' or not e[2]:
+                        d = 0
             elif e[0] == 'goto':
                 edges.append((label_at[e[1]], d))
             if e[0] in ('goto', 'exit') and not e[2]:
@@ -233,7 +259,13 @@ def promote(lines):
                 else:
                     l |= lin[label_at[e[1]]]
             elif e[0] == 'sync':
-                if e[3]:    # a bl / blr: x9..x15, x29, sp not reloaded (their locals keep what they held before the call)
+                am = e[4] if len(e) > 4 else None
+                if am is not None:
+                    rm, wm = am
+                    if record:
+                        reload[(i, k)] = l & wm
+                    l = wb.get((i, k), 0) | (l & ~wm)
+                elif e[3]:    # a bl / blr: x9..x15, x29, sp not reloaded (their locals keep what they held before the call)
                     if record:
                         reload[(i, k)] = l & ~(ABI_SCRATCH | ABI_KEPT)
                     l = wb.get((i, k), 0) | (l & (ABI_SCRATCH | ABI_KEPT))

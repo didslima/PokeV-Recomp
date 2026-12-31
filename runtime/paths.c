@@ -176,6 +176,14 @@ static void default_home(char *root, size_t n) {
     if (t && *t) { snprintf(root, n, "%s", t); return; }
 #ifdef _WIN32
     exe_dir(root, n);
+#elif defined(__ANDROID__)
+    // App-scoped external storage (Android/data/com.pokevrecomp.android/files): writable by path without permissions.
+    const char *ext = SDL_GetAndroidExternalStoragePath();
+    if (ext && *ext) snprintf(root, n, "%s", ext);
+    else {
+        const char *intp = SDL_GetAndroidInternalStoragePath();
+        snprintf(root, n, "%s", intp && *intp ? intp : "/tmp");
+    }
 #elif defined(__linux__)
     // (the AppImage is read-only): $XDG_DATA_HOME/pokev-recomp, ~/.local/share/pokev-recomp by default. PokeV-Recomp's
     // own: until v0.0.24 this was PokeL-ARecomp's plarecomp/ (copied over with its code), so both shared settings,

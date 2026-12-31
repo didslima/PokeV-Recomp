@@ -1,0 +1,58 @@
+# Reproducible Linux CLI container for PokeV-Recomp Android ARM64 builds.
+# Uses Adoptium Temurin JDK 17 and Google's Android cmdline-tools directly so builds
+# stay fast and isolated from the host (Bazzite/Fedora Kinoite/CI).
+#
+# Build:
+#   podman build -t pokev-android-build -f tools/android/Containerfile tools/android
+# Fast local build reusing an existing PokeV Linux build image:
+#   podman build -t pokev-android-build --build-arg BASE_IMAGE=localhost/pokev-recomp-build:amd64 --build-arg INSTALL_APT=0 -f tools/android/Containerfile tools/android
+ARG BASE_IMAGE=docker.io/library/ubuntu:24.04
+FROM ${BASE_IMAGE}
+
+ARG INSTALL_APT=1
+ARG CMDLINE_TOOLS_ZIP=commandlinetools-linux-15859902_latest.zip
+ARG TEMURIN_API=https://api.adoptium.net/v3/binary/latest/17/ga/linux/x64/jdk/hotspot/normal/eclipse
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    ANDROID_HOME=/opt/android-sdk \
+    ANDROID_SDK_ROOT=/opt/android-sdk \
+    ANDROID_NDK_VERSION=29.0.14206865 \
+    ANDROID_PLATFORM=android-36 \
+    ANDROID_BUILD_TOOLS=36.0.0 \
+    ANDROID_CMAKE_VERSION=3.30.4 \
+    JAVA_HOME=/opt/jdk-17
+ENV ANDROID_NDK=${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION} \
+    PATH=${JAVA_HOME}/bin:${ANDROID_HOME}/cmdline-tools/latest/bin:${ANDROID_HOME}/platform-tools:${PATH}
+
+RUN if [ "${INSTALL_APT}" = "1" ]; then \
+        apt-get update && apt-get install -y --no-install-recommends \
+            bash ca-certificates curl file git make ninja-build \
+            patch pkg-config python3 unzip xz-utils zlib1g-dev \
+        && rm -rf /var/lib/apt/lists/*; \
+    fi
+
+RUN mkdir -p "${JAVA_HOME}" \
+    && curl -fsSL "${TEMURIN_API}" -o /tmp/jdk17.tar.gz \
+    && tar -xzf /tmp/jdk17.tar.gz -C "${JAVA_HOME}" --strip-components 1 \
+    && rm -f /tmp/jdk17.tar.gz \
+    && java -version
+
+RUN mkdir -p "${ANDROID_HOME}/cmdline-tools" \
+    && curl -fsSL "https://dl.google.com/android/repository/${CMDLINE_TOOLS_ZIP}" -o /tmp/cmdline-tools.zip \
+    && python3 -c 'import zipfile, os, stat; z=zipfile.ZipFile("/tmp/cmdline-tools.zip"); \
+        [ (z.extract(i, "/opt/android-sdk/cmdline-tools"), \
+           os.chmod("/opt/android-sdk/cmdline-tools/" + i.filename, (i.external_attr >> 16) or 0o644)) \
+          for i in z.infolist() if not i.is_dir() ]' \
+    && mv "${ANDROID_HOME}/cmdline-tools/cmdline-tools" "${ANDROID_HOME}/cmdline-tools/latest" \
+    && rm -f /tmp/cmdline-tools.zip
+
+RUN yes | sdkmanager --licenses >/dev/null \
+    && sdkmanager \
+        "platform-tools" \
+        "platforms;${ANDROID_PLATFORM}" \
+        "build-tools;${ANDROID_BUILD_TOOLS}" \
+        "cmake;${ANDROID_CMAKE_VERSION}" \
+        "ndk;${ANDROID_NDK_VERSION}" \
+    && rm -rf "${ANDROID_HOME}/.temp"
+
+WORKDIR /src

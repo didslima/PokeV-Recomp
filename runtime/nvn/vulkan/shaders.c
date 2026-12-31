@@ -21,9 +21,10 @@ static shaderc_shader_kind kind_of(int stage) {
 
 // SPIR-V disk cache: cache/spirv/<hash of stage + source>.spv, so a known shader costs a file read instead of a
 // GLSL compile (the driver's pipeline cache only covers the step after this one).
-static uint64_t src_hash(const char *src, int stage) {
+static uint64_t src_hash(const char *src, int stage, int relax_mask) {
     uint64_t h = (0xcbf29ce484222325ull ^ (uint64_t)stage) + 3;  // + version of the post-processing (no_contraction)
     if (g_vkc.api < VK_API_VERSION_1_3) h ^= (uint64_t)g_vkc.api << 32;  // (SPIR-V 1.5 for Vulkan 1.2: other files)
+    if (relax_mask && stage == STAGE_FRAGMENT) h ^= (uint64_t)(uint32_t)relax_mask * 0x9E3779B97F4A7C15ull;
     for (const char *p = src; *p; p++) { h ^= (uint8_t)*p; h *= 0x100000001B3ull; }
     return h;
 }
@@ -116,8 +117,96 @@ static uint32_t *no_contraction(uint32_t *spv, size_t *nwords) {
 // No spirv-opt by default: it rewrote the depth pre-pass and colour-pass vertex shaders differently enough that
 // their depths stopped matching (EQUAL test: black holes in foliage), and it was most of the compile time; the
 // driver optimises anyway. LARECOMP_VK_OPT=1 turns it back on (experiments).
+// Experiment (LARECOMP_VK_RELAXED_MASK=<bits>, fragment shaders only): decorate selected FP32 ops with
+// RelaxedPrecision (FP16 on Mali Valhall, 2x ALU throughput and half the registers).
+// bits: 1=Exp2/Log2/Pow, 2=Sqrt/InverseSqrt, 4=Fma, 8=FAdd/FSub/FMul/FNegate/Dot, 16=FMin/FMax/FClamp, 32=FDiv.
+static bool relax_op_match(const uint32_t *w, uint32_t wc, uint32_t op, uint32_t glsl_ext, int mask) {
+    switch (op) {
+    case 127: case 129: case 131: case 133: case 148: return (mask & 8) != 0;  // FNeg/FAdd/FSub/FMul/Dot
+    case 136: return (mask & 32) != 0;                                         // FDiv
+    case 12:  // OpExtInst GLSL.std.450
+        if (wc < 5 || !glsl_ext || w[3] != glsl_ext) return false;
+        switch (w[4]) {
+        case 26: case 28: case 29: return (mask & 1) != 0;   // Pow, Exp2, Log2
+        case 31: case 32: return (mask & 2) != 0;            // Sqrt, InverseSqrt
+        case 50: return (mask & 4) != 0;                     // Fma
+        case 37: case 40: case 43: return (mask & 16) != 0;  // FMin, FMax, FClamp
+        }
+        return false;
+    default: return false;
+    }
+}
+
+static uint32_t *relax_frag_alu(uint32_t *spv, size_t *nwords, int mask) {
+    enum { OP_EXT_IMPORT = 11, OP_DECORATE = 71, DEC_RELAXED = 0 };
+    size_t n = *nwords, insert = 0, count = 0;
+    uint32_t bound = spv[3], glsl_ext = 0;
+    uint8_t *done = calloc(bound, 1);
+    uint8_t *taint = calloc(bound, 1);  // BuiltIn FragCoord values + direct loads/bitcasts (keeps 1/w & depth exact)
+    for (size_t i = 5; i < n;) {
+        uint32_t wc = spv[i] >> 16, op = spv[i] & 0xFFFF;
+        if (!wc) break;
+        if (!insert && op >= 19 && op <= 39) insert = i;
+        if (op == OP_EXT_IMPORT && wc >= 3 && !strcmp((const char *)(spv + i + 2), "GLSL.std.450")) glsl_ext = spv[i + 1];
+        if (op == OP_DECORATE && wc >= 3 && spv[i + 2] == DEC_RELAXED && spv[i + 1] < bound) done[spv[i + 1]] = 1;
+        if (op == OP_DECORATE && wc >= 4 && spv[i + 2] == 11 /* BuiltIn */ && spv[i + 3] == 15 /* FragCoord */ && spv[i + 1] < bound)
+            taint[spv[i + 1]] = 1;
+        if ((op == 65 /* OpAccessChain */ || op == 61 /* OpLoad */ || op == 124 /* OpBitcast */ || op == 81 /* OpCompositeExtract */) &&
+            wc >= 4 && spv[i + 2] < bound && spv[i + 3] < bound && taint[spv[i + 3]])
+            taint[spv[i + 2]] = 1;
+        if (op == 136 /* OpFDiv */ && wc >= 5 && spv[i + 2] < bound && spv[i + 4] < bound && taint[spv[i + 4]])
+            taint[spv[i + 2]] = 1;
+        // Also protect direct texture lookup coordinates and FragCoord.w multiplies from losing precision.
+        if (op == 133 /* OpFMul */ && wc >= 5 && spv[i + 2] < bound &&
+            ((spv[i + 3] < bound && taint[spv[i + 3]]) || (spv[i + 4] < bound && taint[spv[i + 4]])))
+            taint[spv[i + 2]] = 1;
+        if (op >= 87 && op <= 95 && wc >= 5 && spv[i + 4] < bound) taint[spv[i + 4]] = 1;
+        i += wc;
+    }
+    if (!insert) { free(done); free(taint); return spv; }
+    for (size_t i = 5; i < n;) {
+        uint32_t wc = spv[i] >> 16, op = spv[i] & 0xFFFF;
+        if (!wc) break;
+        if (relax_op_match(spv + i, wc, op, glsl_ext, mask) && spv[i + 2] < bound && !done[spv[i + 2]] && !taint[spv[i + 2]]) {
+            bool skip = false;
+            if (op == 136 && wc >= 5 && spv[i + 4] < bound && taint[spv[i + 4]]) skip = true;
+            if (!skip) count++;
+        }
+        i += wc;
+    }
+    if (!count) { free(done); free(taint); return spv; }
+    uint32_t *out = malloc((n + count * 3) * 4);
+    memcpy(out, spv, insert * 4);
+    size_t o = insert;
+    for (size_t i = 5; i < n;) {
+        uint32_t wc = spv[i] >> 16, op = spv[i] & 0xFFFF;
+        if (!wc) break;
+        if (relax_op_match(spv + i, wc, op, glsl_ext, mask) && spv[i + 2] < bound && !done[spv[i + 2]] && !taint[spv[i + 2]]) {
+            done[spv[i + 2]] = 1;
+            out[o++] = 3u << 16 | OP_DECORATE;
+            out[o++] = spv[i + 2];
+            out[o++] = DEC_RELAXED;
+        }
+        i += wc;
+    }
+    memcpy(out + o, spv + insert, (n - insert) * 4);
+    *nwords = o + (n - insert);
+    free(done);
+    free(taint);
+    free(spv);
+    return out;
+}
+
 uint32_t *vk_glsl_to_spirv(const char *src, int stage, const char *name, size_t *nwords) {
-    uint64_t h = src_hash(src, stage);
+    static int relax_mask = -1;
+    if (relax_mask < 0) {
+        const char *e = ENV("LARECOMP_VK_RELAXED_MASK");
+        // Off by default: with bits 1 and 2 (Exp2/Log2/Pow, Sqrt/InverseSqrt, a few % on Mali's deferred lighting) the sky
+        // came out black, its distances past FP16's 65504 (seen on a Mali-G715). LARECOMP_VK_RELAXED_MASK=3 to try it.
+        relax_mask = e ? (int)strtol(e, NULL, 0) : 0;
+    }
+    bool do_relax = relax_mask != 0 && stage == STAGE_FRAGMENT;
+    uint64_t h = src_hash(src, stage, relax_mask);
     static int nocache = -1;
     if (nocache < 0) nocache = ENV("LARECOMP_VK_NO_SPIRV_CACHE") != NULL;
     uint32_t *out = nocache ? NULL : cache_load(h, nwords);
@@ -128,7 +217,7 @@ uint32_t *vk_glsl_to_spirv(const char *src, int stage, const char *name, size_t 
     shaderc_compile_options_set_target_env(o, shaderc_target_env_vulkan,  // (SPIR-V 1.6 / 1.5: compat.c)
                                            g_vkc.api >= VK_API_VERSION_1_3 ? shaderc_env_version_vulkan_1_3 : shaderc_env_version_vulkan_1_2);
     shaderc_compile_options_set_optimization_level(o, ENV("LARECOMP_VK_OPT") ? shaderc_optimization_level_performance
-                                                                                  : shaderc_optimization_level_zero);
+                                                                             : shaderc_optimization_level_zero);
     shaderc_compilation_result_t r = shaderc_compile_into_spv(comp, src, strlen(src), kind_of(stage), name, "main", o);
     shaderc_compile_options_release(o);
     if (shaderc_result_get_compilation_status(r) != shaderc_compilation_status_success) {
@@ -140,6 +229,7 @@ uint32_t *vk_glsl_to_spirv(const char *src, int stage, const char *name, size_t 
         memcpy(out, shaderc_result_get_bytes(r), n);
         *nwords = n / 4;
         if (stage == STAGE_VERTEX) out = no_contraction(out, nwords);
+        else if (do_relax) out = relax_frag_alu(out, nwords, relax_mask);
         if (!nocache) cache_store(h, out, *nwords);
     }
     shaderc_result_release(r);

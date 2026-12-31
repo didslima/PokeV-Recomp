@@ -31,6 +31,7 @@ uint64_t maxwell_gmem_base, maxwell_gmem_size;
 uint32_t maxwell_gmem_chunk_shift;  // 0: one buffer for the whole heap (GLSL; shader.h)
 bool maxwell_gmem_lazy;
 bool maxwell_flat_default = true;
+bool maxwell_tint_enabled = true;
 uint32_t maxwell_gather_bias_bits;  // (shader.h) 0: gathers as written
 bool maxwell_gmem_fs_miss;
 void (*maxwell_diag_log)(const char *line);
@@ -967,7 +968,7 @@ static void emit_atom(Ctx *c, uint64_t w, bool red) {
     bool fast = c->stage == STAGE_COMPUTE;
     if (fast) {
         c->info->uses_gmem_map = true;
-        sp(&c->body, "      uint fw = gfind(ea);\n");
+        sp(&c->body, "      uint fw = gfind_w(ea);\n");
     }
     static const char *const direct[] = {"atomicAdd", "atomicMin", "atomicMax", NULL, NULL, "atomicAnd", "atomicOr",
                                          "atomicXor", "atomicExchange"};
@@ -2112,7 +2113,10 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
             static const char *const gl_small[] = {
                 "(%s >> (uint(ga & 3ul) * 8u)) & 0xFFu", "uint(sx8(%s >> (uint(ga & 3ul) * 8u)))",
                 "(%s >> (uint(ga & 2ul) * 8u)) & 0xFFFFu", "uint(sx16(%s >> (uint(ga & 2ul) * 8u)))"};
-            sp(&c->body, "      uint fw = gfind(ea);\n");
+            if (store)
+                sp(&c->body, "      uint fw = gfind_w(ea);\n");
+            else
+                sp(&c->body, "      uint fw = (ok && gmap[%d].z != 0u) ? 0xFFFFFFFFu : gfind(ea);\n", GMAP_MAX);
             if (!store) {
                 if (size < 4) {
                     if (d != RZ) {
@@ -2467,11 +2471,6 @@ static const char glsl_prelude[] =
     "int sx8(int v) { return bitfieldExtract(v, 0, 8); }\n"
     "int sx16(uint v) { return bitfieldExtract(int(v), 0, 16); }\n"
     "int sx16(int v) { return bitfieldExtract(v, 0, 16); }\n"
-    // MSL semantics: saturate(NaN) = 0, fmin/fmax return the non-NaN operand
-    "float saturate(float x) { return isnan(x) ? 0.0f : clamp(x, 0.0f, 1.0f); }\n"
-    "vec2 saturate(vec2 x) { return vec2(saturate(x.x), saturate(x.y)); }\n"
-    "float fmin(float a, float b) { return isnan(a) ? b : (isnan(b) ? a : min(a, b)); }\n"
-    "float fmax(float a, float b) { return isnan(a) ? b : (isnan(b) ? a : max(a, b)); }\n"
     // Maxwell's warps are 32 lanes. A subgroup of 64 (AMD's GCN / Vega GPUs always, any GPU whose driver picks it) holds
     // two of them: lane, ballot, vote and shuffle work on each 32-lane half as on a warp. gl_SubgroupSize is a
     // constant to the driver's compiler: with 32-lane subgroups only the plain subgroup operation is left.
@@ -2503,6 +2502,7 @@ static const char glsl_prelude[] =
     // so with rsc() every 2 x 2 block at 2x came out one colour (the scene at 1x, pixel-doubled).
     "uvec2 rscf(uvec2 c, vec4 s, vec4 r, vec2 p) { if (s.x == 1.0f && s.y == 1.0f) return c;"
     " if (any(notEqual(s.xy, r.xy))) return uvec2(floor((vec2(c) + 0.5f) * s.xy));"
+    " if (s.x <= 1.0f && s.y <= 1.0f) return uvec2(floor(vec2(c) * s.xy));"
     " return uvec2(floor(vec2(c) * s.xy) + floor(fract((p - r.zw) / r.xy) * s.xy)); }\n";
 // The half <-> float helpers (glsl_finish: glsl_h2f_exact or glsl_h2f_native, then glsl_prelude_half).
 // Half -> float in vertex (and other pre-raster) shaders: by bits, not unpackHalf2x16. NVIDIA's driver recognises
@@ -2522,9 +2522,22 @@ static const char glsl_h2f_exact[] =
 static const char glsl_h2f_native[] =
     "float h2f(uint h) { return unpackHalf2x16(h).x; }\n"
     "vec2 unpack_h2(uint v) { return unpackHalf2x16(v); }\n";
+static const char glsl_nan_exact[] =
+    // MSL semantics: saturate(NaN) = 0, fmin/fmax return the non-NaN operand (kept in vertex/pre-raster for EQUAL depth).
+    "float saturate(float x) { return isnan(x) ? 0.0f : clamp(x, 0.0f, 1.0f); }\n"
+    "vec2 saturate(vec2 x) { return vec2(saturate(x.x), saturate(x.y)); }\n"
+    "float fmin(float a, float b) { return isnan(a) ? b : (isnan(b) ? a : min(a, b)); }\n"
+    "float fmax(float a, float b) { return isnan(a) ? b : (isnan(b) ? a : max(a, b)); }\n";
+static const char glsl_nan_native[] =
+    // Fragment / compute: native clamp/min/max (eliminates 245 isnan() checks in SV deferred lighting and enables Mali .sat fusion).
+    // LARECOMP_VK_EXACT_NAN=1 restores the isnan() guards in every stage.
+    "float saturate(float x) { return clamp(x, 0.0f, 1.0f); }\n"
+    "vec2 saturate(vec2 x) { return clamp(x, 0.0f, 1.0f); }\n"
+    "float fmin(float a, float b) { return min(a, b); }\n"
+    "float fmax(float a, float b) { return max(a, b); }\n";
 static const char glsl_prelude_half[] =
     "vec2 hx(uint v, uint swz) { if (swz == 1u) return vec2(uintBitsToFloat(v)); vec2 h = unpack_h2(v); return swz == 2u ? h.xx : (swz == 3u ? h.yy : h); }\n"
-    "uint hpack(vec2 r, uint merge, uint old) { if (merge == 1u) return floatBitsToUint(r.x); uint lo = packHalf2x16(vec2(r.x, 0.0f)), hi = packHalf2x16(vec2(r.y, 0.0f)); if (merge == 2u) return (old & 0xFFFF0000u) | lo; if (merge == 3u) return (old & 0xFFFFu) | (hi << 16); return lo | (hi << 16); }\n"
+    "uint hpack(vec2 r, uint merge, uint old) { if (merge == 1u) return floatBitsToUint(r.x); uint p = packHalf2x16(r); if (merge == 2u) return (old & 0xFFFF0000u) | (p & 0xFFFFu); if (merge == 3u) return (old & 0xFFFFu) | (p & 0xFFFF0000u); return p; }\n"
     "uint prmt(uint a, uint b, uint sel) { uint r = 0u; for (uint i = 0u; i < 4u; i++) { uint s = (sel >> (i * 4u)) & 7u; uint bt = s < 4u ? (a >> (s * 8u)) & 0xFFu : (b >> ((s - 4u) * 8u)) & 0xFFu; r |= bt << (i * 8u); } return r; }\n";
 
 static const char *glsl_sampler_type(const ShaderTexture *t) {
@@ -2779,7 +2792,9 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     const ShaderKey *key = c->key;
     int stage = c->stage;
     bool xfb = stage == STAGE_VERTEX && key && (key->xfb_count[0] | key->xfb_count[1] | key->xfb_count[2] | key->xfb_count[3]);
-    if (xfb) { info->uses_gmem = true; c->uses_gmem_store = true; info->uses_gmem_store = true; }
+    bool xfb_hw = xfb && key->hw_xfb != 0;
+    bool xfb_ssbo = xfb && !xfb_hw;
+    if (xfb_ssbo) { info->uses_gmem = true; c->uses_gmem_store = true; info->uses_gmem_store = true; }
     Str body = {0};
     glsl_rewrite(c, &body, c->body.buf ? c->body.buf : "");
     if (info->uses_gmem && (info->cbuf_mask & (1u << GMEM_BUFFER_INDEX))) fail(c, "cbuf %d clashes with gmem", GMEM_BUFFER_INDEX);
@@ -2799,9 +2814,12 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         if (w) sp(&s, "%.*sfalse%s", (int)(w - pre), pre, w + strlen("gl_SubgroupSize == 32u"));
         else sp(&s, "%s", pre);
     }
-    static int exact = -1;
+    static int exact = -1, exact_nan = -1;
     if (exact < 0) exact = getenv("LARECOMP_VK_EXACT_H2F") && atoi(getenv("LARECOMP_VK_EXACT_H2F")) != 0;
-    sp(&s, "%s%s", !exact && (stage == STAGE_FRAGMENT || stage == STAGE_COMPUTE) ? glsl_h2f_native : glsl_h2f_exact,
+    if (exact_nan < 0) exact_nan = getenv("LARECOMP_VK_EXACT_NAN") && atoi(getenv("LARECOMP_VK_EXACT_NAN")) != 0;
+    bool fc = (stage == STAGE_FRAGMENT || stage == STAGE_COMPUTE);
+    sp(&s, "%s%s%s", !exact_nan && fc ? glsl_nan_native : glsl_nan_exact,
+       !exact && fc ? glsl_h2f_native : glsl_h2f_exact,
        glsl_prelude_half);
     for (int i = 0; i < 18; i++) {
         if (!(info->cbuf_mask & (1u << i))) continue;
@@ -2911,23 +2929,28 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         sp(&s, "#define GMR(i) GMR1(i)\n");
         if (c->uses_gmem_store) sp(&s, "#define GMW(i, v) GMW1(i, v)\n#define GMAND(i, m) GMAND1(i, m)\n#define GMOR(i, m) GMOR1(i, m)\n");
     }
-    if (xfb) sp(&s, "layout(std430, set = %d, binding = %d) buffer XfbOut { uint w[]; } xfbo_;\n", set, XFB_BUFFER_INDEX);
+    if (xfb_ssbo) sp(&s, "layout(std430, set = %d, binding = %d) buffer XfbOut { uint w[]; } xfbo_;\n", set, XFB_BUFFER_INDEX);
     if (info->uses_gmem_map) {  // (compute) the dispatch's storage buffers, device-local: gmap[i] = heap offset, size, word
         sp(&s, "layout(std140, set = %d, binding = %d) uniform GMap { uvec4 gmap[%d]; };\n", set, GMAP_BUFFER_INDEX, GMAP_MAX + 1);
         sp(&s, "layout(std430, set = %d, binding = %d) %sbuffer GFast { uint w[]; } gfast_;\n", set, GFAST_BUFFER_INDEX,
            c->uses_gmem_store ? "" : "readonly ");
         // (the header is not glsl_rewrite()'s input: GLSL types here - uint64_t, not the body's MSL ulong)
-        sp(&s, "uint gfind(uint64_t a) { uint n = gmap[%d].x; for (uint i = 0u; i < n; i++) { "
-               "uint64_t b = (uint64_t(gmap[i].w) << 32) | uint64_t(gmap[i].x); uint64_t o = a - b; "
-               "if (a >= b && o < uint64_t(gmap[i].y)) return gmap[i].z + uint(o >> 2); } return 0xFFFFFFFFu; }\n", GMAP_MAX);
+        // gmap[GMAP_MAX]: x=total entries, y=writable storage entries (0..y-1), z=1 if all entries lie outside gwin
+        sp(&s, "uint gfind_n(uint64_t a, uint n) { if (n == 0u) return 0xFFFFFFFFu; "
+               "uint ah = uint(a >> 32), al = uint(a); "
+               "for (uint i = 0u; i < n; i++) { uvec4 m = gmap[i]; "
+               "if (ah == m.w) { uint o = al - m.x; if (al >= m.x && o < m.y) return m.z + (o >> 2); } } "
+               "return 0xFFFFFFFFu; }\n"
+               "uint gfind(uint64_t a) { return gfind_n(a, gmap[%d].x); }\n"
+               "uint gfind_w(uint64_t a) { return gfind_n(a, gmap[%d].y); }\n", GMAP_MAX, GMAP_MAX);
     }
-    if (xfb) sp(&s, "layout(std140, set = 0, binding = 18) uniform RScale { vec4 rscale[70]; };\n");
+    if (xfb_ssbo) sp(&s, "layout(std140, set = 0, binding = 18) uniform RScale { vec4 rscale[70]; };\n");
     if (c->uses_rscale && stage != STAGE_VERTEX) {
         sp(&s, "layout(std140, set = %d, binding = 18) uniform RScale { vec4 rscale[%d]; };\n", set,
            key && key->flip_x ? 66 : 65);  // ([65]: mirror mode's render target width)
         info->uses_rscale = true;
     }
-    bool tint = stage == STAGE_FRAGMENT && !dbg && (c->omap_target & 0x7) == 0x7 && (!key || key->rt_kind[0] == 0);
+    bool tint = maxwell_tint_enabled && stage == STAGE_FRAGMENT && !dbg && (c->omap_target & 0x7) == 0x7 && (!key || key->rt_kind[0] == 0);
     if (tint) {
         sp(&s, "layout(std140, set = %d, binding = 19) uniform Tint { vec4 ltint[4]; };\n", set);
         info->uses_tint = true;
@@ -2944,6 +2967,8 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         default: sp(&s, "ivec3 tsize%d(int l) { return ivec3(textureSize(t%d, l), 1); }\n", i, i);
         }
     }
+    struct { uint8_t attr, comp, buf; uint16_t k; } xfb_out[128];
+    int nxfb_out = 0, nxfb_decl = 0;
     if (stage == STAGE_VERTEX) {
         for (int i = 0; i < 32; i++) {
             if (!(c->in_attr_mask & (1u << i))) continue;
@@ -2954,8 +2979,44 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         // compiler fuses or reorders the math feeding it (MSL gets this from preserveInvariance; without it foliage
         // drawn twice flickered black)
         sp(&s, "invariant gl_Position;\nprecise gl_Position;\n");
-        for (int i = 0; i < 32; i++)
-            if (c->out_attr_mask & (1u << i)) sp(&s, "layout(location = %d) out vec4 v%d;\n", i, i);
+        if (!xfb_hw || key->hw_xfb == 2) {
+            for (int i = 0; i < 32; i++)
+                if (c->out_attr_mask & (1u << i)) sp(&s, "layout(location = %d) out vec4 v%d;\n", i, i);
+        }
+        if (xfb_hw) {
+            // VK_EXT_transform_feedback outputs: packed 4 floats per location, one buffer per location so no driver
+            // needs cross-buffer component packing.
+            int b = 0, k = 0;
+            for (int i = 0; i < 32 && b < 4; i++)
+                for (int comp = 0; comp < 4 && b < 4; comp++) {
+                    if (!(c->out_comp[i] & (1u << comp))) continue;
+                    while (b < 4 && k >= key->xfb_count[b]) { b++; k = 0; }
+                    if (b >= 4) break;
+                    if (nxfb_out < 128 && key->xfb_stride[b]) {
+                        xfb_out[nxfb_out].attr = (uint8_t)i;
+                        xfb_out[nxfb_out].comp = (uint8_t)comp;
+                        xfb_out[nxfb_out].buf = (uint8_t)b;
+                        xfb_out[nxfb_out].k = (uint16_t)k;
+                        nxfb_out++;
+                    }
+                    k++;
+                }
+            uint32_t used_loc = key->hw_xfb == 2 ? c->out_attr_mask : 0u;
+            int loc = -1, cc = 4, prev_b = -1;
+            for (int o = 0; o < nxfb_out; o++) {
+                int ob = xfb_out[o].buf;
+                if (ob != prev_b || cc >= 4) {
+                    loc++;
+                    while (loc < 32 && (used_loc & (1u << loc))) loc++;
+                    cc = 0;
+                    prev_b = ob;
+                }
+                if (loc >= 32) break;
+                sp(&s, "layout(location = %d, component = %d, xfb_buffer = %d, xfb_offset = %u, xfb_stride = %u) out float xfbo_%d;\n",
+                   loc, cc++, ob, (unsigned)xfb_out[o].k * 4u, (unsigned)key->xfb_stride[ob], o);
+                nxfb_decl = o + 1;
+            }
+        }
     } else if (stage == STAGE_FRAGMENT) {
         for (int i = 0; i < 32; i++) {
             if (!(c->in_attr_mask & (1u << i))) continue;
@@ -2976,7 +3037,8 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     if (stage == STAGE_VERTEX) {
         sp(&s, "  gl_Position = vec4(0, 0, 0, 1);\n");
         for (int i = 0; i < 32; i++)
-            if (c->out_attr_mask & (1u << i)) sp(&s, "  v%d = vec4(0, 0, 0, 1);\n", i);
+            if (c->out_attr_mask & (1u << i))
+                sp(&s, xfb_hw && key->hw_xfb == 1 ? "  vec4 v%d = vec4(0, 0, 0, 1);\n" : "  v%d = vec4(0, 0, 0, 1);\n", i);
         if (info->writes_point_size) sp(&s, "  gl_PointSize = 0.0f;\n");
         if (info->writes_layer) sp(&s, "  gl_Layer = 0;\n");
     }
@@ -3004,7 +3066,10 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         sp(&s, "  do {\n%s  } while (false);\n", body.buf ? body.buf : "");
     }
     free(body.buf);
-    if (xfb) {  // transform feedback: the written varying components, in order, to the buffers (ShaderKey.xfb_count)
+    if (xfb_hw) {  // VK_EXT_transform_feedback: write the captured components directly to the xfb outputs
+        for (int o = 0; o < nxfb_decl; o++)
+            sp(&s, "  xfbo_%d = v%d[%d];\n", o, xfb_out[o].attr, xfb_out[o].comp);
+    } else if (xfb_ssbo) {  // transform feedback: the written varying components, in order, to the buffers (ShaderKey.xfb_count)
         int b = 0, k = 0;
         for (int i = 0; i < 32 && b < 4; i++)
             for (int comp = 0; comp < 4 && b < 4; comp++) {
@@ -3298,7 +3363,7 @@ static ShaderInfo *translate(const uint8_t *blob, size_t max_size, int stage, co
     // Runtime highlight (e.g. golden unchecked pots): fragment shaders writing a float color target 0 get a
     // per-draw tint, float4 [0] = colour.rgb + strength, [1] = added glow.rgb (strength 0 = untouched; < 0: the
     // Cosmetics recolour, emit_recolour).
-    bool tint = stage == STAGE_FRAGMENT && !dbg && (c->omap_target & 0x7) == 0x7 && (!key || key->rt_kind[0] == 0);
+    bool tint = maxwell_tint_enabled && stage == STAGE_FRAGMENT && !dbg && (c->omap_target & 0x7) == 0x7 && (!key || key->rt_kind[0] == 0);
     if (tint) {
         sp(&args, ", constant float4 *ltint [[buffer(19)]]");
         info->uses_tint = true;

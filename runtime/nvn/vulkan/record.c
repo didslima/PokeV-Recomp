@@ -405,28 +405,34 @@ typedef struct {
     bool sets_allocated, sets_untracked;  // since the pools' last reset: any set allocated, any outside the stock
 } Pools;
 static Pools pools[VK_SUBS];
+static Pools persist_pools;  // (!rec_on only: cross-submission descriptor sets, reset on reboot only)
 static int set_batch = -1, set_recycle = -1;
 // A shadow worker (exec.c sw_*): the calls for its own secondary command buffer are made at once on its thread (the
 // recorder never sees that buffer), and its sets come from pools of its own per slot - allocated, written and bound
 // there, in that order. Calls for other command buffers (the submission's upload buffer) still go through the ring.
 #define SW_WORKERS 8
 static Pools wpools[SW_WORKERS][VK_SUBS];
+static _Atomic int rec_has_workers;  // set once any shadow worker enters: skips Bionic TLSDESC calls when none exist
 static __thread VkCommandBuffer rec_wcb;
 static __thread int rec_wid = -1;
-#define DIRECT(cb) (on <= 0 || (rec_wcb && (cb) == rec_wcb))
+#define REC_WORKER_ON() __builtin_expect(atomic_load_explicit(&rec_has_workers, memory_order_relaxed) != 0, 0)
+#define DIRECT(cb) (on <= 0 || (REC_WORKER_ON() && rec_wcb && (cb) == rec_wcb))
 // (commands a secondary inside a render pass can't hold: never asked of a worker's own buffer - logged if they are)
-#define SW_NOT_HERE(cb, name) do { if (rec_wcb && (cb) == rec_wcb) { static int n_; \
+#define SW_NOT_HERE(cb, name) do { if (REC_WORKER_ON() && rec_wcb && (cb) == rec_wcb) { static int n_; \
     if (n_++ < 5) fprintf(stderr, "[sw] %s on a shadow worker's secondary\n", name); } } while (0)
-void rec_worker_enter(int w, VkCommandBuffer cb) { rec_wid = w; rec_wcb = cb; }
+void rec_worker_enter(int w, VkCommandBuffer cb) {
+    atomic_store_explicit(&rec_has_workers, 1, memory_order_relaxed);
+    rec_wid = w; rec_wcb = cb;
+}
 void rec_worker_leave(void) { rec_wid = -1; rec_wcb = VK_NULL_HANDLE; }
 
-static bool alloc_sets(Pools *s, VkDescriptorSetLayout layout, uint32_t count, VkDescriptorSet *out) {
+static bool alloc_sets_ex(Pools *s, VkDescriptorSetLayout layout, uint32_t count, VkDescriptorSet *out, bool can_fail) {
     VkDescriptorSetLayout ls[SET_BATCH];
     for (uint32_t i = 0; i < count; i++) ls[i] = layout;
     for (;;) {
         if (s->cur_pool == s->npools) {
             if (s->npools == 16) {
-                if (count > 1) return false;  // (the caller asks for one)
+                if (count > 1 || can_fail) return false;  // (the caller asks for one, or falls back to transient pools)
                 FATAL("descriptor pools exhausted\n");
             }
             // exec.c's set reuse moves most uniform buffers to the dynamic type: the pool then holds 8192 static + 16384
@@ -450,6 +456,9 @@ static bool alloc_sets(Pools *s, VkDescriptorSetLayout layout, uint32_t count, V
         if (r == VK_SUCCESS) { s->sets_allocated = true; ADD(r_sets_fresh, count); return true; }
         s->cur_pool++;
     }
+}
+static bool alloc_sets(Pools *s, VkDescriptorSetLayout layout, uint32_t count, VkDescriptorSet *out) {
+    return alloc_sets_ex(s, layout, count, out, false);
 }
 
 static VkDescriptorSet pools_alloc(Pools *s, VkDescriptorSetLayout layout) {
@@ -540,7 +549,7 @@ static void alloc_set_run(const void *p) {
     rset[a->index & (RSETS - 1)] = pools_alloc(&pools[a->slot], a->layout);
 }
 VkDescriptorSet rec_alloc_set(int slot, VkDescriptorSetLayout layout) {
-    if (rec_wid >= 0) return pools_alloc(&wpools[rec_wid][slot], layout);
+    if (REC_WORKER_ON() && rec_wid >= 0) return pools_alloc(&wpools[rec_wid][slot], layout);
     if (on <= 0) return pools_alloc(&pools[slot], layout);
     ENQ_T0();
     uint32_t i = rset_next++;
@@ -549,6 +558,20 @@ VkDescriptorSet rec_alloc_set(int slot, VkDescriptorSetLayout layout) {
     commit();
     ENQ_END();
     return (VkDescriptorSet)(uintptr_t)(RSET_TAG | i);
+}
+
+VkDescriptorSet rec_alloc_persist_set(VkDescriptorSetLayout layout) {
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    if (on > 0 || (REC_WORKER_ON() && rec_wid >= 0)) return VK_NULL_HANDLE;
+    return alloc_sets_ex(&persist_pools, layout, 1, &set, true) ? set : VK_NULL_HANDLE;
+}
+
+void rec_reset_persist_pools(void) {
+    if (!persist_pools.sets_allocated) return;
+    for (int i = 0; i < persist_pools.npools; i++)
+        vkResetDescriptorPool(g_vk.dev, persist_pools.pools[i], 0);
+    persist_pools.cur_pool = 0;
+    persist_pools.sets_allocated = persist_pools.sets_untracked = false;
 }
 
 static void reset_pools_run(const void *p) { pools_reset(&pools[*(const uint32_t *)p]); }
@@ -584,7 +607,7 @@ static void update_sets_run(const void *p) {
     vkUpdateDescriptorSets(g_vk.dev, a->n, w, 0, NULL);
 }
 void rec_UpdateDescriptorSets(uint32_t n, const VkWriteDescriptorSet *w) {
-    if (on <= 0 || rec_wid >= 0) { vkUpdateDescriptorSets(g_vk.dev, n, w, 0, NULL); return; }
+    if (on <= 0 || (REC_WORKER_ON() && rec_wid >= 0)) { vkUpdateDescriptorSets(g_vk.dev, n, w, 0, NULL); return; }
     ENQ_T0();
     UpdateArgs *a = push(update_sets_run, sizeof *a, AL16(n * sizeof *w) + n * sizeof(WriteInfo));
     a->n = n;
@@ -702,8 +725,15 @@ static void present_run(const void *p) {
         if (n++ < 20) LOG("[vk] vkQueuePresentKHR took %llu ms\n", (unsigned long long)(dt / 1000000));
     }
     __atomic_fetch_add(&g_vk_frame_waits[3], 1, __ATOMIC_RELAXED);
+#ifdef __ANDROID__
+    // With IDENTITY preTransform, Android SurfaceFlinger returns VK_SUBOPTIMAL_KHR every frame while rotating in
+    // compositor; recreate only on VK_ERROR_OUT_OF_DATE_KHR and count SUBOPTIMAL as a presented frame.
+    if (r == VK_ERROR_OUT_OF_DATE_KHR) atomic_store_explicit(&present_recreate, 1, memory_order_release);
+    else if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) {
+#else
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) atomic_store_explicit(&present_recreate, 1, memory_order_release);
     else if (r == VK_SUCCESS) {
+#endif
         static uint64_t since;
         static unsigned real, extra;
         if (!since) since = t0;
@@ -1257,7 +1287,7 @@ void rec_CmdBeginRendering(VkCommandBuffer cb, const VkRenderingInfo *ri) {
 // one "execute commands" here.)
 static void label_run(const void *p) { if (gt_on) gt_label(p); }
 void rec_label(const char *text) {
-    if (on <= 0 || !gt_on || rec_wid >= 0) return;
+    if (on <= 0 || !gt_on || (REC_WORKER_ON() && rec_wid >= 0)) return;
     size_t n = strlen(text) + 1;
     memcpy(push(label_run, n, 0), text, n);
     commit();
@@ -1382,3 +1412,45 @@ static const RecTraceName trace_names[] = {
 };
 #undef TN
 static void trace_names_register(void) { rec_trace_names(trace_names, (int)(sizeof trace_names / sizeof *trace_names)); }
+
+#ifdef VK_EXT_transform_feedback
+typedef struct {
+    VkCommandBuffer cb;
+    uint32_t first, n;
+    VkBuffer bufs[4];
+    VkDeviceSize offs[4], sizes[4];
+} CmdBindXfbArgs;
+static void CmdBindXfb_run(const void *p) {
+    const CmdBindXfbArgs *a = p;
+    g_vk.cmd_bind_xfb_buffers(a->cb, a->first, a->n, a->bufs, a->offs, a->sizes);
+}
+void rec_CmdBindTransformFeedbackBuffersEXT(VkCommandBuffer cb, uint32_t first, uint32_t n, const VkBuffer *bufs,
+                                            const VkDeviceSize *offs, const VkDeviceSize *sizes) {
+    CmdBindXfbArgs a = {.cb = cb, .first = first, .n = n};
+    for (uint32_t i = 0; i < n && i < 4; i++) { a.bufs[i] = bufs[i]; a.offs[i] = offs[i]; a.sizes[i] = sizes[i]; }
+    if (DIRECT(cb)) { CmdBindXfb_run(&a); return; }
+    ENQ_T0();
+    *(CmdBindXfbArgs *)push(CmdBindXfb_run, sizeof a, 0) = a;
+    commit();
+    ENQ_END();
+}
+typedef struct { VkCommandBuffer cb; } CmdXfbToggleArgs;
+static void CmdBeginXfb_run(const void *p) { g_vk.cmd_begin_xfb(((const CmdXfbToggleArgs *)p)->cb, 0, 0, NULL, NULL); }
+static void CmdEndXfb_run(const void *p) { g_vk.cmd_end_xfb(((const CmdXfbToggleArgs *)p)->cb, 0, 0, NULL, NULL); }
+void rec_CmdBeginTransformFeedbackEXT(VkCommandBuffer cb) {
+    CmdXfbToggleArgs a = {cb};
+    if (DIRECT(cb)) { CmdBeginXfb_run(&a); return; }
+    ENQ_T0();
+    *(CmdXfbToggleArgs *)push(CmdBeginXfb_run, sizeof a, 0) = a;
+    commit();
+    ENQ_END();
+}
+void rec_CmdEndTransformFeedbackEXT(VkCommandBuffer cb) {
+    CmdXfbToggleArgs a = {cb};
+    if (DIRECT(cb)) { CmdEndXfb_run(&a); return; }
+    ENQ_T0();
+    *(CmdXfbToggleArgs *)push(CmdEndXfb_run, sizeof a, 0) = a;
+    commit();
+    ENQ_END();
+}
+#endif

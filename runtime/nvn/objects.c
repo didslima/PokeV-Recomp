@@ -1226,6 +1226,7 @@ NVN(nvnQueuePresentTexture) {
     NvnWindow *w = HOST(NvnWindow, A(1));
     int i = (int)A(2);
     if (i >= 0 && i < w->num) {
+        rq_wait_while_away();  // (Android, the app off screen: the game stops here until it is back)
         g_lat_done = plat_now_ns();
         g_lat_poll = atomic_exchange_explicit(&g_lat_poll_first, 0, memory_order_relaxed);
         { extern int g_out_present_interval; if (g_out_present_interval == 1) g_lat_poll = lat_step_of(g_lat_done); }

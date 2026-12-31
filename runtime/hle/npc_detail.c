@@ -76,6 +76,17 @@ static int mul_of(const char *env_name, int *env, int setting) {
     return mul < 1 ? 1 : mul > 16 ? 16 : mul;
 }
 
+// Detail distance (settings detail_distance, percent; LARECOMP_DETAIL=<percent>): the other way, for small screens -
+// every distance below the game's: the models' LOD distances (the factor table, so people's and Pokémon's too), the
+// detailed land's, the animation steps (scenery and people, and how many people animate at full rate) and the
+// instanced trees' and grass's (exec.c world_detail_cs, from the next start). 1.0: the game's.
+float rt_sv_detail_scale(void) {
+    static int env = -2;
+    if (env == -2) { const char *e = getenv("LARECOMP_DETAIL"); env = e ? atoi(e) : -1; }
+    int v = env >= 0 ? env : g_settings.detail_distance;
+    return v <= 0 || v >= 100 ? 1.0f : v < 25 ? 0.25f : (float)v / 100.0f;
+}
+
 // World detail (F1, settings world_detail): every model's LOD distances times n - the LOD manager's factor table
 // (manager + 0x90: 4 quality levels x 3 steps, 1.0 here), which the LOD pick multiplies into every setting's
 // distances (the field's 20-1500 m, buildings', rocks'...). The people's and Pokémon's own settings are divided by it,
@@ -122,7 +133,7 @@ int rt_sv_world_part(const char *part) {
 #define TERRAIN_GLOBAL 0x4763b60ull
 #define TERRAIN_VTABLE 0x44a71a0ull
 #define TERRAIN_DIST   0x68
-static void terrain_distance(int world) {
+static void terrain_distance(float world) {  // (World detail's level times the detail distance)
     static uint64_t obj;
     static float game, wrote;
     Module *m = &g_modules[0];
@@ -135,7 +146,7 @@ static void terrain_distance(int world) {
         obj = o;
         game = wrote = *d;
     }
-    float to = game * (float)world;
+    float to = game * world;
     if (*d != to) {
         *d = wrote = to;
         LOG("[npc] world detail: detailed land streamed within %g m (the game's %g)\n", to, game);
@@ -661,9 +672,9 @@ static void *clod_thread(void *unused) {
 #define PANIM_TABLES 0x38             // 4 tables x 3 entries of {float distance, float distance^2, int rate}
 #define PANIM_QUOTA  0xc8             // 4 x {int count, int rate}: how many people may be at most that rate a frame
 #define PANIM_JOB    0x7001ea6880ull  // f_: a person's rate callback (hooked only to count, LARECOMP_PEOPLE_ANIM_LOG)
-static int people_anim_mul(void) {
+static float people_anim_mul(void) {
     static int env = -2;
-    return mul_of("LARECOMP_PEOPLE_ANIM", &env, g_settings.people_anim_distance);
+    return (float)mul_of("LARECOMP_PEOPLE_ANIM", &env, g_settings.people_anim_distance) * rt_sv_detail_scale();
 }
 static _Atomic unsigned panim_rates[8];
 static void panim_job(Cpu *c) {
@@ -674,7 +685,8 @@ static void panim_job(Cpu *c) {
 }
 static void people_anim(Module *m) {
     static PanimState st;   // the manager written to, each entry's own value and what was written (panim.h)
-    static int logged = -1, logn = -2;
+    static float logged = -1;
+    static int logn = -2;
     if (logn == -2) logn = getenv("LARECOMP_PEOPLE_ANIM_LOG") ? 0 : -1;  // (the counting hook: rt_sv_anim_boot)
     if (logn >= 0 && ++logn % 60 == 0) {
         unsigned r[8];
@@ -687,7 +699,7 @@ static void people_anim(Module *m) {
     if (!gptr(p) || G64(p) != m->base + PANIM_VTABLE) return;
     volatile AnimStep *t = (volatile AnimStep *)(uintptr_t)(p + PANIM_TABLES);
     volatile int *q = (volatile int *)(uintptr_t)(p + PANIM_QUOTA);
-    int n = people_anim_mul();
+    float n = people_anim_mul();
     int r = panim_apply(&st, p, t, q, n);
     if (!(r & PANIM_ACTIVE)) { logged = -1; return; }
     if (r & (PANIM_NEW | PANIM_ADOPT)) logged = -1;  // (the game's own values are new: said again)
@@ -697,8 +709,8 @@ static void people_anim(Module *m) {
         const int *gq = st.gq;
         LOG("[npc] far people animation: on the field full rate within %g / %g m, slower past %g / %g / %g m (the game's: "
             "%g / %g / %g m); at full rate %d people at once, then %d at rate %d, %d at %d, %d at %d (the game's: %d / %d / %d "
-            "/ %d)\n", game[6] * n, game[9] * n, game[6] * n, game[7] * n, game[8] * n, game[6], game[7], game[8], gq[0] * n,
-            gq[1] * n, q[3], gq[2] * n, q[5], gq[3] * n, q[7], gq[0], gq[1], gq[2], gq[3]);
+            "/ %d)\n", game[6] * n, game[9] * n, game[6] * n, game[7] * n, game[8] * n, game[6], game[7], game[8], panim_quota(gq[0], n),
+            panim_quota(gq[1], n), q[3], panim_quota(gq[2], n), q[5], panim_quota(gq[3], n), q[7], gq[0], gq[1], gq[2], gq[3]);
     }
 }
 
@@ -718,15 +730,15 @@ static void people_anim(Module *m) {
 #define ANIM_PICK_HASH 0x8d813881aed7c11full  // FNV-1a 64 of its 0xa4 bytes (Pokémon Violet 4.0.0)
 #define ANIM_STEP      50.0f                   // the game's metres per level
 static bool anim_ok;
-static int anim_mul(void) {
+static float anim_mul(void) {
     static int env = -2;
-    return mul_of("LARECOMP_ANIM_DISTANCE", &env, g_settings.anim_distance);
+    return (float)mul_of("LARECOMP_ANIM_DISTANCE", &env, g_settings.anim_distance) * rt_sv_detail_scale();
 }
 static void anim_pick(Cpu *c) {
-    int n = anim_ok ? anim_mul() : 1;
+    float n = anim_ok ? anim_mul() : 1;
     static int logn = -2;
     if (logn == -2) logn = getenv("LARECOMP_ANIM_LOG") ? 0 : -1;
-    if (n <= 1 && logn < 0) { dispatch_lookup(ANIM_PICK)(c); return; }  // (the game's own)
+    if (n == 1 && logn < 0) { dispatch_lookup(ANIM_PICK)(c); return; }  // (the game's own)
     uint64_t self = c->x[0], obj = G64(c->x[1]);
     c->x[0] = obj;
     guest_call(c, G64(G64(obj) + 0x68));  // (its transform: the position at +0x30)
@@ -736,7 +748,7 @@ static void anim_pick(Cpu *c) {
     c->x[0] = obj;
     guest_call(c, G64(G64(obj) + 0xc8));  // (its radius, in s0)
     memcpy(&r, &c->v[0], 4);
-    int game = (int)((d - r) / ANIM_STEP), lv = (int)((d - r) / (ANIM_STEP * (float)n));  // (fcvtzs: toward 0)
+    int game = (int)((d - r) / ANIM_STEP), lv = (int)((d - r) / (ANIM_STEP * n));  // (fcvtzs: toward 0)
     game = game < 0 ? 0 : game > 10 ? 10 : game, lv = lv < 0 ? 0 : lv > 10 ? 10 : lv;
     if (logn >= 0 && logn < 400 && game >= 2) {
         logn++;
@@ -902,7 +914,8 @@ void rt_sv_npc_detail(void) {
     static int env_people = -2, env_pokemon = -2;
     static bool clod_started;
     Module *m = &g_modules[0];
-    if (m->base) terrain_distance(rt_sv_world_part("TERRAIN"));
+    float detail = rt_sv_detail_scale();
+    if (m->base) terrain_distance((float)rt_sv_world_part("TERRAIN") * detail);
     if (m->base) people_anim(m);
     if (m->base && 0x4763918ull + 0x40 <= m->data_off + m->data_size) {  // (a field loading: the GlobalHeap's use jumps - clod_thread looks back to back for a while)
         static uint64_t last_used;
@@ -941,10 +954,11 @@ void rt_sv_npc_detail(void) {
         fac_wrote = 1;
         for (int i = 0; i < 12; i++) fac_game[i] = fac[i];
     }
-    if (fac_wrote != (float)world) {
-        for (int i = 0; i < 12; i++) fac[i] = fac_game[i] * (float)world;
-        fac_wrote = (float)world;
-        LOG("[npc] world detail: model LOD distances x%d (the game's factors %g / %g / %g)\n", world, fac_game[0],
+    float lod = (float)world * detail;
+    if (fac_wrote != lod) {
+        for (int i = 0; i < 12; i++) fac[i] = fac_game[i] * lod;
+        fac_wrote = lod;
+        LOG("[npc] world detail: model LOD distances x%g (the game's factors %g / %g / %g)\n", lod, fac_game[0],
             fac_game[1], fac_game[2]);
     }
     scale(map, &people, (float)mul_of("LARECOMP_NPC_DETAIL", &env_people, g_settings.npc_detail) / (float)world);

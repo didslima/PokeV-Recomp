@@ -21,6 +21,18 @@ _WRITE = re.compile(r'c->x\[(19|2[0-8])\]\s*=(?!=)')
 _RET = re.compile(r'(__attribute__\(\(musttail\)\) )?return\b')
 
 
+_ASM_TAG = re.compile(r'/\*a:r=([^|]*)\|w=([^*]*)\*/')
+
+
+def _parse_asm_tag(ln):
+    m = _ASM_TAG.search(ln)
+    if not m:
+        return None
+    rs = {int(t) for t in m.group(1).split(',') if t.isdigit()}
+    ws = {int(t) for t in m.group(2).split(',') if t.isdigit()}
+    return rs, ws
+
+
 def promote(lines):
     """lines: a generated function, its first two lines `void f(Cpu *c) {` and FN_ENTER, its last `}`. Returns the
     function with x19..x28 as locals (unchanged when it uses none)."""
@@ -38,7 +50,15 @@ def promote(lines):
         if wb and 'return' in ln:
             ln = _RET.sub(lambda m: wb + ' ' + m.group(0), ln)
         if '__asm__' in ln:
-            ln = '    { ' + (wb + ' ' if wb else '') + ln.strip() + ' ' + reload + ' }'
+            tag = _parse_asm_tag(ln)
+            if tag is not None:
+                ar, aw = tag
+                awb = ' '.join(f'c->x[{r}] = xr_{r};' for r in written if r in (ar | aw))
+                arl = ' '.join(f'xr_{r} = c->x[{r}];' for r in used if r in aw)
+                if awb or arl:
+                    ln = '    { ' + (awb + ' ' if awb else '') + ln.strip() + (' ' + arl if arl else '') + ' }'
+            else:
+                ln = '    { ' + (wb + ' ' if wb else '') + ln.strip() + ' ' + reload + ' }'
         out.append(ln)
     out.append(lines[-1])
     return out

@@ -184,15 +184,36 @@ static GuestFn dispatch_lookup_cached(uint64_t addr) {
 }
 
 // Direct-mapped cache and setjmp sites are stored on struct Cpu (cpu.h) to eliminate TLS overhead and prevent TLS crashes.
+// c->jmp_next packs (wrap_cursor << 16) | high_water so we scan only live prefix instead of all NJMP (256 * ~280 B = ~71 KB).
 RtJmp *rt_setjmp_site(Cpu *c, uint64_t ret) {
+    unsigned hi = c->jmp_next & 0xFFFFu;
+    unsigned wrap = c->jmp_next >> 16;
+    if (hi > NJMP) hi = NJMP;
     RtJmp *j = NULL;
-    for (int i = 0; i < NJMP; i++) {
+    int free_idx = -1;
+    unsigned new_hi = 0;
+    for (unsigned i = 0; i < hi; i++) {
         if (c->jmps[i].buf && c->jmps[i].sp < c->sp) c->jmps[i].buf = 0;  // frame below current SP already returned
-        if (!j && (c->jmps[i].buf == c->x[0] || (c->jmps[i].buf && c->jmps[i].ret == ret && c->jmps[i].sp == c->sp))) j = &c->jmps[i];
+        if (c->jmps[i].buf) {
+            new_hi = i + 1;
+            if (!j && (c->jmps[i].buf == c->x[0] || (c->jmps[i].ret == ret && c->jmps[i].sp == c->sp))) j = &c->jmps[i];
+        } else if (free_idx < 0) {
+            free_idx = (int)i;
+        }
     }
-    for (int i = 0; i < NJMP && !j; i++)
-        if (!c->jmps[i].buf) j = &c->jmps[i];
-    if (!j) j = &c->jmps[c->jmp_next++ % NJMP];
+    if (!j) {
+        if (free_idx >= 0) {
+            j = &c->jmps[free_idx];
+            if ((unsigned)free_idx + 1 > new_hi) new_hi = (unsigned)free_idx + 1;
+        } else if (hi < NJMP) {
+            j = &c->jmps[hi];
+            new_hi = hi + 1;
+        } else {
+            j = &c->jmps[wrap++ % NJMP];
+            new_hi = NJMP;
+        }
+    }
+    c->jmp_next = (wrap << 16) | new_hi;
     j->buf = c->x[0], j->ret = ret, j->sp = c->sp;
     return j;
 }
@@ -211,9 +232,11 @@ __attribute__((noinline)) static GuestFn dispatch_slow(Cpu *c) {
         if (overrides[i].addr == pc) return overrides[i].fn;
     GuestFn f = dispatch_lookup_cached(pc);
     if (!f) {
-        for (int i = 0; i < NJMP; i++)  // a guest longjmp returning to its setjmp (exact SP match first)
+        unsigned hi = c->jmp_next & 0xFFFFu;
+        if (hi > NJMP) hi = NJMP;
+        for (unsigned i = 0; i < hi; i++)  // a guest longjmp returning to its setjmp (exact SP match first)
             if (c->jmps[i].buf && c->jmps[i].ret == pc && c->jmps[i].sp == c->sp) longjmp(c->jmps[i].host, 1);
-        for (int i = 0; i < NJMP; i++)  // fallback: match return PC if SP was adjusted
+        for (unsigned i = 0; i < hi; i++)  // fallback: match return PC if SP was adjusted
             if (c->jmps[i].buf && c->jmps[i].ret == pc) longjmp(c->jmps[i].host, 1);
         uint64_t off;
         const char *s = loader_symbol_at(c->x[30], &off);

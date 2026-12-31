@@ -17,6 +17,7 @@
 #include "vk.h"
 #include "record.h"
 #include "../astc.h"
+#include "../bc.h"
 #include "../tex_hash.h"
 #include "../hd_read.h"
 #include "../renderer.h"
@@ -43,6 +44,29 @@ static VkFormat depth24_stencil8(void) {
         LOG("[vk] depth24 stencil8: %s\n", ok ? "D24_UNORM_S8_UINT" : "D32_SFLOAT_S8_UINT");
     }
     return f;
+}
+
+static int bc_kind_of(VkFormat vf, bool *srgb) {
+    *srgb = false;
+    switch (vf) {
+    case VK_FORMAT_BC1_RGB_SRGB_BLOCK: *srgb = true; return BC1_RGB;
+    case VK_FORMAT_BC1_RGB_UNORM_BLOCK: return BC1_RGB;
+    case VK_FORMAT_BC1_RGBA_SRGB_BLOCK: *srgb = true; return BC1_RGBA;
+    case VK_FORMAT_BC1_RGBA_UNORM_BLOCK: return BC1_RGBA;
+    case VK_FORMAT_BC2_SRGB_BLOCK: *srgb = true; return BC2;
+    case VK_FORMAT_BC2_UNORM_BLOCK: return BC2;
+    case VK_FORMAT_BC3_SRGB_BLOCK: *srgb = true; return BC3;
+    case VK_FORMAT_BC3_UNORM_BLOCK: return BC3;
+    case VK_FORMAT_BC4_UNORM_BLOCK: return BC4_UNORM;
+    case VK_FORMAT_BC4_SNORM_BLOCK: return BC4_SNORM;
+    case VK_FORMAT_BC5_UNORM_BLOCK: return BC5_UNORM;
+    case VK_FORMAT_BC5_SNORM_BLOCK: return BC5_SNORM;
+    case VK_FORMAT_BC6H_UFLOAT_BLOCK: return BC6H_UFLOAT;
+    case VK_FORMAT_BC6H_SFLOAT_BLOCK: return BC6H_SFLOAT;
+    case VK_FORMAT_BC7_SRGB_BLOCK: *srgb = true; return BC7;
+    case VK_FORMAT_BC7_UNORM_BLOCK: return BC7;
+    default: return BC_NONE;
+    }
 }
 
 static VkFmt fmt_of(uint32_t f) {
@@ -398,14 +422,24 @@ static void create_image(NvnTexture *t, TexBackend *b) {
     VkFormat vf = mf.vf;
     VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
     b->astc_bw = b->astc_bh = 0;
+    b->bc_kind = BC_NONE;
     if (!format_supports(vf, need)) {
         bool astc = vf >= VK_FORMAT_ASTC_4x4_UNORM_BLOCK && vf <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK;
         const FormatInfo *fi = t->layout.fmt;
+        bool bc_srgb = false;
+        int bck = bc_kind_of(vf, &bc_srgb);
         if (astc && fi && fi->bpb == 16) {  // desktop GPUs: decoded on the CPU into an RGBA8 image of the same colour space
             b->astc_bw = fi->bw;
             b->astc_bh = fi->bh;
             b->astc_srgb = t->format >= 0x87;
             vf = b->astc_srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+        } else if (bck != BC_NONE) {  // mobile GPUs without textureCompressionBC: CPU decode via runtime/nvn/bc.c
+            b->bc_kind = (uint8_t)bck;
+            vf = (bck == BC6H_UFLOAT || bck == BC6H_SFLOAT) ? VK_FORMAT_R16G16B16A16_SFLOAT
+               : (bck == BC4_SNORM || bck == BC5_SNORM) ? VK_FORMAT_R8G8B8A8_SNORM
+               : bc_srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+            static int bc_log;
+            if (bc_log++ < 8) LOG("[vk] BC format %d (nvn %#x) not supported: decoding on CPU\n", mf.vf, t->format);
         } else {
             static int nlog;
             if (nlog++ < 20) LOG("[vk] format %d (nvn %#x) not supported: RGBA8 instead\n", vf, t->format);
@@ -879,7 +913,8 @@ static int hdv_read(void *u, HdReq *r) {
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = r->o.total,
                              .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO,
-                                  .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
+                                  .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
+                                  .requiredFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT};
     VmaAllocationInfo info;
     VkBuffer buf;
     VmaAllocation buf_mem;
@@ -1095,16 +1130,25 @@ static void upload_pending(TexBackend *b) {
 // plain cases (no RGB expansion, ASTC decode or texture patch) are queued here, and vk_tex_unpack_finish (exec.c
 // vk_submit_extra, before the submission) runs the queue on a few threads. LARECOMP_TEX_UNPACK_THREADS=<n>: how many
 // (default half the CPU's, at most 6; 0: on the spot, as before).
-typedef struct { const uint8_t *src; uint8_t *dst; uint32_t wb, hb, d, bpb, bh, bd, row, stride; bool linear; } Unpack;
+// (the BC fields last: the plain copy's initializer is positional up to `linear` - fields put before it made every linear
+// texture, such as the font cache, be deswizzled: scrambled text)
+typedef struct { const uint8_t *src; uint8_t *dst; uint32_t wb, hb, d, bpb, bh, bd, row, stride; bool linear; uint32_t w, h; uint8_t bc_kind; } Unpack;
 static Unpack *up_q;
 static size_t up_n, up_cap;
 static uint64_t up_bytes;
+static bool up_bc;
 static pthread_mutex_t up_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t up_go = PTHREAD_COND_INITIALIZER, up_done = PTHREAD_COND_INITIALIZER;
 static _Atomic size_t up_next;
 static size_t up_total;  // (up_lock; read by the helpers after they took it)
 static int up_busy;
 static uint32_t up_gen;
+
+static int bc_async_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = ENV("LARECOMP_BC_ASYNC"); on = !e || atoi(e) != 0; }
+    return on;
+}
 
 static int unpack_threads(void) {
     static int n = -1;
@@ -1121,6 +1165,15 @@ static int unpack_threads(void) {
 }
 
 static void unpack_one(const Unpack *u) {
+    if (u->bc_kind) {
+        uint8_t *blocks = malloc((uint64_t)u->wb * u->hb * u->bpb);
+        if (!blocks) return;
+        if (u->linear) for (uint32_t y = 0; y < u->hb; y++) memcpy(blocks + (uint64_t)y * u->row, u->src + (uint64_t)y * u->stride, u->row);
+        else tegra_deswizzle(u->src, blocks, u->wb, u->hb, 1, u->bpb, u->bh, u->bd);
+        bc_decode(u->bc_kind, blocks, u->w, u->h, u->dst);
+        free(blocks);
+        return;
+    }
     if (u->linear) for (uint32_t y = 0; y < u->hb; y++) memcpy(u->dst + (uint64_t)y * u->row, u->src + (uint64_t)y * u->stride, u->row);
     else tegra_deswizzle(u->src, u->dst, u->wb, u->hb, u->d, u->bpb, u->bh, u->bd);
 }
@@ -1147,10 +1200,15 @@ static void *unpack_helper(void *arg) {
     return NULL;
 }
 
+extern uint64_t prof_up_ns;
+uint64_t prof_tex_unpack_ns, prof_tex_bc_cnt, prof_tex_bc_bytes;
 void vk_tex_unpack_finish(void) {
     if (!up_n) return;
+    bool tp = prof_up_ns != ~0ull;
+    uint64_t t0 = tp ? SDL_GetTicksNS() : 0;
     int n = unpack_threads();
-    if (up_bytes < (2u << 20) || n < 2) {  // (a few small ones: not worth waking anyone)
+    uint64_t thr = up_bc ? (512u << 10) : (2u << 20);
+    if (up_bytes < thr || (up_bc && up_n < 2) || n < 2) {  // (a few small ones: not worth waking anyone)
         for (size_t i = 0; i < up_n; i++) unpack_one(&up_q[i]);
     } else {
         static bool started;
@@ -1170,10 +1228,12 @@ void vk_tex_unpack_finish(void) {
         up_total = 0;
         pthread_mutex_unlock(&up_lock);
     }
-    up_n = 0, up_bytes = 0;
+    if (tp) prof_tex_unpack_ns += SDL_GetTicksNS() - t0;
+    up_n = 0, up_bytes = 0, up_bc = false;
 }
 
 uint64_t prof_tex_checks, prof_tex_samples, prof_tex_full, prof_tex_full_bytes, prof_tex_dyn, prof_tex_watch_skips;
+uint64_t prof_tex_sample_ns, prof_tex_full_ns, prof_tex_decode_ns;  // (LARECOMP_VK_PROF=1 breakdown of upload_texture)
 uint64_t prof_tex_watch_written, prof_tex_watch_unknown, prof_tex_watch_gpu;  // (checks the page tracking couldn't skip: why)
 static void upload_texture(NvnTexture *t, TexBackend *b) {
     if (!t->addr || t->target == 10) return;
@@ -1181,7 +1241,17 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
     if (b->uploaded && b->checked_frame == frame) return;
     // (a prefetched one: checked at its first use after that frame, not 1 frame in 8 - the game may have written its
     // data after registering it - and a change found then doesn't make it dynamic)
-    if (b->uploaded && !b->dynamic && !b->prefetched && ((frame + ((uintptr_t)b >> 6)) & 7)) return;
+    static uint64_t check_mask = ~0ull;
+    if (check_mask == ~0ull) {
+        const char *e = ENV("LARECOMP_TEX_CHECK_MASK");
+        check_mask = e ? (uint64_t)strtoull(e, NULL, 0) :
+#ifdef __ANDROID__
+            15ull;  // (no userfaultfd on Android: check static textures 1 in 16 frames to cut DRAM churn)
+#else
+            7ull;
+#endif
+    }
+    if (b->uploaded && !b->dynamic && !b->prefetched && ((frame + ((uintptr_t)b >> 6)) & check_mask)) return;
     const FormatInfo *fi = t->layout.fmt;
     if (!fi || !fi->bpb) return;
     VkFmt mf = fmt_of(t->format);
@@ -1228,15 +1298,21 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
         }
     }
     bool fast = tex_fast_hash();  // (runtime/nvn/tex_hash.h; LARECOMP_TEX_FASTHASH=0: the previous hashes)
+    extern uint64_t prof_up_ns;
+    bool tp = prof_up_ns != ~0ull;
     if (!full && !restyle) {
         prof_tex_samples++;
+        uint64_t t0 = tp ? SDL_GetTicksNS() : 0;
         uint64_t sh = fast ? tex_hash_sample(mem, total) : fnv_sample(mem, total);
+        if (tp) prof_tex_sample_ns += SDL_GetTicksNS() - t0;
         if (sh == b->sample_hash) return;
     }
     prof_tex_full++; prof_tex_full_bytes += total; if (b->dynamic) prof_tex_dyn++;
     extern void slow_note_full_hash(void), slow_note_upload(uint64_t bytes);  // (slowframe.h)
     slow_note_full_hash();
+    uint64_t th0 = tp ? SDL_GetTicksNS() : 0;
     uint64_t h = fast ? tex_hash_full(mem, total) : hash_full(mem, total);
+    if (tp) prof_tex_full_ns += SDL_GetTicksNS() - th0;
     b->full_frame = frame;
     // (the sample is only compared while the texture isn't dynamic, and a dynamic one stays so: none for those)
     if (!fast) b->sample_hash = fnv_sample(mem, total);
@@ -1274,7 +1350,7 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
         }
         if (hd_dump) hd_queue_dump(t, h);
     }
-    if (b->format != mf.vf && !b->astc_bw) return;  // unsupported format: nothing sensible to copy
+    if (b->format != mf.vf && !b->astc_bw && !b->bc_kind) return;  // unsupported format: nothing sensible to copy
     slow_note_upload(total);
     VkCommandBuffer cb = vk_upload_cmd();
     uint32_t layers = t->layout.layers ? t->layout.layers : 1;
@@ -1282,9 +1358,39 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
     uint64_t layer_size = tegra_layer_size(&t->layout);
     bool linear = (t->flags & 0x10) != 0;
     uint32_t levels = t->layout.levels < b->levels ? t->layout.levels : b->levels;
+    uint64_t td0 = tp ? SDL_GetTicksNS() : 0;
     for (uint32_t layer = 0; layer < layers; layer++) {
         for (uint32_t lv = 0; lv < levels; lv++) {
             LevelLayout l = tegra_level(&t->layout, lv);
+            if (b->bc_kind) {  // BC blocks -> linear block rows -> RGBA8/RGBA16F texels (runtime/nvn/bc.c)
+                uint32_t bsz = bc_block_bytes(b->bc_kind);
+                uint32_t tsz = bc_texel_bytes(b->bc_kind);
+                uint64_t out_sz = (uint64_t)l.w * l.h * tsz;
+                const uint8_t *src = (const uint8_t *)(uintptr_t)t->addr + layer * layer_size + l.offset;
+                VkSpan s = vk_transient(out_sz, 16);
+                if (tp) { prof_tex_bc_cnt++; prof_tex_bc_bytes += out_sz; }
+                if (!(b->tp > 0 && layer == 0) && unpack_threads() && bc_async_on()) {
+                    Unpack u = {src, s.ptr, l.wb, l.hb, 1, bsz, l.block_height_log2, l.block_depth_log2, l.wb * bsz, t->stride,
+                                linear, l.w, l.h, (uint8_t)b->bc_kind};
+                    if (up_n == up_cap) up_q = realloc(up_q, sizeof *up_q * (up_cap = up_cap ? up_cap * 2 : 256));
+                    up_q[up_n++] = u;
+                    up_bytes += out_sz;
+                    up_bc = true;
+                } else {
+                    uint8_t *blocks = malloc((uint64_t)l.wb * l.hb * bsz);
+                    if (linear) for (uint32_t y = 0; y < l.hb; y++) memcpy(blocks + (uint64_t)y * l.wb * bsz, src + (uint64_t)y * t->stride, l.wb * bsz);
+                    else tegra_deswizzle(src, blocks, l.wb, l.hb, 1, bsz, l.block_height_log2, l.block_depth_log2);
+                    if (b->tp > 0 && layer == 0) texpatch_apply(b->tp - 1, lv, blocks, l.w, l.h, l.wb * bsz);
+                    bc_decode(b->bc_kind, blocks, l.w, l.h, s.ptr);
+                    free(blocks);
+                }
+                VkBufferImageCopy rg = {.bufferOffset = s.off, .bufferRowLength = l.w, .bufferImageHeight = l.h,
+                                        .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lv, layer, 1},
+                                        .imageExtent = {l.w < level_w(b, lv) ? l.w : level_w(b, lv), l.h < level_h(b, lv) ? l.h : level_h(b, lv), 1}};
+                vk_dl_note_upload((void *)b->image, rg.imageExtent.width, rg.imageExtent.height, rg.imageSubresource.mipLevel);
+                rec_CmdCopyBufferToImage(cb, s.buf, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
+                continue;
+            }
             if (b->astc_bw) {  // blocks -> linear block rows -> RGBA8 texels
                 const uint8_t *src = (const uint8_t *)(uintptr_t)t->addr + layer * layer_size + l.offset;
                 uint8_t *blocks = malloc((uint64_t)l.wb * l.hb * 16);
@@ -1338,6 +1444,7 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
                 rec_CmdCopyBufferToImage(cb, s.buf, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
         }
     }
+    if (tp) prof_tex_decode_ns += SDL_GetTicksNS() - td0;
 }
 
 TexBackend *vk_tex(NvnTexture *t, bool for_render) {
@@ -1479,13 +1586,20 @@ static ViewEnt view_tab[VIEW_TAB];
 // Views may still be referenced by submitted or pending work: destroyed once that has completed.
 void vk_views_forget(TexBackend *b) { views_forget(b); }
 uint32_t vk_view_gen;  // bumped whenever a cached view may be destroyed (exec.c's descriptor set reuse)
-static _Atomic uint64_t vk_vgen_next;
-void vk_tex_vgen_bump(TexBackend *b) { if (b) b->vgen = atomic_fetch_add_explicit(&vk_vgen_next, 1, memory_order_relaxed) + 1; }
+VkImageView vk_dead_views[VK_DEAD_VIEWS];
+static inline void dead_view_note(VkImageView v) { vk_dead_views[vk_view_gen++ & (VK_DEAD_VIEWS - 1)] = v; }
+_Atomic uint64_t vk_vgen_next;
+void vk_tex_vgen_bump(TexBackend *b) { if (b) b->vgen = atomic_fetch_add_explicit(&vk_vgen_next, 1, memory_order_release) + 1; }
 static void views_forget(TexBackend *b) {
-    vk_view_gen++;
-    vk_tex_vgen_bump(b);
     for (int i = 0; i < VIEW_TAB; i++)
-        if (view_tab[i].b == b) { defer((Dead){.view = view_tab[i].view}); view_tab[i].b = NULL; view_tab[i].view = VK_NULL_HANDLE; }
+        if (view_tab[i].b == b) {
+            VkImageView v = view_tab[i].view;
+            defer((Dead){.view = v});
+            dead_view_note(v);
+            view_tab[i].b = NULL;
+            view_tab[i].view = VK_NULL_HANDLE;
+        }
+    vk_tex_vgen_bump(b);
 }
 
 VkImageView vk_image_view(TexBackend *b, VkImageViewType type, VkFormat fmt, uint32_t lv0, uint32_t nlv, uint32_t ly0,
@@ -1511,7 +1625,7 @@ VkImageView vk_image_view(TexBackend *b, VkImageViewType type, VkFormat fmt, uin
         return VK_NULL_HANDLE;
     }
     ViewEnt *e = &view_tab[slot];
-    if (e->b) { defer((Dead){.view = e->view}); vk_view_gen++; vk_tex_vgen_bump(e->b); }  // evict (16 probes taken)
+    if (e->b) { defer((Dead){.view = e->view}); dead_view_note(e->view); vk_tex_vgen_bump(e->b); }  // evict (16 probes taken)
     *e = (ViewEnt){b, k1, k2, v};
     return v;
 }

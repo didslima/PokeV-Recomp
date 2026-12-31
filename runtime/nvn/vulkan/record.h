@@ -38,6 +38,8 @@ bool rec_present_recreate(void);  // (and clears it) the last present asked for 
 // replaces with the set it allocates when it reaches this packet - so the handle may only be bound / written through
 // rec_* (never passed to the driver by the caller), and only before slot's pools are reset again.
 VkDescriptorSet rec_alloc_set(int slot, VkDescriptorSetLayout layout);
+VkDescriptorSet rec_alloc_persist_set(VkDescriptorSetLayout layout);  // (!rec_on only) cross-submission set, never recycled mid-frame
+void rec_reset_persist_pools(void);  // (GPU idle: reboot)
 void rec_reset_pools(int slot);  // the slot's submission is done (exec.c sub()): its sets go
 bool rec_set_batch(void);          // sets are allocated in batches (LARECOMP_VK_NO_SET_BATCH=1: one per call)
 bool rec_set_recycle(void);        // a slot's sets are handed out again instead of resetting its pools (LARECOMP_VK_NO_SET_RECYCLE=1: off)
@@ -139,3 +141,9 @@ void rec_CmdCopyImageToBuffer(VkCommandBuffer cb, VkImage src, VkImageLayout sl,
 void rec_CmdExecuteCommands(VkCommandBuffer cb, uint32_t n, const VkCommandBuffer *cbs);  // (secondaries, ended, of a pool of the caller's)
 void rec_CmdResetQueryPool(VkCommandBuffer cb, VkQueryPool pool, uint32_t first, uint32_t n);
 void rec_CmdWriteTimestamp2(VkCommandBuffer cb, VkPipelineStageFlags2 stage, VkQueryPool pool, uint32_t query);
+#ifdef VK_EXT_transform_feedback
+void rec_CmdBindTransformFeedbackBuffersEXT(VkCommandBuffer cb, uint32_t first, uint32_t n, const VkBuffer *bufs,
+                                            const VkDeviceSize *offs, const VkDeviceSize *sizes);
+void rec_CmdBeginTransformFeedbackEXT(VkCommandBuffer cb);
+void rec_CmdEndTransformFeedbackEXT(VkCommandBuffer cb);
+#endif

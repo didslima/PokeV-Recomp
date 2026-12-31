@@ -44,7 +44,11 @@ static int g_klock_spin;
 static pthread_once_t g_klock_spin_once = PTHREAD_ONCE_INIT;
 static void init_klock_spin(void) {
     const char *e = getenv("LARECOMP_KLOCK_SPIN");
+#ifdef __ANDROID__
+    int v = e ? atoi(e) : 0;  // Pixel 8 Pro: spin cuts zero latency and burns BIG/MID cores
+#else
     int v = e ? atoi(e) : 2000;
+#endif
     g_klock_spin = v > 0 ? v : 0;
 }
 static void klock(void) {
@@ -511,11 +515,41 @@ static bool mutex_acquire_or_mark(uint64_t m, uint32_t tag) {
     }
 }
 
+#define WAIT_BUCKETS 256
+static KThread *g_wait_bhead[WAIT_BUCKETS], *g_wait_btail[WAIT_BUCKETS];
+static inline unsigned wait_bucket(uint64_t addr) {
+    return (unsigned)(((addr >> 2) ^ (addr >> 11) ^ (addr >> 20)) & (WAIT_BUCKETS - 1));
+}
+static inline void wait_badd(KThread *t, uint64_t addr) {
+    unsigned b = wait_bucket(addr);
+    t->wbprev = g_wait_btail[b];
+    t->wbnext = NULL;
+    if (g_wait_btail[b]) g_wait_btail[b]->wbnext = t;
+    else g_wait_bhead[b] = t;
+    g_wait_btail[b] = t;
+}
+static inline void wait_brem(KThread *t, uint64_t addr) {
+    unsigned b = wait_bucket(addr);
+    if (t->wbprev) t->wbprev->wbnext = t->wbnext;
+    else if (g_wait_bhead[b] == t) g_wait_bhead[b] = t->wbnext;
+    else return;
+    if (t->wbnext) t->wbnext->wbprev = t->wbprev;
+    else if (g_wait_btail[b] == t) g_wait_btail[b] = t->wbprev;
+    t->wbprev = t->wbnext = NULL;
+}
+static inline void waitlist_rekey(KThread *t, uint64_t new_addr) {
+    if (t->wait_addr == new_addr) return;
+    wait_brem(t, t->wait_addr);
+    t->wait_addr = new_addr;
+    wait_badd(t, new_addr);
+}
+
 // Pick a thread waiting on mutex `addr` and give it ownership. Caller holds g_klock.
-static void mutex_release(uint64_t addr) {
+// Returns the woken thread so callers can call wake() outside g_klock (KThread lives until kernel_reset).
+static KThread *mutex_release(uint64_t addr) {
     KThread *next = NULL;
     int count = 0;
-    for (KThread *t = g_waitlist; t; t = t->wnext) {
+    for (KThread *t = g_wait_bhead[wait_bucket(addr)]; t; t = t->wbnext) {
         if (t->wait_kind == WAIT_MUTEX && t->wait_addr == addr) {
             if (!next || t->prio < next->prio) next = t;
             count++;
@@ -523,15 +557,16 @@ static void mutex_release(uint64_t addr) {
     }
     if (!next) {
         __atomic_store_n(u32p(addr), 0, __ATOMIC_SEQ_CST);
-        return;
+        return NULL;
     }
     __atomic_store_n(u32p(addr), next->handle | (count > 1 ? WAITERS_BIT : 0), __ATOMIC_SEQ_CST);
     __atomic_store_n(&next->wait_kind, WAIT_NONE, __ATOMIC_RELEASE);
     next->wait_result = R_OK;
-    wake(next);
+    return next;
 }
 
 KThread *g_waitlist;
+static KThread *g_waitlist_tail;
 uint64_t g_program_id = 0x01006BB00C6F0000ull;
 int g_game_is_la = 1;
 uint64_t g_system_resource_size;
@@ -540,15 +575,23 @@ RT_ON_RESET(user_exception_ctx_reset) { g_user_exception_ctx = 0; }
 
 // At the end: the wakers take the most urgent waiter and, among equals, the first found - the longest waiting, as
 // Horizon (first in, first out within a priority). Added at the head, the latest waiter won every tie.
+// Doubly-linked so waitlist_add/remove stay O(1) under g_klock (~150 threads in SV; linear walk was 0.54% CPU on Android).
 static void waitlist_add(KThread *t) {
-    KThread **p = &g_waitlist;
-    while (*p) p = &(*p)->wnext;
+    t->wprev = g_waitlist_tail;
     t->wnext = NULL;
-    *p = t;
+    if (g_waitlist_tail) g_waitlist_tail->wnext = t;
+    else g_waitlist = t;
+    g_waitlist_tail = t;
+    wait_badd(t, t->wait_addr);
 }
 static void waitlist_remove(KThread *t) {
-    for (KThread **p = &g_waitlist; *p; p = &(*p)->wnext)
-        if (*p == t) { *p = t->wnext; return; }
+    wait_brem(t, t->wait_addr);
+    if (t->wprev) t->wprev->wnext = t->wnext;
+    else if (g_waitlist == t) g_waitlist = t->wnext;
+    else return;  // not in list
+    if (t->wnext) t->wnext->wprev = t->wprev;
+    else if (g_waitlist_tail == t) g_waitlist_tail = t->wprev;
+    t->wprev = t->wnext = NULL;
 }
 
 // Block until wait_kind is cleared by a waker, timeout, or a reboot. Caller holds g_klock.
@@ -560,7 +603,11 @@ static long g_kwait_spin_ns;
 static pthread_once_t g_kwait_spin_once = PTHREAD_ONCE_INIT;
 static void init_kwait_spin(void) {
     const char *e = getenv("LARECOMP_KWAIT_SPIN_US");
+#ifdef __ANDROID__
+    long us = e ? atol(e) : 0;  // Pixel 8 Pro: clock_gettime spin loop was 3.13% CPU (-12.1% total samples with 0)
+#else
     long us = e ? atol(e) : 30;
+#endif
     g_kwait_spin_ns = us > 0 ? us * 1000L : 0L;
 }
 
@@ -620,9 +667,19 @@ typedef struct { uint64_t ns, tid, addr, addr2; uint32_t w0, w1, w2, arg, kind; 
 static KTrace ktrace[KTRACE_N];
 static uint64_t ktrace_n;  // (__atomic builtins)
 static int ktrace_on = -1;
+static inline bool kt_enabled(void) {
+    if (__builtin_expect(ktrace_on < 0, 0)) {
+        const char *e = getenv("LARECOMP_KTRACE");
+#ifdef __ANDROID__
+        ktrace_on = e ? atoi(e) != 0 : 0;  // avoid global atomic/SEQ_CST/clock_gettime/TLSDESC overhead on every lock/wait/signal
+#else
+        ktrace_on = !e || atoi(e) != 0;
+#endif
+    }
+    return __builtin_expect(ktrace_on != 0, 0);
+}
 static void kt(uint32_t kind, uint64_t addr, uint64_t addr2, uint32_t w0, uint32_t w1, uint32_t w2, uint32_t arg) {
-    if (ktrace_on < 0) ktrace_on = !getenv("LARECOMP_KTRACE") || atoi(getenv("LARECOMP_KTRACE")) != 0;
-    if (!ktrace_on) return;
+    if (!kt_enabled()) return;
     KTrace *e = &ktrace[__atomic_fetch_add(&ktrace_n, 1, __ATOMIC_RELAXED) % KTRACE_N];
     *e = (KTrace){plat_now_ns(), t_cur ? t_cur->id : 0, addr, addr2, w0, w1, w2, arg, kind};
 }
@@ -651,17 +708,19 @@ static uint32_t svc_arbitrate_lock(uint32_t owner, uint64_t addr, uint32_t tag) 
     t->wait_addr = addr;
     t->wait_tag = tag;
     uint32_t r = block_current(-1);
-    kt(KT_LOCK_END, addr, 0, rdw(addr), 0, 0, r);
+    if (kt_enabled()) kt(KT_LOCK_END, addr, 0, rdw(addr), 0, 0, r);
     pthread_mutex_unlock(&g_klock);
     return r == R_CANCELLED ? R_OK : r;
 }
 
 static uint32_t svc_arbitrate_unlock(uint64_t addr) {
     klock();
-    uint32_t before = rdw(addr);
-    mutex_release(addr);
-    kt(KT_UNLOCK, addr, 0, before, rdw(addr), 0, 0);
+    bool tr = kt_enabled();
+    uint32_t before = tr ? rdw(addr) : 0;
+    KThread *next = mutex_release(addr);
+    if (tr) kt(KT_UNLOCK, addr, 0, before, rdw(addr), 0, 0);
     pthread_mutex_unlock(&g_klock);
+    if (next) wake(next);
     return R_OK;
 }
 
@@ -671,12 +730,14 @@ static uint32_t svc_wait_process_wide_key(uint64_t mutex, uint64_t key, uint32_t
     if (late_us > 0) usleep((useconds_t)late_us);  // (forces notify-before-wait races in the game's code: hle/delegate_null.c)
     klock();
     KThread *t = t_cur;
-    uint32_t mbefore = rdw(mutex), kbefore = rdw(key);
+    bool tr = kt_enabled();
+    uint32_t mbefore = tr ? rdw(mutex) : 0, kbefore = tr ? rdw(key) : 0;
     // The key first, then the mutex (as the kernel does): nn::os Signal / Broadcast skip the svc while the key is 0,
     // and once the mutex is free another core can take it, change the state and signal before we sleep
     __atomic_store_n(u32p(key), 1, __ATOMIC_SEQ_CST);
-    mutex_release(mutex);
-    bool traced = !kt_timed_key(key, timeout >= 0);
+    KThread *mnext = mutex_release(mutex);
+    if (mnext) wake(mnext);
+    bool traced = tr && !kt_timed_key(key, timeout >= 0);
     if (traced) kt(KT_WAIT, key, mutex, kbefore, mbefore, rdw(mutex), 0xffffffffu);
     __atomic_store_n(&t->wait_kind, WAIT_CONDVAR, __ATOMIC_RELEASE);
     t->wait_addr = key;
@@ -700,14 +761,18 @@ static uint32_t svc_wait_process_wide_key(uint64_t mutex, uint64_t key, uint32_t
 }
 
 static void svc_signal_process_wide_key(uint64_t key, int32_t count) {
+    KThread *wlist[16];
+    int nwlist = 0;
     klock();
-    uint32_t kbefore = rdw(key);
+    bool tr = kt_enabled();
+    uint32_t kbefore = tr ? rdw(key) : 0;
     int woken = 0;
     bool any_left = false;
+    unsigned kb = wait_bucket(key);
     for (;;) {
         if (count > 0 && woken >= count) break;
         KThread *best = NULL;
-        for (KThread *t = g_waitlist; t; t = t->wnext)
+        for (KThread *t = g_wait_bhead[kb]; t; t = t->wbnext)
             if (t->wait_kind == WAIT_CONDVAR && t->wait_addr == key && (!best || t->prio < best->prio)) best = t;
         if (!best) break;
         woken++;
@@ -716,17 +781,19 @@ static void svc_signal_process_wide_key(uint64_t key, int32_t count) {
         best->wait_result = R_OK;
         if (mutex_acquire_or_mark(m, best->wait_tag)) {
             __atomic_store_n(&best->wait_kind, WAIT_NONE, __ATOMIC_RELEASE);
-            wake(best);
+            if (nwlist < 16) wlist[nwlist++] = best;
+            else wake(best);
         } else {
             __atomic_store_n(&best->wait_kind, WAIT_MUTEX, __ATOMIC_RELEASE);
-            best->wait_addr = m;
+            waitlist_rekey(best, m);
         }
     }
-    for (KThread *t = g_waitlist; t; t = t->wnext)
-        if (t->wait_kind == WAIT_CONDVAR && t->wait_addr == key) any_left = true;
+    for (KThread *t = g_wait_bhead[kb]; t; t = t->wbnext)
+        if (t->wait_kind == WAIT_CONDVAR && t->wait_addr == key) { any_left = true; break; }
     if (!any_left) __atomic_store_n(u32p(key), 0, __ATOMIC_SEQ_CST);
-    if (!kt_timed_key(key, false)) kt(KT_SIGNAL, key, 0, kbefore, rdw(key), (uint32_t)woken, (uint32_t)count);
+    if (tr && !kt_timed_key(key, false)) kt(KT_SIGNAL, key, 0, kbefore, rdw(key), (uint32_t)woken, (uint32_t)count);
     pthread_mutex_unlock(&g_klock);
+    for (int i = 0; i < nwlist; i++) wake(wlist[i]);
 }
 
 // ------------------------------------------------------------------ address arbiter
@@ -757,16 +824,18 @@ static uint32_t svc_wait_for_address(uint64_t addr, uint32_t type, int32_t value
     return r;
 }
 
-static int arbiter_wake(uint64_t addr, int32_t count) {  // (the most urgent waiters first, as Horizon)
+static int arbiter_wake(uint64_t addr, int32_t count, KThread *wlist[16], int *nwlist) {  // (the most urgent waiters first, as Horizon)
     int woken = 0;
+    unsigned ab = wait_bucket(addr);
     while (count <= 0 || woken < count) {
         KThread *best = NULL;
-        for (KThread *t = g_waitlist; t; t = t->wnext)
+        for (KThread *t = g_wait_bhead[ab]; t; t = t->wbnext)
             if (t->wait_kind == WAIT_ARBITER && t->wait_addr == addr && (!best || t->prio < best->prio)) best = t;
         if (!best) break;
         __atomic_store_n(&best->wait_kind, WAIT_NONE, __ATOMIC_RELEASE);
         best->wait_result = R_OK;
-        wake(best);
+        if (*nwlist < 16) wlist[(*nwlist)++] = best;
+        else wake(best);
         woken++;
     }
     return woken;
@@ -779,26 +848,29 @@ static bool arbiter_update(uint64_t addr, int32_t expected, int32_t desired) {
 }
 
 static uint32_t svc_signal_to_address(uint64_t addr, uint32_t type, int32_t value, int32_t count) {
+    KThread *wlist[16];
+    int nwlist = 0;
     klock();
     uint32_t r = R_OK;
     if (type == ARB_SIGNAL) {
-        arbiter_wake(addr, count);
+        arbiter_wake(addr, count, wlist, &nwlist);
     } else if (type == ARB_SIGNAL_INC_EQ) {
         if (!arbiter_update(addr, value, value + 1)) r = R_INVALID_STATE;
-        else arbiter_wake(addr, count);
+        else arbiter_wake(addr, count, wlist, &nwlist);
     } else if (type == ARB_SIGNAL_MOD_EQ) {
         int waiting = 0;
-        for (KThread *t = g_waitlist; t; t = t->wnext)
+        for (KThread *t = g_wait_bhead[wait_bucket(addr)]; t; t = t->wbnext)
             if (t->wait_kind == WAIT_ARBITER && t->wait_addr == addr) waiting++;
         int32_t nv;
         if (count <= 0) nv = waiting > 0 ? value - 2 : value + 1;
         else nv = waiting == 0 ? value + 1 : (waiting <= count ? value - 1 : value);
         if (!arbiter_update(addr, value, nv)) r = R_INVALID_STATE;
-        else arbiter_wake(addr, count);
+        else arbiter_wake(addr, count, wlist, &nwlist);
     } else {
         r = R_INVALID_ENUM;
     }
     pthread_mutex_unlock(&g_klock);
+    for (int i = 0; i < nwlist; i++) wake(wlist[i]);
     return r;
 }
 
@@ -1416,8 +1488,10 @@ static void *hang_watch(void *arg) {
         klock();
         KThread *m = g_main_thread;  // (the current boot's: kernel_reset clears it)
         uint64_t since = m ? m->wait_since : 0, now = plat_now_ns();
-        bool stuck = m && m->started && !m->finished && (m->wait_kind != WAIT_NONE || m->in_sync_wait) && since < now &&
-                     now - since >= s * 1000000000ull && since != dumped_since;
+        extern uint64_t rq_app_back_ns(void);  // (runtime/nvn/rqueue.c: the time paused off screen is waited on purpose)
+        uint64_t back = rq_app_back_ns(), from = since > back ? since : back;
+        bool stuck = m && m->started && !m->finished && (m->wait_kind != WAIT_NONE || m->in_sync_wait) && from < now &&
+                     now - from >= s * 1000000000ull && since != dumped_since;
         pthread_mutex_unlock(&g_klock);
         if (stuck) {
             n = snprintf(why, sizeof why, "main guest thread in one kernel wait for %llu s", (unsigned long long)s);
@@ -1451,6 +1525,9 @@ void kernel_reset(void) {
     g_threads = NULL;
     g_main_thread = NULL;
     g_waitlist = NULL;
+    g_waitlist_tail = NULL;
+    memset(g_wait_bhead, 0, sizeof g_wait_bhead);
+    memset(g_wait_btail, 0, sizeof g_wait_btail);
     g_syncwaiters = NULL;
     memset(handles, 0, sizeof handles);
     nregions = 0;

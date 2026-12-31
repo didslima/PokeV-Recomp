@@ -37,22 +37,30 @@ static CmdRec *raw_rec(uint64_t at, uint32_t op, uint32_t size) {
 typedef struct Overflow { uint64_t owner; void *mem; struct Overflow *next; } Overflow;
 #define OVERFLOW_BUCKETS 4096
 static Overflow *overflows[OVERFLOW_BUCKETS];
-static pthread_mutex_t overflow_lock = PTHREAD_MUTEX_INITIALIZER;
+// Every nvnCommandBufferAddCommandMemory drops the dead chunks of the memory it is given, from four recording threads at
+// once: one lock for all of them showed up as futex wake-ups there (Pixel 8 Pro). A lock per stripe of buckets instead,
+// and none at all for an empty bucket: a chunk of this owner was inserted before the game reused the memory, so its
+// head is seen (release / acquire).
+#define OVERFLOW_STRIPES 64
+static pthread_mutex_t overflow_locks[OVERFLOW_STRIPES] = {[0 ... OVERFLOW_STRIPES - 1] = PTHREAD_MUTEX_INITIALIZER};
 static unsigned overflow_bucket(uint64_t owner) { return (unsigned)((owner >> 4) * 0x9E3779B97F4A7C15ull >> 52) & (OVERFLOW_BUCKETS - 1); }
 
 static void overflow_free(uint64_t owner) {
-    pthread_mutex_lock(&overflow_lock);
-    for (Overflow **p = &overflows[overflow_bucket(owner)]; *p;) {
+    unsigned b = overflow_bucket(owner);
+    if (!__atomic_load_n(&overflows[b], __ATOMIC_ACQUIRE)) return;
+    pthread_mutex_t *lock = &overflow_locks[b % OVERFLOW_STRIPES];
+    pthread_mutex_lock(lock);
+    for (Overflow **p = &overflows[b]; *p;) {
         if ((*p)->owner == owner) {
             Overflow *o = *p;
-            *p = o->next;
+            __atomic_store_n(p, o->next, __ATOMIC_RELEASE);
             free(o->mem);
             free(o);
         } else {
             p = &(*p)->next;
         }
     }
-    pthread_mutex_unlock(&overflow_lock);
+    pthread_mutex_unlock(lock);
 }
 
 // Room for `need` bytes and the jump at the end, and for what the hardware would still record in the game's chunk at
@@ -64,11 +72,11 @@ static void overflow_chunk(NvnCmdBuf *cb, uint32_t need, uint64_t ratio) {
     Overflow *o = malloc(sizeof *o);
     o->owner = cb->owner ? cb->owner : cb->mem;
     o->mem = malloc(size);
-    pthread_mutex_lock(&overflow_lock);
-    Overflow **head = &overflows[overflow_bucket(o->owner)];
-    o->next = *head;
-    *head = o;
-    pthread_mutex_unlock(&overflow_lock);
+    unsigned b = overflow_bucket(o->owner);
+    pthread_mutex_lock(&overflow_locks[b % OVERFLOW_STRIPES]);
+    o->next = overflows[b];
+    __atomic_store_n(&overflows[b], o, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&overflow_locks[b % OVERFLOW_STRIPES]);
     static int logged;
     if (logged++ < 5) LOG("[nvn] command memory overflow: %u bytes, list goes on in host memory\n", need);
     if (cb->mem) {

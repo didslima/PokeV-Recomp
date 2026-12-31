@@ -43,6 +43,10 @@ def sanitize(sym):
     return 'hle_' + re.sub(r'[^A-Za-z0-9_]', '_', sym)
 
 
+class OpenTable(list):
+    """A jump table whose cases may not all be known: its function keeps every instruction reachable."""
+
+
 class Module:
     def __init__(self, name, path, base, simd='asm', plugin=False):
         self.plugin = plugin
@@ -125,6 +129,21 @@ class Module:
             mu.reg_write(A.UC_ARM64_REG_CPACR_EL1, 0x300000)
             self.mu = mu
         return self.mu
+
+    def _table_cases(self, br_pc, after, start, idx, targets):
+        """The targets, as OpenTable unless they are proven to be all: the table went to more than one place (an index
+        the emulation did not drive lands on the same one every time) and its load is indexed by the register the bounds
+        check was on, or a copy of it (a compare on another register once passed for the check: one case of a table
+        resolved, "no function at 7000cedb00" entering a battle)."""
+        cases = sorted(set(targets))
+        if len(cases) > 1:
+            for a in range(br_pc - 4, after - 4, -4):
+                w = self.word(a)
+                if (w & 0x3B200C00) == 0x38200800 and bits(w, 22, 2):  # LDR (register offset)
+                    if bits(w, 16, 5) in self._index_regs(start, a, idx):  # (copied after the check too)
+                        return cases
+                    break
+        return OpenTable(cases)
 
     def jump_table(self, br_pc, entry, end):
         """Resolve `br xN` targets from a bounds-checked jump table, or None."""
@@ -242,7 +261,7 @@ class Module:
                 targets.append(t)
         except uc.UcError:
             return None
-        return sorted(set(targets))
+        return self._table_cases(br_pc, set_at, start, idx, targets)
 
     def _jump_table_taken(self, br_pc, entry, end):
         """Form: cmp idx, #N ; b.ls/b.lo table ... table: <address math> ; br"""
@@ -359,7 +378,7 @@ class Module:
                 targets.append(t)
         except uc.UcError:
             return None
-        return sorted(set(targets))
+        return self._table_cases(br_pc, cmp, start, idx, targets)
 
     # ------------------------------------------------------------ functions
 
@@ -470,9 +489,9 @@ class Module:
             refs.add(t)
             return f'__attribute__((musttail)) return {fname(t)}(c);'
 
-        # Functions with jump tables also get the all-instruction fallback: a table whose emulation
-        # missed some cases then still reaches the right instruction instead of aborting.
-        all_labels = bool(tables)
+        # Functions with a jump table that may have cases the emulation missed get the all-instruction fallback (a missed
+        # case then still reaches its instruction); proven ones stay eligible for flagfuse/regpromote/scratchpromote.
+        all_labels = any(v == 'all' or isinstance(v, OpenTable) for v in tables.values())
         if all_labels:
             labels = set(range(entry, end, 4))
         rando_here = [a for a in range(entry, end, 4) if a - self.base in RANDO_CODE]
@@ -580,7 +599,10 @@ class Module:
                     cases = ' '.join(f'case {hx(t)}: goto L_{t:x};' if entry <= t < end else f'case {hx(t)}: {{ {jump(t)} }}'
                                      for t in jt)
                     out.append(f'    switch ({ins.target}) {{ {cases} default: break; }}')
-                    out.append(f'    c->pc = {ins.target}; goto L_dispatch;')
+                    if all_labels:
+                        out.append(f'    c->pc = {ins.target}; goto L_dispatch;')
+                    else:
+                        out.append(f'    c->pc = {ins.target}; __attribute__((musttail)) return rt_dispatch(c);')
                     continue
                 out.append(f'    c->pc = {ins.target}; __attribute__((musttail)) return rt_dispatch(c);')
             elif k == 'ret':

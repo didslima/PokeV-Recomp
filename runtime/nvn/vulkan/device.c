@@ -12,6 +12,7 @@
 #include "../../platform.h"
 #include "../../rt.h"  // (HEAP_MAX: lazy_heap_predicted)
 #include "../../settings.h"
+#include "../../touch_pad.h"
 #include "../../ui/menu.h"
 #include "framegen.h"
 #include "../rqueue.h"
@@ -161,6 +162,9 @@ static void ab_messenger_create(void);
 // LARECOMP_VK_VALIDATION_STOP=1: require that layer and its callback, and exit nonzero on the first error.
 static bool validating;  // the validation layer is on (validation_exit)
 static void create_instance(void) {
+#ifdef __ANDROID__
+    vk_android_load();
+#endif
     Uint32 n_sdl = 0;
     const char *const *sdl_ext = SDL_Vulkan_GetInstanceExtensions(&n_sdl);
     const char *ext[20];
@@ -206,6 +210,9 @@ static void create_instance(void) {
     }
     validating = validate;
     if (r != VK_SUCCESS) FATAL("vkCreateInstance: %d (is a Vulkan 1.3 driver installed?)\n", r);
+#ifdef __ANDROID__
+    volkLoadInstanceOnly(g_vk.inst);
+#endif
     if (validate && want_ab) ab_inst_ext = true;
     ab_messenger_create();
     if (validate) {
@@ -638,6 +645,9 @@ static void create_device(void) {
 #ifdef VK_EXT_extended_dynamic_state3
     bool eds3_ext = has_ext(ep, ne, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME);
 #endif
+#ifdef VK_EXT_transform_feedback
+    bool xfb_ext = has_ext(ep, ne, VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME);
+#endif
 #ifdef __linux__
     // the guest heap as driver memory mapped at HEAP_BASE (exec.c backend_guest_heap_prepare)
     g_vk.dmabuf = has_ext(ep, ne, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) &&
@@ -669,9 +679,12 @@ static void create_device(void) {
     VkPhysicalDevicePresentWaitFeaturesKHR have_pw = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR,
                                                       .pNext = x_rb2 ? &have_rb2 : NULL};
     VkPhysicalDevicePresentIdFeaturesKHR have_pid = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR, .pNext = &have_pw};
+    VkPhysicalDeviceVulkan13Features have13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     VkPhysicalDeviceVulkan12Features have12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
-                                               .pNext = x_pw ? (void *)&have_pid : x_rb2 ? (void *)&have_rb2 : NULL};
-    VkPhysicalDeviceFeatures2 have = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &have12};
+                                               .pNext = v13 ? (void *)&have13 : (x_pw ? (void *)&have_pid : x_rb2 ? (void *)&have_rb2 : NULL)};
+    if (v13) have13.pNext = x_pw ? (void *)&have_pid : x_rb2 ? (void *)&have_rb2 : NULL;
+    VkPhysicalDeviceVulkan11Features have11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &have12};
+    VkPhysicalDeviceFeatures2 have = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &have11};
 #if defined(__linux__) && defined(VK_EXT_map_memory_placed)
     VkPhysicalDeviceMapMemoryPlacedFeaturesEXT have_placed = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_FEATURES_EXT};
     if (placed_ext) have_placed.pNext = have12.pNext, have12.pNext = &have_placed;
@@ -694,15 +707,26 @@ static void create_device(void) {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
     if (eds3_ext) have_eds3.pNext = have.pNext, have.pNext = &have_eds3;
 #endif
+#ifdef VK_EXT_transform_feedback
+    VkPhysicalDeviceTransformFeedbackFeaturesEXT have_xfb = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT};
+    if (xfb_ext) have_xfb.pNext = have.pNext, have.pNext = &have_xfb;
+#endif
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &have);
     x_rb2 = x_rb2 && have.features.robustBufferAccess && have_rb2.robustBufferAccess2 && have_rb2.robustImageAccess2;
     if (x_rb2) ext[n_ext++] = VK_EXT_ROBUSTNESS_2_EXTENSION_NAME;
     x_pw = x_pw && have_pid.presentId && have_pw.presentWait;
     if (x_pw) ext[n_ext++] = VK_KHR_PRESENT_ID_EXTENSION_NAME, ext[n_ext++] = VK_KHR_PRESENT_WAIT_EXTENSION_NAME;
-    if (ENV("LARECOMP_VK_NO_VS_LAYER")) have12.shaderOutputLayer = VK_FALSE;  // (test: a GPU without it)
-    g_vk.vs_layer = have12.shaderOutputLayer;
     g_vk.gs = have.features.geometryShader;
-    if (!g_vk.vs_layer) LOG("[vk] no shaderOutputLayer: layered draws %s\n", g_vk.gs ? "through a geometry shader" : "only reach layer 0 (no geometry shaders)");
+    const char *nvsl = getenv("LARECOMP_VK_NO_VS_LAYER");
+    // ARM Mali (Pixel 8 Pro Mali-G715, r54p3): shaderOutputLayer corrupts slices 1..31 of 3D LUT attachments
+    // rendered through 2D-array views (crushed blacks/inverted midtones after tonemap). LARECOMP_VK_NO_VS_LAYER=0/1 overrides.
+    bool no_vs_layer = nvsl ? atoi(nvsl) != 0 : (g_vk.props.vendorID == 0x13B5 && g_vk.gs);
+    if (no_vs_layer) have12.shaderOutputLayer = VK_FALSE;
+    g_vk.vs_layer = have12.shaderOutputLayer;
+    if (!g_vk.vs_layer) LOG("[vk] no shaderOutputLayer%s: layered draws %s\n",
+                            !nvsl && g_vk.props.vendorID == 0x13B5 ? " (Mali driver)" : "",
+                            g_vk.gs ? "through a geometry shader" : "only reach layer 0 (no geometry shaders)");
     {   // what the driver offers for building pipelines (one line, for #92 reports)
         VkPhysicalDeviceDriverProperties drv = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
         VkPhysicalDeviceProperties2 pr = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &drv};
@@ -811,9 +835,18 @@ static void create_device(void) {
                                                  .presentWait = VK_TRUE, .pNext = &pid};
     if (x_pw) tail = &pw;
     VkPhysicalDeviceVulkan13Features f13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
-                                            .dynamicRendering = VK_TRUE, .synchronization2 = VK_TRUE, .subgroupSizeControl = VK_TRUE,
-                                            .shaderDemoteToHelperInvocation = VK_TRUE, .shaderTerminateInvocation = VK_TRUE,
-                                            .maintenance4 = VK_TRUE, .pNext = tail};
+                                            .dynamicRendering = have13.dynamicRendering,
+                                            .synchronization2 = have13.synchronization2,
+                                            .subgroupSizeControl = have13.subgroupSizeControl,
+                                            .shaderDemoteToHelperInvocation = have13.shaderDemoteToHelperInvocation,
+                                            .shaderTerminateInvocation = have13.shaderTerminateInvocation,
+                                            .maintenance4 = have13.maintenance4, .pNext = tail};
+    if (v13) {
+#define VK_WANT13(x) if (!have13.x) LOG("[vk] warning: the GPU driver has no " #x "\n");
+        VK_WANT13(dynamicRendering) VK_WANT13(synchronization2) VK_WANT13(subgroupSizeControl)
+        VK_WANT13(shaderDemoteToHelperInvocation) VK_WANT13(shaderTerminateInvocation) VK_WANT13(maintenance4)
+#undef VK_WANT13
+    }
     // (Vulkan 1.2: the extensions' feature structures instead)
     VkPhysicalDeviceExtendedDynamicState2FeaturesEXT fds2 = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT, .extendedDynamicState2 = VK_TRUE, .pNext = tail};
@@ -836,14 +869,15 @@ static void create_device(void) {
                                             .scalarBlockLayout = VK_TRUE, .bufferDeviceAddress = g_vk.bda || ((vk_dlaa_wanted() || vk_dlssg_wanted()) && have12.bufferDeviceAddress), .shaderOutputLayer = have12.shaderOutputLayer,
                                             .samplerFilterMinmax = have12.samplerFilterMinmax,
                                             .shaderOutputViewportIndex = have12.shaderOutputViewportIndex, .pNext = v13 ? (void *)&f13 : tail};
-    if (!v13) {  // (an older driver may lack some: say which, and ask only for what it has)
+    if (1) {  // (an older or mobile driver may lack some: say which, and ask only for what it has)
 #define VK_WANT12(x) if (f12.x && !have12.x) { LOG("[vk] warning: the GPU driver has no " #x "\n"); f12.x = VK_FALSE; }
         VK_WANT12(timelineSemaphore) VK_WANT12(shaderInt8) VK_WANT12(samplerMirrorClampToEdge)
         VK_WANT12(uniformAndStorageBuffer8BitAccess) VK_WANT12(storageBuffer8BitAccess) VK_WANT12(scalarBlockLayout)
 #undef VK_WANT12
     }
     VkPhysicalDeviceVulkan11Features f11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
-                                            .storageBuffer16BitAccess = VK_TRUE, .pNext = &f12};
+                                            .storageBuffer16BitAccess = have11.storageBuffer16BitAccess, .pNext = &f12};
+    if (!have11.storageBuffer16BitAccess) LOG("[vk] warning: the GPU driver has no storageBuffer16BitAccess\n");
     VkPhysicalDeviceFaultFeaturesEXT ff = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT, .deviceFault = VK_TRUE,
                                            .pNext = &f11};
     VkPhysicalDeviceFeatures2 f = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = fault ? (void *)&ff : (void *)&f11};
@@ -888,6 +922,21 @@ static void create_device(void) {
     b->sampleRateShading = h->sampleRateShading;
     b->fragmentStoresAndAtomics = h->fragmentStoresAndAtomics;
     b->vertexPipelineStoresAndAtomics = h->vertexPipelineStoresAndAtomics;
+    g_vk.vertex_stores = h->vertexPipelineStoresAndAtomics;
+#ifdef VK_EXT_transform_feedback
+    // GPUs without vertexPipelineStoresAndAtomics (e.g. stock ARM Mali-G715) drop SSBO writes from vertex shaders,
+    // which leaves transform-feedback-skinned characters all zeros. Fall back to VK_EXT_transform_feedback there.
+    // LARECOMP_VK_HW_XFB=0/1 overrides for testing.
+    const char *hx = getenv("LARECOMP_VK_HW_XFB");
+    bool want_hw_xfb = hx ? atoi(hx) != 0 : !g_vk.vertex_stores;
+    g_vk.ext_xfb = want_hw_xfb && xfb_ext && have_xfb.transformFeedback;
+    VkPhysicalDeviceTransformFeedbackFeaturesEXT en_xfb = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT, .transformFeedback = VK_TRUE};
+    if (g_vk.ext_xfb) {
+        en_xfb.pNext = f.pNext, f.pNext = &en_xfb;
+        ext[n_ext++] = VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME;
+    }
+#endif
     b->robustBufferAccess = h->robustBufferAccess;  // guest shaders index cbufs freely: keep OOB reads harmless
     g_vk.ssbo_chunks = h->fragmentStoresAndAtomics && h->vertexPipelineStoresAndAtomics && h->robustBufferAccess;
     b->shaderClipDistance = h->shaderClipDistance;
@@ -900,6 +949,9 @@ static void create_device(void) {
                              .pQueueCreateInfos = &qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
     if (ab_on) ab_feat.pNext = (void *)di.pNext, di.pNext = &ab_feat;
     VK_CHECK(vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.dev));
+#ifdef __ANDROID__
+    volkLoadDevice(g_vk.dev);
+#endif
     vkGetDeviceQueue(g_vk.dev, g_vk.qfam, 0, &g_vk.queue);
 #define VK_LOAD_COMMAND(f)                                                                                            \
     if (!(vkp_##f = (PFN_##f)vkGetDeviceProcAddr(g_vk.dev, #f)))                                                     \
@@ -911,6 +963,10 @@ static void create_device(void) {
     vkp_##f = v13 ? (PFN_##f)vkGetDeviceProcAddr(g_vk.dev, #f) : (PFN_##f)vkGetDeviceProcAddr(g_vk.dev, #f #ext);
     VK_DEVICE_COMMANDS_13(VK_LOAD_COMMAND_13)
 #undef VK_LOAD_COMMAND_13
+    if (v13) {
+        if (!have13.dynamicRendering) vkp_vkCmdBeginRendering = NULL, vkp_vkCmdEndRendering = NULL;
+        if (!have13.synchronization2) vkp_vkCmdPipelineBarrier2 = NULL, vkp_vkQueueSubmit2 = NULL, vkp_vkCmdWriteTimestamp2 = NULL;
+    }
     if (!v13) {  // (an extension's command is only usable if that extension is enabled)
         if (!x_dr) vkp_vkCmdBeginRendering = NULL, vkp_vkCmdEndRendering = NULL;
         if (!x_s2) vkp_vkCmdPipelineBarrier2 = NULL, vkp_vkQueueSubmit2 = NULL, vkp_vkCmdWriteTimestamp2 = NULL;
@@ -921,7 +977,11 @@ static void create_device(void) {
         if (!x_ds2) vkp_vkCmdSetDepthBiasEnable = NULL, vkp_vkCmdSetPrimitiveRestartEnable = NULL;
     }
     g_vkc.sync1 = !vkp_vkCmdPipelineBarrier2 || !vkp_vkQueueSubmit2 || !vkp_vkCmdWriteTimestamp2;
-    g_vkc.render_pass = !vkp_vkCmdBeginRendering || !vkp_vkCmdEndRendering;
+    const char *rp_env = ENV("LARECOMP_VK_RENDERPASS");
+    // Mali (e.g. G715 r54p3): vkCmdBeginRendering builds/frees a temporary framebuffer per pass (alloc_hmem + madvise/munmap,
+    // ~38% of render thread); cached VkRenderPass + VkFramebuffer (compat_rp.c) drops begin_pass_ 41% -> 5%. LARECOMP_VK_RENDERPASS=0/1 overrides.
+    bool mali_rp = g_vk.props.vendorID == 0x13B5;
+    g_vkc.render_pass = !vkp_vkCmdBeginRendering || !vkp_vkCmdEndRendering || (rp_env ? atoi(rp_env) != 0 : mali_rp);
     g_vkc.no_eds1 = !vkp_vkCmdSetCullMode || !vkp_vkCmdSetFrontFace || !vkp_vkCmdSetPrimitiveTopology ||
                     !vkp_vkCmdSetDepthTestEnable || !vkp_vkCmdSetDepthWriteEnable || !vkp_vkCmdSetDepthCompareOp ||
                     !vkp_vkCmdSetStencilTestEnable || !vkp_vkCmdSetStencilOp;
@@ -941,6 +1001,25 @@ static void create_device(void) {
         LOG("[vk] vertex input: %s\n", g_vk.vids ? "dynamic (VK_EXT_vertex_input_dynamic_state)" :
             "in each pipeline (vkCmdSetVertexInputEXT missing)");
     }
+#ifdef VK_EXT_transform_feedback
+    if (g_vk.ext_xfb) {
+        g_vk.cmd_bind_xfb_buffers = (PFN_vkCmdBindTransformFeedbackBuffersEXT)vkGetDeviceProcAddr(g_vk.dev, "vkCmdBindTransformFeedbackBuffersEXT");
+        g_vk.cmd_begin_xfb = (PFN_vkCmdBeginTransformFeedbackEXT)vkGetDeviceProcAddr(g_vk.dev, "vkCmdBeginTransformFeedbackEXT");
+        g_vk.cmd_end_xfb = (PFN_vkCmdEndTransformFeedbackEXT)vkGetDeviceProcAddr(g_vk.dev, "vkCmdEndTransformFeedbackEXT");
+        if (!g_vk.cmd_bind_xfb_buffers || !g_vk.cmd_begin_xfb || !g_vk.cmd_end_xfb) g_vk.ext_xfb = false;
+    }
+    if (!g_vk.vertex_stores || g_vk.ext_xfb) {
+        VkPhysicalDeviceTransformFeedbackPropertiesEXT xfbp = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT};
+        VkPhysicalDeviceProperties2 xp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &xfbp};
+        if (g_vk.ext_xfb) vkGetPhysicalDeviceProperties2(g_vk.phys, &xp);
+        LOG("[vk] transform feedback: %s (vertexStores=%u, ext=%u, feat=%u, maxBufs=%u, maxBufSize=%llu)\n",
+            g_vk.ext_xfb ? "VK_EXT_transform_feedback" : "SSBO (unavailable: no VK_EXT_transform_feedback)",
+            (unsigned)g_vk.vertex_stores, (unsigned)xfb_ext, (unsigned)have_xfb.transformFeedback,
+            g_vk.ext_xfb ? xfbp.maxTransformFeedbackBuffers : 0u,
+            g_vk.ext_xfb ? (unsigned long long)xfbp.maxTransformFeedbackBufferSize : 0ull);
+    }
+#endif
     LOG("[vk] robust buffer / image access 2: %s\n", x_rb2 ? "yes" : "no");
     g_present_wait = x_pw ? (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(g_vk.dev, "vkWaitForPresentKHR") : NULL;
     LOG("[vk] present watch: %s\n", g_present_wait ? "yes" : "no (no VK_KHR_present_wait)");
@@ -1032,9 +1111,16 @@ static VkPresentModeKHR present_mode(void) {
     // apart, and while they cross, frames are dropped and shown twice for a few seconds at a steady 60 fps (judder
     // running through the city); FIFO shows every frame on its own refresh.
     const char *e = ENV("LARECOMP_VK_PRESENT");
+#ifdef __ANDROID__
+    // FIFO is preferred on mobile for stable 30/60 FPS pacing and lower thermal/power draw.
+    VkPresentModeKHR want = !e ? VK_PRESENT_MODE_FIFO_KHR
+                          : !strcmp(e, "mailbox") ? VK_PRESENT_MODE_MAILBOX_KHR
+                          : !strcmp(e, "immediate") ? VK_PRESENT_MODE_IMMEDIATE_KHR : VK_PRESENT_MODE_FIFO_KHR;
+#else
     VkPresentModeKHR want = !e ? (g_settings.present_fifo ? VK_PRESENT_MODE_FIFO_KHR : VK_PRESENT_MODE_MAILBOX_KHR)
                           : !strcmp(e, "mailbox") ? VK_PRESENT_MODE_MAILBOX_KHR
                           : !strcmp(e, "immediate") ? VK_PRESENT_MODE_IMMEDIATE_KHR : VK_PRESENT_MODE_FIFO_KHR;
+#endif
     uint32_t n = 0;
     vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.phys, g_vk.surface, &n, NULL);
     VkPresentModeKHR m[16];
@@ -1048,10 +1134,27 @@ static bool sl_retire_begin(void);
 static void sl_retire_end(bool locked);
 static void create_swapchain(void) {
     VkSurfaceCapabilitiesKHR caps;
+#ifdef __ANDROID__
+    if (!g_vk.surface) return;  // (lost, not remade yet: renew_surface)
+    VkResult sr = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_vk.phys, g_vk.surface, &caps);
+    if (sr == VK_ERROR_SURFACE_LOST_KHR) return;  // (the next acquire says so too: renew_surface)
+    VK_CHECK(sr);
+#else
     VK_CHECK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_vk.phys, g_vk.surface, &caps));
+#endif
     int w, h;
     SDL_GetWindowSizeInPixels(window, &w, &h);
     VkExtent2D ext = caps.currentExtent.width != UINT32_MAX ? caps.currentExtent : (VkExtent2D){(uint32_t)w, (uint32_t)h};
+#ifdef __ANDROID__
+    // With IDENTITY pre-transform, swapchain extent uses the logical window orientation, not the portrait panel's.
+    if ((caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) &&
+        (caps.currentTransform == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR ||
+         caps.currentTransform == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR) &&
+        w > 0 && h > 0) {
+        ext.width = (uint32_t)w;
+        ext.height = (uint32_t)h;
+    }
+#endif
     if (!ext.width || !ext.height) return;  // minimised
     uint32_t nf = 0;
     vkGetPhysicalDeviceSurfaceFormatsKHR(g_vk.phys, g_vk.surface, &nf, NULL);
@@ -1073,17 +1176,30 @@ static void create_swapchain(void) {
         if (pq || (scrgb && !hf.format)) hf = fmts[i];
     }
     g_vk.hdr_capable = hf.format != VK_FORMAT_UNDEFINED;
+#ifdef __ANDROID__
+    bool hdr = false;  // Disabled on Android initially (Phase D mobile profile)
+#else
     bool hdr = g_vk.hdr_capable && g_settings.hdr && !ENV("LARECOMP_NO_HDR");
+#endif
     VkSurfaceFormatKHR wf = hdr ? hf : sf;
     uint32_t count = caps.minImageCount + 1;
     if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
-    if (count > 8) count = 8;
+    if (count > VK_SC_MAX) count = VK_SC_MAX;
     VkSwapchainKHR old = g_vk.swapchain;
+#ifdef __ANDROID__
+    // Let the compositor rotate until pre-rotated rendering (present/ImGui) is wired (AND-009).
+    VkSurfaceTransformFlagBitsKHR pre_tx =
+        (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+            ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+            : caps.currentTransform;
+#else
+    VkSurfaceTransformFlagBitsKHR pre_tx = caps.currentTransform;
+#endif
     VkSwapchainCreateInfoKHR ci = {
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = g_vk.surface, .minImageCount = count,
         .imageFormat = wf.format, .imageColorSpace = wf.colorSpace, .imageExtent = ext, .imageArrayLayers = 1,
         .imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-        .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = caps.currentTransform,
+        .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = pre_tx,
         .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = present_mode(), .clipped = VK_TRUE,
         .oldSwapchain = old};
     // (it retires the old one: the present waiter's waits are on g_vk.swapchain, checked under its lock - none on the
@@ -1112,7 +1228,13 @@ static void create_swapchain(void) {
     static const char *const modes[] = {"immediate", "mailbox", "fifo", "fifo-relaxed"};
     LOG("[vk] swapchain %ux%u, %u images, %s%s\n", ext.width, ext.height, count,
         ci.presentMode < 4 ? modes[ci.presentMode] : "other present mode",
-        hdr ? (wf.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT ? ", HDR10" : ", HDR scRGB") : g_vk.hdr_capable ? " (HDR available)" : "");
+        hdr ? (wf.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT ? ", HDR10" : ", HDR scRGB")
+#ifdef __ANDROID__
+        : ""
+#else
+        : g_vk.hdr_capable ? " (HDR available)" : ""
+#endif
+    );
     for (uint32_t i = 0; i < g_vk.sc_count; i++) {
         vkDestroyImageView(g_vk.dev, g_vk.sc_views[i], NULL);
         if (g_vk.sdr_mem[i]) vmaDestroyImage(g_vk.vma, g_vk.sc_images[i], g_vk.sdr_mem[i]), g_vk.sdr_mem[i] = VK_NULL_HANDLE;
@@ -1129,7 +1251,7 @@ static void create_swapchain(void) {
     g_vk.hdr_space = wf.colorSpace;
     g_vk.sc_format = sf.format;
     g_vk.sc_extent = ext;
-    g_vk.sc_count = 8;
+    g_vk.sc_count = VK_SC_MAX;
     VkImage *wimg = hdr ? g_vk.hdr_images : g_vk.sc_images;
     vkGetSwapchainImagesKHR(g_vk.dev, g_vk.swapchain, &g_vk.sc_count, wimg);
     // (an SDR image to draw into: sampled by vk_hdr_encode, copied for the window shots and the overlay's base)
@@ -1165,6 +1287,35 @@ static void recreate_swapchain(void) {
     create_swapchain();
 }
 
+#ifdef __ANDROID__
+// Android takes the window's surface away with the app off screen, and every acquire on it fails from then on (the
+// screen stayed black on the way back). The swapchain goes first, then a surface of the window as it is now, and a
+// swapchain on that. False: not yet (still off screen); the next frame tries again.
+static bool renew_surface(void) {
+    if (rq_app_is_away()) return false;
+    rec_drain();
+    vkDeviceWaitIdle(g_vk.dev);
+    if (g_vk.swapchain) {
+        for (uint32_t i = 0; i < g_vk.sc_count; i++) vkDestroyImageView(g_vk.dev, g_vk.sc_views[i], NULL);
+        g_vk.sc_count = 0;  // (no HDR images on Android: nothing else of the old swapchain's)
+        pw_retire_begin(&pw);
+        vkDestroySwapchainKHR(g_vk.dev, g_vk.swapchain, NULL);
+        g_vk.swapchain = VK_NULL_HANDLE;
+        pw_retire_end(&pw);
+    }
+    if (g_vk.surface) vkDestroySurfaceKHR(g_vk.inst, g_vk.surface, NULL), g_vk.surface = VK_NULL_HANDLE;
+    if (!SDL_Vulkan_CreateSurface(window, g_vk.inst, NULL, &g_vk.surface)) {
+        static int n;
+        if (n++ < 20) LOG("[vk] no new window surface yet: %s\n", SDL_GetError());
+        g_vk.surface = VK_NULL_HANDLE;
+        return false;
+    }
+    create_swapchain();
+    LOG("[vk] the window's surface was lost: a new one\n");
+    return g_vk.swapchain != VK_NULL_HANDLE;
+}
+#endif
+
 // Time this thread spends waiting here - for a frame slot's GPU work, a window image, the presentation engine -
 // counts as idle for the frame pacer (pace.c), like the game's own waits: in FIFO (exclusive fullscreen
 // on Windows offers no mailbox) acquire / present block until the display's refresh, and counted as busy that made
@@ -1180,7 +1331,7 @@ uint64_t g_vk_frame_waits[4];
 // ================================================================== frames (start screen and game)
 // Acquire semaphores rotate per frame in flight; a slot is reused once the submission that waited on it is done.
 #define FRAMES 3
-static VkSemaphore acquire_sem[FRAMES], done_sem[8];
+static VkSemaphore acquire_sem[FRAMES], done_sem[VK_SC_MAX];
 static uint64_t slot_seq[FRAMES];
 static int slot;
 
@@ -1219,10 +1370,15 @@ bool vk_frame_begin(const float clear[4]) {
     // The last present (the recorder's, record.c) must be done before the swapchain is used again - acquire and present
     // on the same swapchain are not allowed at the same time - and it may have asked for a new swapchain
     WAITING(rec_wait_presents(rec_presents_queued()));
+#ifdef __ANDROID__
+    if (!g_vk.surface && !renew_surface()) return false;
+#endif
     if (rec_present_recreate()) recreate_swapchain();
     if (!g_vk.swapchain || (uint32_t)w != g_vk.sc_extent.width || (uint32_t)h != g_vk.sc_extent.height) recreate_swapchain();
+#ifndef __ANDROID__
     else if (g_vk.hdr != (g_vk.hdr_capable && g_settings.hdr && !ENV("LARECOMP_NO_HDR"))) recreate_swapchain();  // (HDR switched)
     else if (present_fifo_made != g_settings.present_fifo) recreate_swapchain();  // (Frame pacing switched)
+#endif
     else {  // LARECOMP_SWAPCHAIN_CHURN=<n>, a test: a new swapchain every n frames (the present waiter's races with it)
         static int churn = -1, n;
         if (churn < 0) churn = ENV("LARECOMP_SWAPCHAIN_CHURN") ? atoi(ENV("LARECOMP_SWAPCHAIN_CHURN")) : 0;
@@ -1244,6 +1400,13 @@ bool vk_frame_begin(const float clear[4]) {
         WAITING_AT(1, r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, UINT64_MAX, acquire_sem[slot], VK_NULL_HANDLE,
                                           &cur_frame.image));
     }
+#ifdef __ANDROID__
+    if (r == VK_ERROR_SURFACE_LOST_KHR) {
+        if (!renew_surface()) return false;
+        WAITING_AT(1, r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, UINT64_MAX, acquire_sem[slot], VK_NULL_HANDLE,
+                                          &cur_frame.image));
+    }
+#endif
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { LOG("[vk] acquire failed: %d\n", r); return false; }
     cur_frame.acquired = acquire_sem[slot];
     cur_frame.id++;
@@ -1825,7 +1988,7 @@ static int hang_watch(void *arg) {
     for (;;) {
         SDL_Delay(1000);
         uint64_t f = atomic_load(&g_window_frames), quiet;
-        bool away = window && (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED);
+        bool away = (window && (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)) || rq_app_is_away();
         uint64_t now = SDL_GetTicksNS();
         bool quitting = rq_stopping();  // (read last: a quit that began during this poll is not a stall either)
         HangEvent e = hang_watch_poll(&w, f, now, (uint64_t)(limit * 1e9), away, quitting, &quiet);
@@ -1988,6 +2151,14 @@ void vk_frame_end(const char *shot_path) {
 }
 
 void vk_save_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h) {
+#ifdef __ANDROID__
+    char full[1100];
+    if (path && path[0] != '/') {  // SDL3 Android treats relative paths as APK assets, not data-dir files.
+        char cwd[1024];
+        if (getcwd(cwd, sizeof cwd) && (size_t)snprintf(full, sizeof full, "%s/%s", cwd, path) < sizeof full)
+            path = full;
+    }
+#endif
     SDL_Surface *s = SDL_CreateSurfaceFrom((int)w, (int)h, SDL_PIXELFORMAT_ABGR8888, (void *)rgba, (int)w * 4);
     if (!s || !SDL_SavePNG(s, path)) LOG("[vk] saving %s failed: %s\n", path, SDL_GetError());
     else LOG("[vk] saved %s (%ux%u)\n", path, w, h);
@@ -2163,7 +2334,8 @@ static void black_probe(TexBackend *b, const void *tex, uint64_t frame) {
         VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = 32 * 18 * 4,
                                  .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
         VmaAllocationCreateInfo ba = {.usage = VMA_MEMORY_USAGE_AUTO,
-                                      .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
+                                      .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
+                                      .requiredFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT};
         VmaAllocationInfo info;
         if (vmaCreateBuffer(g_vk.vma, &bi, &ba, &p->buf, &p->bm, &info) != VK_SUCCESS) { on = 0; return; }
         p->map = info.pMappedData;
@@ -2734,11 +2906,37 @@ static void window_event_log(const SDL_Event *e) {
     if (n++ < 300) LOG("[window] %s (t=%.1f)\n", what, SDL_GetTicks() / 1000.0);
 }
 
+#ifdef __ANDROID__
+// Off screen and back, told as it happens: the window thread sits in SDL's event pump while the app is paused
+static bool SDLCALL away_watch(void *u, SDL_Event *e) {
+    (void)u;
+    if (e->type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
+        touch_release_all();  // (the fingers that were down are not coming back)
+        rq_app_away(true);
+        LOG("[window] off screen: the game waits (t=%.1f)\n", SDL_GetTicks() / 1000.0);
+    } else if (e->type == SDL_EVENT_DID_ENTER_FOREGROUND) {
+        LOG("[window] back on screen: the game goes on (t=%.1f)\n", SDL_GetTicks() / 1000.0);
+        rq_app_away(false);
+    }
+    return true;
+}
+#endif
+
 int ui_run(void) {
     ui_window_init();
+#ifdef __ANDROID__
+    static bool watching;
+    if (!watching) watching = SDL_AddEventWatch(away_watch, NULL);
+    // (in game the back button / gesture is the settings menu's, menu.mm: by default it ends the activity, and a thumb
+    // swiping the camera in from the edge closed the game unsaved)
+    SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+#endif
     atomic_store(&ui_ready, true);
     for (;;) {
         if (rt_reboot_requested()) {
+#ifdef __ANDROID__
+            SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "0");  // (the start screen: back leaves the app, as before)
+#endif
             atomic_store(&ui_beat, 0);
             atomic_store(&ui_stage, NULL);
             return rt_reboot_requested();  // (runtime/main.c tears the game down)

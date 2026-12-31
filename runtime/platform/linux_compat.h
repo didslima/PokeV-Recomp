@@ -5,6 +5,7 @@
 #include <string.h>
 #include <sys/random.h>
 
+#if defined(__GLIBC__) && !defined(__ANDROID__)
 #if !__GLIBC_PREREQ(2, 38)
 static inline size_t strlcpy(char *d, const char *s, size_t n) {
     size_t len = strlen(s);
@@ -35,3 +36,4 @@ static inline uint32_t arc4random_uniform(uint32_t n) {
     return r % n;
 }
 #endif
+#endif  // __GLIBC__ && !__ANDROID__

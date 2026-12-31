@@ -470,7 +470,9 @@ static void zig_cache_in(const char *work) {  // keep its caches with this insta
     }
 #else
     mkdir(rel, 0755);
-    if (!realpath(rel, zc)) strlcpy(zc, rel, sizeof zc);
+    char *rp = realpath(rel, NULL);
+    if (rp) { strlcpy(zc, rp, sizeof zc); free(rp); }
+    else strlcpy(zc, rel, sizeof zc);
     setenv("ZIG_GLOBAL_CACHE_DIR", zc, 1);
     setenv("ZIG_LOCAL_CACHE_DIR", zc, 1);
 #endif

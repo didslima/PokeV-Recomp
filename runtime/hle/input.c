@@ -21,6 +21,7 @@
 #include "../led.h"
 #include "../ui/menu.h"
 #include "../perfmon.h"
+#include "../touch_pad.h"
 
 enum {
     BTN_A = 0, BTN_B, BTN_X, BTN_Y, BTN_LSTICK, BTN_RSTICK, BTN_L, BTN_R, BTN_ZL, BTN_ZR, BTN_PLUS, BTN_MINUS,
@@ -28,6 +29,7 @@ enum {
 };
 
 _Static_assert(BTN_DOWN == BIND_DOWN && BTN_ZL == BIND_ZL, "bindings follow the button bits");
+_Static_assert(BTN_A == TP_A && BTN_ZL == TP_ZL && BTN_DOWN == TP_DOWN, "the on-screen buttons too");
 
 static _Atomic uint64_t key_buttons, pad_buttons;
 static _Atomic int32_t key_lx, key_ly, key_rx, key_ry, pad_lx, pad_ly, pad_rx, pad_ry;
@@ -293,6 +295,7 @@ void input_reset(void) {
     rumble_clear();
     memset(keys_down, 0, sizeof keys_down);
     recompute_keyboard();
+    touch_release_all();
 }
 
 volatile int g_debug_frame_request;  // F9: dump the next frame's passes (build/pass_*.png) + draw log
@@ -614,6 +617,7 @@ void input_handle_event(const SDL_Event *e) {
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP:
         // (another controller's: not noted either, or its presses reach the game as taps with nothing ever held)
         if (e->gbutton.which != TEST_DEVICE && !pad_event_ours(e->gbutton.which, e->gbutton.down)) break;
+        if (e->gbutton.down) touch_controller_used();
         if (!host_test || e->gbutton.which == TEST_DEVICE) {  // (the press as the event has it, before reading the pad)
             uint64_t b = pad_bits(e->gbutton.button);
             note_press(e->gbutton.down ? b : 0, e->gbutton.down ? 0 : b);
@@ -622,6 +626,7 @@ void input_handle_event(const SDL_Event *e) {
         break;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
         if (!pad_event_ours(e->gaxis.which, abs(e->gaxis.value) > 16000)) break;
+        if (abs(e->gaxis.value) > 16000) touch_controller_used();
         if ((e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) &&
             !host_test) {  // (the triggers as buttons: past half way)
             int t = e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
@@ -634,7 +639,22 @@ void input_handle_event(const SDL_Event *e) {
         }
         recompute_pad();
         break;
+    case SDL_EVENT_FINGER_DOWN: case SDL_EVENT_FINGER_MOTION: case SDL_EVENT_FINGER_UP: case SDL_EVENT_FINGER_CANCELED: {
+        if (e->tfinger.touchID == SDL_MOUSE_TOUCHID) break;  // (a mouse SDL also reports as a finger)
+        int phase = e->type == SDL_EVENT_FINGER_DOWN ? TOUCH_FINGER_DOWN
+                    : e->type == SDL_EVENT_FINGER_MOTION ? TOUCH_FINGER_MOVE : TOUCH_FINGER_UP;
+        if (phase == TOUCH_FINGER_DOWN && menu_input_captured()) break;  // (the menu's: it gets the touch as a mouse)
+        int w = 0, ht = 0;
+        SDL_GetWindowSizeInPixels(SDL_GetWindowFromID(e->tfinger.windowID), &w, &ht);
+        uint64_t before = touch_held();
+        bool menu = touch_finger((uint64_t)e->tfinger.fingerID, phase, e->tfinger.x * w, e->tfinger.y * ht, (float)w, (float)ht);
+        uint64_t now = touch_held();
+        note_press(now & ~before, before & ~now);
+        if (menu) menu_open_from_touch();
+        break;
+    }
     case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: {
+        if (e->button.which == SDL_TOUCH_MOUSEID) break;  // (a finger: the on-screen controls have it)
         int m = bind_mouse_from_sdl(e->button.button);
         if (m < 0) break;
         if (e->type == SDL_EVENT_MOUSE_BUTTON_UP) mouse_down[m] = 0;
@@ -643,6 +663,7 @@ void input_handle_event(const SDL_Event *e) {
         break;
     }
     case SDL_EVENT_MOUSE_MOTION:  // the mouse turns the camera (right stick): cursor held, or the right button held
+        if (e->motion.which == SDL_TOUCH_MOUSEID) break;
         if (mouse_held || (g_settings.mouse_camera == MOUSE_CAM_HOLD && (e->motion.state & SDL_BUTTON_RMASK))) {
             atomic_fetch_add(&mouse_acc_x, (int32_t)lroundf(e->motion.xrel * 16));  // (mouse_stick turns it into speed)
             atomic_fetch_add(&mouse_acc_y, (int32_t)lroundf(e->motion.yrel * 16));
@@ -1026,7 +1047,7 @@ static void fill_state(Cpu *c) {
         LOG("[input] watching controller object %llx\n", c->x[1] - 8);
     }
     bool menu = menu_input_captured();  // the overlay menu / name entry has the controls (typing there isn't for the game)
-    uint64_t held = key_buttons | pad_buttons | mouse_buttons;
+    uint64_t held = key_buttons | pad_buttons | mouse_buttons | touch_held();
     atomic_fetch_and(&press_unseen, ~held);  // (the game sees these now)
     static uint64_t tap, tap_frame;  // (pressed and released since the last poll: held for the rest of this frame)
     {
@@ -1050,10 +1071,12 @@ static void fill_state(Cpu *c) {
         if (g_inject_plus > 0) { until = renderer_present_count() + 10; g_inject_plus = 0; }
         if (renderer_present_count() < until) b |= 1ull << BTN_PLUS;
     }
-    int32_t lx = clamp_axis((menu ? 0 : key_lx + pad_lx) + script_lx), ly = clamp_axis((menu ? 0 : key_ly + pad_ly) + script_ly);
+    int32_t tlx, tly, trx, try_;
+    touch_sticks(&tlx, &tly, &trx, &try_);
+    int32_t lx = clamp_axis((menu ? 0 : key_lx + pad_lx + tlx) + script_lx), ly = clamp_axis((menu ? 0 : key_ly + pad_ly + tly) + script_ly);
     int32_t mrx, mry;
     mouse_stick(&mrx, &mry);
-    int32_t rx = clamp_axis((menu ? 0 : key_rx + pad_rx + mrx) + script_rx), ry = clamp_axis((menu ? 0 : key_ry + pad_ry + mry) + script_ry);
+    int32_t rx = clamp_axis((menu ? 0 : key_rx + pad_rx + mrx + trx) + script_rx), ry = clamp_axis((menu ? 0 : key_ry + pad_ry + mry + try_) + script_ry);
     {
         extern uint64_t renderer_present_count(void);
         record_input(renderer_present_count(), b, (int32_t[4]){lx, ly, rx, ry});  // (before mirror mode swaps them)
@@ -1068,7 +1091,7 @@ static void fill_state(Cpu *c) {
     // d-pad / arrow keys walk (setting) while the stick is at rest. "At rest" has a dead zone: a controller's stick
     // never reads exactly 0 (a DualSense rests at a few hundred), which used to turn the d-pad off altogether.
     if (!menu && g_settings.dpad_move && (int64_t)lx * lx + (int64_t)ly * ly < 8000ll * 8000) {
-        uint64_t d = key_buttons | pad_buttons | script_buttons;
+        uint64_t d = key_buttons | pad_buttons | script_buttons | touch_held();
         int dx = (int)((d >> BTN_RIGHT) & 1) - (int)((d >> BTN_LEFT) & 1);
         if (mirrored) dx = -dx;
         int dy = (int)((d >> BTN_UP) & 1) - (int)((d >> BTN_DOWN) & 1);

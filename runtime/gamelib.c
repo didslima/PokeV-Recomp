@@ -5,11 +5,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #ifdef _WIN32
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#include <unistd.h>
 #endif
 
 #include "gamebuild.h"
@@ -71,7 +73,11 @@ static bool state_matches(const char *game_dir, const char *want) {
     fclose(f);
     int cur_threads = SDL_GetNumLogicalCPUCores();
     if (!locked || strcmp(saved_id, want) != 0) return false;
+#ifndef __ANDROID__
     if (saved_threads > 0 && cur_threads > 0 && saved_threads != cur_threads) return false;
+#else
+    (void)saved_threads; (void)cur_threads;  // Externally cross-compiled Android lasgame.so is portable across core counts.
+#endif
     return true;
 }
 
@@ -171,6 +177,49 @@ bool gamelib_present(const char *game_dir) {
     return false;
 }
 
+#ifdef __ANDROID__
+// Shared storage (/sdcard/Android/data/...) is mounted noexec on Android: dlopen() fails there.
+// Mirror the library into app-private internal storage (files/gamelib_cache/) before loading.
+static bool android_stage_lib(const char *src, char *dst, size_t dst_size) {
+    const char *files = getenv("LARECOMP_ANDROID_FILES_DIR");
+    if (!files || !*files) return false;
+    size_t flen = strlen(files);
+    if (!strncmp(src, files, flen) && src[flen] == '/') return false;  // Already in internal storage
+    const char *base = strrchr(src, '/');
+    base = base ? base + 1 : src;
+    char dir[1100];
+    snprintf(dir, sizeof dir, "%s/gamelib_cache", files);
+    mkdir(dir, 0700);
+    snprintf(dst, dst_size, "%s/%s", dir, base);
+    struct stat ss, ds;
+    if (stat(src, &ss) != 0) return false;
+    if (stat(dst, &ds) == 0 && ds.st_size == ss.st_size && ds.st_mtime >= ss.st_mtime) return true;
+    char tmp[1200];
+    snprintf(tmp, sizeof tmp, "%s.tmp", dst);
+    FILE *in = fopen(src, "rb");
+    if (!in) return false;
+    FILE *out = fopen(tmp, "wb");
+    if (!out) { fclose(in); return false; }
+    LOG("[gamelib] Android: staging %s -> %s (%lld MB)\n", src, dst, (long long)(ss.st_size >> 20));
+    char *buf = (char *)malloc(1 << 20);
+    size_t bsz = buf ? (1 << 20) : 65536;
+    char stack_buf[65536];
+    if (!buf) buf = stack_buf;
+    bool ok = true;
+    for (size_t k; (k = fread(buf, 1, bsz, in)) > 0;) {
+        if (fwrite(buf, 1, k, out) != k) { ok = false; break; }
+    }
+    if (buf != stack_buf) free(buf);
+    ok = ok && !ferror(in) && fflush(out) == 0 && fsync(fileno(out)) == 0;
+    fclose(in);
+    if (fclose(out) != 0) ok = false;
+    if (!ok) { remove(tmp); return false; }
+    chmod(tmp, 0700);
+    if (rename(tmp, dst) != 0) { remove(tmp); return false; }
+    return true;
+}
+#endif
+
 static const GameLibTables *open_lib(const char *path, const char *want) {
 #ifdef _WIN32
     char full[MAX_PATH];
@@ -180,6 +229,10 @@ static const GameLibTables *open_lib(const char *path, const char *want) {
     if (!h) { snprintf(g_error, sizeof g_error, "can't load %s (error %lu)", path, GetLastError()); return NULL; }
     GameLibEntry entry = (GameLibEntry)(void *)GetProcAddress(h, GAMELIB_ENTRY);
 #else
+#ifdef __ANDROID__
+    char staged[1100];
+    if (android_stage_lib(path, staged, sizeof staged)) path = staged;
+#endif
     void *h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!h) { snprintf(g_error, sizeof g_error, "%s", dlerror()); return NULL; }
     GameLibEntry entry = (GameLibEntry)dlsym(h, GAMELIB_ENTRY);

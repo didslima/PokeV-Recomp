@@ -88,6 +88,8 @@ typedef struct {
     int pokemon_detail;  // Scarlet / Violet: Pokémon's model detail distances times this; 0/1 the game's (hle/npc_detail.c)
     int anim_distance;   // Scarlet / Violet: how far moving scenery animates at full rate, times the game's 50 m; 0/1 the game's (hle/npc_detail.c)
     int people_anim_distance;  // Scarlet / Violet: how far people animate at full rate and how many at once, times the game's (24-60 m, 4 people); 0/1 the game's (hle/npc_detail.c)
+    int detail_distance; // Scarlet / Violet: percent (25-100; 100 the game's) of the game's model LOD, land, animation and tree
+                         // distances, for small screens: less work a frame (hle/npc_detail.c rt_sv_detail_scale; LARECOMP_DETAIL)
     int far_blur;        // Scarlet / Violet: how far the field's distance blur reaches, times the game's (full at 5 km); 0/1 the game's, -1 off (vulkan/exec.c far_blur_copy)
     int bloom;           // Scarlet / Violet: the game's bloom strength, percent; 0 the game's (100), -1 off (vulkan/exec.c far_blur_copy)
     int water_mode;      // how they are found: 0 screen search, 1 mirrored picture (SSPR), 2 mirrored scene (planar)
@@ -109,6 +111,9 @@ typedef struct {
     float mouse_sens;    // mouse camera speed, 1 = default
     int rstick_snap;     // degrees: a right stick this close to an axis is put on it (0 = off): runtime/hle/input.c
     float stick_deadzone;  // percent of full tilt: a controller stick nearer the centre reads 0 (runtime/hle/input.c)
+    int touch_controls;    // TOUCH_* (runtime/touch_pad.h): the on-screen controls; auto hides them while a controller is used
+    int touch_size;        // their size, percent (70-130)
+    int touch_opacity;     // how solid they are drawn, percent (15-100)
     bool blur_removal;   // no tilt-shift blur at the top / bottom of the screen
     bool hide_hero_icon; // no Hero Mode icon on the HUD
     bool mirror_mode;    // the world mirrored left to right (Gameplay tab): renderers + runtime/hle/input.c
@@ -240,9 +245,9 @@ void settings_resolve_defaults(bool integrated);
 
 // Graphics quality presets (settings.c k_gpresets): sets resolution, operation mode, DRS, upscaler, sharpening, AA,
 // frame rate, filtering, shadows, GTAO, SSGI, water effects, NPC/Pokémon detail, animation distances, far blur and
-// world detail at once. Steam Deck is always listed so players on similar APUs/handhelds can pick it too.
+// world detail at once. Steam Deck is always listed so players on similar APUs/handhelds can pick it too, and Mobile for phones.
 // graphics_preset_current() returns -1 when g_settings matches none of them ("Custom").
-enum { GPRESET_LOW = 0, GPRESET_MEDIUM, GPRESET_HIGH, GPRESET_ULTRA, GPRESET_STEAMDECK, GPRESET_N };
+enum { GPRESET_LOW = 0, GPRESET_MEDIUM, GPRESET_HIGH, GPRESET_ULTRA, GPRESET_STEAMDECK, GPRESET_MOBILE, GPRESET_N };
 const char *graphics_preset_name(int preset, bool pt);
 int graphics_preset_current(void);
 void graphics_preset_apply(int preset);  // writes into g_settings (not saved)

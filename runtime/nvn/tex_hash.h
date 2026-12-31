@@ -43,7 +43,19 @@ static inline uint64_t tex_hash_full(const uint8_t *p, uint64_t n) {
 
 static inline uint64_t tex_hash_sample(const uint8_t *p, uint64_t n) {
     if (n <= 65536) return tex_hash_full(p, n);
-    uint64_t step = n / 4096;  // (>= 16 here)
+    static uint64_t pts;
+    if (!pts) {
+        const char *e = getenv("LARECOMP_TEX_SAMPLE_POINTS");
+        long v = e ? atol(e) :
+#ifdef __ANDROID__
+            256;
+#else
+            4096;
+#endif
+        pts = v >= 16 ? (uint64_t)v : 16;
+    }
+    uint64_t step = n / pts;
+    if (step < 8) step = 8;
     uint64_t a = 1469598103934665603ull ^ n, b = 0xC2B2AE3D27D4EB4Full, c = 0x165667B19E3779F9ull, d = 0x27D4EB2F165667C5ull;
     uint64_t i = 0;
     for (; i + 3 * step + 8 <= n; i += 4 * step) {

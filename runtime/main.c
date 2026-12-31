@@ -1,5 +1,8 @@
 // PokeV-Recomp entry: load modules, set up the kernel, run nn::init::Start on the main thread.
 #include <SDL3/SDL.h>
+#ifdef __ANDROID__
+#include <SDL3/SDL_main.h>
+#endif
 #include <errno.h>
 #include <limits.h>
 #include <stdatomic.h>
@@ -109,22 +112,33 @@ static void rtld_fini(Cpu *c) { (void)c; LOG("nnMain returned\n"); }
 // LARECOMP_REEXEC_FORCE=1 (test): the first process skips the reservation once and starts again, as when the range is
 // taken (the new process has LARECOMP_REEXEC set and reserves normally).
 #define REEXEC_FORCED "forced by LARECOMP_REEXEC_FORCE"
+static bool g_guest_reserved;
 __attribute__((constructor(101))) static void reserve_guest_space(void) {
     const char *force = getenv("LARECOMP_REEXEC_FORCE");
     bool forced = force && *force && strcmp(force, "0") && !getenv("LARECOMP_REEXEC");
     if (forced) setenv("LARECOMP_REEXEC_WHY", REEXEC_FORCED, 1);
-    else if (plat_reserve_guest(GUEST_LO, GUEST_HI)) return;
+    else if (plat_reserve_guest(GUEST_LO, GUEST_HI)) { g_guest_reserved = true; return; }
     else setenv("LARECOMP_REEXEC_WHY", "", 0);  // (the platform may have said what holds the range; else nothing more)
     const char *tries = getenv("LARECOMP_REEXEC");
     int n = tries ? atoi(tries) : 0;
     if (n >= 20) {
+#ifdef __ANDROID__
+        fprintf(stderr, "FATAL: guest address range %llx-%llx is not free\n", GUEST_LO, GUEST_HI);
+        return;  // Let Android activity start and show/log full guest-memory diagnostics instead of crashing pre-main
+#else
         plat_init();  // (sets up the session log when started without a terminal, so the failure isn't silent)
         const char *why = getenv("LARECOMP_REEXEC_WHY");
         rt_fatal_msg("guest address range %llx-%llx is not free%s%s\n", GUEST_LO, GUEST_HI,
                      why && *why ? ": " : "", why && *why ? why : "");
         plat_fatal_notice();
         exit(1);
+#endif
     }
+#ifdef __ANDROID__
+    // Android app processes cannot re-exec themselves; log failure and continue so the diagnostic UI can report it.
+    fprintf(stderr, "WARNING: guest address range %llx-%llx could not be reserved on Android\n", GUEST_LO, GUEST_HI);
+    return;
+#endif
     char buf[16];
     snprintf(buf, sizeof buf, "%d", n + 1);
     setenv("LARECOMP_REEXEC", buf, 1);
@@ -395,6 +409,12 @@ static bool take_flag_value(int argc, char **argv, int *idx, const char *name, c
 
 int main(int argc, char **argv) {
     plat_init();
+#ifdef __ANDROID__
+    {
+        extern void android_run_diagnostics(bool guest_reserved);
+        android_run_diagnostics(g_guest_reserved);
+    }
+#endif
     log_startup_info();
     if (getenv("LARECOMP_REEXEC")) {  // (reserve_guest_space started this process again)
         const char *why = getenv("LARECOMP_REEXEC_WHY"), *n = getenv("LARECOMP_REEXEC");
@@ -418,7 +438,7 @@ int main(int argc, char **argv) {
     bool skip_launcher = no_launcher || getenv("LARECOMP_INPUT");  // tests boot straight in
     if (getenv("LARECOMP_FORCE_LAUNCHER")) skip_launcher = false;  // (test: the start screen, then the scripted input)
 #define MAX_PREP_DLCS 32
-    static char arg_root[1024], prep_game_buf[1024], prep_upd_buf[1024], prep_keys_buf[1024], prep_tkeys_buf[1024];
+    static char arg_root[PATH_MAX], prep_game_buf[1024], prep_upd_buf[1024], prep_keys_buf[1024], prep_tkeys_buf[1024];
     static char prep_dlc_bufs[MAX_PREP_DLCS][1024];
     bool prepare = false;
     const char *prep_game = NULL, *prep_upd = NULL, *prep_keys = NULL, *prep_tkeys = NULL, *v = NULL;

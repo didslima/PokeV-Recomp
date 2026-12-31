@@ -226,14 +226,34 @@ uint64_t rt_sv_slot_duration(uint64_t table_ns) {
 // Their own fixed-step loops keep working with it (one counts 1/30 s steps out of the time it is handed: a step every
 // other frame at 60). LARECOMP_SV_LUA_DT=0: left as the scripts set it.
 const uint8_t *rt_lua_find(uint64_t t, const char *name) {  // (Lua 5.4: t.name, a short string key, own hash part)
+    static struct { uint64_t t, node, idx; uint8_t lsizenode; const char *name; } hint[16];
     size_t len = strlen(name);
     uint8_t lsizenode = *(const uint8_t *)(uintptr_t)(t + 0xb);
     uint64_t node = *(const uint64_t *)(uintptr_t)(t + 0x18);  // (Node: value 0, value tag 8, key tag 9, key 16; 24 bytes)
-    for (uint64_t i = 0; i < (1ull << lsizenode); i++) {
+    if (!node || lsizenode > 24) return NULL;
+    uint64_t cap = 1ull << lsizenode;
+    uint32_t slot = (uint32_t)(((t >> 4) ^ ((uintptr_t)name >> 3)) & 15u);
+    if (hint[slot].t == t && hint[slot].node == node && hint[slot].lsizenode == lsizenode &&
+        hint[slot].name == name && hint[slot].idx < cap) {
+        const uint8_t *n = (const uint8_t *)(uintptr_t)(node + 24 * hint[slot].idx);
+        if (n[9] == 0x44) {
+            uint64_t ts = *(const uint64_t *)(n + 16);
+            if (*(const uint8_t *)(uintptr_t)(ts + 0xb) == len && !memcmp((const void *)(uintptr_t)(ts + 0x18), name, len))
+                return n;
+        }
+    }
+    for (uint64_t i = 0; i < cap; i++) {
         const uint8_t *n = (const uint8_t *)(uintptr_t)(node + 24 * i);
         if (n[9] != 0x44) continue;  // (a short string, collectable)
         uint64_t ts = *(const uint64_t *)(n + 16);  // (TString: shrlen at 0xb, contents at 0x18)
-        if (*(const uint8_t *)(uintptr_t)(ts + 0xb) == len && !memcmp((const void *)(uintptr_t)(ts + 0x18), name, len)) return n;
+        if (*(const uint8_t *)(uintptr_t)(ts + 0xb) == len && !memcmp((const void *)(uintptr_t)(ts + 0x18), name, len)) {
+            hint[slot].t = t;
+            hint[slot].node = node;
+            hint[slot].idx = i;
+            hint[slot].lsizenode = lsizenode;
+            hint[slot].name = name;
+            return n;
+        }
     }
     return NULL;
 }
@@ -281,22 +301,28 @@ void rt_sv_lua_call(uint64_t L) {
     extern void rt_sv_opposite_script(uint64_t L, uint64_t globals);
     if (opposite) rt_sv_opposite_script(L, *(const uint64_t *)gl);
 }
-void rt_sv_lua_frame_time(uint64_t L) {
-    static int on = -1;
-    if (on < 0) {
+static int g_lua_dt_on = -1;
+static uint64_t g_lua_dt_last_g;
+static uint32_t g_lua_dt_last_frame = UINT32_MAX;
+__attribute__((noinline)) static void rt_sv_lua_frame_time_slow(uint64_t L, uint64_t g, uint32_t frame) {
+    if (g_lua_dt_on < 0) {
         const char *e = ENV("LARECOMP_SV_LUA_DT");
-        on = !e || atoi(e) != 0;
-        LOG("[pace] Scarlet / Violet scripts step by the frame time: %s\n", on ? "on" : "off (LARECOMP_SV_LUA_DT=0)");
+        g_lua_dt_on = !e || atoi(e) != 0;
+        LOG("[pace] Scarlet / Violet scripts step by the frame time: %s\n", g_lua_dt_on ? "on" : "off (LARECOMP_SV_LUA_DT=0)");
     }
-    if (!on) return;
+    if (!g_lua_dt_on) return;
     static struct { uint64_t g; uint32_t frame; } seen[4];  // (per global state: each has its own globals)
-    uint64_t g = *(const uint64_t *)(uintptr_t)(L + 0x18);  // (lua_State: l_G)
-    uint32_t frame = g_game_frame;
     int k = 0;
     while (k < 4 && seen[k].g && seen[k].g != g) k++;
     if (k == 4) return;
-    if (seen[k].g == g && seen[k].frame == frame) return;
+    if (seen[k].g == g && seen[k].frame == frame) {
+        g_lua_dt_last_g = g;
+        g_lua_dt_last_frame = frame;
+        return;
+    }
     seen[k].g = g, seen[k].frame = frame;
+    g_lua_dt_last_g = g;
+    g_lua_dt_last_frame = frame;
     // (global_State: l_registry at 0x40, a table; its array part's [2] is the globals. Looked up every frame - a
     // table may be resized, never a pointer kept)
     const uint8_t *reg = (const uint8_t *)(uintptr_t)(g + 0x40);
@@ -316,6 +342,12 @@ void rt_sv_lua_frame_time(uint64_t L) {
         LOG("[pace] the scripts' frame time: %.6f s, now %.6f s\n", *(const double *)dt, v);
     }
     memcpy(dt, &v, sizeof v);
+}
+void rt_sv_lua_frame_time(uint64_t L) {
+    uint64_t g = *(const uint64_t *)(uintptr_t)(L + 0x18);  // (lua_State: l_G)
+    uint32_t frame = g_game_frame;
+    if (__builtin_expect(g_lua_dt_on == 1 && g == g_lua_dt_last_g && frame == g_lua_dt_last_frame, 1)) return;
+    rt_sv_lua_frame_time_slow(L, g, frame);
 }
 
 // Scarlet / Violet's scripts run some objects in fixed 1/30 s steps (lines 278989-279004): the object's time (its

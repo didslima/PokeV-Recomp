@@ -149,14 +149,23 @@ class Insn:
 
 class AsmInsn:
     """An FP/SIMD instruction to pass through as inline asm."""
-    __slots__ = ('word', 'vregs', 'gprs', 'flags', 'consts')
+    __slots__ = ('word', 'vregs', 'gprs', 'flags', 'consts', 'v_in', 'v_out', 'v_full', 'g_out', 'flags_in',
+                 'flags_out', 'has_mem')
 
-    def __init__(self, word, vregs, gprs, flags=False, consts=None):
+    def __init__(self, word, vregs, gprs, flags=False, consts=None, v_in=None, v_out=None, v_full=None,
+                 g_out=None, flags_in=None, flags_out=None, has_mem=False):
         self.word = word
-        self.vregs = vregs    # set of V register numbers touched
+        self.vregs = vregs    # set of V register numbers touched (union of v_in | v_out)
         self.gprs = gprs      # list of (bit position, guest reg or 'sp')
         self.flags = flags
         self.consts = consts or []  # list of (bit position, constant) loaded into scratch
+        self.v_in = vregs if v_in is None else v_in
+        self.v_out = vregs if v_out is None else v_out
+        self.v_full = set() if v_full is None else v_full  # subset of v_out that zeroes/overwrites all 128 bits
+        self.g_out = {r for _, r in gprs} if g_out is None else g_out
+        self.flags_in = flags if flags_in is None else flags_in
+        self.flags_out = flags if flags_out is None else flags_out
+        self.has_mem = has_mem
 
 
 def is_fp_simd_dp(w):
@@ -505,9 +514,12 @@ class Lifter:
             size, o = {0: (2, 1), 1: (3, 1), 2: (0, 3)}[opc]
             addr = pc + sext(bits(w, 5, 19), 19) * 4
             new = (size << 30) | 0x3D000000 | (o << 22) | (31 << 5) | rt
-            return Insn('asm', asm=AsmInsn(new, {rt}, [], consts=[(5, addr)]))
+            return Insn('asm', asm=AsmInsn(new, {rt}, [], consts=[(5, addr)], v_in=set(), v_out={rt}, v_full={rt},
+                                           g_out=set(), has_mem=True))
         if bits(w, 31, 1) == 0 and bits(w, 24, 6) in (0b001100, 0b001101):  # structures
             post = bits(w, 23, 1)
+            is_load = bits(w, 22, 1) == 1
+            is_single = bits(w, 24, 1) == 1
             rn, rm = bits(w, 5, 5), bits(w, 16, 5)
             if bits(w, 24, 1) == 0:
                 n = {0: 4, 2: 4, 4: 3, 6: 3, 7: 1, 8: 2, 10: 2}.get(bits(w, 12, 4))
@@ -516,20 +528,41 @@ class Lifter:
             else:
                 n = ((bits(w, 13, 1) << 1) | bits(w, 21, 1)) + 1
             vregs = {(rt + i) % 32 for i in range(n)}
-            gprs = [(5, 'sp' if rn == 31 else rn)]
+            rn_reg = 'sp' if rn == 31 else rn
+            gprs = [(5, rn_reg)]
             if post and rm != 31:
                 gprs.append((16, rm))
-            return Insn('asm', asm=AsmInsn(w, vregs, gprs))
+            g_out = {rn_reg} if post else set()
+            if is_load:
+                v_in = vregs if is_single else set()
+                v_out = vregs
+                v_full = set() if is_single else vregs
+            else:
+                v_in, v_out, v_full = vregs, set(), set()
+            return Insn('asm', asm=AsmInsn(w, vregs, gprs, v_in=v_in, v_out=v_out, v_full=v_full, g_out=g_out,
+                                           has_mem=True))
         rn = bits(w, 5, 5)
-        gprs = [(5, 'sp' if rn == 31 else rn)]
+        rn_reg = 'sp' if rn == 31 else rn
+        gprs = [(5, rn_reg)]
         vregs = {rt}
+        is_load = bits(w, 22, 1) == 1
+        wb = False
         if bits(w, 27, 3) == 0b101:  # pair
             vregs.add(bits(w, 10, 5))
-        elif bits(w, 27, 3) == 0b111 and bits(w, 24, 2) == 0 and bits(w, 21, 1) and bits(w, 10, 2) == 2:
-            rm = bits(w, 16, 5)
-            if rm != 31:
-                gprs.append((16, rm))
-        return Insn('asm', asm=AsmInsn(w, vregs, gprs))
+            wb = bits(w, 23, 2) in (1, 3)
+        elif bits(w, 27, 3) == 0b111 and bits(w, 24, 2) == 0:
+            if bits(w, 21, 1) and bits(w, 10, 2) == 2:  # reg offset
+                rm = bits(w, 16, 5)
+                if rm != 31:
+                    gprs.append((16, rm))
+            elif not bits(w, 21, 1) and bits(w, 10, 2) in (1, 3):  # imm pre/post
+                wb = True
+        g_out = {rn_reg} if wb else set()
+        if is_load:
+            return Insn('asm', asm=AsmInsn(w, vregs, gprs, v_in=set(), v_out=vregs, v_full=vregs, g_out=g_out,
+                                           has_mem=True))
+        return Insn('asm', asm=AsmInsn(w, vregs, gprs, v_in=vregs, v_out=set(), v_full=set(), g_out=g_out,
+                                       has_mem=True))
 
     # ------------------------------------------------------------ data processing (reg)
 
@@ -630,7 +663,9 @@ class Lifter:
                 if self.sc:
                     return Insn('op', self.sc.crc(w))
                 gprs = [(p, r) for p, r in ((0, rd), (5, rn), (16, rm)) if r != 31]
-                return Insn('asm', asm=AsmInsn(w, set(), gprs))
+                g_out = {rd} if rd != 31 else set()
+                return Insn('asm', asm=AsmInsn(w, set(), gprs, v_in=set(), v_out=set(), v_full=set(), g_out=g_out,
+                                               flags_in=False, flags_out=False, has_mem=False))
             a, b = R(sf, rn), R(sf, rm)
             expr = {
                 2: f'udiv{size}({a}, {b})',
@@ -651,42 +686,161 @@ class Lifter:
         if self.sc:
             return Insn('op', self.sc.dp(w, pc))
         rd, rn, rm, ra = bits(w, 0, 5), bits(w, 5, 5), bits(w, 16, 5), bits(w, 10, 5)
-        vregs = {rd, rn, rm, ra}
-        gprs = []
-        flags = False
+        v_in, v_out, v_full = {rd, rn, rm, ra}, {rd, rn, rm, ra}, set()
+        gprs, g_out = [], set()
+        flags_in = flags_out = False
+
         if (w & 0x5F20FC00) == 0x1E200000:  # FP <-> integer
             opcode = bits(w, 16, 3)
-            if opcode in (0, 1, 4, 5, 6):
+            if opcode in (0, 1, 4, 5, 6):  # fcvt*/fmov w/x, s/d
                 gprs = [(0, rd)]
-                vregs = {rn}
-            else:
+                g_out = {rd} if rd != 31 else set()
+                v_in, v_out, v_full = {rn}, set(), set()
+            else:  # scvtf/ucvtf/fmov s/d, w/x (writes full scalar, zeroes upper)
                 gprs = [(5, rn)]
-                vregs = {rd}
+                v_in, v_out, v_full = set(), {rd}, {rd}
         elif (w & 0x5F200000) == 0x1E000000:  # FP <-> fixed point
             opcode = bits(w, 16, 3)
             if opcode in (0, 1):
                 gprs = [(0, rd)]
-                vregs = {rn}
+                g_out = {rd} if rd != 31 else set()
+                v_in, v_out, v_full = {rn}, set(), set()
             else:
                 gprs = [(5, rn)]
-                vregs = {rd}
+                v_in, v_out, v_full = set(), {rd}, {rd}
+        elif (w & 0x5F207C00) == 0x1E204000:  # FP 1-source (fmov, fabs, fneg, fsqrt, frint*, fcvt)
+            v_in, v_out, v_full = {rn}, {rd}, {rd}
+        elif (w & 0x5F203C00) == 0x1E202000:  # FP compare (fcmp / fcmpe)
+            v_in = {rn} if bits(w, 3, 1) else {rn, rm}  # bit 3: compare with #0.0
+            v_out, v_full = set(), set()
+            flags_in, flags_out = False, True
+        elif (w & 0x5F201C00) == 0x1E201000:  # FP immediate (fmov s/d, #imm)
+            v_in, v_out, v_full = set(), {rd}, {rd}
+        elif (w & 0x5F200C00) == 0x1E200400:  # FP conditional compare (fccmp / fccmpe)
+            v_in, v_out, v_full = {rn, rm}, set(), set()
+            flags_in, flags_out = True, True
+        elif (w & 0x5F200C00) == 0x1E200800:  # FP 2-source (fmul, fdiv, fadd, fsub, fmax*, fmin*, fnmul)
+            v_in, v_out, v_full = {rn, rm}, {rd}, {rd}
+        elif (w & 0x5F200C00) == 0x1E200C00:  # FP conditional select (fcsel)
+            v_in, v_out, v_full = {rn, rm}, {rd}, {rd}
+            flags_in, flags_out = True, False
+        elif (w & 0x5F000000) == 0x1F000000:  # FP 3-source (fmadd, fmsub, fnmadd, fnmsub)
+            v_in, v_out, v_full = {rn, rm, ra}, {rd}, {rd}
         elif (w & 0x9FE08400) == 0x0E000400 and bits(w, 29, 1) == 0:  # AdvSIMD copy
             imm4 = bits(w, 11, 4)
-            if imm4 in (1, 3):
+            if imm4 == 1:  # DUP (general): full broadcast
                 gprs = [(5, rn)]
-                vregs = {rd}
-            elif imm4 in (5, 7):
+                v_in, v_out, v_full = set(), {rd}, {rd}
+            elif imm4 == 3:  # INS (general): partial lane insert (reads rd)
+                gprs = [(5, rn)]
+                v_in, v_out, v_full = {rd}, {rd}, set()
+            elif imm4 in (5, 7):  # SMOV / UMOV -> GPR
                 gprs = [(0, rd)]
-                vregs = {rn}
-            else:
-                vregs = {rd, rn}
-        elif (w & 0xBFE08C00) == 0x0E000000:  # TBL/TBX
+                g_out = {rd} if rd != 31 else set()
+                v_in, v_out, v_full = {rn}, set(), set()
+            elif imm4 == 0xC:  # INS (element): partial lane insert (reads rd)
+                v_in, v_out, v_full = {rd, rn}, {rd}, set()
+            else:  # DUP (element): full broadcast
+                v_in, v_out, v_full = {rn}, {rd}, {rd}
+        elif (w & 0xBFE08C00) == 0x0E000000:  # TBL / TBX
             n = bits(w, 13, 2) + 1
-            vregs = {rd, rm} | {(rn + i) % 32 for i in range(n)}
-        if (w & 0x5F203C00) == 0x1E202000 or (w & 0x5F200C00) in (0x1E200400, 0x1E200C00):
-            flags = True
+            is_tbx = bits(w, 12, 1) == 1
+            tbl = {(rn + i) % 32 for i in range(n)}
+            v_in = ({rd, rm} | tbl) if is_tbx else ({rm} | tbl)
+            v_out = {rd}
+            v_full = set() if is_tbx else {rd}
+        elif (w & 0xBF208400) == 0x2E000000:  # AdvSIMD EXT
+            v_in, v_out, v_full = {rn, rm}, {rd}, {rd}
+        elif (w & 0xFF3E0C00) == 0x4E280800:  # Crypto AES (AESE/AESD read rd and rn; AESMC/AESIMC read rn)
+            op = bits(w, 12, 5)
+            v_in = {rd, rn} if op in (4, 5) else {rn}
+            v_out, v_full = {rd}, {rd}
+        elif (w & 0x9F200400) == 0x0E200400:  # AdvSIMD three same (U=0 and U=1)
+            op = bits(w, 11, 5)
+            u = bits(w, 29, 1)
+            # MLA/MLS (0x12), FMLA/FMLS (0x19), BSL/BIT/BIF (u=1, op=0x03, size!=0) read rd
+            rmw = (op in (0x12, 0x19)) or (u == 1 and op == 0x03 and bits(w, 22, 2) != 0)
+            v_in = {rd, rn, rm} if rmw else {rn, rm}
+            v_out = {rd}
+            v_full = set() if rmw else {rd}
+        elif (w & 0x9F200400) == 0x0E200000:  # AdvSIMD three different (U=0 and U=1)
+            op = bits(w, 12, 4)
+            # SMLAL/UMLAL (8), SMLSL/UMLSL (A), SABAL/UABAL (5), SQDMLAL (9), SQDMLSL (B) read rd
+            rmw = op in (0x5, 0x8, 0x9, 0xA, 0xB)
+            v_in = {rd, rn, rm} if rmw else {rn, rm}
+            v_out = {rd}
+            v_full = set() if rmw else {rd}
+        elif (w & 0x9F3E0C00) == 0x0E200800:  # AdvSIMD two-reg misc (U=0 and U=1)
+            op = bits(w, 12, 5)
+            # *2 narrowing/widening (Q=1) and SHLL2 keep lower half of rd
+            rmw = bits(w, 30, 1) == 1 and op in (0x12, 0x13, 0x14, 0x16, 0x17)
+            v_in = {rd, rn} if rmw else {rn}
+            v_out = {rd}
+            v_full = set() if rmw else {rd}
+        elif (w & 0x9F3E0C00) == 0x0E300800:  # AdvSIMD across lanes (U=0 and U=1)
+            v_in, v_out, v_full = {rn}, {rd}, {rd}
+        elif (w & 0x9F200800) == 0x0E000800:  # AdvSIMD permute (UZP/TRN/ZIP)
+            v_in, v_out, v_full = {rn, rm}, {rd}, {rd}
+        elif (w & 0x9F800400) == 0x0F000400:  # AdvSIMD modified immediate (immh=0) or shift by imm (immh!=0)
+            immh = bits(w, 19, 4)
+            if immh == 0:  # modified immediate: MOVI/MVNI/FMOV/ORR/BIC
+                cmode = bits(w, 12, 4)
+                # ORR (U=0) / BIC (U=1) imm: odd cmode < 12 read rd
+                rmw = (cmode & 1) == 1 and cmode < 12
+                v_in = {rd} if rmw else set()
+                v_out = {rd}
+                v_full = set() if rmw else {rd}
+            else:  # shift by immediate (U=0 and U=1)
+                op = bits(w, 11, 5)
+                # SSRA/USRA (2), SRSRA/URSRA (6), SRI (8), SLI (10), *2 narrowing (Q=1, op 16..22) read rd
+                rmw = op in (2, 6, 8, 10) or (bits(w, 30, 1) == 1 and op in (16, 17, 18, 20, 22))
+                v_in = {rd, rn} if rmw else {rn}
+                v_out = {rd}
+                v_full = set() if rmw else {rd}
+        elif (w & 0x9F000000) == 0x0F000000 and bits(w, 10, 1) == 0:  # AdvSIMD vector x indexed element
+            # H (size=1): Rm is bits(16,4) (0..15); S (size=2): Rm is bits(16,5) (0..31!)
+            rm_v = bits(w, 16, 4) if bits(w, 22, 2) == 1 else rm
+            op = bits(w, 12, 4)
+            # MLA(0), FMLA(1), SMLAL(2), SQDMLAL(3), MLS(4), FMLS(5), SMLSL(6), SQDMLSL(7) read rd
+            rmw = op <= 7
+            v_in = {rd, rn, rm_v} if rmw else {rn, rm_v}
+            v_out = {rd}
+            v_full = set() if rmw else {rd}
+        elif (w & 0xDF000000) == 0x5E000000:  # AdvSIMD scalar
+            if (w & 0xFFE08400) == 0x5E000400:  # Scalar copy (DUP element)
+                v_in, v_out, v_full = {rn}, {rd}, {rd}
+            elif (w & 0xDF200400) == 0x5E200400:  # Scalar three same
+                op = bits(w, 11, 5)
+                rmw = op in (0x12, 0x19)
+                v_in = {rd, rn, rm} if rmw else {rn, rm}
+                v_out = {rd}
+                v_full = set() if rmw else {rd}
+            elif (w & 0xDF3E0C00) == 0x5E200800:  # Scalar two-reg misc
+                v_in, v_out, v_full = {rn}, {rd}, {rd}
+            elif (w & 0xDF3E0C00) == 0x5E300800:  # Scalar pairwise
+                v_in, v_out, v_full = {rn}, {rd}, {rd}
+            elif (w & 0xDF800400) == 0x5F000400:  # Scalar shift by immediate
+                op = bits(w, 11, 5)
+                rmw = op in (2, 6, 8, 10)
+                v_in = {rd, rn} if rmw else {rn}
+                v_out = {rd}
+                v_full = set() if rmw else {rd}
+            elif (w & 0xDF000000) == 0x5F000000:  # Scalar x indexed element
+                rm_v = bits(w, 16, 4) if bits(w, 22, 2) == 1 else rm
+                op = bits(w, 12, 4)
+                rmw = op <= 7
+                v_in = {rd, rn, rm_v} if rmw else {rn, rm_v}
+                v_out = {rd}
+                v_full = set() if rmw else {rd}
+            else:
+                v_in, v_out, v_full = {rd, rn, rm}, {rd, rn}, set()
+
+        vregs = v_in | v_out
         gprs = [(p, r) for p, r in gprs if r != 31]  # register 31 is zr in these encodings
-        return Insn('asm', asm=AsmInsn(w, vregs, gprs, flags))
+        g_out = {r for r in g_out if r != 31}
+        flags = flags_in or flags_out
+        return Insn('asm', asm=AsmInsn(w, vregs, gprs, flags=flags, v_in=v_in, v_out=v_out, v_full=v_full,
+                                       g_out=g_out, flags_in=flags_in, flags_out=flags_out, has_mem=False))
 
 
 def cond_expr(cond):
@@ -695,14 +849,27 @@ def cond_expr(cond):
 
 def emit_asm_batch(batch):
     """Emit one inline-asm block for a run of FP/SIMD instructions."""
-    vregs = set()
+    v_load = set()
+    v_store = set()
+    v_written = set()
     gmap = {}
-    flags = False
+    g_out = set()
+    flags_in = False
+    flags_out = False
+    flags_written = False
+    has_mem = False
     consts = []
     words = []
     for a in batch:
-        vregs |= a.vregs
-        flags |= a.flags
+        v_load |= (a.v_in - v_written)
+        v_store |= a.v_out
+        v_written |= a.v_full
+        if a.flags_in and not flags_written:
+            flags_in = True
+        if a.flags_out:
+            flags_out = True
+            flags_written = True
+        has_mem |= a.has_mem
         w = a.word
         for pos, g in a.gprs:
             if g not in gmap:
@@ -710,11 +877,13 @@ def emit_asm_batch(batch):
                     raise Unsupported('scratch exhausted')
                 gmap[g] = SCRATCH[len(gmap) + len(consts)]
             w = (w & ~(31 << pos)) | (gmap[g] << pos)
+        g_out |= a.g_out
         for pos, val in a.consts:
             s = SCRATCH[len(gmap) + len(consts)]
             consts.append((s, val))
             w = (w & ~(31 << pos)) | (s << pos)
         words.append(w)
+    v_clob = sorted(v_load | v_store)
     lines = []
     ins = ['"r"(c)']
     for g, s in gmap.items():
@@ -723,22 +892,28 @@ def emit_asm_batch(batch):
     for i, (s, val) in enumerate(consts):
         ins.append(f'"r"({hx(val)})')
         lines.append(f'mov x{s}, %{len(ins) - 1}')
-    for v in sorted(vregs):
+    for v in sorted(v_load):
         lines.append(f'ldr q{v}, [%0, #{OFF_V + 16 * v}]')
-    if flags:
+    if flags_in:
         lines.append(f'ldr x16, [%0, #{OFF_NZCV}]')
         lines.append('msr nzcv, x16')
     lines += [f'.inst 0x{x:08x}' for x in words]
-    if flags:
+    if flags_out:
         lines.append('mrs x16, nzcv')
         lines.append(f'str x16, [%0, #{OFF_NZCV}]')
-    for v in sorted(vregs):
+    for v in sorted(v_store):
         lines.append(f'str q{v}, [%0, #{OFF_V + 16 * v}]')
     for g, s in gmap.items():
-        off = OFF_SP if g == 'sp' else OFF_X + 8 * g
-        lines.append(f'str x{s}, [%0, #{off}]')
-    clob = [f'"v{v}"' for v in sorted(vregs)]
-    clob += [f'"x{s}"' for s in sorted(set(gmap.values()) | {s for s, _ in consts} | ({16} if flags else set()))]
-    clob += ['"cc"', '"memory"']
+        if g in g_out:
+            off = OFF_SP if g == 'sp' else OFF_X + 8 * g
+            lines.append(f'str x{s}, [%0, #{off}]')
+    clob = [f'"v{v}"' for v in v_clob]
+    clob += [f'"x{s}"' for s in sorted(set(gmap.values()) | {s for s, _ in consts} | ({16} if (flags_in or flags_out) else set()))]
+    if flags_in or flags_out:
+        clob.append('"cc"')
+    if has_mem or v_clob or gmap:
+        clob.append('"memory"')
+    r_tag = ','.join(str(g) for g in gmap)
+    w_tag = ','.join(str(g) for g in gmap if g in g_out)
     body = '\\n\\t'.join(lines)
-    return f'__asm__ volatile("{body}" :: {", ".join(ins)} : {", ".join(clob)});'
+    return f'__asm__ volatile("{body}" :: {", ".join(ins)} : {", ".join(clob)}); /*a:r={r_tag}|w={w_tag}*/'

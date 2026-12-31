@@ -46,6 +46,9 @@ typedef struct {
                             // after flip_y: keys without it hash as before - shader caches stay valid.)
     uint32_t vs_out_mask;   // fragment: varyings the vertex shader provides
     uint8_t glsl;           // emit Vulkan GLSL (see the contract above) instead of MSL
+    uint8_t hw_xfb;         // (GLSL vertex, in padding after glsl: caches stay valid) 1 = VK_EXT_transform_feedback
+                            // outputs instead of SSBO writes (GPUs without vertexPipelineStoresAndAtomics, e.g. Mali);
+                            // v* stay local (no fragment stage). 2 = same, keeping out vec4 v*.
     uint32_t stencil_slots; // (GLSL) texture handle slots ((handle_offset - 0x20) / 8) bound in stencil mode
                             // (NVN depth/stencil mode STENCIL) or with an unsigned integer format: a usampler,
                             // results read as uint bits (what Maxwell's texture fetches give for those)
@@ -124,6 +127,8 @@ extern bool maxwell_gmem_lazy;
 // The straight-line form of forward-only branches (glsl_flatten) unless LARECOMP_SHADER_FLAT says otherwise: the
 // runtime sets it before the first translation (Vulkan: off on AMD GPUs, exec.c vk_exec_init).
 extern bool maxwell_flat_default;
+// Per-draw tint / Cosmetics recolour uniform (binding 19, Link's Awakening only). Set before the first translation.
+extern bool maxwell_tint_enabled;
 // (GLSL) Gathers (TLD4 / TLD4S) move their coordinates by the smallest step at this many sub-texel bits, so a host
 // that rounds a coordinate between two texels unlike Maxwell picks the same texels (translate.c gather_bias). 0: as
 // written. The runtime sets it before the first translation (Vulkan: AMD / Intel on Windows, exec.c vk_exec_init).

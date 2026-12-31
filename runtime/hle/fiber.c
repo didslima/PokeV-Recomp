@@ -34,6 +34,47 @@
 #include <string.h>
 #ifdef _WIN32
 #include <windows.h>
+#elif defined(__ANDROID__) && defined(__aarch64__)
+#include <sys/mman.h>
+// Bionic omits getcontext/makecontext/swapcontext; implement minimal AAPCS64 callee-saved context switch.
+typedef struct {
+    uint64_t x19_x30[12];  // x19..x30 (x29=fp, x30=lr)
+    uint64_t sp;
+    uint64_t d8_d15[8];
+} CoCtx;
+static inline void co_ctx_make(CoCtx *ctx, void *stack, size_t size, void (*fn)(void)) {
+    memset(ctx, 0, sizeof *ctx);
+    ctx->sp = ((uint64_t)(uintptr_t)stack + size) & ~15ull;
+    ctx->x19_x30[11] = (uint64_t)(uintptr_t)fn;  // x30 (lr)
+}
+__attribute__((naked)) static void co_ctx_switch(CoCtx *from, const CoCtx *to) {
+    __asm__ volatile(
+        "stp x19, x20, [x0, #0]\n"
+        "stp x21, x22, [x0, #16]\n"
+        "stp x23, x24, [x0, #32]\n"
+        "stp x25, x26, [x0, #48]\n"
+        "stp x27, x28, [x0, #64]\n"
+        "stp x29, x30, [x0, #80]\n"
+        "mov x2, sp\n"
+        "str x2, [x0, #96]\n"
+        "stp d8, d9, [x0, #104]\n"
+        "stp d10, d11, [x0, #120]\n"
+        "stp d12, d13, [x0, #136]\n"
+        "stp d14, d15, [x0, #152]\n"
+        "ldp x19, x20, [x1, #0]\n"
+        "ldp x21, x22, [x1, #16]\n"
+        "ldp x23, x24, [x1, #32]\n"
+        "ldp x25, x26, [x1, #48]\n"
+        "ldp x27, x28, [x1, #64]\n"
+        "ldp x29, x30, [x1, #80]\n"
+        "ldr x2, [x1, #96]\n"
+        "mov sp, x2\n"
+        "ldp d8, d9, [x1, #104]\n"
+        "ldp d10, d11, [x1, #120]\n"
+        "ldp d12, d13, [x1, #136]\n"
+        "ldp d14, d15, [x1, #152]\n"
+        "ret\n");
+}
 #else
 #include <sys/mman.h>
 #include <ucontext.h>
@@ -49,6 +90,9 @@ typedef struct Co {
 #ifdef _WIN32
     void *fiber;   // the Win32 fiber: ours (CreateFiberEx) when own, else a thread's (ConvertThreadToFiber)
     bool own;
+#elif defined(__ANDROID__) && defined(__aarch64__)
+    CoCtx uc;
+    void *stack;
 #else
     ucontext_t uc;
     void *stack;
@@ -69,6 +113,9 @@ static __thread Co *t_from, *t_to;
 static __thread bool t_fresh;  // t_to starts afresh: its host context is made by the trampoline, once claimed
 #ifdef _WIN32
 static __thread void *t_tramp;
+#elif defined(__ANDROID__) && defined(__aarch64__)
+static __thread CoCtx t_tramp_uc, t_dummy_uc;
+static __thread void *t_tramp_stack;
 #else
 static __thread ucontext_t t_tramp_uc, t_dummy_uc;
 static __thread void *t_tramp_stack;
@@ -137,6 +184,7 @@ static void identity(Cpu *to, const Cpu *from) {
     to->tpidrro = from->tpidrro;
     to->fpcr = from->fpcr;
     to->fpsr = from->fpsr;
+    to->host_fz = from->host_fz;
 }
 
 // A fiber's first run, on its own host stack: the SDK's InitializeImpl frame holds x0 = the FiberType and
@@ -152,6 +200,8 @@ static void co_make(Co *co) {
     co->fiber = CreateFiberEx(0, CO_STACK, FIBER_FLAG_FLOAT_SWITCH, co_fiber_main, NULL);
     if (!co->fiber) FATAL("[fiber] no host fiber (%lu)\n", GetLastError());
     co->own = true;
+#elif defined(__ANDROID__) && defined(__aarch64__)
+    co_ctx_make(&co->uc, co->stack, CO_STACK, co_main);
 #else
     getcontext(&co->uc);
     co->uc.uc_stack.ss_sp = co->stack;
@@ -175,6 +225,10 @@ static void WINAPI co_fiber_main(void *p) { (void)p; co_main(); }
 static void WINAPI tramp_main(void *p) {
     (void)p;
     for (;;) { tramp_step(); SwitchToFiber(t_to->fiber); }
+}
+#elif defined(__ANDROID__) && defined(__aarch64__)
+static void tramp_main(void) {
+    for (;;) { tramp_step(); co_ctx_switch(&t_dummy_uc, &t_to->uc); }
 }
 #else
 static void tramp_main(void) {
@@ -250,6 +304,13 @@ HLE_FUNC("_ZN2nn2os6detail20DispatchFiberContextEPPNS1_22FiberContextForHorizonE
     if (!t_tramp && !(t_tramp = CreateFiberEx(0, 1 << 16, FIBER_FLAG_FLOAT_SWITCH, tramp_main, NULL)))
         FATAL("[fiber] no trampoline fiber (%lu)\n", GetLastError());
     SwitchToFiber(t_tramp);
+#elif defined(__ANDROID__) && defined(__aarch64__)
+    if (!t_tramp_stack) {
+        t_tramp_stack = mmap(NULL, 1 << 16, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (t_tramp_stack == MAP_FAILED) FATAL("[fiber] no trampoline stack\n");
+        co_ctx_make(&t_tramp_uc, t_tramp_stack, 1 << 16, tramp_main);
+    }
+    co_ctx_switch(&me->uc, &t_tramp_uc);
 #else
     if (!t_tramp_stack) {
         t_tramp_stack = mmap(NULL, 1 << 16, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);

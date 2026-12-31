@@ -60,6 +60,7 @@ bool rando_tab_took_back(void);  // rando_tab.mm: B went back from the Triforce 
 #include "nuzlocke_rules_text.h"
 #include "../input_bind.h"
 #include "../paths.h"
+#include "../touch_pad.h"
 extern "C" bool vk_dlaa_wanted(void);  // (runtime/nvn/vulkan/dlaa.c: F1 > Temporal anti-aliasing DLAA)
 extern "C" bool vk_dlaa_available(void);
 extern "C" bool vk_dlssg_available(void);
@@ -80,6 +81,7 @@ struct QEvent {
     bool down;
     float value, x, y;
     int button;
+    bool finger;  // MOUSE_BUTTON: a finger's press, given to ImGui a frame after its position (drain_events)
     char text[32];
 };
 static pthread_mutex_t q_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -104,6 +106,7 @@ extern "C" void menu_notice(const char *text, int seconds) {
 
 bool menu_is_open(void) { return g_open.load(); }
 static void set_open(bool open);
+extern "C" void menu_open_from_touch(void) { set_open(true); }
 extern "C" void menu_test_open(void) {
     set_open(true);
     if (getenv("LARECOMP_MENU_TAB")) { extern int g_tab_request_ext; g_tab_request_ext = atoi(getenv("LARECOMP_MENU_TAB")); }
@@ -194,6 +197,7 @@ static int kbd_cut(char *s, int max_units) {
 // The game gets no input while this is true (runtime/hle/input.c): menu or name entry up.
 extern "C" bool menu_input_captured(void) { return capturing(); }
 
+static std::atomic<bool> g_finger{false};  // the last press was a finger's: it drags the lists (finger_scroll)
 bool menu_handle_event(const SDL_Event *e) {
     static bool back_down, start_down;
     if (g_open.load() && bind_capture_event(e)) return true;  // Controls tab waiting for a new binding: it takes the press
@@ -212,7 +216,7 @@ bool menu_handle_event(const SDL_Event *e) {
                   ((rt_sv_nuzlocke_screen() || rt_sv_prologue_screen()) && !g_open.load());  // (the game over screen: the menu doesn't open over it)
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN:
-        if (!e->key.repeat && (e->key.scancode == SDL_SCANCODE_F1 ||
+        if (!e->key.repeat && (e->key.scancode == SDL_SCANCODE_F1 || e->key.scancode == SDL_SCANCODE_AC_BACK ||  // (Android's back)
                                (e->key.scancode == SDL_SCANCODE_ESCAPE && !g_open.load()))) {
             if (!typing) set_open(!g_open.load());  // (Esc with the menu open goes to ImGui below: it cancels a field)
             return true;
@@ -282,11 +286,16 @@ bool menu_handle_event(const SDL_Event *e) {
         return true;
     case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP:
         if (!capturing()) return false;
+        if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN) g_finger = e->button.which == SDL_TOUCH_MOUSEID;
         {
             QEvent q = {};
             q.kind = QEvent::MOUSE_BUTTON;
             q.button = e->button.button == SDL_BUTTON_LEFT ? 0 : e->button.button == SDL_BUTTON_RIGHT ? 1 : 2;
             q.down = e->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+            q.finger = e->button.which == SDL_TOUCH_MOUSEID;
+            if (q.finger) {  // where it lands: motion alone misses a tap where the pointer was before the menu opened
+                QEvent p = {}; p.kind = QEvent::MOUSE_POS; p.x = e->button.x * g_pixel_density; p.y = e->button.y * g_pixel_density; push(p);
+            }
             push(q);
         }
         return true;
@@ -305,7 +314,13 @@ void menu_apply_window_requests(void *win) {
     SDL_Window *w = (SDL_Window *)win;
     g_pixel_density = SDL_GetWindowPixelDensity(w);
     static bool text_input;
+    touch_config(g_settings.touch_controls, g_settings.touch_size);
+#ifdef __ANDROID__
+    // (text input brings the on-screen keyboard up, over half the menu: only while something takes text)
+    bool want_text = g_kbd.load() == 1 || (g_open.load() && g_text_busy.load());
+#else
     bool want_text = capturing();
+#endif
     if (want_text != text_input) {
         if (want_text) SDL_StartTextInput(w);
         else SDL_StopTextInput(w);
@@ -454,7 +469,17 @@ static void drain_events(ImGuiIO &io) {
     std::vector<QEvent> ev;
     ev.swap(q_events);
     pthread_mutex_unlock(&q_lock);
-    for (const QEvent &q : ev) {
+    for (size_t i = 0; i < ev.size(); i++) {
+        const QEvent &q = ev[i];
+        // A finger has no hover before it presses, and ImGui gives a tab (any overlappable item) the press only if the
+        // pointer was over it the frame before: the press, and what follows it, waits for the next frame.
+        if (q.kind == QEvent::MOUSE_BUTTON && q.down && q.finger) {
+            ev[i].finger = false;  // once
+            pthread_mutex_lock(&q_lock);
+            q_events.insert(q_events.begin(), ev.begin() + i, ev.end());
+            pthread_mutex_unlock(&q_lock);
+            return;
+        }
         switch (q.kind) {
         case QEvent::KEY: io.AddKeyEvent(q.key, q.down); break;
         case QEvent::ANALOG: io.AddKeyAnalogEvent(q.key, q.value > 0.1f, q.value); break;
@@ -476,7 +501,7 @@ static void tab_display(bool in_game) {
     float scale = ImGui::GetFontSize() / 34;
     bool la = g_game_is_la && menu_la_tabs;  // (Link's Awakening's own rows)
     opt_begin("##video", scale);
-    if (!la) {  // Quality preset (settings.c k_gpresets): always lists all 5; "Custom" appears only when none matches
+    if (!la) {  // Quality preset (settings.c k_gpresets): always lists them all; "Custom" appears only when none matches
         const char *names[GPRESET_N + 1];
         for (int i = 0; i < GPRESET_N; i++)
             names[i] = ui_tr(graphics_preset_name(i, false), graphics_preset_name(i, true));
@@ -484,11 +509,12 @@ static void tab_display(bool in_game) {
         int cur = graphics_preset_current();
         int idx = cur >= 0 ? cur : GPRESET_N;
         int n = cur >= 0 ? GPRESET_N : GPRESET_N + 1;
-        static int s_boot_shadow = 0, s_boot_opmode = -1;
+        static int s_boot_shadow = 0, s_boot_opmode = -1, s_boot_detail = 100;
         static bool s_restart_note = false;
         if (in_game && s_boot_shadow == 0) {
             s_boot_shadow = g_settings.shadow_res;
             s_boot_opmode = g_settings.opmode;
+            s_boot_detail = g_settings.detail_distance;
         }
         if (opt_choice(TR("Quality preset", "Predefinição de qualidade"), &idx, names, n, GPRESET_MEDIUM,
                        TR("Sets resolution, operation mode, frame rate, shadows, lighting, water and world detail at once. "
@@ -497,21 +523,24 @@ static void tab_display(bool in_game) {
                           "Medium: 1x, 30 fps with low-cost extras (shadows 2x, GTAO Low, SSGI Low, water depth/caustics, sharper distance).\n"
                           "High: 1x, 60 fps balanced (SMAA, water reflections, world detail 2x / trees 3x).\n"
                           "Ultra: 1.5x, 60 fps (shadows 4x, GTAO/SSGI High, world detail 3x / trees 4x).\n"
-                          "Steam Deck: 60 fps with dynamic resolution for handhelds and similar PCs.",
+                          "Steam Deck: 60 fps with dynamic resolution for handhelds and similar PCs.\n"
+                          "Mobile: phones - like Low, with half the game's detail distances.",
                           "Ajusta resolução, modo de operação, taxa de quadros, sombras, iluminação, água e detalhe do mundo de uma vez. "
                           "Personalizado aparece quando algum ajuste difere das predefinições.\n"
                           "Baixo: PCs fracos / GPUs integradas (50%, 30 fps, DRS).\n"
                           "Médio: 1x, 30 fps com extras leves (sombras 2x, GTAO baixo, SSGI baixo, profundidade/cáusticas na água, distância nítida).\n"
                           "Alto: 1x, 60 fps equilibrado (SMAA, reflexos na água, detalhe do mundo 2x / árvores 3x).\n"
                           "Ultra: 1,5x, 60 fps (sombras 4x, GTAO/SSGI altos, detalhe do mundo 3x / árvores 4x).\n"
-                          "Steam Deck: 60 fps com resolução dinâmica para portáteis e PCs similares."))) {
+                          "Steam Deck: 60 fps com resolução dinâmica para portáteis e PCs similares.\n"
+                          "Mobile: celulares - como o Baixo, com metade das distâncias de detalhe do jogo."))) {
             if (idx >= 0 && idx < GPRESET_N) {
                 graphics_preset_apply(idx);
                 if (in_game) {
                     bool world_raised = false;
                     for (int i = 0; i < 5; i++)
                         if (g_settings.world_parts[i] > rt_sv_world_detail_boot()) world_raised = true;
-                    s_restart_note = g_settings.shadow_res != s_boot_shadow || g_settings.opmode != s_boot_opmode || world_raised;
+                    s_restart_note = g_settings.shadow_res != s_boot_shadow || g_settings.opmode != s_boot_opmode || world_raised ||
+                                     g_settings.detail_distance != s_boot_detail;  // (the trees' pass)
                 }
             }
         }
@@ -941,6 +970,20 @@ static void tab_display(bool in_game) {
                           "conforme você se aproxima. Mais longe: nítidos por todo o campo, por um pouco de tempo da "
                           "GPU onde há muitos. Muda na hora.")))
             g_settings.pokemon_detail = pv[pi];
+    }
+    {   // every detail distance below the game's (hle/npc_detail.c rt_sv_detail_scale), for small screens
+        static const int dv[] = {100, 75, 50, 25};
+        const char *ds[] = {TR("Game's", "Do jogo"), "75%", "50%", "25%"};
+        int di = 0;
+        for (int i = 0; i < 4; i++) if (dv[i] == g_settings.detail_distance) di = i;
+        if (opt_choice(TR("Detail distance", "Distância de detalhe"), &di, ds, 4, 0,
+                       TR("Below the game's: models change to simpler ones, the land's detailed pieces stream in and "
+                          "things animate at full rate only closer to the camera. For small screens. Changes at once; "
+                          "trees and grass from the next start.",
+                          "Abaixo do jogo: os modelos trocam para versões mais simples, o terreno detalhado carrega e as "
+                          "coisas se animam em velocidade total só mais perto da câmera. Para telas pequenas. Muda na "
+                          "hora; árvores e grama no próximo início.")))
+            g_settings.detail_distance = dv[di];
     }
     {   // how far moving scenery animates at full rate (hle/npc_detail.c anim_pick: the game's level step, 50 m, times n)
         static const int av[] = {1, 2, 4, 8, 16};
@@ -2500,6 +2543,70 @@ static void nuzlocke_mark_draw(const ImVec2 &display) {
 
 // Whether menu_render draws anything: the menu, the keyboard, an overlay (FPS, inventory, tracker, chaos, race, a
 // pickup card).
+// The on-screen controls (runtime/touch_pad.c has where they are and what holds them).
+static void touch_draw(ImVec2 screen) {
+    TouchControl c[24];
+    int n = touch_layout(screen.x, screen.y, c, 24);
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    const int a = g_settings.touch_opacity * 255 / 100;
+    const ImU32 back = IM_COL32(0, 0, 0, a / 2), edge = IM_COL32(255, 255, 255, a), lit = IM_COL32(255, 255, 255, a),
+                ink = IM_COL32(255, 255, 255, a * 3 / 2 > 255 ? 255 : a * 3 / 2), dark = IM_COL32(20, 24, 30, 255);
+    ImFont *font = ImGui::GetFont();
+    for (int i = 0; i < n; i++) {
+        const TouchControl &k = c[i];
+        const ImVec2 p(k.x, k.y);
+        const float th = k.r * 0.05f + 1;
+        const ImU32 fg = k.down ? dark : ink;
+        if (k.kind == TOUCH_STICK) {
+            dl->AddCircleFilled(p, k.r, IM_COL32(0, 0, 0, a / 4), 48);
+            dl->AddCircle(p, k.r, edge, 48, k.r * 0.03f + 1);
+            dl->AddCircleFilled(ImVec2(k.kx, k.ky), k.r * 0.45f, IM_COL32(255, 255, 255, k.down ? a : a / 2), 32);
+            continue;
+        }
+        if (k.kind == TOUCH_PILL) {
+            const ImVec2 lo(k.x - k.r * 1.25f, k.y - k.r * 0.7f), hi(k.x + k.r * 1.25f, k.y + k.r * 0.7f);
+            dl->AddRectFilled(lo, hi, k.down ? lit : back, k.r * 0.5f);
+            dl->AddRect(lo, hi, edge, k.r * 0.5f, 0, th);
+        } else {
+            dl->AddCircleFilled(p, k.r, k.down ? lit : back, 32);
+            dl->AddCircle(p, k.r, edge, 32, th);
+        }
+        if (k.button == TP_MENU) {
+            for (int j = -1; j <= 1; j++)
+                dl->AddLine(ImVec2(k.x - k.r * 0.45f, k.y + j * k.r * 0.32f), ImVec2(k.x + k.r * 0.45f, k.y + j * k.r * 0.32f), fg, th * 1.5f);
+        } else if (k.button >= TP_LEFT && k.button <= TP_DOWN) {  // (an arrow: tip, then the two corners of its base)
+            const float dx = k.button == TP_LEFT ? -1.0f : k.button == TP_RIGHT ? 1.0f : 0.0f;
+            const float dy = k.button == TP_UP ? -1.0f : k.button == TP_DOWN ? 1.0f : 0.0f;
+            const float s = k.r * 0.42f;
+            dl->AddTriangleFilled(ImVec2(k.x + dx * s, k.y + dy * s), ImVec2(k.x - dx * s - dy * s, k.y - dy * s + dx * s),
+                                  ImVec2(k.x - dx * s + dy * s, k.y - dy * s - dx * s), fg);
+        } else {
+            const float px = k.r * (k.button == TP_PLUS || k.button == TP_MINUS ? 1.4f : 0.95f);
+            const ImVec2 ts = font->CalcTextSizeA(px, FLT_MAX, 0, k.label);
+            dl->AddText(font, px, ImVec2(k.x - ts.x / 2, k.y - ts.y / 2), fg, k.label);
+        }
+    }
+}
+
+// A finger drags a list as anywhere on a phone: ImGui alone scrolls only by wheel, bar or controller, and a page longer
+// than the screen could not be reached by touch. A vertical drag past the tap's slack takes the press from whatever it
+// landed on (so letting go presses nothing) and moves the nearest list under it.
+static void finger_scroll(void) {
+    ImGuiContext &g = *ImGui::GetCurrentContext();
+    ImGuiIO &io = g.IO;
+    static ImGuiWindow *drag;
+    if (!g_finger.load() || !io.MouseDown[0]) { drag = NULL; return; }
+    if (!drag) {
+        const ImVec2 d = ImGui::GetMouseDragDelta(0, 0);
+        if (fabsf(d.y) < io.DisplaySize.y * 0.02f || fabsf(d.y) < fabsf(d.x)) return;
+        for (ImGuiWindow *w = g.HoveredWindow; w && !drag; w = w->ParentWindow)
+            if (w->ScrollMax.y > 0) drag = w;
+        if (!drag) return;
+        ImGui::ClearActiveID();
+    }
+    if (io.MouseDelta.y != 0) ImGui::SetScrollY(drag, drag->Scroll.y - io.MouseDelta.y);
+}
+
 static bool render_needed(bool open, bool kbd, bool inv, bool trk, bool trkd, bool chaos, bool race, bool flyin) {
     return open || kbd || g_settings.show_fps || perfmon_get_mode() || inv || trk || trkd || chaos || race || flyin;
 }
@@ -2536,7 +2643,8 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     bool flyin = pickup_flyin_wanted() && !open;  // (a silent pickup's card)
     const bool mark = !open && !kbd && !nuz && !pro && rt_sv_nuzlocke_mark_wanted();  // (the Nuzlocke mode's, in the corner)
     const int ff = open ? 1 : ff_factor();  // (fast forward held: its mark in the corner)
-    if (!render_needed(open, kbd, inv, trk, trkd, chaos, race, flyin) && !notice && !nuz && !pro && !mark && ff <= 1) {
+    const bool touch = !open && !kbd && !nuz && !pro && touch_visible();
+    if (!render_needed(open, kbd, inv, trk, trkd, chaos, race, flyin) && !notice && !nuz && !pro && !mark && ff <= 1 && !touch) {
         if (g_inited) { pthread_mutex_lock(&q_lock); q_events.clear(); pthread_mutex_unlock(&q_lock); }
         g_ov_same = 0;  // (shown again: built afresh first)
         return;
@@ -2580,7 +2688,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
             if (!events) {
                 char mk[48] = "-";  // (the mark never changes but with the picture's place)
                 if (mark) snprintf(mk, sizeof mk, "%.0f %.0f %.0f", g_picture_rect[0], g_picture_rect[1] + g_picture_rect[3], g_picture_rect[3]);
-                snprintf(key, sizeof key, "%.0fx%.0f %d %s | %s | %s", tw, th, ff, mk, pill, rk);
+                snprintf(key, sizeof key, "%.0fx%.0f %d %u %s | %s | %s", tw, th, ff, touch ? touch_generation() + 1 : 0, mk, pill, rk);
             }
         }
         ImDrawData *dd = ImGui::GetDrawData();
@@ -2634,6 +2742,8 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
 #endif
     ImGui::NewFrame();
 
+    if (touch) touch_draw(io.DisplaySize);
+    if (open) finger_scroll();
     if (mark) nuzlocke_mark_draw(io.DisplaySize);
     perfmon_draw(io.DisplaySize, scale);
 

@@ -40,8 +40,15 @@ static inline bool panim_step_ok(const volatile AnimStep *s, float prev_game, bo
 }
 static inline bool panim_quota_ok(int count, int rate) { return count >= 0 && count <= 4096 && rate >= 0 && rate <= 60; }
 
-// Scale the manager at `mgr` (its tables t[PANIM_STEPS], its quota q[2 * PANIM_QUOTAS]) by n (>= 1; 1: the game's own).
-static inline int panim_apply(PanimState *s, uint64_t mgr, volatile AnimStep *t, volatile int *q, int n) {
+// A quota count times n: at least one of any the game has.
+static inline int panim_quota(int count, float n) {
+    int w = (int)lroundf((float)count * n);
+    return count > 0 && w < 1 ? 1 : w;
+}
+
+// Scale the manager at `mgr` (its tables t[PANIM_STEPS], its quota q[2 * PANIM_QUOTAS]) by n (1: the game's own; under 1:
+// shorter distances and fewer at full rate, the detail distance).
+static inline int panim_apply(PanimState *s, uint64_t mgr, volatile AnimStep *t, volatile int *q, float n) {
     int r = PANIM_ACTIVE;
     if (s->mgr != mgr) s->mgr = 0;  // (another manager: all of this was another's)
     for (int i = 0; s->mgr && i < PANIM_STEPS; i++)  // (made again, at the same address: its constructor zeroes them)
@@ -66,7 +73,7 @@ static inline int panim_apply(PanimState *s, uint64_t mgr, volatile AnimStep *t,
         }
         // (the distance is ours: a square that differs is not a new original - the distance is the scaled one, taking it
         //  would scale it twice - it is made again from the distance below, as every frame it is not the one written)
-        float w = s->game[i] * (float)n, w2 = w * w;
+        float w = s->game[i] * n, w2 = w * w;
         if (d != w || d2 != w2) t[i].d = w, t[i].d2 = w2;
         s->wrote[i] = w, s->wrote2[i] = w2;
     }
@@ -76,7 +83,7 @@ static inline int panim_apply(PanimState *s, uint64_t mgr, volatile AnimStep *t,
             if (!panim_quota_ok(c, q[2 * i + 1])) continue;
             s->gq[i] = c, r |= PANIM_ADOPT;
         }
-        int w = s->gq[i] * n;
+        int w = panim_quota(s->gq[i], n);
         if (c != w) q[2 * i] = w;
         s->wq[i] = w;
     }

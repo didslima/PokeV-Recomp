@@ -1,0 +1,13 @@
+.gradle/
+.cxx/
+build/
+app/build/
+app/.cxx/
+local.properties
+deps/src/
+deps/work/
+deps/out/
+*.apk
+*.aab
+*.jks
+*.keystore

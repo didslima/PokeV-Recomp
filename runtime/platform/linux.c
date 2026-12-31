@@ -1,9 +1,12 @@
 // Linux host layer (runtime/platform.h). x86-64 and aarch64.
 #define _GNU_SOURCE
 #include <SDL3/SDL.h>
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
+#ifndef __ANDROID__
 #include <execinfo.h>
+#endif
 #include <fcntl.h>
 #include <linux/userfaultfd.h>
 #include <pthread.h>
@@ -15,6 +18,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -76,6 +80,11 @@ static bool wt_register(uint64_t lo, uint64_t hi) {
 }
 
 static void wt_init(uint64_t lo, uint64_t hi) {
+#ifdef __ANDROID__
+    // Android SELinux blocks unprivileged userfaultfd / PAGEMAP_SCAN; skip cleanly.
+    (void)lo; (void)hi;
+    return;
+#endif
     const char *e = getenv("LARECOMP_WRITE_TRACKING");
     if (e && !atoi(e)) return;
     // user-mode faults only: allowed without privileges (vm.unprivileged_userfaultfd=0); the asynchronous protection
@@ -241,6 +250,7 @@ static bool kv_line(const char *line, const char *key, char sep, char *out, size
     return true;
 }
 
+#ifndef __ANDROID__
 void plat_system_info(PlatSysInfo *si) {
     // the OS: /etc/os-release (the host's, also inside an AppImage; SteamOS: NAME="SteamOS", VERSION_ID), the kernel
     char pretty[96] = "", name[64] = "", ver[48] = "", line[512];
@@ -341,6 +351,7 @@ void plat_exec(char *const argv[]) {
     char **av = self_argv();
     if (av && plat_exe_path(path, sizeof path)) execv(path, av);
 }
+#endif  // !__ANDROID__ (implemented in runtime/platform/android.c)
 
 // ---- diagnostics
 // Exported symbols only (the Makefile links with -rdynamic); frames in the generated code are left to the caller,
@@ -353,6 +364,7 @@ const char *plat_symbol(uint64_t pc, uint64_t *offset) {
     return di.dli_sname;
 }
 
+#ifndef __ANDROID__
 // Fatal error without a terminal: say so in a message box rather than vanishing (the details are in the log).
 // (what happened in plain words: runtime/crash_explain.c)
 void plat_fatal_notice(void) {
@@ -362,6 +374,7 @@ void plat_fatal_notice(void) {
     fflush(stderr);
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "PokeV-Recomp", text, NULL);
 }
+#endif
 
 static void *notice_thread(void *text) {
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "PokeV-Recomp", text, NULL);
@@ -385,6 +398,7 @@ bool plat_module_name(uint64_t pc, char *out, size_t n) {
 
 const char *rt_host_fn_name(uint64_t pc, uint64_t *offset);  // runtime/dispatch.c
 
+#ifndef __ANDROID__
 void plat_print_backtrace(void) {
     void *bt[64];
     int n = backtrace(bt, 64);
@@ -405,6 +419,7 @@ void plat_print_backtrace(void) {
         else fprintf(stderr, "  #%-2d %016llx %s+%llx\n", i, (unsigned long long)pc, mod, (unsigned long long)moff);
     }
 }
+#endif
 
 static void crash_handler(int sig, siginfo_t *si, void *ctx) {
     ucontext_t *uc = ctx;
@@ -492,16 +507,52 @@ int plat_rename(const char *from, const char *to) {
 
 bool plat_window_screen_hash(void *hwnd, uint32_t *out) { (void)hwnd, (void)out; return false; }  // (Windows only)
 
-// (the "[pc]" log line's busiest threads: Windows only)
-int plat_threads_cpu(PlatThreadCpu *out, int max) { (void)out, (void)max; return 0; }
-void plat_thread_name(const char *name) { (void)name; }
-uint32_t plat_thread_id(void) { return 0; }
+// (the "[pc]" log line's busiest threads: /proc/self/task - schedstat's first field is the thread's CPU time in ns)
+static bool task_read(uint32_t tid, const char *file, char *out, size_t n) {
+    char path[64];
+    snprintf(path, sizeof path, "/proc/self/task/%u/%s", tid, file);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return false;
+    ssize_t r = read(fd, out, n - 1);
+    close(fd);
+    if (r <= 0) return false;
+    out[r] = 0;
+    return true;
+}
+int plat_threads_cpu(PlatThreadCpu *out, int max) {
+    DIR *d = opendir("/proc/self/task");
+    if (!d) return 0;
+    int n = 0;
+    for (struct dirent *e; n < max && (e = readdir(d));) {
+        uint32_t tid = (uint32_t)strtoul(e->d_name, NULL, 10);
+        char buf[96];
+        if (!tid || !task_read(tid, "schedstat", buf, sizeof buf)) continue;
+        out[n].tid = tid;
+        out[n].cpu_ns = strtoull(buf, NULL, 10);
+        out[n].name[0] = 0;
+        if (task_read(tid, "comm", buf, sizeof buf)) {
+            buf[strcspn(buf, "\n")] = 0;
+            snprintf(out[n].name, sizeof out[n].name, "%s", buf);
+        }
+        n++;
+    }
+    closedir(d);
+    return n;
+}
+void plat_thread_name(const char *name) {
+    char comm[16];  // (the kernel's limit, with the NUL)
+    snprintf(comm, sizeof comm, "%s", name);
+    prctl(PR_SET_NAME, comm, 0, 0, 0);
+}
+uint32_t plat_thread_id(void) { return (uint32_t)syscall(SYS_gettid); }
 void *plat_thread_open(uint32_t tid) { (void)tid; return NULL; }
 uint64_t plat_thread_open_cpu_ns(void *h) { (void)h; return 0; }
 void plat_thread_close(void *h) { (void)h; }
 // (glibc declares it only under _GNU_SOURCE)
+#ifndef __ANDROID__
 ssize_t process_vm_readv(pid_t pid, const struct iovec *local, unsigned long nlocal, const struct iovec *remote,
                          unsigned long nremote, unsigned long flags);
+#endif
 bool plat_self_read(uint64_t a, void *to, size_t n, size_t *got) {
     struct iovec local = {to, n}, remote = {(void *)(uintptr_t)a, n};
     ssize_t r = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);

@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "touch_pad.h"
 #include <SDL3/SDL.h>
 
 #include <stdio.h>
@@ -56,9 +57,19 @@ Settings g_settings = {
     .sv_shiny_rate = 64,          // Higher Shiny Rate's legacy multiplier (off by default: sv_higher_shiny_rate)
     .sv_shiny_rate_violet = 64,   // Per-game multiplier for Pokémon Violet
     .sv_shiny_rate_scarlet = 64,  // Per-game multiplier for Pokémon Scarlet
-    .tex_hd = true,
+    .tex_hd =
+#ifdef __ANDROID__
+        false,  // Conservative Android profile: HD textures off
+#else
+        true,
+#endif
+#ifdef __ANDROID__
+    .present_fifo = true,
+    .hdr = false,
+#endif
     .shadow_res = 1,
     .shadow_sharp = 1,
+    .detail_distance = 100,
     .gtao = 0,
     .gtao_strength = 100,
     .ssgi_strength = 100,
@@ -71,6 +82,13 @@ Settings g_settings = {
     .mouse_camera = MOUSE_CAM_CAPTURED,
     .mouse_sens = 1.0f,
     .stick_deadzone = 15.0f,
+#ifdef __ANDROID__
+    .touch_controls = TOUCH_AUTO,
+#else
+    .touch_controls = TOUCH_OFF,  // (a touch screen on a PC: "touch_controls = 1" in the ini)
+#endif
+    .touch_size = 100,
+    .touch_opacity = 50,
     .walk_speed = 1.0f,
     .walk_speed_dungeons = false,
     .upscaler = UPSCALE_SHARP,  // (MetalFX on macOS, AMD FSR 1 on Windows)
@@ -188,6 +206,7 @@ typedef struct {
     bool water_depth, water_caustics;
     int npc_shown, npc_detail, pokemon_detail, anim_distance, people_anim_distance;
     int far_blur;
+    int detail_distance;  // (percent of the game's distances)
     int world_parts[5];  // far objects, land, models, trees, far buildings
 } GPreset;
 
@@ -201,7 +220,7 @@ static const GPreset k_gpresets[GPRESET_N] = {
         .gtao = 0, .ssgi = 0,
         .water_ssr = false, .water_mode = 0, .water_depth = false, .water_caustics = false,
         .npc_shown = 0, .npc_detail = 1, .pokemon_detail = 1, .anim_distance = 1, .people_anim_distance = 1,
-        .far_blur = 1, .world_parts = {1, 1, 1, 1, 1},
+        .far_blur = 1, .detail_distance = 100, .world_parts = {1, 1, 1, 1, 1},
     },
     // Medium: 30 fps at 1x with low-cost enhancements enabled (SSGI Low ~0.5 ms, water depth/caustics, sharper far
     // hills at zero cost, trees/models 2x, shadows 2x, GTAO Low).
@@ -213,7 +232,7 @@ static const GPreset k_gpresets[GPRESET_N] = {
         .gtao = 1, .ssgi = 1,
         .water_ssr = false, .water_mode = 0, .water_depth = true, .water_caustics = true,
         .npc_shown = 24, .npc_detail = 2, .pokemon_detail = 2, .anim_distance = 2, .people_anim_distance = 2,
-        .far_blur = 2, .world_parts = {1, 1, 2, 2, 1},
+        .far_blur = 2, .detail_distance = 100, .world_parts = {1, 1, 2, 2, 1},
     },
     // High: balanced 60 fps for mid-range dedicated GPUs (1x, SMAA, SSPR reflections, world detail 2x / trees 3x).
     [GPRESET_HIGH] = {
@@ -224,7 +243,7 @@ static const GPreset k_gpresets[GPRESET_N] = {
         .gtao = 2, .ssgi = 2,
         .water_ssr = true, .water_mode = 1, .water_depth = true, .water_caustics = true,
         .npc_shown = 48, .npc_detail = 4, .pokemon_detail = 4, .anim_distance = 4, .people_anim_distance = 4,
-        .far_blur = 4, .world_parts = {2, 2, 2, 3, 2},
+        .far_blur = 4, .detail_distance = 100, .world_parts = {2, 2, 2, 3, 2},
     },
     // Ultra: 1.5x, high lighting/shadows/detail, trees 4x (far objects/buildings capped at 3x to avoid the 4x CPU cliff).
     [GPRESET_ULTRA] = {
@@ -235,7 +254,7 @@ static const GPreset k_gpresets[GPRESET_N] = {
         .gtao = 3, .ssgi = 3,
         .water_ssr = true, .water_mode = 1, .water_depth = true, .water_caustics = true,
         .npc_shown = 64, .npc_detail = 6, .pokemon_detail = 6, .anim_distance = 8, .people_anim_distance = 8,
-        .far_blur = -1, .world_parts = {3, 3, 3, 4, 3},
+        .far_blur = -1, .detail_distance = 100, .world_parts = {3, 3, 3, 4, 3},
     },
     // Steam Deck (always shown for handhelds and similar APUs): 60 fps with fallback + game DRS, handheld mode,
     // native panel match, FSR 1/sharp with Auto sharpen (only runs when upscaling), and low-cost extras
@@ -248,13 +267,26 @@ static const GPreset k_gpresets[GPRESET_N] = {
         .gtao = 0, .ssgi = 1,
         .water_ssr = false, .water_mode = 0, .water_depth = true, .water_caustics = true,
         .npc_shown = 0, .npc_detail = 1, .pokemon_detail = 1, .anim_distance = 1, .people_anim_distance = 1,
-        .far_blur = 2, .world_parts = {1, 1, 1, 2, 1},
+        .far_blur = 2, .detail_distance = 100, .world_parts = {1, 1, 1, 2, 1},
+    },
+    // Mobile (phones): Low's (30 fps, game DRS, handheld mode, bilinear) with half the game's detail distances - a
+    // small screen. (Measured on a Pixel 8 Pro: handheld + DRS ~8% more fps at 60 and less GPU; the distances
+    // themselves showed no gain in an open canyon - towns not measured.)
+    [GPRESET_MOBILE] = {
+        .res_mode = RES_Q50, .opmode = 2, .game_drs = true,
+        .upscaler = UPSCALE_BILINEAR, .sharpen = SHARPEN_AUTO, .antialias = AA_OFF,
+        .fps60 = false, .fps60_lock = false, .aniso16 = false,
+        .shadow_res = 1, .shadow_sharp = 1,
+        .gtao = 0, .ssgi = 0,
+        .water_ssr = false, .water_mode = 0, .water_depth = false, .water_caustics = false,
+        .npc_shown = 0, .npc_detail = 1, .pokemon_detail = 1, .anim_distance = 1, .people_anim_distance = 1,
+        .far_blur = 1, .detail_distance = 50, .world_parts = {1, 1, 1, 1, 1},
     },
 };
 
 const char *graphics_preset_name(int preset, bool pt) {
-    static const char *const en[GPRESET_N] = {"Low", "Medium", "High", "Ultra", "Steam Deck"};
-    static const char *const ptn[GPRESET_N] = {"Baixo", "Médio", "Alto", "Ultra", "Steam Deck"};
+    static const char *const en[GPRESET_N] = {"Low", "Medium", "High", "Ultra", "Steam Deck", "Mobile"};
+    static const char *const ptn[GPRESET_N] = {"Baixo", "Médio", "Alto", "Ultra", "Steam Deck", "Mobile"};
     return preset >= 0 && preset < GPRESET_N ? (pt ? ptn : en)[preset] : "?";
 }
 
@@ -277,7 +309,8 @@ static bool preset_matches(const GPreset *k) {
         (k->water_ssr && g_settings.water_mode != k->water_mode) ||
         g_settings.water_depth != k->water_depth || g_settings.water_caustics != k->water_caustics ||
         npc_shown != k->npc_shown || npc_detail != k->npc_detail || pokemon_detail != k->pokemon_detail ||
-        anim_distance != k->anim_distance || people_anim != k->people_anim_distance || far_blur != k->far_blur)
+        anim_distance != k->anim_distance || people_anim != k->people_anim_distance || far_blur != k->far_blur ||
+        g_settings.detail_distance != k->detail_distance)
         return false;
     int legacy = g_settings.world_detail < 1 ? 1 : g_settings.world_detail;
     for (int i = 0; i < 5; i++) {
@@ -324,6 +357,7 @@ void graphics_preset_apply(int preset) {
     g_settings.anim_distance = k->anim_distance;
     g_settings.people_anim_distance = k->people_anim_distance;
     g_settings.far_blur = k->far_blur;
+    g_settings.detail_distance = k->detail_distance;
     for (int i = 0; i < 5; i++) g_settings.world_parts[i] = k->world_parts[i];
     settings_world_sync();
     LOG("[settings] graphics preset applied: %s\n", graphics_preset_name(preset, false));
@@ -557,6 +591,7 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "npc_detail")) { int v = atoi(val); g_settings.npc_detail = v < 1 ? 1 : v > 16 ? 16 : v; }
         else if (!strcmp(key, "pokemon_detail")) { int v = atoi(val); g_settings.pokemon_detail = v < 1 ? 1 : v > 16 ? 16 : v; }
+        else if (!strcmp(key, "detail_distance")) { int v = atoi(val); g_settings.detail_distance = v < 25 ? 25 : v > 100 ? 100 : v; }
         else if (!strcmp(key, "anim_distance")) { int v = atoi(val); g_settings.anim_distance = v < 1 ? 1 : v > 16 ? 16 : v; }
         else if (!strcmp(key, "people_anim_distance")) { int v = atoi(val); g_settings.people_anim_distance = v < 1 ? 1 : v > 16 ? 16 : v; }
         else if (!strcmp(key, "bloom")) { int v = atoi(val); g_settings.bloom = v <= 0 ? -1 : v > 200 ? 200 : v; }
@@ -603,6 +638,9 @@ void settings_load(void) {
         else if (!strcmp(key, "mouse_sens")) g_settings.mouse_sens = (float)atof(val);
         else if (!strcmp(key, "rstick_snap")) { int d = atoi(val); g_settings.rstick_snap = d < 0 ? 0 : d > 30 ? 30 : d; }
         else if (!strcmp(key, "stick_deadzone")) g_settings.stick_deadzone = (float)atof(val);
+        else if (!strcmp(key, "touch_controls")) g_settings.touch_controls = atoi(val);
+        else if (!strcmp(key, "touch_size")) g_settings.touch_size = atoi(val);
+        else if (!strcmp(key, "touch_opacity")) g_settings.touch_opacity = atoi(val);
         else if (!strcmp(key, "blur_removal")) g_settings.blur_removal = atoi(val) != 0;
         else if (!strcmp(key, "hide_hero_icon")) g_settings.hide_hero_icon = atoi(val) != 0;
         else if (!strcmp(key, "mirror_mode")) g_settings.mirror_mode = atoi(val) != 0;
@@ -677,6 +715,9 @@ void settings_load(void) {
     if (!(g_settings.mouse_sens >= 0.1f && g_settings.mouse_sens <= 5)) g_settings.mouse_sens = 1.0f;
     if (!(g_settings.stick_deadzone >= 0 && g_settings.stick_deadzone <= 40)) g_settings.stick_deadzone = 15.0f;
     if (g_settings.rumble_strength < 25 || g_settings.rumble_strength > 100) g_settings.rumble_strength = 100;
+    if (g_settings.touch_controls < TOUCH_AUTO || g_settings.touch_controls > TOUCH_OFF) g_settings.touch_controls = TOUCH_AUTO;
+    if (g_settings.touch_size < 70 || g_settings.touch_size > 130) g_settings.touch_size = 100;
+    if (g_settings.touch_opacity < 15 || g_settings.touch_opacity > 100) g_settings.touch_opacity = 50;
     LOG("[settings] loaded %s\n", SETTINGS_FILE);
 }
 
@@ -776,6 +817,7 @@ static bool write_settings(FILE *f) {
     fprintf(f, "world_detail_buildings = %d\n", g_settings.world_parts[4]);
     fprintf(f, "npc_detail = %d\n", g_settings.npc_detail < 1 ? 1 : g_settings.npc_detail);
     fprintf(f, "pokemon_detail = %d\n", g_settings.pokemon_detail < 1 ? 1 : g_settings.pokemon_detail);
+    fprintf(f, "detail_distance = %d\n", g_settings.detail_distance);
     fprintf(f, "anim_distance = %d\n", g_settings.anim_distance < 1 ? 1 : g_settings.anim_distance);
     fprintf(f, "people_anim_distance = %d\n", g_settings.people_anim_distance < 1 ? 1 : g_settings.people_anim_distance);
     fprintf(f, "bloom = %d\n", g_settings.bloom < 0 ? 0 : g_settings.bloom == 0 ? 100 : g_settings.bloom);
@@ -806,6 +848,9 @@ static bool write_settings(FILE *f) {
     fprintf(f, "background_input = %d\n", g_settings.bg_input);
     fprintf(f, "rstick_snap = %d\n", g_settings.rstick_snap);
     fprintf(f, "stick_deadzone = %.0f\n", g_settings.stick_deadzone);
+    fprintf(f, "touch_controls = %d\n", g_settings.touch_controls);
+    fprintf(f, "touch_size = %d\n", g_settings.touch_size);
+    fprintf(f, "touch_opacity = %d\n", g_settings.touch_opacity);
     fprintf(f, "move_360 = %d\nblur_removal = %d\nhide_hero_icon = %d\n", g_settings.move_360, g_settings.blur_removal,
             g_settings.hide_hero_icon);
     static const char *const prompts[] = {"auto", "nintendo", "xbox", "playstation", "keyboard", "steamdeck"};

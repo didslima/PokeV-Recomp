@@ -40,7 +40,8 @@ struct KThread {
     WaitKind wait_kind;
     uint64_t wait_addr, wait_mutex;
     uint32_t wait_tag, wait_result;
-    KThread *wnext;
+    KThread *wnext, *wprev;
+    KThread *wbnext, *wbprev;  // per-wait_addr hash bucket (kernel.c)
     KThread *snext;        // in WaitSynchronization (g_syncwaiters)
     const uint32_t *sync_hs;  // and on these handles (LARECOMP_WAIT_DUMP)
     int sync_n;

@@ -26,6 +26,23 @@ static inline int rt_fesetround(int m) {
 }
 #define fegetround rt_fegetround
 #define fesetround rt_fesetround
+#elif defined(__aarch64__) && defined(FE_TOWARDZERO) && FE_TONEAREST == 0 && FE_UPWARD == 1 && FE_DOWNWARD == 2 && FE_TOWARDZERO == 3
+static inline __attribute__((always_inline)) uint64_t simd_get_fpcr(void) {
+    uint64_t v;
+    __asm__ volatile("mrs %0, fpcr" : "=r"(v));
+    return v;
+}
+static inline __attribute__((always_inline)) void simd_set_fpcr(uint64_t v) {
+    __asm__ volatile("msr fpcr, %0" :: "r"(v));
+}
+static inline int rt_fegetround(void) { return (int)((simd_get_fpcr() >> 22) & 3u); }
+static inline int rt_fesetround(int m) {
+    uint64_t c = simd_get_fpcr(), n = (c & ~(3ull << 22)) | (((uint64_t)(unsigned)m & 3ull) << 22);
+    if (n != c) simd_set_fpcr(n);
+    return 0;
+}
+#define fegetround rt_fegetround
+#define fesetround rt_fesetround
 #endif
 
 #include "cpu.h"
@@ -87,9 +104,38 @@ static inline __attribute__((always_inline)) int simd_fz_host(uint64_t fpcr) {
     if (m & SIMD_MX_FZ) _mm_setcsr(m & ~SIMD_MX_FZ);
     return 0;
 }
-#define SIMD_FZ_FAST(fpcr) simd_fz_host(fpcr)
+#define SIMD_FZ_FAST(c) simd_fz_host((c)->fpcr)
+#define SIMD_FZ_CLEAR(c) ((void)0)
+#elif defined(__aarch64__) && !defined(LARECOMP_NO_HOST_FTZ)
+// On AArch64 the host FPCR.FZ bit matches the Switch's FPCR.FZ directly (including pre-rounding tininess detection).
+// Cache host FPCR.FZ in c->host_fz (same cache line as c->fpcr) to avoid serializing mrs/msr FPCR on every FP op.
+static __attribute__((noinline, cold)) void simd_fz_set_hw(Cpu *c, int want) {
+    uint64_t m;
+    __asm__ volatile("mrs %0, fpcr" : "=r"(m));
+    if (want) {
+        if (!(m & FPCR_FZ)) __asm__ volatile("msr fpcr, %0" :: "r"(m | FPCR_FZ) : "memory");
+        c->host_fz = 1;
+    } else {
+        if (m & FPCR_FZ) __asm__ volatile("msr fpcr, %0" :: "r"(m & ~(uint64_t)FPCR_FZ) : "memory");
+        c->host_fz = 0;
+    }
+}
+static inline __attribute__((always_inline)) int simd_fz_host(Cpu *c) {
+    if ((c->fpcr & FPCR_SLOW) == FPCR_FZ) {
+        if (__builtin_expect(!c->host_fz, 0)) simd_fz_set_hw(c, 1);
+        return 1;
+    }
+    if (__builtin_expect(c->host_fz, 0)) simd_fz_set_hw(c, 0);
+    return 0;
+}
+static inline __attribute__((always_inline)) void simd_fz_clear(Cpu *c) {
+    if (__builtin_expect(c->host_fz, 0)) simd_fz_set_hw(c, 0);
+}
+#define SIMD_FZ_FAST(c) simd_fz_host(c)
+#define SIMD_FZ_CLEAR(c) simd_fz_clear(c)
 #else
-#define SIMD_FZ_FAST(fpcr) 0
+#define SIMD_FZ_FAST(c) 0
+#define SIMD_FZ_CLEAR(c) ((void)0)
 #endif
 
 enum { FOP_ADD, FOP_SUB, FOP_MUL, FOP_MULX, FOP_NMUL, FOP_DIV, FOP_ABD, FOP_SQRT, FOP_MADD, FOP_RECPS, FOP_RSQRTS,

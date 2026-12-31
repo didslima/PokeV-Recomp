@@ -74,7 +74,7 @@ bool plat_self_read(uint64_t a, void *to, size_t n, size_t *got);
 // The calling thread is one of the frame's critical threads: on Windows, no power throttling (EcoQoS) for it and, on a
 // hybrid CPU, a preference for the performance cores (selected CPU sets; LARECOMP_PCORE=0: off). Elsewhere a no-op.
 enum { PLAT_PERF_GAME, PLAT_PERF_RENDER, PLAT_PERF_VSYNC };
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__ANDROID__)
 void plat_thread_perf_core(int role);
 void plat_switch2_connect(void);  // one asynchronous check for an unimported local Switch 2 Connect controller
 #else

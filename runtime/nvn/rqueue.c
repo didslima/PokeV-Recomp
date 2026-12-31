@@ -401,14 +401,14 @@ typedef struct { uint64_t handle; uint32_t gen; int depth; } SeenEnt;
 static __thread SeenEnt *lt_seen;
 static __thread uint32_t lt_gen;
 static __thread int lt_nseen;
-static bool lt_first(uint64_t handle, int depth) {
-    if (!lt_seen) return true;
-    if (lt_nseen >= SEEN_SIZE / 2) return true;  // (full enough: the rest each time, as before)
+typedef struct { SeenEnt *seen; uint32_t gen; int nseen; bool use_lt; } LtScan;
+static inline bool lt_first(LtScan *sc, uint64_t handle, int depth) {
+    if (!sc->seen || sc->nseen >= SEEN_SIZE / 2) return true;  // (full enough: the rest each time, as before)
     for (unsigned i = (unsigned)((handle >> 3) * 0x9E3779B97F4A7C15ull >> 48) & (SEEN_SIZE - 1);; i = (i + 1) & (SEEN_SIZE - 1)) {
-        SeenEnt *s = &lt_seen[i];
-        if (s->gen != lt_gen) {
-            *s = (SeenEnt){handle, lt_gen, depth};
-            lt_nseen++;
+        SeenEnt *s = &sc->seen[i];
+        if (s->gen != sc->gen) {
+            *s = (SeenEnt){handle, sc->gen, depth};
+            sc->nseen++;
             return true;
         }
         if (s->handle == handle) {
@@ -418,20 +418,21 @@ static bool lt_first(uint64_t handle, int depth) {
         }
     }
 }
-static void prescan(uint64_t handle, Fences *f, int depth);
-static bool prescan_table(uint64_t handle, Fences *f, int depth) {
-    if (!lt_on()) return false;
+static void prescan(LtScan *sc, uint64_t handle, Fences *f, int depth);
+static bool prescan_table(LtScan *sc, uint64_t handle, Fences *f, int depth) {
+    if (!sc->use_lt) return false;
     const ListEnt *e = &lt[lt_slot(handle)];
     if (e->handle != handle) return false;
     for (int i = 0; i < e->nf; i++) fences_add(f, e->fence[i]);
     for (int i = 0; i < e->nc && depth < 8; i++)
-        if (lt_first(e->call[i], depth + 1)) prescan(e->call[i], f, depth + 1);
+        if (lt_first(sc, e->call[i], depth + 1)) prescan(sc, e->call[i], f, depth + 1);
     return true;
 }
 // A submission's fences: its lists' and those they call, each list once (lt_seen)
 static void prescan_all(const uint64_t *handles, int n, Fences *f) {
     if (!lt_on()) {
-        for (int i = 0; i < n; i++) prescan(handles[i], f, 0);
+        LtScan sc = {0};
+        for (int i = 0; i < n; i++) prescan(&sc, handles[i], f, 0);
         return;
     }
     if (!lt_seen) lt_seen = calloc(SEEN_SIZE, sizeof *lt_seen);
@@ -440,13 +441,15 @@ static void prescan_all(const uint64_t *handles, int n, Fences *f) {
         lt_gen = 1;
     }
     lt_nseen = 0;
+    LtScan sc = {lt_seen, lt_gen, 0, true};
     pthread_mutex_lock(&lt_lock);
     for (int i = 0; i < n; i++)
-        if (lt_first(handles[i], 0)) prescan(handles[i], f, 0);
+        if (lt_first(&sc, handles[i], 0)) prescan(&sc, handles[i], f, 0);
     pthread_mutex_unlock(&lt_lock);
+    lt_nseen = sc.nseen;
 }
-static void prescan(uint64_t handle, Fences *f, int depth) {
-    if (prescan_table(handle, f, depth)) return;
+static void prescan(LtScan *sc, uint64_t handle, Fences *f, int depth) {
+    if (prescan_table(sc, handle, f, depth)) return;
     uint64_t p = handle;
     for (int guard = 0; guard < 10000000; guard++) {
         const CmdRec *r = (const CmdRec *)(uintptr_t)p;
@@ -456,7 +459,7 @@ static void prescan(uint64_t handle, Fences *f, int depth) {
         case CMD_CALL: {
             const uint64_t *h = (const uint64_t *)r->extra;
             for (uint64_t i = 0; i < r->x[0] && depth < 8; i++)
-                if (!lt_on() || lt_first(h[i], depth + 1)) prescan(h[i], f, depth + 1);
+                if (!sc->use_lt || lt_first(sc, h[i], depth + 1)) prescan(sc, h[i], f, depth + 1);
             break;
         }
         case CMD_FENCE_SYNC:
@@ -648,6 +651,27 @@ static void hang_state(const char *pfx) {
     }
 }
 
+// The app off screen (Android: Home, another app, the screen off). Left to itself the game went on at full speed with
+// nothing to show: a phone hot and its battery going. Its next present waits, and the rest of the game with it.
+static pthread_mutex_t away_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t away_over = PTHREAD_COND_INITIALIZER;
+static _Atomic bool app_away;
+static _Atomic uint64_t away_until;  // when it last came back (a wait older than that was the pause's)
+void rq_app_away(bool away) {
+    pthread_mutex_lock(&away_lock);
+    atomic_store(&app_away, away);
+    if (!away) atomic_store(&away_until, plat_now_ns()), pthread_cond_broadcast(&away_over);
+    pthread_mutex_unlock(&away_lock);
+}
+bool rq_app_is_away(void) { return atomic_load(&app_away); }
+uint64_t rq_app_back_ns(void) { return atomic_load(&app_away) ? UINT64_MAX : atomic_load(&away_until); }
+void rq_wait_while_away(void) {
+    if (!atomic_load(&app_away)) return;
+    pthread_mutex_lock(&away_lock);
+    while (atomic_load(&app_away)) pthread_cond_wait(&away_over, &away_lock);
+    pthread_mutex_unlock(&away_lock);
+}
+
 static _Atomic uint64_t hang_t_start;  // the GPU device setup (rq_hang_watch_start); 0 while torn down (start screen)
 static _Atomic uint64_t hang_epoch;    // bumped on reset so hang_check drops stale frame/report state
 static bool hang_check(uint64_t limit, char *why, size_t nwhy) {
@@ -656,7 +680,10 @@ static bool hang_check(uint64_t limit, char *why, size_t nwhy) {
     static uint64_t reported_since[NWATCH];
     uint64_t t_start = atomic_load(&hang_t_start);
     if (!t_start) return false;
-    uint64_t now = plat_now_ns();
+    uint64_t now = plat_now_ns(), back = atomic_load(&away_until);
+    if (atomic_load(&app_away)) { frames_at = now; return false; }
+    if (frames_at && frames_at < back) frames_at = back;
+    if (t_start < back) t_start = back;
     uint64_t ep = atomic_load(&hang_epoch);
     if (ep != seen_epoch) {
         seen_epoch = ep;
@@ -683,6 +710,7 @@ static bool hang_check(uint64_t limit, char *why, size_t nwhy) {
     for (int i = 0; i < nw; i++) {
         const char *w = atomic_load(&watches[i].what);
         uint64_t since = atomic_load(&watches[i].since);
+        if (since && since < back) since = back;
         // (a wait that started after `now` was read, or a slot rewritten between the two loads: not stale)
         if (w && since < now && now - since > limit && reported_since[i] != since) {
             reported_since[i] = since;

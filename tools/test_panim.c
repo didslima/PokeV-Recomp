@@ -44,6 +44,16 @@ static bool is_n(int n, const char *what) {
         if (Q[2 * i] != GQ[2 * i] * n || Q[2 * i + 1] != GQ[2 * i + 1]) { ok = false; printf("  %s: quota %d: %d %d, wanted %d %d\n", what, i, Q[2 * i], Q[2 * i + 1], GQ[2 * i] * n, GQ[2 * i + 1]); }
     return ok;
 }
+static void t_below(void) {  // (the detail distance: n under 1, and back)
+    memset(&S, 0, sizeof S); zero(); game_data(0); out_A();
+    for (int f = 0; f < 200; f++) panim_apply(&S, MGR, T, Q, 0.5f);
+    CHECK(T[0].d == 4 && T[0].d2 == 16 && T[8].d == 20, "half the distances, no build-up: %g %g %g", T[0].d, T[0].d2, T[8].d);
+    CHECK(Q[0] == 2 && Q[2] == 2 && Q[4] == 1 && Q[6] == 1, "half the quota, at least one: %d %d %d %d", Q[0], Q[2], Q[4], Q[6]);
+    panim_apply(&S, MGR, T, Q, 0.25f);
+    CHECK(Q[0] == 1 && Q[4] == 1, "never to none: %d %d", Q[0], Q[4]);
+    panim_apply(&S, MGR, T, Q, 1);
+    CHECK(T[0].d == 8 && Q[0] == 4 && Q[4] == 2, "back to the game's: %g %d %d", T[0].d, Q[0], Q[4]);
+}
 static void fresh(float add) { memset(&S, 0, sizeof S); zero(); game_data(add); out_A(); }
 
 static void t_basic(void) {
@@ -181,6 +191,7 @@ static void t_rates_never_touched(void) {
 
 int main(void) {
     t_basic();
+    t_below();
     t_loader("A all", out_A, true);
     t_loader("B quota only", out_B, false);
     t_loader("C profile 0 + quota", out_C, false);

@@ -39,8 +39,13 @@ static inline bool overlap_realpath(const char *p, char *out, size_t n) {
 #define OVERLAP_SEP '/'
 
 static inline bool overlap_realpath(const char *p, char *out, size_t n) {
-    (void)n;
-    return realpath(p, out) != NULL;
+    char *rp = realpath(p, NULL);
+    if (!rp) return false;
+    size_t len = strlen(rp);
+    if (len >= n) { free(rp); return false; }
+    memcpy(out, rp, len + 1);
+    free(rp);
+    return true;
 }
 #endif
 
