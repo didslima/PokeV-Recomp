@@ -39,6 +39,7 @@ void rt_log(const char *fmt, ...) { (void)fmt; }
 void sv_tower_call(uint64_t L, uint64_t f, uint64_t ci, uint64_t n) { (void)L, (void)f, (void)ci, (void)n; }  // (sv_battle_tower.c)
 void sv_cross_version_call(uint64_t L, uint64_t f, uint64_t ci, uint64_t n) { (void)L, (void)f, (void)ci, (void)n; }  // (sv_cross_version.c)
 void sv_opposite_call(uint64_t L, uint64_t f, uint64_t ci, uint64_t n) { (void)L, (void)f, (void)ci, (void)n; }  // (sv_opposite_legendary.c)
+void sv_shiny_alert_call(uint64_t f) { (void)f; }  // (sv_shiny_alert.c)
 '''
 
 RT_H = '#pragma once\n#include <stdint.h>\nvoid rt_log(const char *fmt, ...);\n#define LOG(...) rt_log(__VA_ARGS__)\n'

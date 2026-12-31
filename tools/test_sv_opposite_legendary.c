@@ -26,6 +26,7 @@ bool rt_sv_opposite_wants_scripts(void);
 void rt_sv_opposite_script(u64 L, u64 globals);
 void sv_opposite_reset(void);
 void sv_tower_call(u64 L, u64 f, u64 ci, u64 n) { (void)L, (void)f, (void)ci, (void)n; }
+void sv_shiny_alert_call(u64 f) { (void)f; }  // (sv_shiny_alert.c)
 void rt_log(const char *fmt, ...) { (void)fmt; }
 static const char *slot = "scarlet";
 static bool kept;    // sv_opposite_save.c's (test_sv_opposite_save.py): the save has the other one already

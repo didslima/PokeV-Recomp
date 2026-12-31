@@ -178,7 +178,7 @@ bool CheatWorkflow::apply_cheats(GameSlot slot,
     std::vector<std::pair<std::string, int>> filtered;
     for (const auto &it : apply_items) {
         if (it.first == "higher_shiny_rate" || it.first == "tera_raid_shiny" ||
-            it.first == "trade_evolution" || it.first == "iv_judge") continue;
+            it.first == "trade_evolution" || it.first == "iv_judge" || it.first == "shiny_sound" || it.first == "shiny_notice") continue;
         int qty = it.second;
         for (const auto &c : catalog) {
             if (it.first == c.id) {

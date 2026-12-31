@@ -526,6 +526,8 @@ void settings_load(void) {
         else if (!strcmp(key, "nuzlocke_watermark")) g_settings.nuzlocke_watermark = atoi(val) != 0;
         else if (!strcmp(key, "exp_share")) g_settings.exp_share = atoi(val) != 0;
         else if (!strcmp(key, "sv_iv_judge")) g_settings.sv_iv_judge = atoi(val) != 0;
+        else if (!strcmp(key, "sv_shiny_sound")) g_settings.sv_shiny_sound = atoi(val) != 0;
+        else if (!strcmp(key, "sv_shiny_notice")) g_settings.sv_shiny_notice = atoi(val) != 0;
         else if (!strcmp(key, "battle_tower_mode")) { int n = atoi(val); g_settings.battle_tower_mode = n < 0 || n > 4 ? 0 : n; }
         else if (!strcmp(key, "sv_shiny_rate")) { int n = atoi(val); g_settings.sv_shiny_rate = n < 1 ? 1 : n > 4096 ? 4096 : n; }
         else if (!strcmp(key, "sv_shiny_rate_violet")) { int n = atoi(val); g_settings.sv_shiny_rate_violet = n < 1 ? 1 : n > 4096 ? 4096 : n; saw_sv_rate_violet = true; }
@@ -745,6 +747,8 @@ static bool write_settings(FILE *f) {
     fprintf(f, "nuzlocke_watermark = %d\n", g_settings.nuzlocke_watermark);
     fprintf(f, "exp_share = %d\n", g_settings.exp_share);
     fprintf(f, "sv_iv_judge = %d\n", g_settings.sv_iv_judge);
+    fprintf(f, "sv_shiny_sound = %d\n", g_settings.sv_shiny_sound);
+    fprintf(f, "sv_shiny_notice = %d\n", g_settings.sv_shiny_notice);
     fprintf(f, "battle_tower_mode = %d\n", g_settings.battle_tower_mode);
     fprintf(f, "sv_tera_raid_shiny = %d\n", g_settings.sv_tera_raid_shiny);
     fprintf(f, "sv_trade_evo_level = %d\n", g_settings.sv_trade_evo_level);

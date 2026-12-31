@@ -477,6 +477,8 @@ static void apply_effects(Renderer *r, int32_t mix_id, Mix *m) {
 static int hf_log = -1;
 static double hf[1024];
 
+void sv_shiny_chime_mix(float *stereo, uint32_t n, uint32_t rate);  // (hle/sv_shiny_alert.c)
+
 static void render_frame(Renderer *r, float *stereo) {
     if (hf_log < 0) hf_log = getenv("LARECOMP_AUDIO_HF") ? 1 : 0;
     uint32_t N = r->sample_count;
@@ -605,6 +607,7 @@ static void render_frame(Renderer *r, float *stereo) {
         stereo[i * 2] = clampf(L / 32768.f, -1, 1);
         stereo[i * 2 + 1] = clampf(R / 32768.f, -1, 1);
     }
+    sv_shiny_chime_mix(stereo, N, r->sample_rate);
 }
 
 // Output gain: menu volume times LARECOMP_AUDIO_GAIN (applied live).

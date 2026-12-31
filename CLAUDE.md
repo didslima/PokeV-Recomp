@@ -44,6 +44,10 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
   (`LARECOMP_SV_EVENT_WAIT=<s>`, default 20, 0 off; `docs/CRASH-DIAGNOSTICS.md`).
 - `runtime/hle/sv_iv_judge.c`: the Boxes' Judge from the start of the game, with the IVs as numbers (F1 > Cheats, off by
   default; `LARECOMP_SV_IV_JUDGE=1/0`). The save's own flag for it is never changed.
+- `runtime/hle/sv_shiny_alert.c`: Shiny Alert (issue #205; F1 > Cheats, both off by default): a synthesized chime
+  (`sv_shiny_sound`, mixed by `services/audio.c`) and / or a notice (`sv_shiny_notice`), at most one in 4 s, when a wild
+  spawn is generated shiny (`LARECOMP_SV_SHINY_SOUND` / `_NOTICE=1/0`). Which spawn: `sv_shiny_rate.c`'s loop count; when: the script's generate function returning
+  (`sv_move_arrival.c`'s hook). Nothing recompiled. `[shiny]` log lines. `tools/test_sv_shiny_c.py`.
 - `runtime/ui/launcher/domain/enhancements.cpp`: the gameplay enhancements of the start screen's Enhancements page (unified
   encounters, Paradox Pokémon, armor exchanges, starters, DLC Paradoxes, Walking Wake and Iron Leaves in Tera Raids, Snacksworth's legendaries, the other version's legendary) and the runtime switch(es) each one is.
   The choice is a profile in `gameplay_profiles.ini`, read at each boot (`rt_enhancements_load`, also without the start

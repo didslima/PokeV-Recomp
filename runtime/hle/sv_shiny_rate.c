@@ -33,6 +33,9 @@ static int g_sv_shiny_slot = -1;  // -1 = unset (standalone tests use legacy glo
 static _Thread_local uint64_t t_tag_block;  // the block the setter last wrote RollCount into on this thread, 0 = none
 static _Thread_local uint8_t t_tag_value;
 static _Thread_local uint32_t t_rate;       // this generation's multiplier (1 unless the entry check passed)
+// the current wild generation's loop, for the Shiny Alert (sv_shiny_alert.c): its bound and how often it was reloaded,
+// that is, how many draws weren't shiny (bound 0: not a wild one, or no loop)
+static _Thread_local uint32_t t_bound, t_reloads;
 
 // LARECOMP_SV_SHINY_RATE_LOG=1 (diagnostic, off by default): one "[sv-shiny-rate]" line per generation of a tagged
 // (wild) block. Read only: it never changes t_rate, the bound or the guest. In both loops (0x7000def44c / 0x7000defcc0)
@@ -187,15 +190,19 @@ int rt_sv_shiny_gen_begin(uint64_t x1) {
     uint64_t tag = t_tag_block;
     t_tag_block = 0;
     t_rate = 1;
+    t_bound = t_reloads = 0;
     rec_close();
-    // with the log on, a tagged block is read even at rate 1 (to log the game's own generation); decide() still
-    // returns 1 there, so the bound stays the game's
-    return tag && x1 == tag && (rt_sv_shiny_rate_setting() > 1 || rt_sv_shiny_rate_log_enabled());
+    // a tagged block is read even at rate 1 (the Shiny Alert and the log follow the game's own generations too);
+    // decide() returns 1 there, so the bound stays the game's
+    return tag && x1 == tag;
 }
+
+uint32_t rt_sv_shiny_rolls_scale(uint32_t rolls, uint32_t rate);
 
 void rt_sv_shiny_gen_check(uint64_t x1, uint64_t mode, uint8_t rolls) {
     uint32_t rate = rt_sv_shiny_rate_setting();
     t_rate = rt_sv_shiny_rate_decide(x1, x1, t_tag_value, mode, rolls, rate);
+    if (mode == 0x3ffffffffull && rolls == t_tag_value) t_bound = rt_sv_shiny_rolls_scale(rolls, t_rate);
     if (!rt_sv_shiny_rate_log_enabled()) return;
     static _Atomic uint64_t seq;
     t_rec = (ShinyRec){.open = 1, .seq = ++seq, .block = x1, .mode = mode, .rc = rolls, .rate = rate};
@@ -211,8 +218,16 @@ uint32_t rt_sv_shiny_rolls_scale(uint32_t rolls, uint32_t rate) {
     return n > SV_SHINY_ROLLS_MAX ? SV_SHINY_ROLLS_MAX : (uint32_t)n;
 }
 
+// Whether the wild generation just made on this thread came out shiny (the loop left before its bound): once.
+int rt_sv_shiny_wild_take(void) {
+    int shiny = t_bound && t_reloads < t_bound;
+    t_bound = t_reloads = 0;
+    return shiny;
+}
+
 uint32_t rt_sv_shiny_rolls(uint32_t rolls) {
     uint32_t r = t_rate;
+    t_reloads++;
     if (t_rec.open) t_rec.reloads++;  // (diagnostic only: counts, never changes the value)
     return rt_sv_shiny_rolls_scale(rolls, r ? r : 1);
 }
