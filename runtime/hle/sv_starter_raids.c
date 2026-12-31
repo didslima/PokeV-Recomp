@@ -1,7 +1,15 @@
-// Pokémon Scarlet / Violet: Paldea's three starters in Tera Raids (LARECOMP_SV_STARTER_RAIDS=1, or the start screen's
-// Enhancements page). Nothing else in the game gives them but the one chosen on the first day: they are in none of its wild
-// tables and in none of its raids. Each day three crystals of each of the three (EACH) are among Paldea's 69, with the glow
-// of an event: with one of each, a player looked into ten crystals and met none.
+// Pokémon Scarlet / Violet: event Tera Raids of this recompilation's own, two switches of the start screen's Enhancements
+// page (both off by default):
+// - LARECOMP_SV_STARTER_RAIDS=1: Paldea's three starters. Nothing else in the game gives them but the one chosen on the
+//   first day: they are in none of its wild tables and in none of its raids. Each day three crystals of each of the three
+//   (STARTER_EACH) are among Paldea's 69, with the glow of an event: with one of each, a player looked into ten crystals and
+//   met none.
+// - LARECOMP_SV_PARADOX_RAIDS=1: the other game's two Paradoxes of The Indigo Disk (Gouging Fire and Raging Bolt in Violet,
+//   Iron Boulder and Iron Crown in Scarlet), two crystals of each a day (PARADOX_EACH). Only once this game's own two have
+//   been met in Perrin's quest (both events "End" in the save: nothing of the story comes early), never shiny, as there.
+//   Looked at as the save is read: they are there from the start of the game after. LARECOMP_SV_PARADOX_RAIDS_ANY=1 (tests
+//   only): without the quest.
+// The save keeps one event, so the two share it: what is on is made into one, with its own number.
 //
 // The game has event raids of its own, and keeps the event it was last sent IN THE SAVE: a table of Pokémon, a table of
 // how many crystals each group of them gets, two of rewards, and the event's number. It draws from them at each change of
@@ -13,7 +21,7 @@
 // to the save first (KEPT), and come back once this is off. If they can't be kept, nothing is changed. The save as it was
 // before the first time is also in <save root>/backups.
 //
-// Off, and a save with our event in it: the event goes (the one kept comes back, or none), and its crystals become ordinary
+// Both off, and a save with our event in it: the event goes (the one kept comes back, or none), and its crystals become ordinary
 // ones. What was caught stays: it is a Pokémon like any other.
 #include "../hle.h"
 #include "../rt.h"
@@ -24,10 +32,15 @@
 
 #define KEPT "raid_event_before.bin"
 #define KEPT_HEAD "raid event 1\n"
-#define EVENT_ID 2026122670u  // ours: no other's (they are dates and a number too). One to change with the tables below
-// (and the one before goes here: a save with it gets the new tables, and what KEPT holds stays the save's own event)
+// Ours: no other's (they are dates and a number too), one per content: the starters, the Paradoxes, both. Its raids are
+// numbered after it (so 100 apart). To change with the tables below (and the one before goes in ours(): a save with it gets
+// the new tables, and what KEPT holds stays the save's own event)
+enum { WITH_STARTERS = 1, WITH_PARADOXES = 2 };
+static const uint32_t EVENT_IDS[4] = {0, 2026122670u, 2026123100u, 2026123200u};
 // (2026122610 and 2026122650: test builds', whose crystals of the first day had ordinary Pokémon in them, see GROUP_OF_KEY)
-static bool ours(uint32_t id) { return id == EVENT_ID || id == 2026122610u || id == 2026122650u; }
+static bool ours(uint32_t id) {
+    return id == EVENT_IDS[1] || id == EVENT_IDS[2] || id == EVENT_IDS[3] || id == 2026122610u || id == 2026122650u;
+}
 int fs_replace_file(const char *from, const char *to);  // runtime/services/fs.c
 
 // The save's blocks of the event, all of a fixed size (the game stops at another), all zeros where there never was one
@@ -83,32 +96,61 @@ static const struct { uint8_t level, best_ivs, hidden; uint16_t hp; uint8_t shie
     {35, 2, 1, 800, 0, 8835429315307457292ull, 8835429315307457292ull},
     {45, 3, 1, 1200, 40, 6567695200088031575ull, 6567695200088031575ull},
     {75, 4, 1, 2000, 30, 11960183969377646130ull, 11960183969377646130ull}};
-static const uint16_t STARTERS[3] = {906, 909, 912};  // Sprigatito, Fuecoco, Quaxly: a group each
-enum { NSTARS = 5, NSTARTERS = 3, EACH = 3, ANY_TERA = 1, IVS_BEST = 1 };
+static const uint16_t STARTERS[3] = {906, 909, 912};  // Sprigatito, Fuecoco, Quaxly
+enum { NSTARS = 5, SPECIES = 5, STARTER_EACH = 3, PARADOX_EACH = 2, CRYSTALS_OURS = 3 * STARTER_EACH + 2 * PARADOX_EACH };
+enum { ANY_TERA = 1, IVS_BEST = 1, NO_RARE = 1 };
 
-static void make_enemies(Out *o) {
+// What the event has: its species, each a group of its own, and how many crystals a day that one gets
+typedef struct {
+    uint32_t id;
+    int n;
+    struct { uint16_t species; uint8_t each; bool no_shiny; } of[SPECIES];
+} Content;
+
+// The other game's two, by the game's own numbers (not the Pokédex's: 1020 to 1023 there). 0: neither game
+static const uint16_t *paradoxes(void) {
+    static const uint16_t IN_SCARLET[] = {1020, 1019};  // Iron Boulder, Iron Crown
+    static const uint16_t IN_VIOLET[] = {1017, 1018};   // Gouging Fire, Raging Bolt
+    if (g_program_id == 0x0100A3D008C5C000ull) return IN_SCARLET;
+    if (g_program_id == 0x01008F6008C5E000ull) return IN_VIOLET;
+    return NULL;
+}
+static Content content(int with) {
+    Content c = {EVENT_IDS[with], 0, {{0, 0, false}}};
+    if (with & WITH_STARTERS)
+        for (int i = 0; i < 3; i++) c.of[c.n].species = STARTERS[i], c.of[c.n++].each = STARTER_EACH;
+    if (with & WITH_PARADOXES)
+        for (int i = 0; i < 2; i++) c.of[c.n].species = paradoxes()[i], c.of[c.n].each = PARADOX_EACH, c.of[c.n++].no_shiny = true;
+    return c;
+}
+
+static void make_enemies(Out *o, const Content *c) {
     static const uint8_t ENTRY[] = {4};
     // which game (0: both), number, group, difficulty, rate, rewards, drawn rewards, how caught, level caught, Pokémon, size, boss, time
     static const uint8_t RAID[] = {0, 4, 44, 24, 45, 8, 16, 46, 47, 28, 32, 36, 40};
     // species, form, sex, item, level, ball, moves' kind, 4 moves, Tera type, nature, ability, IVs' kind, IVs, how many best,
     // EVs, shiny, size's kind, size
     static const uint8_t MON[] = {44, 0, 0, 0, 4, 0, 0, 8, 12, 16, 20, 24, 0, 28, 32, 36, 46, 40, 0, 0, 0};
+    static const uint8_t NEVER_SHINY[] = {44, 0, 0, 0, 4, 0, 0, 8, 12, 16, 20, 24, 0, 28, 32, 36, 46, 40, 48, 0, 0};  // (and shiny)
     // HP, shield: at which HP, time, for how long, damage to break it, (penalty: 2), damage through it: any, Tera, Terastallized; 6 extra actions
     static const uint8_t BOSS[] = {4, 6, 7, 8, 10, 0, 0, 11, 12, 13, 16, 20, 24, 28, 32, 36, 0, 0, 0};
     static const uint8_t NONE[7] = {0};
-    uint32_t entries = list(o, NSTARTERS * NSTARS), raids[NSTARTERS * NSTARS], mons[NSTARTERS * NSTARS], bosses[NSTARS];
-    for (int i = 0; i < NSTARTERS * NSTARS; i++) {
+    const int total = c->n * NSTARS;
+    uint32_t entries = list(o, (uint32_t)total), raids[SPECIES * NSTARS], mons[SPECIES * NSTARS], bosses[NSTARS];
+    for (int i = 0; i < total; i++) {
         int star = i % NSTARS;
+        bool no_shiny = c->of[i / NSTARS].no_shiny;
         uint32_t e = table(o, ENTRY, 1, 8, 4), r = raids[i] = table(o, RAID, sizeof RAID, 48, 8);
         uint8_t *p = o->p + r;
         point(o, entries + 4 * (uint32_t)i, e), point(o, e + 4, r);
-        w32(p + 4, EVENT_ID + 1 + (uint32_t)i), w64(p + 8, STARS[star].fixed), w64(p + 16, STARS[star].drawn);
+        w32(p + 4, c->id + 1 + (uint32_t)i), w64(p + 8, STARS[star].fixed), w64(p + 16, STARS[star].drawn);
         w32(p + 24, (uint32_t)star + 1);
         p[44] = (uint8_t)(i / NSTARS + 1), p[45] = 20, p[46] = 1, p[47] = STARS[star].level;  // (1: as often as it is met)
-        uint32_t m = mons[i] = table(o, MON, sizeof MON, 48, 4);
+        uint32_t m = mons[i] = table(o, no_shiny ? NEVER_SHINY : MON, sizeof MON, no_shiny ? 52 : 48, 4);
         point(o, r + 28, m), p = o->p + m;
         w32(p + 4, STARS[star].level), w32(p + 24, ANY_TERA), w32(p + 28, STARS[star].hidden), w32(p + 32, IVS_BEST);
-        w16(p + 44, STARTERS[i / NSTARS]), p[46] = STARS[star].best_ivs;
+        w16(p + 44, c->of[i / NSTARS].species), p[46] = STARS[star].best_ivs;
+        if (no_shiny) w32(p + 48, NO_RARE);
     }
     for (int k = 0; k < NSTARS; k++) {
         uint8_t *p = o->p + (bosses[k] = table(o, BOSS, sizeof BOSS, 40, 4));
@@ -118,7 +160,7 @@ static void make_enemies(Out *o) {
     // what is the same for all: no move chosen, no EVs, any size, no extra action, the usual time (there all the same: the
     // game follows these without looking whether they are there)
     uint32_t move = table(o, NONE, 2, 4, 4), six = table(o, NONE, 6, 4, 4), action = table(o, NONE, 4, 4, 4), time = table(o, NONE, 7, 4, 4);
-    for (int i = 0; i < NSTARTERS * NSTARS; i++) {
+    for (int i = 0; i < total; i++) {
         for (uint32_t k = 0; k < 4; k++) point(o, mons[i] + 8 + 4 * k, move);
         point(o, mons[i] + 36, six), point(o, mons[i] + 40, six);
         point(o, raids[i] + 32, six), point(o, raids[i] + 36, bosses[i % NSTARS]), point(o, raids[i] + 40, time);
@@ -126,17 +168,17 @@ static void make_enemies(Out *o) {
     for (int k = 0; k < NSTARS; k++)
         for (uint32_t a = 0; a < 6; a++) point(o, bosses[k] + 16 + 4 * a, action);
 }
-static void make_groups(Out *o) {  // how many crystals a day each of the 10 groups gets
+static void make_groups(Out *o, const Content *what) {  // how many crystals a day each of the 10 groups gets
     static const uint8_t ENTRY[] = {4, 8}, COUNTS[] = {4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
     uint32_t entries = list(o, 1), e = table(o, ENTRY, 2, 12, 4), c = table(o, COUNTS, 10, 16, 4);
-    point(o, entries, e), w32(o->p + e + 4, EVENT_ID), point(o, e + 8, c);
-    for (int i = 0; i < NSTARTERS; i++) o->p[c + 4 + (uint32_t)i] = EACH;
+    point(o, entries, e), w32(o->p + e + 4, what->id), point(o, e + 8, c);
+    for (int i = 0; i < what->n; i++) o->p[c + 4 + (uint32_t)i] = what->of[i].each;
 }
-static bool make(int which, uint8_t *p) {  // p: zeros, BLOCKS[which].len of them
+static bool make(int which, uint8_t *p, const Content *c) {  // p: zeros, BLOCKS[which].len of them
     Out o = {p, 0, BLOCKS[which].len};
-    if (which == ENEMIES) make_enemies(&o);
-    else if (which == GROUPS) make_groups(&o);
-    else if (which == ID) w32(p, EVENT_ID);
+    if (which == ENEMIES) make_enemies(&o, c);
+    else if (which == GROUPS) make_groups(&o, c);
+    else if (which == ID) w32(p, c->id);
     else list(&o, 0);  // (no rewards of its own)
     return o.n <= o.cap;
 }
@@ -151,10 +193,24 @@ static void block_xor(const Block *b, uint8_t *to, const uint8_t *from) {  // ou
     Stream t = stream(b->key);
     for (uint32_t i = 0; i < b->len; i++) to[i] = from[i] ^ stream_at(&t, b->head + i);
 }
+// Has this story event of the game's run to its end? The save keeps its state as a text, in a block named by the hash of
+// the state's name (FNV-1a 64, its low half)
+static bool story_done(const Save *s, const char *event) {
+    char name[96];
+    uint64_t h = 0xcbf29ce484222645ull;
+    snprintf(name, sizeof name, "EventSystem_Event_%s_CurrentState", event);
+    for (const char *p = name; *p; p++) h = (h ^ (uint8_t)*p) * 0x100000001b3ull;
+    Block b;
+    uint8_t state[64];
+    if (!find_block(s, (uint32_t)h, &b) || b.len < 4 || b.len > sizeof state) return false;
+    block_xor(&b, state, b.p + b.head);
+    return !memcmp(state, "End", 4);
+}
 
 // The event in the save goes and `event` (all five blocks, one after another) comes; its first n crystals are there at
-// once, as the game draws them: the first of the list. NULL: only looks whether the save can be changed
-static bool change(const Save *s, const uint8_t *event, int n) {
+// once, as the game draws them: the first of the list, of the groups in_group says. NULL: only looks whether the save can
+// be changed
+static bool change(const Save *s, const uint8_t *event, const uint8_t *in_group, int n) {
     Block b[EVENT_BLOCKS], c, g;
     if (!event_blocks(s, b) || !find_block(s, CRYSTALS_KEY, &c) || (c.type != 4 && c.type != 5) || c.len < CRYSTALS_AT + CRYSTAL || c.len > BLOCKS_MAX) return false;
     if (!find_block(s, GROUP_OF_KEY, &g) || (g.type != 4 && g.type != 5) || g.len != GROUP_OF_LEN || (c.len - CRYSTALS_AT) / CRYSTAL > GROUP_OF_LEN / 4) return false;
@@ -164,10 +220,11 @@ static bool change(const Save *s, const uint8_t *event, int n) {
     if (!crystals) return false;
     for (int i = 0; i < EVENT_BLOCKS; event += b[i++].len) block_xor(&b[i], b[i].p + b[i].head, event);
     block_xor(&c, crystals, c.p + c.head), memset(group_of, 255, sizeof group_of);  // (all of them were of the event that goes)
+    int put = 0;
     for (uint32_t at = CRYSTALS_AT; at + CRYSTAL <= c.len; at += CRYSTAL, group += 4) {
         uint32_t kind = rd32(crystals + at + CRYSTAL_KIND);
         if (kind == EVENT || kind == MIGHTIEST) kind = ORDINARY;  // (of the event that goes)
-        if (n && rd32(crystals + at) == 1 && kind == ORDINARY) kind = EVENT, w32(group, (uint32_t)(NSTARTERS - (n - 1) / EACH)), n--;
+        if (put < n && rd32(crystals + at) == 1 && kind == ORDINARY) kind = EVENT, w32(group, in_group[put++]);
         w32(crystals + at + CRYSTAL_KIND, kind);
     }
     block_xor(&c, c.p + c.head, crystals), block_xor(&g, g.p + g.head, group_of);
@@ -207,29 +264,39 @@ void sv_starter_raids_save_read(const char *path, uint8_t *p, uint64_t size) {
     size_t dir = base ? (size_t)(base - path) : 0;
     if (!base || (strcmp(base, "/main") && strcmp(base, "/backup")) || dir < 7 || dir > 1000 || strncmp(base - 7, "/save_0", 7)) return;
     if (size < 1024 || size > 64 << 20) return;
-    bool on = rt_enhancement_on("LARECOMP_SV_STARTER_RAIDS");
+    bool starters = rt_enhancement_on("LARECOMP_SV_STARTER_RAIDS");
+    bool paradox = rt_enhancement_on("LARECOMP_SV_PARADOX_RAIDS") && paradoxes();
     char kept[1100], backup[1100];
     Save s = {malloc(size), 0};
     uint8_t *event = calloc(1, EVENT_BYTES + 4), *at = event;
     Block b[EVENT_BLOCKS];
     if (!s.p || !event) goto done;
     memcpy(s.p, p, size);
-    if (!save_open(&s, size) || !event_blocks(&s, b) || !change(&s, NULL, 0)) {
-        if (on) LOG("[starters] the save isn't as expected: left as it is\n");
+    if (!save_open(&s, size) || !event_blocks(&s, b) || !change(&s, NULL, NULL, 0)) {
+        if (starters || paradox) LOG("[raids] the save isn't as expected: left as it is\n");
         goto done;
     }
     uint8_t id[4];
     block_xor(&b[ID], id, b[ID].p + b[ID].head);
-    bool older = ours(rd32(id)) && rd32(id) != EVENT_ID;
-    if (on ? rd32(id) == EVENT_ID : !ours(rd32(id))) goto done;  // (already there, or never was)
+    if (paradox) {
+        const char *any = getenv("LARECOMP_SV_PARADOX_RAIDS_ANY");
+        if (!(any && !strcmp(any, "1")) && !(story_done(&s, "s2_side02_0010") && story_done(&s, "s2_side02_0020"))) {
+            LOG("[raids] the other game's Paradoxes wait: this one's two of Perrin's quest aren't met yet\n");
+            paradox = false;
+        }
+    }
+    Content c = content((starters ? WITH_STARTERS : 0) | (paradox ? WITH_PARADOXES : 0));
+    bool on = c.n;
+    bool other = ours(rd32(id)) && rd32(id) != c.id;  // (ours, with something else in it: nothing of it to keep)
+    if (on ? rd32(id) == c.id : !ours(rd32(id))) goto done;  // (already there, or never was)
     snprintf(kept, sizeof kept, "%.*s/" KEPT, (int)dir, path);
     if (on) {
         bool any = false;
         for (int i = 0; i < EVENT_BLOCKS; at += b[i++].len) block_xor(&b[i], at, b[i].p + b[i].head);
         for (uint32_t i = 0; i < EVENT_BYTES && !any; i++) any = event[i];
         w32(event + EVENT_BYTES, check(event, EVENT_BYTES));
-        if (any && !older && !write_new(kept, KEPT_HEAD, sizeof KEPT_HEAD - 1, event, EVENT_BYTES + 4)) {
-            LOG("[starters] the save's own raid event can't be kept in %s: the save is left as it is\n", kept);
+        if (any && !other && !write_new(kept, KEPT_HEAD, sizeof KEPT_HEAD - 1, event, EVENT_BYTES + 4)) {
+            LOG("[raids] the save's own raid event can't be kept in %s: the save is left as it is\n", kept);
             goto done;
         }
         if (!any) unlink(kept);  // (of another save that was in this folder)
@@ -237,18 +304,23 @@ void sv_starter_raids_save_read(const char *path, uint8_t *p, uint64_t size) {
         snprintf(backup, sizeof backup, "%.*s/backups", (int)(dir - 7), path), mkdir(backup, 0755);
         snprintf(backup, sizeof backup, "%.*s/backups/main_before_starter_raids.bak", (int)(dir - 7), path);
         if (stat(backup, &st) && !write_new(backup, "", 0, p, size)) {
-            LOG("[starters] no backup in %s: the save is left as it is\n", backup);
+            LOG("[raids] no backup in %s: the save is left as it is\n", backup);
             goto done;
         }
         memset(at = event, 0, EVENT_BYTES);
-        for (int i = 0; i < EVENT_BLOCKS; at += BLOCKS[i++].len) if (!make(i, at)) goto done;
-        LOG("[starters] Paldea's starters are in its Tera Raids%s\n", older ? " (instead of an older version's)" : any ? " (the save's own event is kept)" : "");
+        for (int i = 0; i < EVENT_BLOCKS; at += BLOCKS[i++].len) if (!make(i, at, &c)) goto done;
+        LOG("[raids] in Paldea's Tera Raids:%s%s%s\n", starters ? " its starters" : "", paradox ? " the other game's Paradoxes" : "",
+            other ? " (instead of what was there of ours)" : any ? " (the save's own event is kept)" : "");
     } else {
         bool back = kept_read(kept, event);
         if (!back) memset(event, 0, EVENT_BYTES);
-        LOG("[starters] off: the starters' raids leave the save%s\n", back ? ", the event it had is back" : "");
+        LOG("[raids] off: our raids leave the save%s\n", back ? ", the event it had is back" : "");
     }
-    if (change(&s, event, on ? NSTARTERS * EACH : 0)) {
+    uint8_t in_group[CRYSTALS_OURS];  // (the crystals of the first day: each species' own, one group after another)
+    int crystals = 0;
+    for (int i = 0; i < c.n; i++)
+        for (int k = 0; k < c.of[i].each; k++) in_group[crystals++] = (uint8_t)(i + 1);
+    if (change(&s, event, in_group, crystals)) {
         pad(s.p, s.n), save_hash(s.p, s.n, s.p + s.n);
         memcpy(p, s.p, size);
     }

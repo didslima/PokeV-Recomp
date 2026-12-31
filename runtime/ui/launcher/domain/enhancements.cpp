@@ -17,6 +17,7 @@ const struct { const char *id, *env; } kSwitches[] = {
     {"paradox-pokemon", "LARECOMP_SV_PARADOX_FUTURE"},  // (Scarlet's)
     {"armor-exchange", "LARECOMP_SV_CROSS_VERSION_ARMOR"},
     {"starter-raids", "LARECOMP_SV_STARTER_RAIDS"},
+    {"paradox-raids", "LARECOMP_SV_PARADOX_RAIDS"},
     {kOppositeLegendaryId, "LARECOMP_SV_OPPOSITE_LEGENDARY"},
 };
 
@@ -53,6 +54,10 @@ const std::vector<EnhancementDescriptor> &built_in_enhancements() {
         make("starter-raids", UI_TR("Paldea's starters in Tera Raids", "Iniciais de Paldea em Tera Raids"),
              UI_TR("Sprigatito, Fuecoco and Quaxly can be caught in Tera Raids, also without internet: each day, three glowing crystals of each in Paldea. If your save has another raid event, it comes back when you turn this off.",
                    "Sprigatito, Fuecoco e Quaxly podem ser capturados em Tera Raids, também sem internet: a cada dia, três cristais brilhantes de cada um em Paldea. Se o seu save tiver outro evento de raids, ele volta quando você desligar esta opção."),
+             EnhancementCategory::Encounters, true),
+        make("paradox-raids", UI_TR("The other version's Paradoxes in Tera Raids", "Paradoxos da outra versão em Tera Raids"),
+             UI_TR("Gouging Fire and Raging Bolt in Violet, Iron Boulder and Iron Crown in Scarlet: after you meet your own two in Perrin's quest, two glowing crystals of each are in Paldea each day, from the next time you start the game. Never shiny, as in the quest.",
+                   "Gouging Fire e Raging Bolt no Violet, Iron Boulder e Iron Crown no Scarlet: depois de encontrar os seus dois na missão da Perrin, há dois cristais brilhantes de cada um em Paldea por dia, a partir da próxima vez que você abrir o jogo. Nunca shiny, como na missão."),
              EnhancementCategory::Encounters, true),
         // (not in Complete Edition while it is a prototype: nobody has tried it in the game on Windows or macOS)
         make(kOppositeLegendaryId, UI_TR("The other version's legendary", "O lendário da outra versão"),
