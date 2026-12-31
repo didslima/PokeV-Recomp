@@ -4,6 +4,7 @@
 #include <unistd.h>
 #import <Metal/Metal.h>
 #include <mach/mach_time.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <float.h>
@@ -30,6 +31,9 @@ static uint64_t stat_clears_as_load, stat_clear_passes;  // (deferred clears)
 static uint64_t stat_draws, stat_skipped, stat_passes, stat_dispatches, stat_wait_ns, stat_flushes, stat_feedback_copies;
 static uint64_t stat_vcopy, stat_vcopy_bytes;  // vertex / index ranges copied at translation (dyn_copy)
 static double stat_gpu_s;
+enum { SKIP_NO_TARGET, SKIP_PROGRAM, SKIP_PENDING, SKIP_FAILED, SKIP_PRIMITIVE, SKIP_COMPUTE, SKIP_WHY };
+static uint64_t stat_skip_why[SKIP_WHY];  // (of stat_skipped; the rest are hidden on purpose)
+#define SKIP(why) do { stat_skipped++; stat_skip_why[why]++; return; } while (0)
 // GPU busy time (dynamic resolution: output_scale.c; the "gpu" of the [metal] stats line), ns so far: the game's
 // command buffers, the window image's (metal.m backend_present), and the plain sum of their spans (diagnostics)
 uint64_t g_gpu_total_ns, g_gpu_win_ns, g_gpu_sum_ns;
@@ -126,6 +130,10 @@ const char *renderer_stats(void) {
              stat_passes, stat_dispatches, stat_flushes, stat_gpu_s * 1000.0, (double)stat_wait_ns / 1e6 * 125.0 / 3.0, stat_compiles, stat_compile_ms, stat_feedback_copies,
              g_tex_live, g_tex_live_bytes / 1048576.0, g_views_live, (unsigned long)(g_snap_copies ? g_snap_copies.count : 0), (unsigned long long)stat_vcopy, stat_vcopy_bytes / 1024.0, foot / 1048576.0, stat_wait_by[0] / 24e3, (unsigned long long)stat_wait_n[0], stat_wait_by[1] / 24e3, (unsigned long long)stat_wait_n[1], stat_wait_by[2] / 24e3, (unsigned long long)stat_wait_n[2], (unsigned long long)stat_clears_as_load, (unsigned long long)stat_clear_passes,
              (unsigned long long)stat_counters_gpu, pace_is_slow() ? "30" : "60", (unsigned long long)pace_frames_over());
+    if (stat_skip_why[0] + stat_skip_why[1] + stat_skip_why[2] + stat_skip_why[3] + stat_skip_why[4] + stat_skip_why[5])
+        LOG("[metal] skipped: no target %llu, program not ready %llu, pipeline building %llu, pipeline failed %llu, primitive %llu, dispatch %llu\n",
+            stat_skip_why[0], stat_skip_why[1], stat_skip_why[2], stat_skip_why[3], stat_skip_why[4], stat_skip_why[5]);
+    memset(stat_skip_why, 0, sizeof stat_skip_why);
     stat_counters_gpu = 0;
     stat_compiles = 0;
     stat_feedback_copies = 0;
@@ -212,6 +220,10 @@ static int td_pending;  // textures with a recorded clear
 static bool opening_pass;  // begin_pass is ending the previous pass (end_pass must not open one)
 static void begin_pass(void);
 static void end_pass(void);
+static int pixel_format_kind(MTLPixelFormat pf);
+static bool undrawable(const NvnTexture *t);
+void renderer_texture_fraction(NvnTexture *t, float *fx, float *fy);
+static id<MTLCommandBuffer> cb(void);
 static NvnTexture *shader_texture_object(int stage, ShaderTexture *st_);
 
 static int td_defer_on(void) { static int v = -1; if (v < 0) { const char *e = ENV("LARECOMP_MTL_DEFER_CLEAR"); v = !e || atoi(e); } return v; }
@@ -283,11 +295,271 @@ static void td_flush_targets(const RtState *rt) {
 }
 
 void renderer_texture_will_read(NvnTexture *t) { td_flush(t); }  // (metal.m: the presented image)
+// ------------------------------------------------------------------ colour probe (issue #270)
+// A Mac we can't look at shows a magenta world, and its log says nothing about where the colour comes from. The
+// presented image is sampled twice a second (16x9 texels, a compute kernel: any float format); when much of it is
+// magenta, the next frame is traced: after each pass its targets and the textures its draws sampled are sampled the
+// same way, and the log gets one line a pass with the shaders. Text only, nothing to press or send but the log. At
+// most 3 traced frames, 30 s apart (a traced frame is slow). LARECOMP_PROBE=0: off; =2: trace without the magenta.
+#define PROBE_W 16
+#define PROBE_H 9
+#define PROBE_BYTES (PROBE_W * PROBE_H * 16)
+#define PROBE_MAX 8192
+typedef struct { char what[320]; int pass; bool input; } ProbeLine;
+static bool g_probe_trace;  // this frame's passes are traced
+static double probe_ms[PROBE_MAX];  // GPU time of the command buffer that ends with each pass (traced frames: one a pass)
+static int frame_passes;            // passes of the frame being encoded (the "heavy scene" trigger)
+static double first_dispatch_ms;    // (the first compute the game ran: the character screen is there)
+static int probe_magenta_seen;  // (set by the present's completion handler: a Metal thread)
+static id<MTLBuffer> probe_buf;
+static ProbeLine *probe_lines;
+static int probe_n, probe_pass;
+static struct {  // the open pass, noted at begin_pass (st.rt may name the next pass's targets by end_pass)
+    id<MTLTexture> out[4], in[6];
+    char out_what[4][120];
+    float fx[4], fy[4];
+    int nin, draws, clears;
+    uint64_t fs[4], vs[4];
+    int nfs, nvs;
+    char depth[48];
+} probe_at;
+
+static int probe_on(void) { static int v = -1; if (v < 0) { const char *e = ENV("LARECOMP_PROBE"); v = e ? atoi(e) : 1; } return v; }
+
+static id<MTLComputePipelineState> probe_pipe_3d;  // (built with the 2D one)
+static id<MTLComputePipelineState> probe_pipeline(void) {
+    static id<MTLComputePipelineState> pipe;
+    static bool tried;
+    if (tried) return pipe;
+    tried = true;
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:
+        @"#include <metal_stdlib>\nusing namespace metal;\n"
+         "kernel void probe(texture2d<float, access::read> t [[texture(0)]], device float4 *o [[buffer(0)]],\n"
+         "                  constant float2 &part [[buffer(1)]], uint2 p [[thread_position_in_grid]]) {\n"
+         "  float2 size = float2(t.get_width(), t.get_height()) * part;\n"
+         "  o[p.y * 16 + p.x] = t.read(uint2((float2(p) + 0.5f) / float2(16, 9) * size)); }\n"
+         "kernel void probe3d(texture3d<float, access::read> t [[texture(0)]], device float4 *o [[buffer(0)]],\n"
+         "                    constant float2 &part [[buffer(1)]], uint2 p [[thread_position_in_grid]]) {\n"
+         "  float2 size = float2(t.get_width(), t.get_height()) * part;\n"
+         "  o[p.y * 16 + p.x] = t.read(uint3(uint2((float2(p) + 0.5f) / float2(16, 9) * size),\n"
+         "                             (p.y * 16 + p.x) * t.get_depth() / 144)); }\n" options:nil error:&err];
+    id<MTLFunction> f = [lib newFunctionWithName:@"probe"];
+    if (f) pipe = [dev newComputePipelineStateWithFunction:f error:&err];
+    if (!pipe) LOG("[probe] off: %s\n", err.localizedDescription.UTF8String);
+    id<MTLFunction> f3 = [lib newFunctionWithName:@"probe3d"];
+    if (f3) probe_pipe_3d = [dev newComputePipelineStateWithFunction:f3 error:&err];
+    return pipe;
+}
+
+// (only what a kernel can read as float: a wrong binding ends the process under Metal's checks)
+static bool probe_readable(id<MTLTexture> t) {
+    if (!t || (t.textureType != MTLTextureType2D && t.textureType != MTLTextureType3D) || t.sampleCount > 1 || t.framebufferOnly) return false;
+    if (t.usage != MTLTextureUsageUnknown && !(t.usage & MTLTextureUsageShaderRead)) return false;
+    MTLPixelFormat pf = t.pixelFormat;
+    if (pf >= MTLPixelFormatDepth16Unorm && pf <= MTLPixelFormatX24_Stencil8) return false;
+    return pixel_format_kind(pf) == 0;
+}
+
+static bool probe_encode(id<MTLCommandBuffer> c, id<MTLTexture> t, float fx, float fy, id<MTLBuffer> buf, int slot) {
+    id<MTLComputePipelineState> pipe = probe_pipeline();
+    if (!pipe || !probe_readable(t)) return false;
+    if (t.textureType == MTLTextureType3D) pipe = probe_pipe_3d;
+    if (!pipe) return false;
+    float part[2] = {fx > 0 && fx <= 1 ? fx : 1, fy > 0 && fy <= 1 ? fy : 1};
+    id<MTLComputeCommandEncoder> ce = [c computeCommandEncoder];
+    [ce setComputePipelineState:pipe];
+    [ce setTexture:t atIndex:0];
+    [ce setBuffer:buf offset:(NSUInteger)slot * PROBE_BYTES atIndex:0];
+    [ce setBytes:part length:sizeof part atIndex:1];
+    [ce dispatchThreads:MTLSizeMake(PROBE_W, PROBE_H, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+    [ce endEncoding];
+    return true;
+}
+
+typedef struct { int magenta, black, nan; float avg[4]; } ProbeSum;  // (percent of the samples)
+static ProbeSum probe_sum(const float *px) {
+    ProbeSum s = {0};
+    int n = PROBE_W * PROBE_H, good = 0;
+    for (int i = 0; i < n; i++, px += 4) {
+        if (!isfinite(px[0]) || !isfinite(px[1]) || !isfinite(px[2]) || !isfinite(px[3])) { s.nan++; continue; }
+        good++;
+        for (int k = 0; k < 4; k++) s.avg[k] += px[k];
+        if (px[0] > 0.75f && px[1] < 0.25f && px[2] > 0.75f) s.magenta++;
+        if (px[0] < 0.01f && px[1] < 0.01f && px[2] < 0.01f) s.black++;
+    }
+    for (int k = 0; k < 4 && good; k++) s.avg[k] /= good;
+    s.magenta = s.magenta * 100 / n; s.black = s.black * 100 / n; s.nan = s.nan * 100 / n;
+    return s;
+}
+
+static void probe_add(int pass, bool input, id<MTLTexture> t, float fx, float fy, const char *what) {
+    if (probe_n >= PROBE_MAX) return;
+    ProbeLine *l = &probe_lines[probe_n];
+    l->pass = pass;
+    l->input = input;
+    bool read = t && probe_encode(cb(), t, fx, fy, probe_buf, probe_n);
+    snprintf(l->what, sizeof l->what, "%s%s", what, read || !t ? "" : " (not read)");
+    if (!read) memset((char *)probe_buf.contents + (size_t)probe_n * PROBE_BYTES, 0, PROBE_BYTES);
+    probe_n++;
+}
+
+static void probe_pass_begin(MTLRenderPassDescriptor *rp) {
+    memset(&probe_at.nin, 0, sizeof probe_at - offsetof(__typeof__(probe_at), nin));
+    id<MTLTexture> dt = rp.depthAttachment.texture ?: rp.stencilAttachment.texture;
+    if (dt) snprintf(probe_at.depth, sizeof probe_at.depth, "%lux%lu mtl %lu", (unsigned long)dt.width, (unsigned long)dt.height, (unsigned long)dt.pixelFormat);
+    for (int i = 0; i < 6; i++) probe_at.in[i] = nil;
+    for (int i = 0; i < 4; i++) {
+        probe_at.out[i] = rp.colorAttachments[i].texture;
+        NvnTexture *t = i < st.rt.ncolor ? st.rt.color[i] : NULL;
+        if (!probe_at.out[i] || !t) continue;
+        renderer_texture_fraction(t, &probe_at.fx[i], &probe_at.fy[i]);
+        MTLClearColor cc = rp.colorAttachments[i].clearColor;
+        char load[64] = "load";
+        if (rp.colorAttachments[i].loadAction == MTLLoadActionClear) snprintf(load, sizeof load, "clear %.2f %.2f %.2f %.2f", cc.red, cc.green, cc.blue, cc.alpha);
+        snprintf(probe_at.out_what[i], sizeof probe_at.out_what[i], "out%d %ux%u f%#x mtl %lu %s", i, t->width, t->height, t->format,
+                 (unsigned long)probe_at.out[i].pixelFormat, load);
+    }
+}
+
+static void probe_note_draw(uint64_t vs, uint64_t fs) {
+    probe_at.draws++;
+    int v = 0;
+    while (v < probe_at.nvs && probe_at.vs[v] != vs) v++;
+    if (v == probe_at.nvs && v < 4) probe_at.vs[probe_at.nvs++] = vs;
+    for (int i = 0; i < probe_at.nfs; i++) if (probe_at.fs[i] == fs) return;
+    if (probe_at.nfs < 4) probe_at.fs[probe_at.nfs++] = fs;
+}
+
+static void probe_note_input(id<MTLTexture> t) {
+    for (int i = 0; i < probe_at.nin; i++) if (probe_at.in[i] == t) return;
+    if (probe_at.nin < 6) probe_at.in[probe_at.nin++] = t;
+}
+
+static void probe_pass_end(void) {
+    int pass = probe_pass++;
+    char what[320], fs[96] = "", vs[96] = "";
+    for (int i = 0; i < probe_at.nfs; i++) snprintf(fs + strlen(fs), sizeof fs - strlen(fs), " %llx", (unsigned long long)probe_at.fs[i]);
+    for (int i = 0; i < probe_at.nvs; i++) snprintf(vs + strlen(vs), sizeof vs - strlen(vs), " %llx", (unsigned long long)probe_at.vs[i]);
+    bool any = false;
+    for (int i = 0; i < 4; i++) {
+        if (!probe_at.out[i]) continue;
+        any = true;
+        snprintf(what, sizeof what, "%s | draws %d clears %d vs%s fs%s", probe_at.out_what[i], probe_at.draws, probe_at.clears, vs, fs);
+        probe_add(pass, false, probe_at.out[i], probe_at.fx[i], probe_at.fy[i], what);
+    }
+    if (!any) {
+        snprintf(what, sizeof what, "no colour, depth %s | draws %d clears %d vs%s fs%s", probe_at.depth, probe_at.draws, probe_at.clears, vs, fs);
+        probe_add(pass, false, nil, 1, 1, what);
+    }
+    for (int i = 0; i < probe_at.nin; i++) {
+        id<MTLTexture> t = probe_at.in[i];
+        snprintf(what, sizeof what, "  sampled %lux%lux%lu mtl %lu type %lu", (unsigned long)t.width, (unsigned long)t.height,
+                 (unsigned long)(t.textureType == MTLTextureType3D ? t.depth : t.arrayLength), (unsigned long)t.pixelFormat,
+                 (unsigned long)t.textureType);
+        probe_add(pass, true, t, 1, 1, what);
+    }
+}
+
+// The present's image (and MetalFX's result) is sampled in the present's command buffer; no render encoder open.
+void renderer_probe_present(id<MTLCommandBuffer> c, id<MTLTexture> image, float fx, float fy, id<MTLTexture> upscaled, uint64_t frame) {
+    static double last;
+    double now = now_ms();
+    if (!probe_on() || now - last < 500 || !image) return;
+    last = now;
+    id<MTLBuffer> buf = [dev newBufferWithLength:2 * PROBE_BYTES options:MTLResourceStorageModeShared];
+    bool a = probe_encode(c, image, fx, fy, buf, 0);
+    bool b = upscaled && probe_encode(c, upscaled, 1, 1, buf, 1);
+    if (!a) return;
+    MTLPixelFormat pf = image.pixelFormat;
+    [c addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        if (done.error) return;
+        ProbeSum s = probe_sum((const float *)buf.contents), u = {0};
+        if (b) u = probe_sum((const float *)((const char *)buf.contents + PROBE_BYTES));
+        static int was = -1, lines;
+        int is = (s.magenta >= 30 || u.magenta >= 30) ? 2 : s.black >= 95 ? 1 : 0;
+        if (is == 2) __atomic_store_n(&probe_magenta_seen, 1, __ATOMIC_RELAXED);
+        if (is != was && lines++ < 200)
+            LOG("[probe] frame %llu: presented image (mtl %lu) magenta %d%% black %d%% nan %d%% avg %.2f %.2f %.2f | upscaled %s magenta %d%% black %d%%\n",
+                (unsigned long long)frame, (unsigned long)pf, s.magenta, s.black, s.nan, s.avg[0], s.avg[1], s.avg[2], b ? "yes" : "no", u.magenta, u.black);
+        was = is;
+    }];
+}
+
+// After the present was committed: a traced frame is written out, or the next one is set to be traced.
+void renderer_probe_present_done(id<MTLCommandBuffer> c, uint64_t frame) {
+    static int traces;
+    static double last;
+    if (g_probe_trace) {
+        g_probe_trace = false;
+        frame_passes = 0;
+        [c waitUntilCompleted];
+        const char *base = probe_buf.contents;
+        LOG("[probe] traced frame %llu: %d passes, %d lines (magenta / black / nan in %% of 144 samples)\n",
+            (unsigned long long)frame, probe_pass, probe_n);
+        int bad_pass = -1, last_bad_input = -1;
+        for (int i = 0; i < probe_n; i++) {
+            ProbeLine *l = &probe_lines[i];
+            ProbeSum s = probe_sum((const float *)(base + (size_t)i * PROBE_BYTES));
+            bool bad = s.magenta >= 30 || s.nan >= 30;
+            if (!l->input && bad) bad_pass = l->pass;
+            // (every target; a sampled texture only where it or its pass's output is magenta or NaN)
+            if (l->input && !bad && l->pass != bad_pass) continue;
+            if (l->input && bad) last_bad_input = l->pass;
+            LOG("[probe] pass %d %s | magenta %d black %d nan %d avg %.2f %.2f %.2f %.2f\n", l->pass, l->what, s.magenta,
+                s.black, s.nan, s.avg[0], s.avg[1], s.avg[2], s.avg[3]);
+        }
+        double total = 0;
+        char row[400] = "";
+        for (int p = 0; p < probe_pass && p < PROBE_MAX; p++) {
+            total += probe_ms[p];
+            snprintf(row + strlen(row), sizeof row - strlen(row), " %d:%.2f", p, probe_ms[p]);
+            if (strlen(row) > 360 || p == probe_pass - 1) { LOG("[probe] gpu ms by pass:%s\n", row); row[0] = 0; }
+        }
+        LOG("[probe] end of traced frame %llu: gpu %.1f ms (last pass with a magenta input: %d)\n", (unsigned long long)frame,
+            total, last_bad_input);
+        probe_buf = nil;
+        free(probe_lines);
+        probe_lines = NULL;
+        return;
+    }
+    // Why trace the next frame: the magenta (twice), the first scene with compute (once: the character screen), a
+    // scene of many passes (the open world: twice, for where the GPU's time goes).
+    int passes = frame_passes;
+    frame_passes = 0;
+    if (!probe_on()) return;
+    static int n_magenta, n_compute, n_heavy;
+    static double heavy_since;
+    double now = now_ms();
+    if (passes <= 60) heavy_since = 0;
+    else if (!heavy_since) heavy_since = now;
+    bool magenta = __atomic_exchange_n(&probe_magenta_seen, 0, __ATOMIC_RELAXED);
+    const char *why = NULL;
+    if (traces && now - last < 15000) return;
+    if (probe_on() == 2 && traces < 3) why = "asked";
+    else if (magenta && n_magenta < 2) why = "magenta", n_magenta++;
+    else if (!n_compute && first_dispatch_ms && now - first_dispatch_ms > 3000) why = "first compute scene", n_compute++;
+    else if (heavy_since && n_heavy < 2 && now - heavy_since > (n_heavy ? 60000 : 20000)) why = "heavy scene", n_heavy++;
+    if (!why || !probe_pipeline()) return;
+    probe_buf = [dev newBufferWithLength:(NSUInteger)PROBE_MAX * PROBE_BYTES options:MTLResourceStorageModeShared];
+    probe_lines = malloc(PROBE_MAX * sizeof *probe_lines);
+    if (!probe_buf || !probe_lines) return;
+    traces++;
+    last = now;
+    probe_n = probe_pass = 0;
+    memset(probe_ms, 0, sizeof probe_ms);
+    LOG("[probe] tracing the next frame: %s (%d passes a frame)\n", why, passes);
+    memset(&probe_at.nin, 0, sizeof probe_at - offsetof(__typeof__(probe_at), nin));
+    for (int i = 0; i < 4; i++) probe_at.out[i] = nil;
+    g_probe_trace = true;
+}
+
 static void end_pass(void) {
     if (!td_defer_on() && !opening_pass) td_flush_targets(&st.rt);  // (off mode: as before, the clear gets its pass now)
     if (enc) {
         [enc endEncoding];
         enc = nil;
+        if (g_probe_trace) probe_pass_end();
         if (g_debug_frame && st.rt.ncolor && st.rt.color[0] && st.rt.color[0]->backend) {
             id<MTLTexture> t = renderer_texture(st.rt.color[0], nil, true);
             id<MTLCommandBuffer> c = cmdbuf;
@@ -479,7 +751,9 @@ void renderer_submit(void) {
     if (cmdbuf) {
         id<MTLCommandBuffer> c = cmdbuf;
         cmdbuf = nil;
+        int traced = g_probe_trace && probe_pass > 0 && probe_pass <= PROBE_MAX ? probe_pass - 1 : -1;
         [c addCompletedHandler:^(id<MTLCommandBuffer> done) {
+            if (traced >= 0 && done.GPUEndTime > done.GPUStartTime) probe_ms[traced] += (done.GPUEndTime - done.GPUStartTime) * 1000.0;
             stat_gpu_s += renderer_gpu_busy(done, false) / 1e9;
             if (done.error) LOG("[metal] command buffer error: %s\n", done.error.localizedDescription.UTF8String);
         }];
@@ -744,6 +1018,7 @@ static id<MTLTexture> view_texture(NvnTexture *t, const NvnTextureView *v, bool 
         vlog++;
         LOG("[view] tex fmt %#x (mtl %lu) viewed as nvn %#x (mtl %lu)\n", t->format, (unsigned long)base.pixelFormat, v->format, (unsigned long)pf);
     }
+    if (type == MTLTextureType3D) ly0 = 0, nly = 1;  // (no slices: a pass picks its depth planes, begin_pass)
     NSUInteger ns = type == MTLTextureType2D ? 1 : nly;
     uint64_t params = (uint64_t)pf | (uint64_t)type << 16 | (uint64_t)lv0 << 24 | (uint64_t)nlv << 32 | (uint64_t)ly0 << 40 | (uint64_t)ns << 52;
     id<MTLTexture> got = view_cached(base, params, ^{
@@ -768,7 +1043,7 @@ static void begin_pass(void) {
     int w = 0;
     for (int i = 0; i < st.rt.ncolor; i++) {
         NvnTexture *t = st.rt.color[i];
-        if (!t) continue;
+        if (!t || undrawable(t)) continue;
         renderer_mark_gpu_owned(t);
         id<MTLTexture> tex = view_texture(t, &st.rt.cview[i], st.rt.has_cview[i], true, nil);
         rp.colorAttachments[i].texture = tex;
@@ -817,6 +1092,29 @@ static void begin_pass(void) {
         if (e && e->clear_on) { e->clear_on = false; td_pending--; stat_clears_as_load++; }
         if (!w) { renderer_texture_scale(st.rt.depth, &pass_sx, &pass_sy); w = (int)tex.width; }
     }
+    // Layered targets (issue #270: the colour grading LUT, a 3D texture whose 32 slices one instanced draw fills, its
+    // vertex shader picking the slice): without the layer count Metal draws into the first only, the rest stay whatever
+    // the memory held, and the whole picture came out magenta. The fewest layers of the attachments, as vulkan/exec.c.
+    NSUInteger layers = 0;
+    for (int i = -1; i < st.rt.ncolor; i++) {
+        id<MTLTexture> tex = i < 0 ? rp.depthAttachment.texture ?: rp.stencilAttachment.texture : rp.colorAttachments[i].texture;
+        if (!tex) continue;
+        NSUInteger n = 1;
+        if (tex.textureType == MTLTextureType2DArray) n = tex.arrayLength;
+        else if (tex.textureType == MTLTextureTypeCube) n = 6;
+        else if (tex.textureType == MTLTextureTypeCubeArray) n = tex.arrayLength * 6;
+        else if (tex.textureType == MTLTextureType3D && i >= 0) {
+            const NvnTextureView *v = st.rt.has_cview[i] ? &st.rt.cview[i] : NULL;
+            NSUInteger depth = tex.depth ? tex.depth : 1;
+            NSUInteger first = v && (v->setmask & 2) && v->min_layer > 0 ? (NSUInteger)v->min_layer : 0;
+            if (first >= depth) first = depth - 1;
+            n = v && (v->setmask & 2) && v->num_layers > 0 ? (NSUInteger)v->num_layers : depth - first;
+            if (first + n > depth) n = depth - first;
+            rp.colorAttachments[i].depthPlane = first;
+        }
+        if (!layers || n < layers) layers = n;
+    }
+    if (layers > 1) rp.renderTargetArrayLength = layers;
     pass_rt_w = pass_rt_h = 0;
     if (!w) {
         pass_sx = pass_sy = 1;
@@ -855,7 +1153,9 @@ static void begin_pass(void) {
     // ~15.5 + a few ms -> missed vsync -> 30 fps). LARECOMP_CHUNK_PASSES=<n> (0 = one buffer per frame).
     static int chunk = -1;
     if (chunk < 0) { const char *e = ENV("LARECOMP_CHUNK_PASSES"); chunk = e ? atoi(e) : 8; }
-    if (chunk > 0 && cmdbuf && ++g_passes_in_cb >= chunk) renderer_submit();
+    frame_passes++;
+    if (cmdbuf && ((chunk > 0 && ++g_passes_in_cb >= chunk) || g_probe_trace)) renderer_submit();
+    if (g_probe_trace) probe_pass_begin(rp);
     enc = [cb() renderCommandEncoderWithDescriptor:rp];
     opening_pass = false;
     vp_sx = pass_sx; vp_sy = pass_sy; vp_ox = 0; vp_oy = 0;
@@ -923,9 +1223,32 @@ static id<MTLLibrary> clear_lib(int index) {
     return libs[index];
 }
 
+// A colour target the game let go of, its NvnTexture already another texture's, can be a compressed one (issue #270:
+// BC4). Nothing can draw into it, and Metal ends the process at the pipeline ("is not color renderable"): no
+// attachment, and what would be drawn there is dropped (as vulkan/exec.c does on macOS).
+static bool undrawable(const NvnTexture *t) {
+    const FormatInfo *f = t ? nvn_format_info(t->format) : NULL;
+    if (!f || (f->bw <= 1 && f->bh <= 1)) return false;
+    static int n;
+    if (n++ < 20) LOG("[metal] colour target is a compressed texture (%ux%u fmt %#x): left out\n", t->width, t->height, t->format);
+    return true;
+}
+
+// No target of the current ones can take the output: colour targets bound, all compressed, no depth.
+static bool nothing_to_draw_into(void) {
+    bool bad = false;
+    if (st.rt.depth) return false;
+    for (int i = 0; i < st.rt.ncolor; i++) {
+        if (!st.rt.color[i]) continue;
+        if (!undrawable(st.rt.color[i])) return false;
+        bad = true;
+    }
+    return bad;
+}
+
 static void attachment_formats(MTLRenderPipelineDescriptor *pd) {
     for (int i = 0; i < st.rt.ncolor; i++)
-        if (st.rt.color[i]) pd.colorAttachments[i].pixelFormat = view_texture(st.rt.color[i], &st.rt.cview[i], st.rt.has_cview[i], true, nil).pixelFormat;
+        if (st.rt.color[i] && !undrawable(st.rt.color[i])) pd.colorAttachments[i].pixelFormat = view_texture(st.rt.color[i], &st.rt.cview[i], st.rt.has_cview[i], true, nil).pixelFormat;
     if (st.rt.depth) {
         MTLPixelFormat pf = renderer_pixel_format(st.rt.depth->format);
         if (renderer_format_is_depth(st.rt.depth->format) && st.rt.depth->format != 0x31) pd.depthAttachmentPixelFormat = pf;
@@ -955,7 +1278,12 @@ static void td_record(NvnTexture *t, bool is_color, int kind, const void *color,
 static void attachment_formats_rec(MTLRenderPipelineDescriptor *pd, const ShaderRec *r) {
     bool any = false;
     for (int i = 0; i < r->ncolor && i < 8; i++)
-        if (r->color[i]) { pd.colorAttachments[i].pixelFormat = renderer_pixel_format(r->cview[i] ? r->cview[i] : r->color[i]); any = true; }
+        if (r->color[i]) {
+            const FormatInfo *f = nvn_format_info(r->color[i]);  // (compressed: no attachment, as attachment_formats)
+            if (f && (f->bw > 1 || f->bh > 1)) continue;
+            pd.colorAttachments[i].pixelFormat = renderer_pixel_format(r->cview[i] ? r->cview[i] : r->color[i]);
+            any = true;
+        }
     if (r->depth) {
         MTLPixelFormat pf = renderer_pixel_format(r->depth);
         if (renderer_format_is_depth(r->depth) && r->depth != 0x31) pd.depthAttachmentPixelFormat = pf;
@@ -1003,6 +1331,7 @@ static int pixel_format_kind(MTLPixelFormat pf) {
 
 static void clear(int index, int kind, const void *color, uint32_t mask, bool depth, float dval, bool stencil,
                   uint32_t sval, uint32_t smask) {
+    if (index >= 0 && index < st.rt.ncolor && undrawable(st.rt.color[index])) return;
     if (record_clear(index, kind, color, mask, depth, dval, stencil, sval, smask)) return;
     begin_pass();
     if (g_debug_frame) {
@@ -1011,6 +1340,7 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
         LOG("[clear] pass %d idx %d depth %d (%g) stencil %d | pass %dx%d scissor %d,%d %dx%d\n", debug_pass_no, index, depth,
             dval, stencil, pw, ph, st.scissor[0][0], st.scissor[0][1], st.scissor[0][2], st.scissor[0][3]);
     }
+    if (g_probe_trace) probe_at.clears++;
     MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
     attachment_formats(pd);
     int fkind = kind;
@@ -1221,6 +1551,16 @@ static void bind_guest(id<MTLRenderCommandEncoder> e, bool vertex_stage, uint64_
     else [e setFragmentBuffer:ring offset:off atIndex:index];
 }
 
+// Once a shader: what Metal's translation of it only half does (the translator's marks).
+static void log_degraded(const char *msl, const char *stage, uint64_t addr) {
+    static int n;
+    const char *d = msl ? strstr(msl, "// degraded: ") : NULL, *sr = msl ? strstr(msl, "/* sr ") : NULL;
+    if ((!d && !sr) || n >= 40) return;
+    n++;
+    if (d) LOG("[shader] %s %llx degraded: %.*s\n", stage, (unsigned long long)addr, (int)strcspn(d + 13, "\n"), d + 13);
+    if (sr) LOG("[shader] %s %llx degraded: unknown system register %.12s read as 0\n", stage, (unsigned long long)addr, sr);
+}
+
 static int attr_kind(uint32_t fmt) {
     switch (fmt) {
     case 0x03: case 0x08: case 0x0B: case 0x0F: case 0x14: case 0x17: case 0x1B: case 0x20: case 0x23:
@@ -1289,8 +1629,11 @@ static MTLVertexFormat vertex_format(uint32_t f) {
     case 0x40: return MTLVertexFormatFloatRGB9E5;
     // integer-to-float ("I2F") formats: converted to float by the vertex fetch
     case 0x51: return MTLVertexFormatUChar;   // these read as raw integers converted in shader
-    default:
+    default: {
+        static uint8_t told[256];
+        if (!told[f & 0xFF]++) LOG("[metal] vertex format %#x unknown: read as RGBA32F\n", f);
         return MTLVertexFormatFloat4;
+    }
     }
 }
 
@@ -1611,6 +1954,8 @@ static bool translate_program(Prog *pr, const uint8_t *vcode, size_t vmax, const
     fkey->vs_out_mask = pr->vi->out_mask;
     pr->fi = slow_translate(fcode, fmax, STAGE_FRAGMENT, fkey);
     if (!pr->fi->msl) { LOG("[shader] FS translate failed: %s\n", pr->fi->error); pr->failed = true; return false; }
+    log_degraded(pr->vi->msl, "vs", vaddr);
+    log_degraded(pr->fi->msl, "fs", faddr);
     if (getenv("LARECOMP_SAVE_MSL") && vaddr) {
         mkdir("build/msl", 0755);
         char path[256];
@@ -2144,6 +2489,7 @@ static void bind_textures(int stage, ShaderInfo *si) {
         if (st_->shadow) tex = shadow_slot_texture(tex, st_, i, h);
         if (!tex) tex = dummy_texture(st_->type);
         if (!smp) smp = default_sampler();
+        if (g_probe_trace && stage == 1) probe_note_input(tex);
         if (g_debug_frame && tex.textureType == MTLTextureType2D && stage == 1) {
             static int dn;
             char path[128], apath[128];
@@ -2594,6 +2940,7 @@ static bool translate_compute(CsProg *cp, const uint8_t *code, size_t max) {
     ShaderKey k = {0};
     cp->si = slow_translate(code, max, STAGE_COMPUTE, &k);
     if (!cp->si->msl) { LOG("[compute] translate failed: %s (code %llx)\n", cp->si->error, cp->code_addr); cp->failed = true; return false; }
+    log_degraded(cp->si->msl, "cs", cp->code_addr);
     return true;
 }
 
@@ -2665,7 +3012,15 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
     if (!st.program || !gx || !gy || !gz) return;
     CsProg *cp = compute_program(st.program);
     if (!cp) return;
-    if (!cp->ready) { stat_skipped++; return; }
+    if (!first_dispatch_ms) first_dispatch_ms = now_ms();
+    if (g_probe_trace) {
+        char what[96];
+        snprintf(what, sizeof what, "dispatch cs %llx groups %ux%ux%u %s", (unsigned long long)st.program->stages[5].code_addr, gx, gy, gz,
+                 cp->ready ? "" : "SKIPPED (no pipeline)");
+        end_pass();
+        probe_add(probe_pass, false, nil, 1, 1, what);
+    }
+    if (!cp->ready) { SKIP(SKIP_COMPUTE); }
     static int trace = -1;
     if (trace < 0) trace = getenv("LARECOMP_TRACE_CS") != NULL;
 #define CST(x) do { if (trace) { fprintf(stderr, "[cs] %s\n", x); fflush(stderr); } } while (0)
@@ -3119,7 +3474,7 @@ static id prep_find_pipe(NSString *body) {
 }
 
 static void draw(CmdRec *r, bool indexed) {
-    if (!st.program) { stat_skipped++; return; }
+    if (!st.program || nothing_to_draw_into()) SKIP(SKIP_NO_TARGET);
     static bool logged_modes;
     if (!logged_modes) {
         logged_modes = true;
@@ -3133,7 +3488,7 @@ static void draw(CmdRec *r, bool indexed) {
     for (int i = 0; i < st.nattrib; i++) vkey.attr_kind[i] = (uint8_t)attr_kind(st.attrib[i] & 0xFF);
     for (int i = 0; i < st.rt.ncolor; i++) if (st.rt.color[i]) fkey.rt_kind[i] = (uint8_t)rt_kind(st.rt.color[i]->format);
     Prog *pr = get_program(st.program, &vkey, &fkey);
-    if (!pr || !pr->ready) { stat_skipped++; return; }
+    if (!pr || !pr->ready) SKIP(SKIP_PROGRAM);
     {   // mirror mode (runtime/hle/mirror.c): the scene's composite into the window image is drawn mirrored - the
         // unblended full-screen draw sampling the scene image (the window images also serve as scratch
         // targets earlier in the frame: those draws sample much smaller images; the HUD after it blends)
@@ -3151,7 +3506,7 @@ static void draw(CmdRec *r, bool indexed) {
         if (mirror_draw(composite)) {  // (the vertex flip mirrors a composite drawn with uvs, the fragment one a
             vkey.flip_x = fkey.flip_x = true;  // composite reading pixel positions; get_program keys on vkey)
             pr = get_program(st.program, &vkey, &fkey);
-            if (!pr || !pr->ready) { stat_skipped++; return; }
+            if (!pr || !pr->ready) SKIP(SKIP_PROGRAM);
         }
     }
     {   // Interiors/dungeons draw a 16:9 backdrop quad over the still-rendered overworld: frames that
@@ -3247,7 +3602,7 @@ static void draw(CmdRec *r, bool indexed) {
             id done = ready_pipes[pk];
             if (done) { [ready_pipes removeObjectForKey:pk]; cache[pk] = done; pobj = done; }
         }
-        if (pobj == pending) { stat_skipped++; return; }
+        if (pobj == pending) SKIP(SKIP_PENDING);
     }
     if (!pobj) {
         if (shader_rec_recording()) shader_rec_note(&rec);
@@ -3280,11 +3635,10 @@ static void draw(CmdRec *r, bool indexed) {
                 slow_note_build("pipeline", (uint64_t)((now_ms() - t0) * 1e6));
                 __atomic_fetch_add(&stat_compiles, 1, __ATOMIC_RELAXED);
             });
-            stat_skipped++;
-            return;
+            SKIP(SKIP_PENDING);
         }
     }
-    if (pobj == [NSNull null]) { stat_skipped++; return; }
+    if (pobj == [NSNull null]) SKIP(SKIP_FAILED);
     pipe = pobj;
     pipe_tab[pslot].key = phash;
     pipe_tab[pslot].pipe = (__bridge void *)pipe;  // retained by the cache dictionary
@@ -3415,6 +3769,7 @@ static void draw(CmdRec *r, bool indexed) {
     bind_textures(1, pr->fi);
     extern bool pets_hide_item_cursor(void);  // (the cursor is on the companion card: runtime/hle/pets.c)
     if (draw_item_cursor && pets_hide_item_cursor()) { stat_skipped++; return; }
+    if (g_probe_trace) probe_note_draw(st.program->stages[0].code_addr, st.program->stages[1].code_addr);
     vp_sx = pass_sx; vp_sy = pass_sy; vp_ox = 0; vp_oy = 0;
     if (fabsf(pass_sx - pass_sy) > 0.01f * pass_sy && st.rt.ncolor && renderer_texture_presented(st.rt.color[0])) {
         // Draws into the swapchain image: draws that sample the full-size reshaped scene (the final
@@ -3577,7 +3932,21 @@ static void draw(CmdRec *r, bool indexed) {
     for (int s = 0; s < 12; s++) {
         if (!(used_streams & (1u << s))) continue;
         Range v = st.vbuf[s];
-        if (v.addr) bind_guest(enc, true, v.addr, v.size ? v.size : 16, 18 + s);
+        uint32_t stride = s < st.nstream ? st.stream[s][0] : 0;
+        uint64_t nv = stride & 3 ? (v.size + stride - 1) / stride : 0;  // (the last one may be cut short)
+        if (v.addr && nv && v.size <= 64u << 20) {
+            // The pipeline's stride is rounded up to 4 (Metal asks for it), so the vertices move to match: bound as
+            // they were, every one after the first was read from the wrong place (issue #270: broken character model).
+            uint32_t pad = (stride + 3) & ~3u;
+            id<MTLBuffer> packed = [dev newBufferWithLength:(NSUInteger)(nv * pad) options:MTLResourceStorageModeShared];
+            uint8_t *to = packed.contents;
+            for (uint64_t i = 0; i < nv; i++)
+                memcpy(to + i * pad, (const uint8_t *)(uintptr_t)v.addr + i * stride, v.size - i * stride < stride ? v.size - i * stride : stride);
+            [enc setVertexBuffer:packed offset:0 atIndex:18 + s];
+            static uint8_t told[256];
+            if (!told[stride & 0xFF]++) LOG("[metal] vertex stride %u is not a multiple of 4: repacked to %u\n", stride, pad);
+        }
+        else if (v.addr) bind_guest(enc, true, v.addr, v.size ? v.size : 16, 18 + s);
         else { static const float zero[4]; [enc setVertexBytes:zero length:16 atIndex:18 + s]; }
     }
     if (used_streams & (1u << 31)) { static const float zero[4] = {0, 0, 0, 1}; [enc setVertexBytes:zero length:16 atIndex:30]; }
@@ -3632,7 +4001,7 @@ static void draw(CmdRec *r, bool indexed) {
             id<MTLBuffer> ib = expand_indices(mode, count, NULL, 0, first, &n);
             [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:n indexType:MTLIndexTypeUInt32 indexBuffer:ib
                      indexBufferOffset:0 instanceCount:inst baseVertex:0 baseInstance:base_inst];
-        } else { stat_skipped++; return; }
+        } else SKIP(SKIP_PRIMITIVE);
     } else {
         uint32_t itype = (uint32_t)r->x[1], count = (uint32_t)r->x[2];
         uint64_t iaddr = r->x[3];
@@ -4106,7 +4475,7 @@ static void exec_list(uint64_t handle, int depth) {
             // Done as a render-target clear: bind the texture alone, scissor = region, clear(), restore.
             const struct { uint64_t tex; NvnTextureView view; uint8_t has_view; int32_t region[6]; float color[4]; } *ct = x;
             NvnTexture *t = (NvnTexture *)(uintptr_t)ct->tex;
-            if (!t) break;
+            if (!t || undrawable(t)) break;
             snap_reason = "clear-texture"; snapshots_invalidate(NULL);
             {   // the whole texture, every channel, not a target of the open pass: recorded for its next pass
                 static int on = -1;

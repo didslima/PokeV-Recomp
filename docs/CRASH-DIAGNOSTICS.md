@@ -169,6 +169,13 @@ twice a second and, when neither of its coroutines has moved for 20 s, writes (a
   it off. The names of what is missing come from the game's own queries, called only when such a wait is reported.
 - Test: `python3 tools/test_sv_event_wait.py`.
 
+## Wrong colours on NVIDIA (rainbow hair)
+
+Issue #273: in the game world hair showed pink, cyan and yellow patches (player and NPCs), while the character creation
+screen looked right. RTX 5060 on Windows 10, driver 576.88; updating the NVIDIA driver fixed it, with no change on our
+side. For odd colours or effects on an NVIDIA GPU, read the driver version (`[vk] using ... driver NVIDIA <version>`)
+and ask for an update first. Which version fixes it was not recorded.
+
 ## Using it on a user report
 
 1. Find `[break]`/`FATAL`; note the module+offset of `pc` and the frames.

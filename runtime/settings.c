@@ -519,6 +519,7 @@ void settings_load(void) {
         else if (!strcmp(key, "sv_tera_raid_shiny")) g_settings.sv_tera_raid_shiny = atoi(val) != 0;
         else if (!strcmp(key, "sv_trade_evo_level")) g_settings.sv_trade_evo_level = atoi(val) != 0;
         else if (!strcmp(key, "battle_tower")) g_settings.battle_tower = atoi(val) != 0;
+        else if (!strcmp(key, "nuzlocke_rules_off")) g_settings.nuzlocke_rules_off = atoi(val);
         else if (!strcmp(key, "nuzlocke_watermark")) g_settings.nuzlocke_watermark = atoi(val) != 0;
         else if (!strcmp(key, "exp_share")) g_settings.exp_share = atoi(val) != 0;
         else if (!strcmp(key, "sv_iv_judge")) g_settings.sv_iv_judge = atoi(val) != 0;
@@ -622,6 +623,7 @@ void settings_load(void) {
         else if (!strcmp(key, "units_asked")) g_settings.units_asked = atoi(val) != 0;
         else if (!strcmp(key, "tracker")) g_settings.tracker = atoi(val) != 0;
         else if (!strcmp(key, "tracker_filters")) g_settings.tracker_filters = atoi(val);
+        else if (!strcmp(key, "firmware_tip_seen")) g_settings.firmware_tip_seen = atoi(val) != 0;
         else if (!strcmp(key, "menu_tip_seen")) g_settings.menu_tip_seen = atoi(val) != 0, tip_key = true;
         else if (!strcmp(key, "aspect_asked")) g_settings.aspect_asked = atoi(val) != 0, aspect_key = true;
         else if (!strcmp(key, "video_recommended"))
@@ -736,6 +738,7 @@ static bool write_settings(FILE *f) {
     fprintf(f, "sv_shiny_rate_violet = %d\n", g_settings.sv_shiny_rate_violet);
     fprintf(f, "sv_shiny_rate_scarlet = %d\n", g_settings.sv_shiny_rate_scarlet);
     fprintf(f, "battle_tower = %d\n", g_settings.battle_tower);
+    fprintf(f, "nuzlocke_rules_off = %d\n", g_settings.nuzlocke_rules_off);
     fprintf(f, "nuzlocke_watermark = %d\n", g_settings.nuzlocke_watermark);
     fprintf(f, "exp_share = %d\n", g_settings.exp_share);
     fprintf(f, "sv_iv_judge = %d\n", g_settings.sv_iv_judge);
@@ -819,6 +822,7 @@ static bool write_settings(FILE *f) {
     fprintf(f, "aspect_asked = %d\n", g_settings.aspect_asked);
     fprintf(f, "video_recommended = %s\n",
             g_settings.video_rec == VREC_AUTO ? "auto" : g_settings.video_rec == VREC_DONE ? "done" : "none");
+    fprintf(f, "firmware_tip_seen = %d\n", g_settings.firmware_tip_seen);
     fprintf(f, "menu_tip_seen = %d\n", g_settings.menu_tip_seen);
     fprintf(f, "onedrive_kept = %d\n", g_settings.onedrive_kept);
     static const char *const letters[] = {"off", "explored", "map"};

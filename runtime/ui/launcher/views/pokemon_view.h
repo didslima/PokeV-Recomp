@@ -14,6 +14,8 @@ namespace launcher::views {
 
 struct PokemonViewCallbacks {
     PokemonWorkflow *workflow = nullptr;
+    // Opens the file dialog for wonder cards (.wc9); the picks go to workflow->check_gifts().
+    std::function<void()> pick_cards;
     // Called once per frame while Pokémon view is visible to poll/kick background icon extraction.
     std::function<void()> kick_icons;
     // Looks up/loads a Pokémon icon texture; decrements `budget` whenever a new GPU texture is uploaded.

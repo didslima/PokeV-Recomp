@@ -21,6 +21,7 @@
 #include "record.h"
 #include "vk_dlaa.h"
 #include "../output_scale.h"
+#include "../photo.h"
 #include "../renderer.h"
 #include "../pace.h"
 #include "../hang_watch.h"
@@ -2377,6 +2378,12 @@ present_done:
         snprintf(path, sizeof path, "screenshots/shot_%05llu.png", (unsigned long long)frame);
         renderer_save_texture_tex(b, path);
         LOG("[shot] frame %llu -> %s\n", (unsigned long long)frame, path);
+    }
+    if (photo_take_request()) {  // the in-game camera (runtime/nvn/photo.h): the game image, no overlay
+        char path[256];
+        photo_next_path(path, sizeof path);
+        renderer_save_texture_tex(b, path);
+        LOG("[photo] %s %s\n", SDL_GetPathInfo(path, NULL) ? "saved" : "could not save", path);
     }
     static long shot_from = -1;
     if (shot_from < 0) { const char *e = getenv("LARECOMP_SCREENSHOT_FROM"); shot_from = e ? atol(e) : 0; }

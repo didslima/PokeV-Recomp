@@ -189,7 +189,7 @@ def test_wiring():
     assert 'pokemon_page(dl, bar);' in ui and ui.index('#include "pokemon_tab.h"') > ui.index('static uint64_t party_icon(')
     # Redesigned native PokemonWorkflow: lock -> backup -> --apply (and never kills Apply mid-write)
     pwf = (ROOT / 'runtime/ui/launcher/app/pokemon_workflow.cpp').read_text(encoding='utf-8')
-    apply_sec = pwf[pwf.index('if (kind == PokemonJobKind::Apply)'):pwf.index('void PokemonWorkflow::poll()')]
+    apply_sec = pwf[pwf.index('if (writes) {'):pwf.index('void PokemonWorkflow::poll()')]
     assert 'deps_.create_backup' in apply_sec and '"--apply"' in apply_sec and 'deps_.with_save_edit_lock' in apply_sec
     pview = (ROOT / 'runtime/ui/launcher/views/pokemon_view.cpp').read_text(encoding='utf-8')
     assert '##pk_save' in pview and '##pk_undo' in pview and '##pk_f_shiny' in pview and '##pk_f_illegal' in pview

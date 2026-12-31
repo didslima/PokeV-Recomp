@@ -50,11 +50,15 @@
 // Others: no local wireless during a run (services/ldn.c asks rt_sv_nuzlocke_active), and should a room be open all the
 // same, nothing here touches a Pokémon.
 //
+// Each rule but the death one and no Link Play can be turned off for the save (F1 > Nuzlocke, NuzlockeRule). What a catch writes down (area,
+// family) is written all the same, so a rule turned on again knows of the catches made while it was off.
+//
 // LARECOMP_NUZLOCKE_TEST=1: any loss of HP kills (to test with a strong team), except down to the maximum: the game
 // works out the stats again when it loads a save (f_7000e13b9c), and HP over a smaller maximum is cut to it.
 // LARECOMP_NUZLOCKE_LOG=1: every change of a party Pokémon's HP and experience. LARECOMP_NUZLOCKE_CAP=<level>: this cap, 0: none.
 #include "../hle.h"
 #include "../rt.h"
+#include "../settings.h"
 #include "sv_battle_tower.h"
 #include "sv_nuzlocke.h"
 #include <pthread.h>
@@ -165,6 +169,8 @@ static struct { uint32_t ec; uint16_t species, form; int cap; uint32_t exp; bool
 static uint32_t last_party;  // (a hash of the party last seen: log_party)
 static _Atomic bool screen;  // the game over screen is up
 static _Atomic int applies;  // for others, without the lock: 1 a run is on, 2 and its rules apply already
+static _Atomic unsigned rules_off;  // bit per NuzlockeRule
+static const char *const RULE_NAMES[NUZ_RULES] = NUZLOCKE_RULE_NAMES;
 
 extern const char *g_save_dir;  // runtime/services/fs.c
 extern bool linkplay_in_room(void);  // runtime/services/linkplay.c
@@ -181,6 +187,9 @@ static bool running(void) { return mode > 0 && !over && !given_up; }
 static void publish(void) { atomic_store_explicit(&applies, running() ? 1 + started : 0, memory_order_relaxed); }
 bool rt_sv_nuzlocke_active(void) { return atomic_load_explicit(&applies, memory_order_relaxed) > 0; }
 bool rt_sv_nuzlocke_strict(void) { return atomic_load_explicit(&applies, memory_order_relaxed) == 2 && !linkplay_in_room(); }
+
+bool rt_sv_nuzlocke_rule_on(int r) { return !(atomic_load_explicit(&rules_off, memory_order_relaxed) >> r & 1); }
+bool rt_sv_nuzlocke_rule(int r) { return rt_sv_nuzlocke_strict() && rt_sv_nuzlocke_rule_on(r); }
 
 static bool is_dead(uint32_t ec) {
     for (int i = 0; i < ndead; i++) if (dead[i] == ec) return true;
@@ -204,7 +213,7 @@ static void family_add(int id, const char *name, bool unsaved) {
 // ---- the run's record, in the save's own folder, so that a backup of the save, or another save put in its place, brings
 // its own. Lines of text: "nuzlocke 2", "started", "<EC> Lv.<level> <name>" (a dead one), "area <label>", "family <number>
 // <name>" (the species its eggs hatch, the first one caught), "event <time> <kind>
-// <text>", "over", "given up", and last "check <FNV-1a of all before it>". It is written whole to STATE_FILE.new, which
+// <text>", "off <rule>" (one turned off, RULE_NAMES), "over", "given up", and last "check <FNV-1a of all before it>". It is written whole to STATE_FILE.new, which
 // then takes the old one's place, so a crash or a power cut leaves the one or the other. A death counts at once; what comes
 // of a catch waits for the game's save (rt_sv_nuzlocke_saved).
 //   Version 1 ("nuzlocke" alone, or no such line; before 2026-12-23, never released) had neither check nor events, and its
@@ -252,6 +261,7 @@ static void state_write(void) {
     for (int i = 0; i < nareas; i++) if (!areas[i].unsaved) PUT("area %s\n", areas[i].label);
     for (int i = 0; i < nfamilies; i++) if (!families[i].unsaved) PUT("family %u %s\n", families[i].id, families[i].name);
     for (int i = 0; i < nevents; i++) if (!events[i].unsaved) PUT("event %lld %s %s\n", events[i].when, events[i].kind, events[i].text);
+    for (int i = 0; i < NUZ_RULES; i++) if (!rt_sv_nuzlocke_rule_on(i)) PUT("off %s\n", RULE_NAMES[i]);
     if (over) PUT("over\n");
     if (given_up) PUT("given up\n");
     PUT("check %08x\n", fnv(b, n));
@@ -284,6 +294,9 @@ static void state_line(char *line, bool v1) {
     if (!strcmp(line, "over")) over = true;
     else if (!strcmp(line, "given up")) given_up = true;
     else if (!strcmp(line, "started")) started = true;
+    else if (!strncmp(line, "off ", 4)) {
+        for (int i = 0; i < NUZ_RULES; i++) if (!strcmp(line + 4, RULE_NAMES[i])) atomic_fetch_or(&rules_off, 1u << i);
+    }
     else if (!strncmp(line, "area ", 5)) {
         if (!v1 && line[5] && nareas < MAX_AREAS && !area_spent(line + 5)) snprintf(areas[nareas++].label, sizeof areas[0].label, "%.63s", line + 5);
     } else if (!strncmp(line, "family ", 7)) {
@@ -556,7 +569,19 @@ void rt_sv_nuzlocke_give_up(void) {  // the adventure goes on without the rule
     pthread_mutex_unlock(&lock);
 }
 
+void rt_sv_nuzlocke_set_rule(int r, bool on) {
+    pthread_mutex_lock(&lock);
+    if (running() && r >= 0 && r < NUZ_RULES && on != rt_sv_nuzlocke_rule_on(r)) {
+        if (on) atomic_fetch_and(&rules_off, ~(1u << r));
+        else atomic_fetch_or(&rules_off, 1u << r);
+        LOG("[nuzlocke] rule %s: %s\n", RULE_NAMES[r], on ? "on" : "off");
+        if (choice < 0) state_write();  // (a new adventure has no folder before its first save: written then)
+    }
+    pthread_mutex_unlock(&lock);
+}
+
 static void forget(void) {  // all of a run but its mode
+    atomic_store(&rules_off, 0);
     started = over = given_up = keep_damaged = cap_known = false, ndead = nareas = nfamilies = nevents = cap = 0, cap_boss = -1;
     memset(dead_info, 0, sizeof dead_info), memset(areas, 0, sizeof areas), memset(families, 0, sizeof families), memset(events, 0, sizeof events);
     memset(&battle, 0, sizeof battle), memset(&tower, 0, sizeof tower), memset(limits, 0, sizeof limits);
@@ -567,6 +592,7 @@ void rt_sv_nuzlocke_choose(bool nuzlocke, bool saved) {  // saved: the adventure
     items_off(false), blessing_off(false);
     forget();
     mode = !nuzlocke ? 0 : t && t[0] == '1' ? 2 : 1, choice = nuzlocke, publish();
+    if (nuzlocke) atomic_store(&rules_off, (unsigned)g_settings.nuzlocke_rules_off & ((1u << NUZ_RULES) - 1));
     LOG("[nuzlocke] new adventure: %s\n", nuzlocke ? "Nuzlocke" : "normal");
     if (saved) choice_write();
     pthread_mutex_unlock(&lock);
@@ -685,12 +711,13 @@ static void battle_begins(uint64_t globals, uint64_t view, bool allowed) {
     if (mon) battle.shiny = is_shiny(mon), mon_name(mon, battle.name, sizeof battle.name), battle.level = core_level(mon), battle.family = family_of(mon);
     bool must = lua_true(lua_at(lua_table(lua_at(view, 13)), MUST_CATCH));
     battle.counts = allowed && !battle.shiny && !must;
-    battle.dupe = battle.counts && family_caught(battle.family);
-    battle.blocked = battle.counts && (battle.dupe || area_spent(battle.area));
+    const bool one_per_area = rt_sv_nuzlocke_rule_on(NUZ_AREAS), spent = one_per_area && area_spent(battle.area);
+    battle.dupe = battle.counts && rt_sv_nuzlocke_rule_on(NUZ_DUPES) && family_caught(battle.family);
+    battle.blocked = battle.counts && (battle.dupe || spent);
     LOG("[nuzlocke] battle in %s, %s Lv.%d, family %d: %s\n", battle.area, battle.name[0] ? battle.name : "opponent not read", battle.level, battle.family,
         must ? "the story's own catch, always allowed" : !allowed ? "no Poké Balls in it" : battle.shiny ? "shiny, may be caught" : !battle.blocked ? "may be caught" :
-        area_spent(battle.area) ? "area used up, Poké Balls off" : "family caught before, Poké Balls off, the area stays free");
-    if (allowed && !must) menu_nuzlocke_area(battle.shiny ? 2 : area_spent(battle.area) ? 1 : battle.dupe ? 3 : 0);
+        spent ? "area used up, Poké Balls off" : "family caught before, Poké Balls off, the area stays free");
+    if (allowed && !must && (one_per_area || battle.dupe)) menu_nuzlocke_area(battle.shiny ? 2 : spent ? 1 : battle.dupe ? 3 : 0);
 }
 static void battle_over(void) {
     if (battle.caught) {
@@ -735,7 +762,7 @@ static void cap_update(uint64_t globals) {
     if (seen == NBOSSES && who < 0 && flags && lua_true(rt_lua_find(flags, LAST_FLAG))) now = 0;
     if (e && *e) now = atoi(e), who = -1;
     if (cap_known && now == cap && who == cap_boss) return;
-    if (cap_known && now > cap && cap) menu_nuzlocke_cap(now);
+    if (cap_known && now > cap && cap && rt_sv_nuzlocke_rule_on(NUZ_CAP)) menu_nuzlocke_cap(now);
     cap_known = true, cap = now, cap_boss = who;
     LOG("[nuzlocke] level cap %d%s%s (%d of %d bosses' flags read)\n", cap, who < 0 ? "" : ": ", who < 0 ? "" : BOSSES[who].name, seen, NBOSSES);
 }
@@ -896,7 +923,7 @@ uint32_t rt_sv_nuzlocke_hp(uint32_t ec, uint32_t level, uint32_t max, uint32_t o
 
 // The experience to store (hook: tools/sv_patches.py). Up to the cap and not a point more; one past it already stays where it is
 uint32_t rt_sv_nuzlocke_exp(uint32_t ec, uint32_t old, uint32_t exp) {
-    if (!rt_sv_nuzlocke_strict() || !ec || exp <= old) return exp;
+    if (!rt_sv_nuzlocke_rule(NUZ_CAP) || !ec || exp <= old) return exp;
     pthread_mutex_lock(&lock);
     uint32_t out = exp;
     uint64_t core = running() && started && cap ? in_party(ec) : 0;

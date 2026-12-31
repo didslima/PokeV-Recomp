@@ -7,6 +7,7 @@
 
 #include "notifications.h"
 #include "../domain/cheats_model.h"
+#include "../domain/clothing_model.h"
 #include "../domain/game_slot.h"
 #include "../infra/job_runner.h"
 #include "../infra/zaimport_client.h"
@@ -47,6 +48,7 @@ struct CheatWorkflowSnapshot {
     bool last_failed[kGameSlotCount] = {false, false};
     std::string last_message[kGameSlotCount];
     std::vector<std::string> applied_ids[kGameSlotCount];
+    ClothingState clothing[kGameSlotCount];  // the wardrobe's choice, read from the save's record
 
     const CheatToggleState &shiny_charm_for(GameSlot slot) const {
         return shiny_charm_by_slot[slot_index(slot)];
@@ -60,6 +62,7 @@ class CheatWorkflow {
 public:
     static constexpr const char *kQueryJobKey = "cheat_query";
     static constexpr const char *kApplyJobKey = "cheat_apply";
+    static constexpr const char *kClothingJobKey = "cheat_clothing_query";
 
     CheatWorkflow(JobRunner &jobs, IZaImportClient &client, NotificationCenter &toasts, CheatWorkflowDeps deps);
 
@@ -72,6 +75,9 @@ public:
                       const std::vector<std::pair<std::string, int>> &apply_items,
                       const std::string &remove_id = "");
 
+    // Asynchronously reads `slot`'s clothing choice when the save changed (nothing while the game or a setup runs).
+    void refresh_clothing(GameSlot slot);
+
     void invalidate_shiny_cache();
     CheatWorkflowSnapshot snapshot() const;
 
@@ -83,6 +89,7 @@ private:
     mutable std::mutex mu_;
     CheatWorkflowSnapshot state_;
     uint64_t mutation_gen_ = 0;
+    std::string clothing_key_[kGameSlotCount];  // the save the choice above was read from ("": read again)
     uint64_t query_token_ = 0;  // identifies the refresh that set state_.query_running: only that one may clear it
     bool pending_query_ = false;
     GameSlot pending_query_slot_ = GameSlot::Violet;

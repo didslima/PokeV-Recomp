@@ -8,6 +8,7 @@
 #import <Metal/Metal.h>
 #import <MetalFX/MetalFX.h>
 #include "output_scale.h"
+#include "photo.h"
 #import <QuartzCore/CAMetalLayer.h>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_metal.h>
@@ -1200,7 +1201,7 @@ static bool g_save_upright;  // (set around saves of the window image: test shot
 void renderer_save_texture(id<MTLTexture> tex, const char *path) {
     NSUInteger w = tex.width, h = tex.height;
     float shot_crop[4] = {0, 0, 1, 1};
-    if (strstr(path, "frame_")) {
+    if (strstr(path, "frame_") || strstr(path, "photos/")) {  // (the game image: the presented crop)
         memcpy(shot_crop, g_shot_crop, sizeof shot_crop);
         shot_crop[0] *= g_shot_frac[0]; shot_crop[1] *= g_shot_frac[1]; shot_crop[2] *= g_shot_frac[0]; shot_crop[3] *= g_shot_frac[1];
         w = (NSUInteger)(w * shot_crop[2]); h = (NSUInteger)(h * shot_crop[3]);
@@ -1347,13 +1348,17 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         extern void renderer_set_alloc_scale(float ax, float ay);
         renderer_set_alloc_scale((float)os.ax, (float)os.ay);
         renderer_set_scale((float)sx, (float)sy);
+        id<MTLTexture> probe_src = nil, probe_up = nil;
+        float probe_fx = 1, probe_fy = 1;
         if (b && b->tex) {
             id<MTLTexture> src = raw_view(b->tex);
+            probe_src = src;
             // Dynamic: the image occupies the top-left part of the texture (its contents' scale over the allocation's)
             extern void renderer_texture_fraction(NvnTexture *t, float *fx, float *fy);
             float fx, fy;
             renderer_texture_fraction(t, &fx, &fy);
             g_shot_frac[0] = fx; g_shot_frac[1] = fy;
+            probe_fx = fx; probe_fy = fy;
             // SMAA (Video tab "Anti-aliasing"): first, at the game image's size (MetalFX then upscales its result)
             if (g_settings.antialias == AA_SMAA) {
                 [enc endEncoding];
@@ -1378,6 +1383,7 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
                 rp2.colorAttachments[0].storeAction = MTLStoreActionStore;
                 enc = [cb renderCommandEncoderWithDescriptor:rp2];
                 src = up;
+                probe_up = up;
             }
             memcpy(g_shot_crop, crop, sizeof crop);  // (shots of the game image: the presented crop, of the content part)
             if (!up) { crop[0] *= fx; crop[1] *= fy; crop[2] *= fx; crop[3] *= fy; }  // (sampled directly: the content part)
@@ -1396,6 +1402,8 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         }
         [enc endEncoding];
+        extern void renderer_probe_present(id<MTLCommandBuffer>, id<MTLTexture>, float, float, id<MTLTexture>, uint64_t);
+        renderer_probe_present(cb, probe_src, probe_fx, probe_fy, probe_up, frame);  // (issue #270)
         static long menu_at = -1;  // test hook: open the menu at this frame (LARECOMP_MENU_AT)
         if (menu_at < 0) menu_at = getenv("LARECOMP_MENU_AT") ? atol(getenv("LARECOMP_MENU_AT")) : 0;
         if (menu_at && (long)frame + 1 == menu_at) { extern void menu_test_open(void); menu_test_open(); }
@@ -1488,6 +1496,8 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         if (deadline) [cb presentDrawable:drawable atTime:CACurrentMediaTime() + 1.0 / 60.0];
         else [cb presentDrawable:drawable];
         [cb commit];
+        extern void renderer_probe_present_done(id<MTLCommandBuffer>, uint64_t);
+        renderer_probe_present_done(cb, frame);
         if (shot_tex) {
             [cb waitUntilCompleted];
             // LARECOMP_SHOT_PATH: where (parallel test runs each write their own; default build/window.png)
@@ -1507,6 +1517,12 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
     if (shot_every < 0) { const char *e = getenv("LARECOMP_SCREENSHOT_EVERY"); shot_every = e ? atol(e) : 0; }
     extern void rt_sv_world_detail_at(uint64_t frame);  // (hle/npc_detail.c: LARECOMP_WORLD_DETAIL_AT, a test)
     rt_sv_world_detail_at(frame);
+    if (b && b->tex && photo_take_request()) {  // the in-game camera (photo.h): the game image, no overlay
+        char path[256];
+        photo_next_path(path, sizeof path);
+        save_png(b->tex, path);
+        LOG("[photo] %s %s\n", SDL_GetPathInfo(path, NULL) ? "saved" : "could not save", path);
+    }
     if (b && b->tex) {  // LARECOMP_SHOT_AT=<frame>,<frame>,... (ascending): the game image at those frames -> build/frames/frame_N.png
         static const char *next;
         static int init;

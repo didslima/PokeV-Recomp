@@ -1,6 +1,6 @@
 // Native Tools view hosted inside AppShell:
 // Mods, Cheats (async CheatWorkflow), Battle Tower (single-source menu_draw_category_content),
-// HD Textures (zahd status/progress/disk-checked confirm), and Nuzlocke (read-only inspector).
+// HD Textures (zahd status/progress/disk-checked confirm), and Nuzlocke (run inspector and rules).
 #pragma once
 
 #include "../../design/typography.h"
@@ -63,8 +63,11 @@ struct ToolsViewCallbacks {
     std::function<void()> pause_hd_textures;
     std::function<void()> delete_hd_textures;
 
-    // Nuzlocke (strictly read-only on nuzlocke.txt)
+    // Nuzlocke (of nuzlocke.txt, only the rules turned off are written)
     std::function<NuzlockeSummary(GameSlot)> probe_nuzlocke;
+    std::function<bool(GameSlot, int rule, bool on)> set_nuzlocke_rule;
+    std::function<unsigned()> get_nuzlocke_rules_off;  // for new runs (larecomp.ini)
+    std::function<void(int rule, bool on)> set_nuzlocke_new_rule;
     std::function<bool()> get_nuzlocke_watermark;
     std::function<void(bool)> set_nuzlocke_watermark;
 };

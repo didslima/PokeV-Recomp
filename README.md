@@ -61,8 +61,9 @@ Run the game at 2x or 3x. Hold **Tab**, or press both sticks together on a contr
 
 - **Better graphics:** higher resolution, DLAA, FSR, XeSS, water reflections, ambient occlusion, HDR and HD textures.
 - **Pokémon editor:** change moves, IVs, EVs, nature, Tera Type and more, with a legality check and automatic backups.
+  From v0.32.0, it also adds Pokémon from wonder card files (`.wc9`) and removes them.
 - **Optional cheats:** items, shiny odds from 1/2048 to 1/64, trade evolutions by level-up, and exact IVs in the Boxes from
-  the start of the game.
+  the start of the game. From v0.32.0, clothing too, by category and colour.
 - **Mods:** install them from the start screen, then turn each one on or off per game.
   [Pokémon Compass](#pokemon-compass) works too.
 - **Both games in one place:** Scarlet and Violet side by side, with separate saves.
@@ -77,6 +78,8 @@ Choose it when you start a new adventure, and the game itself keeps the rules:
 - **One catch per area**, and no second catch from the same evolutionary family. Shiny Pokémon are free.
 - **Level cap** that rises as you beat Gyms, Titans and Team Star bosses.
 - **Tougher battles:** Set mode, and no items except Poké Balls.
+
+From v0.32.0, every rule but permanent death (and no Link Play) can be turned off.
 
 You can skip the opening (in a normal adventure too) and follow your run in **F1 > Nuzlocke**. Battle Tower faints don't count, and Link Play is off
 during a run. [Read all the rules](docs/NUZLOCKE.md).
@@ -126,6 +129,9 @@ your processor. Some later updates need to rebuild part of it.
 time with **Add DLC**, on **Home** or in **Games**. Installing it in an emulator, or copying a save made with it, doesn't add it here. A `.nup`
 that already has the DLC needs nothing else.
 
+**Chinese or Korean text with missing characters?** From v0.32.0, **Add Firmware** (**Games > Installations**) imports the
+console's fonts from your own firmware `.zip`. It may ask for your `prod.keys`.
+
 **4. Click Play.** Press **F1** at any time for the settings.
 
 **Frame Generation (2x, experimental)** is under **F1 > Video**, off by default. Choose AMD FSR 3 or NVIDIA DLSS.
@@ -161,6 +167,7 @@ These are estimates. Integrated graphics can run the game at a lower resolution:
 | **F10** | Performance overlay |
 | **F11** | Fullscreen |
 | **F12** | Screenshot, saved in `screenshots/` |
+| In-game camera | Pictures, saved in `photos/` |
 
 You move with **W A S D** and look around with the mouse. Change any of the game's controls in **F1 > Controls**.
 
