@@ -76,6 +76,19 @@ std::vector<CheatEntry> default_cheat_catalog() {
          "Tera Raids normais de Paldea, offline: o Pok\xc3\xa9mon da raid \xc3\xa9 shiny. Mesma esp\xc3\xa9""cie, estrelas e Tera Type; IVs, "
          "natureza, habilidade e tamanho s\xc3\xa3o os da vers\xc3\xa3o shiny. N\xc3\xa3o vale para raids de evento ou pretas, exceto o Walking Wake e o Iron Leaves do aprimoramento (a partir da pr\xc3\xb3xima abertura do jogo).",
          false, 0, 0, true, 0, false, false, true},
+        // Shiny Alert: g_settings.sv_shiny_alert (runtime/hle/sv_shiny_alert.c), also in F1 > Cheats.
+        {"shiny_sound", CHEAT_CAT_SHINY, "Shiny sound", "Som de shiny",
+         "A soft chime when a wild Pokémon appears shiny, at most one every 4 seconds. It may still be out of sight. Not raids, eggs or fixed encounters.",
+         "Um som suave quando um Pokémon selvagem aparece shiny, no máximo um a cada 4 segundos. Ele ainda pode estar fora de vista. Não vale para raids, ovos nem encontros fixos.",
+         false, 0, 0, true, 0, false, false, true},
+        {"shiny_notice", CHEAT_CAT_SHINY, "Shiny message", "Aviso de shiny na tela",
+         "A notice in the top right corner when a wild Pokémon appears shiny, at most one every 4 seconds. Leave it off if you play with a high shiny rate.",
+         "Um aviso no canto superior direito quando um Pokémon selvagem aparece shiny, no máximo um a cada 4 segundos. Deixe desligado se joga com a chance de shiny alta.",
+         false, 0, 0, true, 0, false, false, true},
+        {"shiny_sparkle", CHEAT_CAT_SHINY, "Shiny sparkle", "Brilho no shiny",
+          "A sparkle over a wild Pokémon that is shiny, for as long as it is there (in battle too). Pokémon that appear after this is turned on.",
+          "Um brilho sobre o Pokémon selvagem que é shiny, enquanto ele estiver lá (na batalha também). Vale para os que aparecerem depois de ligar.",
+          false, 0, 0, true, 0, false, false, true},
         // Exp. Share toggle: g_settings.exp_share (runtime/sv_plugin.c), also in F1 > Cheats. Forced off in Nuzlocke.
         {"exp_share", CHEAT_CAT_TRAINING, "Exp. Share", "Exp. Share",
          "Share battle experience with the whole party (on by default). Turn off so only Pokémon that enter battle earn experience. Off in Nuzlocke mode unless that rule is turned off.",
@@ -101,6 +114,9 @@ int cheat_icon_item(const std::string &id) {
         {"exp_candy_xl", 1128}, {"ability_capsule", 645}, {"ability_patch", 1606},
         {"all_tms", 329},            // (TM002's disc: any has the same shape)
         {"tera_raid_shiny", 1833},   // (the Tera Orb)
+        {"shiny_sound", 632},       // (the Shiny Charm)
+        {"shiny_notice", 632},
+        {"shiny_sparkle", 632},
         {"trade_evolution", 233},    // (Metal Coat, of Onix's and Scyther's trades: the game has no Linking Cord)
         {"exp_share", 216},          // (Exp. Share: extracted from the player's own game files into cache/item_icons)
         {"iv_judge", 795},           // (Bottle Cap: IV training / judging)

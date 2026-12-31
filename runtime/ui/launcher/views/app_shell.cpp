@@ -328,6 +328,63 @@ void handle_shell_shortcuts(LauncherController &ctrl, bool input_captured, bool 
     }
 }
 
+// A small four-pointed sparkle of our own (no picture of the game's).
+void draw_sparkle(ImDrawList *dl, ImVec2 c, float r, ImU32 col) {
+    const float in = r * 0.22f;
+    const ImVec2 p[8] = {{c.x, c.y - r}, {c.x + in, c.y - in}, {c.x + r, c.y}, {c.x + in, c.y + in},
+                         {c.x, c.y + r}, {c.x - in, c.y + in}, {c.x - r, c.y}, {c.x - in, c.y - in}};
+    for (int i = 0; i < 8; i++) dl->AddTriangleFilled(c, p[i], p[(i + 1) % 8], col);
+}
+
+// Once (settings shiny_intro_seen): what is new for shiny hunters (issue #205), on Home with a game set up and no other
+// question open. The options are off; "Turn on all three" is the player's one press for all of them.
+void render_shiny_intro(LauncherController &ctrl) {
+    const auto &st = ctrl.state();
+    if (!g_settings.shiny_intro_seen && st.active_section == NavSection::Home && ctrl.has_game_files(st.active_game) &&
+        st.confirm_modal.kind == PendingConfirmKind::None && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId))
+        ImGui::OpenPopup("##shiny_intro");
+    if (!ui::modal_begin("##shiny_intro", 480.0f)) return;
+    const auto &t = ui_design::tokens();
+
+    const float w = ImGui::GetContentRegionAvail().x, h = ui_design::sc(56.0f);
+    const ImVec2 p = ImGui::GetCursorScreenPos(), c(p.x + w * 0.5f, p.y + h * 0.5f);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    draw_sparkle(dl, c, h * 0.5f, ui_design::to_u32(t.scarlet_accent));
+    draw_sparkle(dl, ImVec2(c.x - h * 0.75f, c.y + h * 0.18f), h * 0.24f, ui_design::to_u32(t.violet_accent));
+    draw_sparkle(dl, ImVec2(c.x + h * 0.72f, c.y - h * 0.24f), h * 0.30f, ui_design::to_u32(t.violet_accent));
+    ImGui::Dummy(ImVec2(w, h));
+    ImGui::Spacing();
+
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(t.text_primary, "%s", UI_TR("New: don't miss a shiny", "Novo: não perca um shiny"));
+    ImGui::Spacing();
+    ImGui::PushStyleColor(ImGuiCol_Text, t.text_secondary);
+    ImGui::TextWrapped("%s", UI_TR("Shiny sparkle: wild shiny Pokémon sparkle.", "Brilho no shiny: Pokémon selvagens shiny brilham."));
+    ImGui::TextWrapped("%s", UI_TR("Shiny sound: a chime when one appears.", "Som de shiny: um toque quando um aparece."));
+    ImGui::TextWrapped("%s", UI_TR("Shiny message: a notice in the corner of the screen.", "Aviso de shiny: uma mensagem no canto da tela."));
+    ImGui::Spacing();
+    ImGui::TextWrapped("%s", UI_TR("They are off now. Turn all three on here, or one at a time in Tools > Cheats or with F1 while playing.",
+                                   "Eles estão desligados. Ligue os três aqui, ou um de cada vez em Ferramentas > Cheats ou com F1 durante o jogo."));
+    ImGui::PopStyleColor();
+    ImGui::PopTextWrapPos();
+    ui::divider(ui_design::SP_3);
+
+    bool done = false;
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    if (ui::button("##shiny_later", UI_TR("Not now", "Agora não"))) done = true;
+    ImGui::SameLine(0.0f, ui_design::sc(ui_design::SP_2));
+    if (ui::button("##shiny_on", UI_TR("Turn on all three", "Ligar os três"), ui::ButtonVariant::Primary)) {
+        g_settings.sv_shiny_sparkle = g_settings.sv_shiny_sound = g_settings.sv_shiny_notice = true;
+        done = true;
+    }
+    if (done || ui::modal_cancel_requested()) {
+        g_settings.shiny_intro_seen = true;
+        settings_save();
+        ImGui::CloseCurrentPopup();
+    }
+    ui::modal_end();
+}
+
 void render_confirm_modal_host(LauncherController &ctrl) {
     const auto &cm = ctrl.state().confirm_modal;
     if (cm.kind == PendingConfirmKind::None) return;
@@ -915,6 +972,7 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
 
         // Centralized confirmation dialogs
         render_confirm_modal_host(ctrl);
+        render_shiny_intro(ctrl);
     }
     ImGui::End();
 

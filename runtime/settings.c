@@ -484,6 +484,7 @@ void settings_load(void) {
         if (!strcmp(key, "online_presence")) { g_settings.online_presence = atoi(val) != 0; continue; }
         if (!strcmp(key, "battle_poll")) { g_settings.battle_poll = atoi(val) != 0; continue; }
         if (!strcmp(key, "battle_seen")) { g_settings.battle_seen = atoi(val); continue; }
+        if (!strcmp(key, "shiny_intro_seen")) { g_settings.shiny_intro_seen = atoi(val) != 0; continue; }
         if (!strcmp(key, "net_redirect_host")) { strlcpy(g_settings.net_redirect_host, val, sizeof g_settings.net_redirect_host); continue; }
         if (!strcmp(key, "net_ca_file")) { strlcpy(g_settings.net_ca_file, val, sizeof g_settings.net_ca_file); continue; }
         if (!strcmp(key, "launcher_language")) {
@@ -526,6 +527,9 @@ void settings_load(void) {
         else if (!strcmp(key, "nuzlocke_watermark")) g_settings.nuzlocke_watermark = atoi(val) != 0;
         else if (!strcmp(key, "exp_share")) g_settings.exp_share = atoi(val) != 0;
         else if (!strcmp(key, "sv_iv_judge")) g_settings.sv_iv_judge = atoi(val) != 0;
+        else if (!strcmp(key, "sv_shiny_sound")) g_settings.sv_shiny_sound = atoi(val) != 0;
+        else if (!strcmp(key, "sv_shiny_notice")) g_settings.sv_shiny_notice = atoi(val) != 0;
+        else if (!strcmp(key, "sv_shiny_sparkle")) g_settings.sv_shiny_sparkle = atoi(val) != 0;
         else if (!strcmp(key, "battle_tower_mode")) { int n = atoi(val); g_settings.battle_tower_mode = n < 0 || n > 4 ? 0 : n; }
         else if (!strcmp(key, "sv_shiny_rate")) { int n = atoi(val); g_settings.sv_shiny_rate = n < 1 ? 1 : n > 4096 ? 4096 : n; }
         else if (!strcmp(key, "sv_shiny_rate_violet")) { int n = atoi(val); g_settings.sv_shiny_rate_violet = n < 1 ? 1 : n > 4096 ? 4096 : n; saw_sv_rate_violet = true; }
@@ -745,6 +749,9 @@ static bool write_settings(FILE *f) {
     fprintf(f, "nuzlocke_watermark = %d\n", g_settings.nuzlocke_watermark);
     fprintf(f, "exp_share = %d\n", g_settings.exp_share);
     fprintf(f, "sv_iv_judge = %d\n", g_settings.sv_iv_judge);
+    fprintf(f, "sv_shiny_sound = %d\n", g_settings.sv_shiny_sound);
+    fprintf(f, "sv_shiny_notice = %d\n", g_settings.sv_shiny_notice);
+    fprintf(f, "sv_shiny_sparkle = %d\n", g_settings.sv_shiny_sparkle);
     fprintf(f, "battle_tower_mode = %d\n", g_settings.battle_tower_mode);
     fprintf(f, "sv_tera_raid_shiny = %d\n", g_settings.sv_tera_raid_shiny);
     fprintf(f, "sv_trade_evo_level = %d\n", g_settings.sv_trade_evo_level);
@@ -863,9 +870,10 @@ static bool write_settings(FILE *f) {
     if (g_settings.game_dir_scarlet[0]) fprintf(f, "game_dir_scarlet = %s\n", g_settings.game_dir_scarlet);
     fprintf(f, "mods_order = %s\nmods_off = %s\nmods_violet_off = %s\nmods_scarlet_off = %s\n",
             g_settings.mods_order, g_settings.mods_off, g_settings.mods_violet_off, g_settings.mods_scarlet_off);
-    fprintf(f, "net_enabled = %d\nnet_redirect_host = %s\nnet_ca_file = %s\nonline_presence = %d\nbattle_poll = %d\nbattle_seen = %d\n",
+    fprintf(f, "net_enabled = %d\nnet_redirect_host = %s\nnet_ca_file = %s\nonline_presence = %d\nbattle_poll = %d\nbattle_seen = %d\nshiny_intro_seen = %d\n",
             g_settings.net_enabled, g_settings.net_redirect_host, g_settings.net_ca_file, g_settings.online_presence,
-            g_settings.battle_poll, g_settings.battle_seen);
+            g_settings.battle_poll, g_settings.battle_seen,
+            g_settings.shiny_intro_seen);
     bool ok = !ferror(f);
     return fclose(f) == 0 && ok;
 }

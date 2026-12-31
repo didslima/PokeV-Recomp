@@ -165,7 +165,7 @@ static uint64_t field_table(uint64_t t, const char *name) {
 typedef struct { uint64_t v, tag; } LuaValue;
 // f(args...); false: an error in the script. On a copy of this thread's registers and further down its stack: the hook is
 // in the middle of a function of the game's
-static bool lua_run(uint64_t L, const uint8_t *f, const LuaValue *args, int n) {
+static bool lua_call_1(uint64_t L, const uint8_t *f, const LuaValue *args, int n, LuaValue *out) {  // (out: NULL, no result)
     bool trusted = false;
     Cpu *c = kernel_diag_cpu(&trusted), *mine = trusted ? malloc(sizeof(Cpu)) : NULL;
     if (!mine) return false;
@@ -177,12 +177,16 @@ static bool lua_run(uint64_t L, const uint8_t *f, const LuaValue *args, int n) {
     *top = was + 16 * (uint64_t)(n + 1);
     mine->x[0] = L, mine->x[1] = (uint64_t)n;
     for (int i = 2; i < 6; i++) mine->x[i] = 0;  // (no result, no handler, no continuation)
+    mine->x[2] = out != NULL;
     guest_call(mine, LUA_PCALLK);
     bool ok = !(uint32_t)mine->x[0];
     if (!ok) *top -= 16;  // (the error's message)
+    else if (out) *top -= 16, memcpy(out, (const void *)(uintptr_t)*top, 9);
     free(mine);
     return ok;
 }
+static bool lua_run(uint64_t L, const uint8_t *f, const LuaValue *args, int n) { return lua_call_1(L, f, args, n, NULL); }
+bool rt_sv_lua_run(uint64_t L, const uint8_t *f, const LuaValue *args, int n, LuaValue *out) { return lua_call_1(L, f, args, n, out); }
 // The nth open view of this class (from 0), 0: none. The scripts keep every open view in a map, C3B0...S3AB....h, in either part of the table
 uint64_t rt_sv_view(uint64_t globals, const char *cls, int nth) {
     uint64_t map = field_table(field_table(field_table(globals, "C3B091777E3EC94A5"), "S3AB27FFAF33EFD2D"), "h");

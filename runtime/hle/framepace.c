@@ -260,7 +260,9 @@ void rt_sv_lua_call(uint64_t L) {
     bool crossver = rt_sv_cross_version_wants_scripts();
     extern bool rt_sv_opposite_wants_scripts(void);
     bool opposite = rt_sv_opposite_wants_scripts();
-    if (!prologue && !nuzlocke && !mark && !wait && !crossver && !opposite) return;
+    extern bool rt_sv_shiny_sparkle_wants_scripts(void);
+    bool sparkle = rt_sv_shiny_sparkle_wants_scripts();  // (sv_shiny_sparkle.c)
+    if (!prologue && !nuzlocke && !mark && !wait && !crossver && !opposite && !sparkle) return;
     const uint8_t *reg = (const uint8_t *)(uintptr_t)(*(const uint64_t *)(uintptr_t)(L + 0x18) + 0x40);  // (as below)
     if ((reg[8] & 0x0f) != 5) return;
     uint64_t r = *(const uint64_t *)reg;
@@ -280,6 +282,8 @@ void rt_sv_lua_call(uint64_t L) {
     if (crossver) rt_sv_cross_version_script(L, *(const uint64_t *)gl);
     extern void rt_sv_opposite_script(uint64_t L, uint64_t globals);
     if (opposite) rt_sv_opposite_script(L, *(const uint64_t *)gl);
+    extern void rt_sv_shiny_sparkle_script(uint64_t L, uint64_t globals);
+    if (sparkle) rt_sv_shiny_sparkle_script(L, *(const uint64_t *)gl);
 }
 void rt_sv_lua_frame_time(uint64_t L) {
     static int on = -1;
@@ -343,6 +347,8 @@ static uint8_t *lua_index(uint64_t t, long i) {  // (Lua 5.4: t[i], array part, 
     }
     return NULL;
 }
+static const uint8_t *lua_method(uint64_t t, const char *name);
+const uint8_t *rt_lua_method(uint64_t t, const char *name) { return lua_method(t, name); }  // (sv_shiny_sparkle.c)
 static const uint8_t *lua_method(uint64_t t, const char *name) {  // (t.name, through the metatables' __index tables)
     for (int depth = 0; t && depth < 8; depth++) {
         const uint8_t *v = rt_lua_find(t, name);

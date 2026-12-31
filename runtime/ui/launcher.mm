@@ -77,6 +77,7 @@ extern "C" {
 #include "settings.h"
 #include "../hle/sv_battle_tower.h"
 #include "../hle/sv_hisui_forms.h"
+#include "../hle/sv_shiny_sparkle.h"
 #include "../hle/sv_opposite_legendary.h"
 #include "input_bind.h"
 #include "xbox_attack_layout.h"
@@ -2141,6 +2142,19 @@ static CheatEntry g_cheats[] = {
      "Tera Raids normais de Paldea, offline: o Pokémon da raid é shiny. Mesma espécie, estrelas e Tera Type; IVs, "
      "natureza, habilidade e tamanho são os da versão shiny. Não vale para raids de evento ou pretas, exceto o Walking Wake e o Iron Leaves do aprimoramento (a partir da próxima abertura do jogo).",
      false, 0, 0, true, 0, false, false, true},
+    // Shiny Alert: g_settings.sv_shiny_alert (runtime/hle/sv_shiny_alert.c), also in F1 > Cheats.
+    {"shiny_sound", CHEAT_CAT_SHINY, "Shiny sound", "Som de shiny",
+     "A soft chime when a wild Pokémon appears shiny, at most one every 4 seconds. It may still be out of sight. Not raids, eggs or fixed encounters.",
+     "Um som suave quando um Pokémon selvagem aparece shiny, no máximo um a cada 4 segundos. Ele ainda pode estar fora de vista. Não vale para raids, ovos nem encontros fixos.",
+     false, 0, 0, true, 0, false, false, true},
+    {"shiny_notice", CHEAT_CAT_SHINY, "Shiny message", "Aviso de shiny na tela",
+     "A notice in the top right corner when a wild Pokémon appears shiny, at most one every 4 seconds. Leave it off if you play with a high shiny rate.",
+     "Um aviso no canto superior direito quando um Pokémon selvagem aparece shiny, no máximo um a cada 4 segundos. Deixe desligado se joga com a chance de shiny alta.",
+     false, 0, 0, true, 0, false, false, true},
+    {"shiny_sparkle", CHEAT_CAT_SHINY, "Shiny sparkle", "Brilho no shiny",
+      "A sparkle over a wild Pokémon that is shiny, for as long as it is there (in battle too). Pokémon that appear after this is turned on.",
+      "Um brilho sobre o Pokémon selvagem que é shiny, enquanto ele estiver lá (na batalha também). Vale para os que aparecerem depois de ligar.",
+      false, 0, 0, true, 0, false, false, true},
     // Exp. Share toggle: g_settings.exp_share (runtime/sv_plugin.c), also in F1 > Cheats. Forced off in Nuzlocke.
     {"exp_share", CHEAT_CAT_TRAINING, "Exp. Share", "Exp. Share",
      "Share battle experience with the whole party (on by default). Turn off so only Pokémon that enter battle earn experience. Off in Nuzlocke mode unless that rule is turned off.",
@@ -2157,6 +2171,9 @@ static bool *cheat_runtime_flag(const CheatEntry &c) {
     if (!strcmp(c.id, "tera_raid_shiny")) return &g_settings.sv_tera_raid_shiny;
     if (!strcmp(c.id, "trade_evolution")) return &g_settings.sv_trade_evo_level;
     if (!strcmp(c.id, "exp_share")) return &g_settings.exp_share;
+    if (!strcmp(c.id, "shiny_sound")) return &g_settings.sv_shiny_sound;
+    if (!strcmp(c.id, "shiny_notice")) return &g_settings.sv_shiny_notice;
+    if (!strcmp(c.id, "shiny_sparkle")) return &g_settings.sv_shiny_sparkle;
     return &g_settings.sv_higher_shiny_rate;
 }
 extern "C" uint32_t rt_sv_shiny_rate_effective(int enabled, long multiplier);  // (runtime/hle/sv_shiny_rate.c)
@@ -3457,6 +3474,36 @@ static launcher::LauncherAppState::ScenePrep hisui_table_step(launcher::Launcher
     }
     controller.set_hisui_table(controller.state().active_game, prep);
     return prep;
+}
+
+// The sparkle over a wild shiny (F1 > Cheats; runtime/hle/sv_shiny_sparkle.c): its templates, made from the player's
+// romfs.bin into cache/shiny_sparkle/ by zaprompts --shiny-sparkle, with the option on or off (the menu turns it on in
+// game). Once per game folder and run. Called every frame.
+static void shiny_sparkle_step(void) {
+    static PlatProc proc;
+    static std::string root;
+    if (proc) {
+        int r = plat_proc_wait(proc, false);
+        if (r >= 0) {
+            proc = NULL;
+            log_err("[launcher] shiny sparkle: %s (%d)\n", sv_sparkle_made() ? "made" : "NOT made, see its .log", r);
+        }
+    } else if (root != g_root) {
+        const bool packed = file_exists(g_root + "/romfs.bin");
+        if (!packed && !file_exists(g_root + "/romfs/arc/data.trpfs")) return;  // (no game there yet)
+        root = g_root;
+        if (sv_sparkle_made()) return;
+        char tool[1100];
+        std::string romfs = g_root + (packed ? "/romfs.bin" : "/romfs");
+        if (!rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool)) {
+            log_err("[launcher] shiny sparkle: no zaprompts here\n");
+            return;
+        }
+        mkdir("cache", 0755), mkdir(SV_SPARKLE_DIR, 0755);
+        const char *argv[] = {tool, "--romfs", romfs.c_str(), "--shiny-sparkle", SV_SPARKLE_DIR, NULL};
+        proc = plat_spawn(argv, SV_SPARKLE_DIR ".log", false);
+        log_err("[launcher] shiny sparkle: %s\n", proc ? "being made" : "zaprompts didn't start");
+    }
 }
 
 static uint64_t party_texture(const void *rgba, int w, int h) {
@@ -4884,6 +4931,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     battle_tower_kick();
                     opposite_scene_step(controller);
                     hisui_table_step(controller);
+                    shiny_sparkle_step();
                 }
 
                 launcher::views::AppShellCallbacks shell_cb;
@@ -5087,6 +5135,9 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     if (id == "tera_raid_shiny") return g_settings.sv_tera_raid_shiny;
                     if (id == "trade_evolution") return g_settings.sv_trade_evo_level;
                     if (id == "exp_share") return g_settings.exp_share;
+                    if (id == "shiny_sound") return g_settings.sv_shiny_sound;
+                    if (id == "shiny_notice") return g_settings.sv_shiny_notice;
+                    if (id == "shiny_sparkle") return g_settings.sv_shiny_sparkle;
                     if (id == "iv_judge") return g_settings.sv_iv_judge;
                     return false;
                 };
@@ -5105,6 +5156,15 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                         settings_save();
                     } else if (id == "exp_share") {
                         g_settings.exp_share = on;
+                        settings_save();
+                    } else if (id == "shiny_sound") {
+                        g_settings.sv_shiny_sound = on;
+                        settings_save();
+                    } else if (id == "shiny_notice") {
+                        g_settings.sv_shiny_notice = on;
+                        settings_save();
+                    } else if (id == "shiny_sparkle") {
+                        g_settings.sv_shiny_sparkle = on;
                         settings_save();
                     } else if (id == "iv_judge") {
                         g_settings.sv_iv_judge = on;

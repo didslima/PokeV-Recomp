@@ -102,6 +102,19 @@ extern "C" void menu_notice(const char *text, int seconds) {
     g_notice_until = SDL_GetTicks() + (uint64_t)seconds * 1000;
 }
 
+// The Shiny Alert's notice (runtime/hle/sv_shiny_alert.c): our own panel in the top right corner, where the game puts its
+// notices (the game's own can't say it: its lines are all in its message files)
+static char g_shiny_text[160];
+static std::atomic<uint64_t> g_shiny_from{0}, g_shiny_until{0};
+extern "C" void menu_shiny_notice(const char *text, int seconds) {
+    pthread_mutex_lock(&q_lock);
+    snprintf(g_shiny_text, sizeof g_shiny_text, "%s", text);
+    pthread_mutex_unlock(&q_lock);
+    uint64_t now = SDL_GetTicks();
+    if (now >= g_shiny_until.load()) g_shiny_from = now;  // (one still up stays where it is)
+    g_shiny_until = now + (uint64_t)seconds * 1000;
+}
+
 bool menu_is_open(void) { return g_open.load(); }
 static void set_open(bool open);
 extern "C" void menu_test_open(void) {
@@ -1559,6 +1572,16 @@ static void sv_cheats_draw(float scale) {
                   "Those that need an item must still be holding it.",
                   "Pokémon que evoluem por troca (Haunter, Scyther, Slowpoke, Porygon...) passam a evoluir ao subir de nível. "
                   "Os que precisam de um item ainda têm que estar segurando ele."));
+    opt_section(TR("Shiny", "Shiny"));
+    opt_toggle(TR("Shiny sound", "Som de shiny"), &g_settings.sv_shiny_sound, false,  // (runtime/hle/sv_shiny_alert.c)
+               TR("A soft chime when a wild Pokémon appears shiny, at most one every 4 seconds. It may still be out of sight. Not raids, eggs or fixed encounters.",
+                  "Um som suave quando um Pokémon selvagem aparece shiny, no máximo um a cada 4 segundos. Ele ainda pode estar fora de vista. Não vale para raids, ovos nem encontros fixos."));
+    opt_toggle(TR("Shiny message", "Aviso de shiny na tela"), &g_settings.sv_shiny_notice, false,
+               TR("A notice in the top right corner when a wild Pokémon appears shiny, at most one every 4 seconds. Leave it off if you play with a high shiny rate.",
+                  "Um aviso no canto superior direito quando um Pokémon selvagem aparece shiny, no máximo um a cada 4 segundos. Deixe desligado se joga com a chance de shiny alta."));
+    opt_toggle(TR("Shiny sparkle", "Brilho no shiny"), &g_settings.sv_shiny_sparkle, false,  // (runtime/hle/sv_shiny_sparkle.c)
+               TR("A sparkle over a wild Pokémon that is shiny, for as long as it is there (in battle too). Pokémon that appear after this is turned on.",
+                  "Um brilho sobre o Pokémon selvagem que é shiny, enquanto ele estiver lá (na batalha também). Vale para os que aparecerem depois de ligar."));
     opt_section(TR("Boxes", "Caixas"));
     opt_toggle(TR("Judge with numbers", "Avaliação com números"), &g_settings.sv_iv_judge, false,  // (runtime/hle/sv_iv_judge.c)
                TR("The Boxes' Judge from the start of the game, with each individual value (IV) as a number, 0 to 31, "
@@ -2508,6 +2531,43 @@ static void nuzlocke_mark_draw(const ImVec2 &display) {
                                                  IM_COL32(255, 255, 255, (int)(NUZLOCKE_MARK_ALPHA * 255 + 0.5f)));
 }
 
+// It slides in from the right and fades away; the ✨ sign before the words
+// (three four-pointed sparkles, drawn: the fonts have no emoji)
+static void sparkle(ImDrawList *dl, ImVec2 c, float r, ImU32 col) {
+    const float t = r * 0.24f;  // (the waist)
+    const ImVec2 p[8] = {{c.x, c.y - r}, {c.x + t, c.y - t}, {c.x + r, c.y}, {c.x + t, c.y + t},
+                         {c.x, c.y + r}, {c.x - t, c.y + t}, {c.x - r, c.y}, {c.x - t, c.y - t}};
+    dl->AddConcavePolyFilled(p, 8, col);
+}
+static void shiny_draw(const ImVec2 &display, float scale) {
+    char text[sizeof g_shiny_text];
+    pthread_mutex_lock(&q_lock);
+    memcpy(text, g_shiny_text, sizeof text);
+    pthread_mutex_unlock(&q_lock);
+    const uint64_t now = SDL_GetTicks(), from = g_shiny_from.load(), until = g_shiny_until.load();
+    if (now >= until) return;
+    float in = fminf((now - from) / 250.0f, 1.0f), a = fminf((until - now) / 300.0f, 1.0f);
+    in = 1.0f - (1.0f - in) * (1.0f - in);  // (eases into place)
+    ImFont *font = ImGui::GetFont();
+    const float size = ImGui::GetFontSize() * 0.85f, pad = 9 * scale, star = size * 0.7f;
+    const ImVec2 ts = font->CalcTextSizeA(size, FLT_MAX, display.x * 0.4f, text);
+    const float w = pad * 3 + star * 2 + ts.x, h = pad * 2 + fmaxf(ts.y, star * 2);
+    float y = 12 * scale;
+    if (g_settings.show_fps || perfmon_get_mode() == 1) y += size + 20 * scale;  // (under the FPS counter)
+    const float x = display.x - (w + 12 * scale) * in;
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    const int alpha = (int)(255 * a);
+    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), IM_COL32(16, 22, 36, alpha * 225 / 255), h / 2);
+    dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), IM_COL32(255, 210, 74, alpha), h / 2, 0, 2 * scale);
+    const ImVec2 c(x + pad + star, y + h / 2);
+    const ImU32 gold = IM_COL32(255, 214, 80, alpha);
+    sparkle(dl, ImVec2(c.x + star * 0.22f, c.y + star * 0.12f), star * 0.78f, gold);
+    sparkle(dl, ImVec2(c.x - star * 0.62f, c.y - star * 0.5f), star * 0.42f, gold);
+    sparkle(dl, ImVec2(c.x - star * 0.55f, c.y + star * 0.62f), star * 0.3f, gold);
+    dl->AddText(font, size, ImVec2(x + pad * 2 + star * 2, y + (h - ts.y) / 2), IM_COL32(255, 255, 255, alpha), text, nullptr,
+                display.x * 0.4f);
+}
+
 // Whether menu_render draws anything: the menu, the keyboard, an overlay (FPS, inventory, tracker, chaos, race, a
 // pickup card).
 static bool render_needed(bool open, bool kbd, bool inv, bool trk, bool trkd, bool chaos, bool race, bool flyin) {
@@ -2542,11 +2602,12 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     bool nuz = !open && rt_sv_nuzlocke_screen();
     bool pro = !open && !nuz && rt_sv_prologue_screen();
     bool notice = SDL_GetTicks() < g_notice_until.load();  // (menu_notice: a line at the bottom for a few seconds)
+    const bool shiny = SDL_GetTicks() < g_shiny_until.load();  // (menu_shiny_notice)
     bool race = race_overlay_wanted();  // (run timer, race seed hash: race_overlay.mm)
     bool flyin = pickup_flyin_wanted() && !open;  // (a silent pickup's card)
     const bool mark = !open && !kbd && !nuz && !pro && rt_sv_nuzlocke_mark_wanted();  // (the Nuzlocke mode's, in the corner)
     const int ff = open ? 1 : ff_factor();  // (fast forward held: its mark in the corner)
-    if (!render_needed(open, kbd, inv, trk, trkd, chaos, race, flyin) && !notice && !nuz && !pro && !mark && ff <= 1) {
+    if (!render_needed(open, kbd, inv, trk, trkd, chaos, race, flyin) && !notice && !shiny && !nuz && !pro && !mark && ff <= 1) {
         if (g_inited) { pthread_mutex_lock(&q_lock); q_events.clear(); pthread_mutex_unlock(&q_lock); }
         g_ov_same = 0;  // (shown again: built afresh first)
         return;
@@ -2581,7 +2642,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         char rk[64];
         // (only the FPS counter, the run timer and the Nuzlocke mark; no line of text up - it isn't in the key, and one that came
         // with the counter on was never seen; input only reaches ImGui while the menu or the name entry is up)
-        if (!open && !kbd && !nuz && !pro && !notice && !inv && !trk && !trkd && !chaos && !flyin && !perfmon_get_mode() && race_overlay_key(rk, sizeof rk)) {
+        if (!open && !kbd && !nuz && !pro && !notice && !shiny && !inv && !trk && !trkd && !chaos && !flyin && !perfmon_get_mode() && race_overlay_key(rk, sizeof rk)) {
             pthread_mutex_lock(&q_lock);
             bool events = !q_events.empty();
             pthread_mutex_unlock(&q_lock);
@@ -2646,6 +2707,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
 
     if (mark) nuzlocke_mark_draw(io.DisplaySize);
     perfmon_draw(io.DisplaySize, scale);
+    if (shiny) shiny_draw(io.DisplaySize, scale);
 
     if (ff > 1) {  // fast forward: two triangles and the speed, top left (drawn: the font has no such sign)
         ImDrawList *dl = ImGui::GetForegroundDrawList();
