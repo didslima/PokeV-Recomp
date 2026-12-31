@@ -97,7 +97,7 @@ public static class SaveCheatEngine
                 Console.WriteLine("error: --query cannot be combined with --apply/--remove");
                 return 1;
             }
-            var q = QueryFile(savePath, gameSlot, queryId);
+            var q = queryId == ClothingEngine.Id ? ClothingEngine.Query(savePath, gameSlot) : QueryFile(savePath, gameSlot, queryId);
             if (!q.Success)
             {
                 Console.WriteLine($"error: {q.Message}");
@@ -117,7 +117,17 @@ public static class SaveCheatEngine
             return 1;
         }
 
-        var result = ApplyToFile(savePath, gameSlot, specs);
+        var clothing = specs.FirstOrDefault(s => s.Id == ClothingEngine.Id);
+        if (clothing is not null && specs.Any(s => s != clothing && s.Id != ClothingEngine.NoId && s.Id != ClothingEngine.WantId)
+            || clothing is null && specs.Any(s => s.Id == ClothingEngine.NoId || s.Id == ClothingEngine.WantId))
+        {
+            Console.WriteLine("error: the clothing cheat is applied on its own");
+            return 1;
+        }
+        int Colours(string id) => specs.FirstOrDefault(s => s.Id == id)?.Quantity ?? 0;
+        var result = clothing is not null ? ClothingEngine.Apply(savePath, gameSlot, clothing.Quantity,
+                                                                 Colours(ClothingEngine.NoId), Colours(ClothingEngine.WantId))
+                                          : ApplyToFile(savePath, gameSlot, specs);
         if (!result.Success)
         {
             Console.WriteLine($"error: {result.Message}");
@@ -142,6 +152,26 @@ public static class SaveCheatEngine
                 error = $"invalid quantity in '{raw}'";
                 return false;
             }
+        }
+        if (id == ClothingEngine.Id)  // (its "quantity" is the choice: ClothingEngine.SpecBase)
+        {
+            if (qty < ClothingEngine.SpecBase || qty >= ClothingEngine.SpecBase * 2)
+            {
+                error = $"invalid clothing choice in '{raw}'";
+                return false;
+            }
+            spec = new CheatSpec(id, qty);
+            return true;
+        }
+        if (id == ClothingEngine.NoId || id == ClothingEngine.WantId)
+        {
+            if (qty < ClothingEngine.ColourBase || qty >= ClothingEngine.ColourBase * 2)
+            {
+                error = $"invalid colours in '{raw}'";
+                return false;
+            }
+            spec = new CheatSpec(id, qty);
+            return true;
         }
         if (id != "all_tms" && !ItemCheats.ContainsKey(id))
         {

@@ -368,6 +368,206 @@ void render_mods_subtab(LauncherController &ctrl, const ui_design::FontSet &font
     ui::card_end();
 }
 
+constexpr int kClothingTab = N_CHEAT_CATS;
+
+// A "?" after a heading, with the explanation in its tooltip (pointed at, or reached with the gamepad).
+void clothing_help(const char *id, const char *text) {
+    const auto &t = ui_design::tokens();
+    const float side = ImGui::GetFontSize() * 1.25f;
+    ImGui::SameLine(0.0f, ui_design::sc(8.0f));
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ui_invisible_button(id, ImVec2(side, side), ImGuiButtonFlags_EnableNav);
+    const bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const ImVec2 m(p.x + side * 0.5f, p.y + side * 0.5f);
+    const ImU32 col = ui_design::to_u32(hot ? t.text_primary : t.text_muted);
+    dl->AddCircle(m, side * 0.5f, col, 0, ui_design::sc(1.5f));
+    const ImVec2 q = ImGui::CalcTextSize("?");
+    dl->AddText(ImVec2(m.x - q.x * 0.5f, m.y - q.y * 0.5f), col, "?");
+    if (hot) {
+        ImGui::BeginTooltip();
+        ImGui::PushTextWrapPos(ui_design::sc(420.0f));
+        ImGui::TextUnformatted(text);
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
+}
+
+// One of a colour tile's two marks, lit while it is the colour's taste; a second click goes back to neutral.
+bool clothing_mark(const char *id, bool heart, bool lit, bool enabled, const char *tip) {
+    const auto &t = ui_design::tokens();
+    const float side = ui_design::sc(30.0f);
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::BeginDisabled(!enabled);
+    const bool clicked = ui_invisible_button(id, ImVec2(side, side), ImGuiButtonFlags_EnableNav);
+    const bool hot = enabled && (ImGui::IsItemHovered() || ImGui::IsItemFocused());
+    ImGui::EndDisabled();
+    if (hot) ImGui::SetTooltip("%s", tip);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const ImVec2 m(p.x + side * 0.5f, p.y + side * 0.5f);
+    const ImU32 on = heart ? IM_COL32(236, 84, 128, 255) : IM_COL32(232, 72, 72, 255);
+    if (lit) dl->AddCircleFilled(m, side * 0.5f, (on & ~IM_COL32_A_MASK) | IM_COL32(0, 0, 0, 60));
+    if (enabled && ImGui::GetIO().NavVisible && ImGui::IsItemFocused())  // (the gamepad's place; a click leaves no ring)
+        dl->AddCircle(m, side * 0.5f, ui_design::to_u32(t.text_primary), 0, ui_design::sc(1.5f));
+    const ImU32 col = lit ? on : ui_design::to_u32(t.text_muted);
+    const float u = side / 30.0f;
+    if (!heart) {
+        const float a = 6.0f * u, w = 2.6f * u;
+        dl->AddLine(ImVec2(m.x - a, m.y - a), ImVec2(m.x + a, m.y + a), col, w);
+        dl->AddLine(ImVec2(m.x + a, m.y - a), ImVec2(m.x - a, m.y + a), col, w);
+    } else {
+        // From the point at the bottom up round each lobe to the dip between them; filled when lit, outlined when not.
+        const ImVec2 bottom(m.x, m.y + 8.0f * u), dip(m.x, m.y - 3.5f * u);
+        dl->PathClear();
+        dl->PathLineTo(bottom);
+        dl->PathBezierCubicCurveTo(ImVec2(m.x - 15.0f * u, m.y - 1.0f * u), ImVec2(m.x - 6.0f * u, m.y - 13.0f * u), dip);
+        dl->PathBezierCubicCurveTo(ImVec2(m.x + 6.0f * u, m.y - 13.0f * u), ImVec2(m.x + 15.0f * u, m.y - 1.0f * u), bottom);
+        if (lit) dl->PathFillConcave(col);
+        else dl->_Path.pop_back(), dl->PathStroke(col, ImDrawFlags_Closed, 2.0f * u);  // (its end is its start)
+    }
+    return clicked;
+}
+
+void clothing_colour_tile(int colour, ClothingChoice &choice, float width, bool enabled) {
+    const auto &t = ui_design::tokens();
+    const ClothingTaste taste = choice.taste(colour);
+    const float height = ui_design::sc(42.0f), pad = ui_design::sc(10.0f), side = ui_design::sc(30.0f);
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::BeginGroup();
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const ImVec2 q(p.x + width, p.y + height);
+    const float round = ui_design::sc(ui_design::RAD_MD);
+    const ImU32 edge = ui_design::to_u32(ImVec4(t.text_muted.x, t.text_muted.y, t.text_muted.z, 0.25f));
+    dl->AddRect(p, q, edge, round, 0, ui_design::sc(1.5f));
+    const float r = ui_design::sc(7.0f), mid = p.y + height * 0.5f;
+    if (const unsigned rgb = kClothingColour[colour].rgb) {
+        dl->AddCircleFilled(ImVec2(p.x + pad + r, mid), r, IM_COL32((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, 255));
+        dl->AddCircle(ImVec2(p.x + pad + r, mid), r, ui_design::to_u32(t.text_muted));
+    }
+    const char *name = UI_TR(kClothingColour[colour].name_en, kClothingColour[colour].name_pt);
+    const float text_x = p.x + pad + (kClothingColour[colour].rgb ? r * 2.0f + ui_design::sc(8.0f) : 0.0f);
+    const float marks_x = q.x - side * 2.0f - ui_design::sc(8.0f);
+    dl->PushClipRect(ImVec2(text_x, p.y), ImVec2(marks_x, q.y), true);
+    dl->AddText(ImVec2(text_x, mid - ImGui::GetFontSize() * 0.5f),
+                ui_design::to_u32(enabled && taste != ClothingTaste::No ? t.text_primary : t.text_muted), name);
+    dl->PopClipRect();
+
+    ImGui::SetCursorScreenPos(ImVec2(marks_x, mid - side * 0.5f));
+    if (clothing_mark("##cloth_no", false, taste == ClothingTaste::No, enabled, UI_TR("No", "Não quero")))
+        choice.set_taste(colour, taste == ClothingTaste::No ? ClothingTaste::Neutral : ClothingTaste::No);
+    ImGui::SetCursorScreenPos(ImVec2(marks_x + side + ui_design::sc(4.0f), mid - side * 0.5f));
+    if (clothing_mark("##cloth_want", true, taste == ClothingTaste::Want, enabled, UI_TR("Want", "Quero")))
+        choice.set_taste(colour, taste == ClothingTaste::Want ? ClothingTaste::Neutral : ClothingTaste::Want);
+    ImGui::SetCursorScreenPos(p);
+    ImGui::Dummy(ImVec2(width, height));
+    ImGui::EndGroup();
+}
+
+// The wardrobe: a box per category (ticked: its items are unlocked; unticked: what the cheat added is taken back out), and
+// for each colour whether it is wanted, fine or never added. The counts follow the boxes before anything is written.
+void render_clothing_card(const ui_design::FontSet &fonts, const ToolsViewCallbacks &cb, GameSlot slot,
+                          const CheatWorkflowSnapshot &wf, bool has_save, bool busy) {
+    const auto &t = ui_design::tokens();
+    const int sidx = slot_index(slot);
+    const ClothingState &st = wf.clothing[sidx];
+    // The boxes follow the save until the player changes one; a save read again sets them again.
+    static ClothingChoice choices[kGameSlotCount];
+    static bool read[kGameSlotCount];
+    if (!st.valid) {
+        read[sidx] = false;
+        choices[sidx] = ClothingChoice{};
+    } else if (!read[sidx]) {
+        read[sidx] = true;
+        choices[sidx] = st.choice;
+    }
+    ClothingChoice &choice = choices[sidx];
+    const bool en = has_save && !busy && st.valid && cb.cheat_workflow != nullptr;
+    const auto text = [&](bool on, const char *s) {
+        ImGui::TextColored(on ? t.text_primary : t.text_muted, "%s", s);
+    };
+
+    if (ui::card_begin("##tools_cheats_clothing", ImVec2(0.0f, 0.0f), std::nullopt, ImGuiWindowFlags_NoScrollbar)) {
+        text(true, UI_TR("Unlock clothing", "Desbloquear roupas"));
+        clothing_help("##cloth_help", UI_TR(
+            "Tick the categories you want in your wardrobe and press Apply. Unticking one takes out only what this cheat "
+            "added: what you bought or were given stays, and so does what you're wearing.",
+            "Marque as categorias que quer no guarda-roupa e clique em Aplicar. Desmarcar tira só o que este cheat "
+            "adicionou: o que você comprou ou ganhou continua, e o que está vestindo também."));
+        ImGui::Spacing();
+
+        // The colours first: the counts beside the categories below are what they leave. All of them: nothing to pick.
+        const float x0 = ImGui::GetCursorPosX();
+        const float avail = ImGui::GetContentRegionAvail().x;
+        bool all_colours = !choice.one_colour;
+        if (ui::toggle_switch("##cloth_all_colours", &all_colours, en)) choice.one_colour = !all_colours;
+        ImGui::SameLine();
+        text(en, UI_TR("All colours", "Todas as cores"));
+        clothing_help("##all_help", UI_TR(
+            "On: every colour of every model is added. Off: one colour of each model, from the colours chosen below.",
+            "Ligado: entram todas as cores de todos os modelos. Desligado: uma cor de cada modelo, entre as escolhidas "
+            "abaixo."));
+        ImGui::Spacing();
+        if (choice.one_colour) {
+            text(true, UI_TR("Colours", "Cores"));
+            clothing_help("##colour_help", UI_TR(
+                "Heart: only the wanted colours come in.\n"
+                "Cross: that colour never comes in, even beside a wanted one.\n"
+                "Neither: it may come in.\n"
+                "No heart at all: any colour but the crossed ones.",
+                "Coração: só entram as cores desejadas.\n"
+                "X: essa cor nunca entra, mesmo junto de uma desejada.\n"
+                "Nenhum dos dois: pode entrar.\n"
+                "Nenhum coração marcado: qualquer cor, menos as com X."));
+            ImGui::Spacing();
+
+            // A tile per colour: its dot and name, then a cross (never) and a heart (wanted); neither lit is neutral.
+            // Five a row, fewer in a narrow window.
+            const float gap = ui_design::sc(8.0f), tile_min = ui_design::sc(190.0f);
+            const int colour_cols = std::clamp(static_cast<int>((avail + gap) / (tile_min + gap)), 1, 5);
+            const float tile_w = (avail - gap * static_cast<float>(colour_cols - 1)) / static_cast<float>(colour_cols);
+            for (int c = 0; c < kClothingColours; c++) {
+                if (c % colour_cols) ImGui::SameLine(x0 + (tile_w + gap) * static_cast<float>(c % colour_cols));
+                ImGui::PushID(100 + c);
+                clothing_colour_tile(c, choice, tile_w, en);
+                ImGui::PopID();
+            }
+        }
+        ui::divider(ui_design::SP_3);
+        const float cell = ui_design::sc(230.0f);
+        const int cols = std::max(1, static_cast<int>(avail / cell));
+        int total = 0;
+        for (int i = 0; i < kClothingCats; i++) {
+            if (i % cols) ImGui::SameLine(x0 + cell * static_cast<float>(i % cols));
+            ImGui::PushID(i);
+            bool on = (choice.cats >> i) & 1;
+            if (ui::toggle_switch("##cloth_cat", &on, en)) choice.cats ^= 1 << i;
+            ImGui::SameLine();
+            const int n = st.valid ? clothing_count(st, choice, i) : 0;
+            if (on) total += n;
+            char label[96];
+            std::snprintf(label, sizeof label, "%s  (%d)", UI_TR(kClothing[i].name_en, kClothing[i].name_pt), n);
+            text(en && on, label);
+            ImGui::PopID();
+        }
+        ImGui::Spacing();
+        char total_lbl[128];
+        std::snprintf(total_lbl, sizeof total_lbl,
+                      UI_TR("Items from this cheat in the wardrobe: %d", "Itens deste cheat no guarda-roupa: %d"), total);
+        text(true, total_lbl);
+        ImGui::Spacing();
+        const ui::GameCta cta(slot == GameSlot::Scarlet);
+        if (ui::button("##cloth_apply", UI_TR("Apply", "Aplicar"), ui::ButtonVariant::Primary, en)) {
+            read[sidx] = false;
+            cb.cheat_workflow->apply_cheats(slot,
+                                            {{kClothingId, clothing_spec(choice.cats, choice.one_colour)},
+                                             {kClothingNoId, clothing_colour_spec(choice.one_colour ? choice.no : 0)},
+                                             {kClothingWantId, clothing_colour_spec(choice.one_colour ? choice.want : 0)}},
+                                            "");
+        }
+    }
+    ui::card_end();
+}
+
 // ========================================================================= 2. Cheats
 void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fonts,
                           const ToolsViewCallbacks &cb) {
@@ -395,6 +595,7 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
     CheatWorkflowSnapshot wf_snap{};
     if (cb.cheat_workflow) {
         cb.cheat_workflow->refresh_shiny_charm(cheat_slot, false);
+        cb.cheat_workflow->refresh_clothing(cheat_slot);
         wf_snap = cb.cheat_workflow->snapshot();
     }
     const bool busy = wf_snap.apply_running || wf_snap.query_running || st.build.busy || st.save_op_busy || st.maintenance_busy;
@@ -446,15 +647,16 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
         ui::divider(ui_design::SP_3);
 
         // Category pills + Search + Apply all in category
-        const char *cats[N_CHEAT_CATS] = {
+        const char *cats[N_CHEAT_CATS + 1] = {
             UI_TR("All", "Todos"),
             UI_TR("Items", "Itens"),
             UI_TR("Training", "Treino"),
             UI_TR("TMs", "TMs"),
             UI_TR("Shiny Cheats", "Cheats de Shiny"),
             UI_TR("Gameplay", "Jogabilidade"),
+            UI_TR("Clothing", "Roupas"),  // (the wardrobe's card alone: kClothingTab)
         };
-        ui::subtab_bar("##cheat_cats", cats, N_CHEAT_CATS, &active_cat, cheat_slot == GameSlot::Scarlet);
+        ui::subtab_bar("##cheat_cats", cats, N_CHEAT_CATS + 1, &active_cat, cheat_slot == GameSlot::Scarlet);
 
         ImGui::Spacing();
         ui::search_bar("##cheat_search", search_buf, sizeof search_buf,
@@ -488,7 +690,16 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
 
     ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_4)));
 
+    // (not one of the catalog's rows: it has boxes of its own. The search box finds it by these words.)
+    std::string needle = search_buf;
+    for (char &ch : needle) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    const bool clothing_searched = needle.empty() ||
+        std::string("unlock clothing wardrobe fashion desbloquear roupas guarda-roupa").find(needle) != std::string::npos;
+    const bool clothing_shown = 
+        (active_cat == CHEAT_CAT_ALL && !needle.empty() && clothing_searched) || active_cat == kClothingTab;
+
     // Cheat entries list
+    if (active_cat != kClothingTab) {
     if (ui::card_begin("##tools_cheats_list", ImVec2(0.0f, 0.0f), std::nullopt, ImGuiWindowFlags_NoScrollbar)) {
         static bool exp_candies_expanded = false;
         const bool force_expand_candies = (search_buf[0] != '\0');
@@ -870,7 +1081,7 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
             ImGui::Dummy(ImVec2(1.0f, 0.0f));
             ImGui::PopID();
         }
-        if (shown == 0) {
+        if (shown == 0 && !clothing_shown) {
             ui::empty_state("##tools_cheats_empty", ui_design::Icon::Search,
                             UI_TR("No matching cheats", "Nenhum cheat encontrado"),
                             UI_TR("Try clearing the search box or switching to the All category.",
@@ -878,6 +1089,11 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
         }
     }
     ui::card_end();
+    }
+    if (clothing_shown) {
+        if (active_cat != kClothingTab) ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_4)));
+        render_clothing_card(fonts, cb, cheat_slot, wf_snap, has_save, busy);
+    }
 }
 
 // ========================================================================= 3. Battle Tower

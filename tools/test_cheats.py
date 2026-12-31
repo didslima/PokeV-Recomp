@@ -610,6 +610,95 @@ File.WriteAllBytes(Path.Combine(tmp, "shiny_violet_main"), MakeShinySave(GameVer
 File.WriteAllBytes(Path.Combine(tmp, "shiny_scarlet_main"), MakeShinySave(GameVersion.SL, true, false, false));
 File.WriteAllBytes(Path.Combine(tmp, "shiny_violet_complete_main"), MakeShinySave(GameVersion.VL, true, true, true));
 Console.WriteLine("ok   Shiny Charm toggle (Violet, Scarlet, with and without DLC, Pokédex gating, flags untouched)");
+
+// The clothing cheat (ClothingEngine): by category, one colour of each model or all, and taken back out again.
+{
+    uint[] wardrobe = { 0x860CD8FB, 0xCBA20ED5, 0x581667B1, 0x5D6F8110, 0x0221A618, 0xD186222E, 0x78FF2CB2, 0xED0AC675 };
+    static List<uint> Ids(string path, uint key)
+    {
+        var d = new SAV9SV(File.ReadAllBytes(path)).Accessor.GetBlock(key).Data;
+        var list = new List<uint>();
+        for (int o = 0; o + 8 <= d.Length; o += 8)
+        {
+            uint id = BinaryPrimitives.ReadUInt32LittleEndian(d[o..]);
+            if (id != 0xFFFF) list.Add(id);
+        }
+        return list;
+    }
+    var dir = Path.Combine(tmp, "wardrobe");
+    Directory.CreateDirectory(dir);
+    var main = Path.Combine(dir, "main");
+    var record = Path.Combine(dir, ClothingEngine.RecordName);
+    var made = new SAV9SV(MakeValidSave(GameVersion.VL, 100));
+    foreach (var key in wardrobe)
+    {
+        var d = made.Accessor.GetBlock(key).Data;
+        d.Clear();
+        for (int o = 0; o + 8 <= d.Length; o += 8) BinaryPrimitives.WriteUInt32LittleEndian(d[o..], 0xFFFF);
+    }
+    BinaryPrimitives.WriteUInt32LittleEndian(made.Accessor.GetBlock(0x860CD8FB).Data, 5002);  // a hat the player bought
+    var original = made.Write().ToArray();
+    File.WriteAllBytes(main, original);
+
+    int no = 0, want = 0;  // colour bits (ClothingTable)
+    void Dress(int cats, bool one)
+    {
+        var r = ClothingEngine.Apply(main, "violet", ClothingEngine.SpecBase | (one ? ClothingEngine.SpecOneColour : 0) | cats,
+                                     no, want);
+        Assert(r.Success, "clothing: " + r.Message);
+    }
+
+    Dress(1, true);  // hats, one colour of each
+    var hats = Ids(main, 0x860CD8FB);
+    var models = ClothingTable.Items.GroupBy(i => i.Id).ToDictionary(g => (uint)g.Key, g => g.First().Model);
+    Assert(hats.Count > 50 && hats.Select(i => models[i]).Distinct().Count() == hats.Count, "one colour of each model");
+    Assert(hats[0] == 5002, "the bought hat stays first");
+    Assert(Ids(main, 0xCBA20ED5).Count == 0, "an unticked category is not touched");
+    Assert(ClothingEngine.Query(main, "violet").Message.StartsWith($"state: cats=1 one=1 added={hats.Count - 1} no=0 want=0 pool=0:"), "query");
+
+    // Colours: none with a refused one, even beside a wanted one; with a wanted one, only items that have it.
+    var colours = ClothingTable.Items.GroupBy(i => i.Id).ToDictionary(g => (uint)g.Key, g => (int)g.First().Colours);
+    const int Blue = 1 << 5, Purple = 1 << 8;
+    Assert(colours.Values.Any(c => (c & Blue) != 0 && (c & Purple) == 0) && colours.Values.Any(c => (c & Purple) != 0), "colours");
+    no = Purple; want = Blue;
+    Dress(1, true);
+    var picked = Ids(main, 0x860CD8FB).Skip(1).ToList();
+    Assert(picked.All(i => (colours[i] & Purple) == 0), "one of each without the refused colour");
+    Assert(picked.Count > 30 && picked.All(i => (colours[i] & Blue) != 0), "only the wanted colour");
+    Assert(picked.Select(i => models[i]).Distinct().Count() == picked.Count, "still one of each");
+    Dress(1, false);
+    Assert(Ids(main, 0x860CD8FB).Skip(1).All(i => (colours[i] & Purple) == 0), "all colours but the refused one");
+    no = want = 0;
+
+    Dress(1, false);  // all colours
+    int all = Ids(main, 0x860CD8FB).Count;
+    Assert(all > 500, "all colours");
+
+    // Wearing one of the added hats: unticking leaves it, and the bought one.
+    var worn = ClothingTable.Items.First(i => i.Id == 5010);
+    var wearing = new SAV9SV(File.ReadAllBytes(main));
+    BinaryPrimitives.WriteUInt64LittleEndian(wearing.Accessor.GetBlock(0x64235B3D).Data[0x30..], worn.Worn);
+    File.WriteAllBytes(main, wearing.Write().ToArray());
+    Dress(0, true);
+    Assert(Ids(main, 0x860CD8FB).SequenceEqual(new uint[] { 5002, 5010 }), "only the bought and the worn hat left");
+
+    // Taken off: the next apply takes it too, and only the bought one is left.
+    var off = new SAV9SV(File.ReadAllBytes(main));
+    off.Accessor.GetBlock(0x64235B3D).Data.Clear();
+    File.WriteAllBytes(main, off.Write().ToArray());
+    Dress(0, true);
+    Assert(Ids(main, 0x860CD8FB).SequenceEqual(new uint[] { 5002 }), "the bought hat stays");
+    Assert(File.ReadAllBytes(main).SequenceEqual(original), "everything back: the save as it was");
+
+    // No record (or another trainer's): nothing counts as the cheat's, nothing is taken away.
+    Dress(255, false);
+    var full = File.ReadAllBytes(main);
+    File.WriteAllText(record, "v1 123456 0 one\n5001 5002\n");
+    Dress(0, true);
+    Assert(File.ReadAllBytes(main).SequenceEqual(full), "another trainer's record removes nothing");
+    Assert(!ClothingEngine.Apply(main, "scarlet", ClothingEngine.SpecBase).Success, "wrong game refused");
+    Console.WriteLine("ok   clothing cheat (categories, one colour of each, taken back, bought and worn pieces kept)");
+}
 '''
 
     with tempfile.TemporaryDirectory() as td:
