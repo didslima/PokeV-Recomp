@@ -607,7 +607,7 @@ static int tex_slot(Ctx *c, uint32_t index, int type, bool shadow, bool array) {
     t->shadow = shadow;
     t->is_array = array;
     int hs = ((int)index * 4 - 0x20) / 8;  // (the handle slot the renderer binds, exec.c shader_texture_object)
-    t->stencil = c->glsl && c->key && hs >= 0 && hs < 32 && ((c->key->stencil_slots >> hs) & 1);
+    t->stencil = (c->glsl || !shadow) && c->key && hs >= 0 && hs < 32 && ((c->key->stencil_slots >> hs) & 1);
     t->sint = c->glsl && c->key && hs >= 0 && hs < 32 && !t->stencil && ((c->key->sint_slots >> hs) & 1);
     return s;
 }
@@ -626,7 +626,9 @@ static const char *tex_type_name(int t) {
 
 // Write texture results: component mask selects which of r,g,b,a go to consecutive registers.
 static void write_tex_result(Ctx *c, int slot, const char *call, uint32_t mask, int d0, int d1, bool texs, bool f16) {
-    if (c->info->tex[slot].stencil) sp(&c->body, "    { float4 t = stc(%s);\n", call);  // (stencil: uint in .x)
+    // (MSL keeps the integers as they are: small values as float bits are denormals, which an Apple GPU may flush)
+    if (!c->glsl && (c->info->tex[slot].stencil || c->info->tex[slot].sint)) sp(&c->body, "    { auto t = %s;\n", call);
+    else if (c->info->tex[slot].stencil) sp(&c->body, "    { float4 t = stc(%s);\n", call);  // (stencil: uint in .x)
     else if (c->info->tex[slot].sint) sp(&c->body, "    { float4 t = itc(%s);\n", call);
     else sp(&c->body, "    { float4 t = %s;\n", call);
     if (f16) {
@@ -3313,7 +3315,8 @@ static ShaderInfo *translate(const uint8_t *blob, size_t max_size, int stage, co
     for (int i = 0; i < info->ntex; i++) {
         ShaderTexture *t = &info->tex[i];
         const char *tn = tex_type_name(t->type);
-        sp(&args, ", %s%s<float> t%d [[texture(%d)]]", t->shadow ? "depth" : "texture", tn, i, i);
+        sp(&args, ", %s%s<%s> t%d [[texture(%d)]]", t->shadow ? "depth" : "texture", tn,
+           t->stencil ? "uint" : t->sint ? "int" : "float", i, i);
         if (!smap) sp(&args, ", sampler s%d [[sampler(%d)]]", i, i);
     }
     if (stage == STAGE_VERTEX) {

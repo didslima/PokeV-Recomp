@@ -2077,6 +2077,7 @@ static uint64_t prog_content_key(uint64_t vh, uint64_t fh, const ShaderKey *vkey
     b = (const uint8_t *)vkey;
     for (size_t i = 0; i < sizeof *vkey; i++) { h ^= b[i]; h *= 0x100000001B3ull; }
     for (int i = 0; i < 8; i++) { h ^= fkey->rt_kind[i]; h *= 0x100000001B3ull; }
+    if (fkey->stencil_slots) { h ^= fkey->stencil_slots; h *= 0x100000001B3ull; }
     return h;
 }
 
@@ -2101,6 +2102,7 @@ static Prog *get_program(NvnProgram *p, ShaderKey *vkey, ShaderKey *fkey) {
     const uint8_t *vb = (const uint8_t *)vkey;
     for (size_t i = 0; i < sizeof *vkey; i++) { h ^= vb[i]; h *= 0x100000001B3ull; }
     for (int i = 0; i < 8; i++) { h ^= fkey->rt_kind[i]; h *= 0x100000001B3ull; }
+    if (fkey->stencil_slots) { h ^= fkey->stencil_slots; h *= 0x100000001B3ull; }
     if (!h) h = 1;
     uint32_t slot = (uint32_t)(h ^ (h >> 31)) & (PROG_TAB - 1);
     while (prog_tab[slot].key && prog_tab[slot].key != h) slot = (slot + 1) & (PROG_TAB - 1);
@@ -2112,9 +2114,10 @@ static Prog *get_program(NvnProgram *p, ShaderKey *vkey, ShaderKey *fkey) {
     // (every byte of the keys, in hex: NSData's description shows only the first 16 and last 8 bytes of the 52-byte
     // key, so variants differing in attr_kind[16..], depth_minus_one, flip_y or a later field shared one entry -
     // whichever variant came first served the others)
-    char kb[2 * (sizeof *vkey + 8) + 1], *kp = kb;
+    char kb[2 * (sizeof *vkey + 8) + 9], *kp = kb;
     for (size_t i = 0; i < sizeof *vkey; i++) kp += snprintf(kp, 3, "%02x", vb[i]);
     for (int i = 0; i < 8; i++) kp += snprintf(kp, 3, "%02x", fkey->rt_kind[i]);
+    if (fkey->stencil_slots) snprintf(kp, 9, "%08x", fkey->stencil_slots);
     NSString *key = [NSString stringWithFormat:@"%llx/%llx/%s", p->stages[0].code_addr, p->stages[1].code_addr, kb];
     Prog *pr = cache[key];
     if (!pr) {  // prepared before the game (the same code and keys)
@@ -2373,6 +2376,52 @@ static NvnTexture *shader_texture_object(int stage, ShaderTexture *st_) {
     return ((NvnTexEntry *)st.tpool->entries)[tic].tex;
 }
 
+// NVN's depth / stencil mode STENCIL (the view's, else the texture's): the shader reads the stencil values, an integer
+// texture. Scarlet / Violet's deferred lighting takes each pixel's shading model and its "skip" bit from there; given
+// the depth instead, it read bits of the depth value - a regular lattice along each triangle's plane, the stripes on
+// every lit surface (issue #270; the Vulkan side had the same, exec.c).
+static bool stencil_bound(uint64_t h) {
+    uint32_t tic = h & 0xFFFFF;
+    if (!h || !st.tpool || tic >= (uint32_t)st.tpool->count) return false;
+    const NvnTexEntry *e = &((NvnTexEntry *)st.tpool->entries)[tic];
+    return e->tex && renderer_format_has_stencil(e->tex->format) &&
+           (e->has_view && (e->view.setmask & 16) ? e->view.ds_mode : e->tex->ds_mode) == 1;
+}
+
+// The handle slots this fragment shader reads that are bound that way. Only those: other draws run with the lighting's
+// stencil view still bound, and would each get a variant of their own.
+static uint32_t stencil_slots_read(const ShaderInfo *si) {
+    uint32_t mask = 0;
+    for (int i = 0; i < si->ntex; i++) {
+        int slot = ((int)si->tex[i].handle_offset - 0x20) / 8;
+        if (!si->tex[i].shadow && !si->tex[i].bindless && slot >= 0 && slot < 32 && stencil_bound(st.tex[1][slot]))
+            mask |= 1u << slot;
+    }
+    return mask;
+}
+
+// The stencil plane of a depth / stencil texture (a 1x1 zero texture for anything else: a texture<uint> can't be given
+// a float one)
+static id<MTLTexture> stencil_view(id<MTLTexture> tex) {
+    if (tex && tex.pixelFormat == MTLPixelFormatX32_Stencil8) return tex;
+    if (tex && tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8 && (tex.usage & MTLTextureUsagePixelFormatView))
+        return view_cached(tex, 0x7000000000000000ull, ^{ return [tex newTextureViewWithPixelFormat:MTLPixelFormatX32_Stencil8]; });
+    static id<MTLTexture> zero;
+    if (!zero) {
+        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Uint width:1 height:1 mipmapped:NO];
+        d.usage = MTLTextureUsageShaderRead;
+        zero = [dev newTextureWithDescriptor:d];
+        uint8_t z = 0;
+        [zero replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:&z bytesPerRow:1];
+    }
+    static bool logged;
+    if (!logged) {
+        logged = true;
+        LOG("[metal] no stencil view for a texture of mtl format %lu: zeros instead (logged once)\n", tex ? (unsigned long)tex.pixelFormat : 0ul);
+    }
+    return zero;
+}
+
 static bool is_attachment(NvnTexture *t) {
     if (!t) return false;
     if (t == st.rt.depth) return true;
@@ -2426,6 +2475,7 @@ static void resolve_feedback(Prog *pr) {
                 d.textureType = src.textureType == MTLTextureType2DMultisample ? MTLTextureType2DMultisample : MTLTextureType2D;
                 d.sampleCount = src.sampleCount;
                 d.usage = MTLTextureUsageShaderRead;  // (only same-format views of it: compressible)
+                if (src.pixelFormat == MTLPixelFormatDepth32Float_Stencil8) d.usage |= MTLTextureUsagePixelFormatView;  // (stencil_view)
                 d.storageMode = MTLStorageModePrivate;
                 dst = [dev newTextureWithDescriptor:d];
                 copies[key] = dst;
@@ -2530,6 +2580,7 @@ static void bind_textures(int stage, ShaderInfo *si) {
                         fc = [fc newTextureViewWithPixelFormat:fc.pixelFormat textureType:MTLTextureType2DArray levels:NSMakeRange(0, 1) slices:NSMakeRange(0, 1)];
                     tex = fc;
                 }
+            if (st_->stencil) tex = stencil_view(tex);
             if (g_debug_frame && e->tex && e->tex->addr) {
                 uint64_t total = tegra_total_size(&e->tex->layout), nz = 0;
                 const uint8_t *p = (const uint8_t *)(uintptr_t)e->tex->addr;
@@ -3600,6 +3651,11 @@ static void draw(CmdRec *r, bool indexed) {
             pr = get_program(st.program, &vkey, &fkey);
             if (!pr || !pr->ready) SKIP(SKIP_PROGRAM);
         }
+    }
+    fkey.stencil_slots = stencil_slots_read(pr->fi);
+    if (fkey.stencil_slots) {  // (its variant reading those as integers)
+        pr = get_program(st.program, &vkey, &fkey);
+        if (!pr || !pr->ready) SKIP(SKIP_PROGRAM);
     }
     {   // Interiors/dungeons draw a 16:9 backdrop quad over the still-rendered overworld: frames that
         // draw it are presented cropped to 16:9 (see backend_present).

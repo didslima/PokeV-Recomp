@@ -446,7 +446,9 @@ static void create_backend_texture(NvnTexture *t, TexBackend *b) {
     // No ShaderWrite (images are never bound on Metal) and PixelFormatView only for a texture the game views in another
     // format (backend_texture_view_format): either flag keeps Apple GPUs from compressing the texture losslessly, which
     // cost 6-11% of the GPU time at 5120x1440 (2026-10-18).
-    d.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget | (t->format_views ? MTLTextureUsagePixelFormatView : 0);
+    // (a depth / stencil texture is read through its stencil plane too: renderer.m stencil_view)
+    d.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget |
+              (t->format_views || d.pixelFormat == MTLPixelFormatDepth32Float_Stencil8 ? MTLTextureUsagePixelFormatView : 0);
     b->format_views = t->format_views;
     d.storageMode = MTLStorageModePrivate;
     // Depth stays uncompressed: compressed, the ambient occlusion around walls, trees and furniture disappeared (every
