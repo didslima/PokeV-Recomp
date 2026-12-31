@@ -35,4 +35,5 @@ int rt_sv_tera_block_lookup(const uint8_t *blk, size_t n, uint32_t seed);
 const char *rt_sv_tera_status_name(int st);
 const char *rt_sv_tera_block_name(int b);
 void rt_sv_tera_block_seen(uint64_t addr);
+int rt_sv_tera_raid_shiny_on(void);  // the cheat on, and offline
 uint64_t rt_sv_tera_raid_seed(uint64_t seed, uint32_t species, uint32_t form, uint32_t level);

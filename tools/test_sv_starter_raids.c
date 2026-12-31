@@ -7,21 +7,24 @@
 #include <unistd.h>
 
 void sv_starter_raids_save_read(const char *path, uint8_t *p, uint64_t size);
-static bool on, paradox, no_files;
+static bool on, paradox, wake, shiny_cheat, no_files;
+int rt_sv_tera_raid_shiny_on(void) { return shiny_cheat; }
 uint64_t g_program_id = 0x0100A3D008C5C000ull;  // Scarlet
 static char logged[2000];
 bool rt_enhancement_on(const char *env) {
     if (!strcmp(env, "LARECOMP_SV_PARADOX_RAIDS")) return paradox;
+    if (!strcmp(env, "LARECOMP_SV_WAKE_LEAVES_RAIDS")) return wake;
     assert(!strcmp(env, "LARECOMP_SV_STARTER_RAIDS"));
     return on;
 }
 void rt_log(const char *fmt, ...) { va_list a; va_start(a, fmt), vsnprintf(logged, sizeof logged, fmt, a), va_end(a); }
 int fs_replace_file(const char *from, const char *to) { return no_files ? -1 : rename(from, to); }
 
-enum { ENEMIES, GROUPS, REWARDS, LOTTERY, ID, CRYSTALS, GROUP_OF, OTHER, QUEST_1, QUEST_2, N };
-static uint32_t KEY[N] = {0x0520a1b0, 0x095451e4, 0x7d6c2b82, 0xa52b4811, 0x37b99b4d, 0xcaac8800, 0x292b0e45, 0x12345678,
-    0, 0};  // (the last two: the states of Perrin's two events, set in main)
-static uint32_t LEN[N] = {30000, 88, 27456, 53464, 4, 3224, 400, 777, 32, 32};
+enum { ENEMIES, GROUPS, REWARDS, LOTTERY, ID, CRYSTALS, GROUP_OF, FIVE_STARS, OTHER, QUEST_1, QUEST_2, N };
+static uint32_t KEY[N] = {0x0520a1b0, 0x095451e4, 0x7d6c2b82, 0xa52b4811, 0x37b99b4d, 0xcaac8800, 0x292b0e45, 0x9535f471, 0x12345678,
+    0, 0};  // (FIVE_STARS: a yes or no; the last two: the states of Perrin's two events, set in main)
+static uint32_t LEN[N] = {30000, 88, 27456, 53464, 4, 3224, 400, 0, 777, 32, 32};
+static uint8_t five = 2;  // the 5-star raids: 2 open, 1 not
 static uint8_t data[N][60000], got[N][60000], file[200000], was[200000];
 static size_t len;
 static void add(const uint8_t *p, size_t n) { memcpy(file + len, p, n), len += n; }
@@ -31,6 +34,7 @@ static void make_save(void) {  // from data
         uint8_t h[5] = {4, (uint8_t)LEN[i], (uint8_t)(LEN[i] >> 8), (uint8_t)(LEN[i] >> 16), 0};
         Stream t = stream(KEY[i]);
         add((const uint8_t *)&KEY[i], 4);
+        if (i == FIVE_STARS) { uint8_t type = five ^ stream_at(&t, 0); add(&type, 1); continue; }  // (its type is all of it)
         size_t at = len;
         add(h, 5), add(data[i], LEN[i]);
         for (uint32_t k = 0; k < 5 + LEN[i]; k++) file[at + k] ^= stream_at(&t, k);
@@ -44,6 +48,7 @@ static void look(void) {  // -> got; its hash must be right
     memcpy(copy, file, len), assert(save_open(&s, len));
     for (int i = 0; i < N; i++) {
         assert(find_block(&s, KEY[i], &b) && b.len == LEN[i]);
+        if (i == FIVE_STARS) assert(b.type == five);
         Stream t = stream(KEY[i]);
         for (uint32_t k = 0; k < b.len; k++) got[i][k] = b.p[b.head + k] ^ stream_at(&t, b.head + k);
     }
@@ -80,11 +85,11 @@ static bool there(const char *p) { struct stat st; return !stat(p, &st); }
 static void folder(void) { assert(!system("rm -rf a && mkdir -p a/save_0")); }
 
 // what an event of ours has: its number, its species (a group each, the last `locked` of them never shiny), how many a day
-typedef struct { uint32_t id; int n, locked, species[5], each[5]; } Want;
-static const Want STARTERS_ONLY = {2026122670u, 3, 0, {906, 909, 912}, {3, 3, 3}};
-static const Want SCARLET_PARADOXES = {2026123100u, 2, 2, {1020, 1019}, {2, 2}};
-static const Want VIOLET_PARADOXES = {2026123100u, 2, 2, {1017, 1018}, {2, 2}};
-static const Want BOTH = {2026123200u, 5, 2, {906, 909, 912, 1020, 1019}, {3, 3, 3, 2, 2}};
+typedef struct { uint32_t id; int n, locked, species[7], each[7], shiny; } Want;  // shiny: the last `shiny` are always shiny
+static const Want STARTERS_ONLY = {2026122670u, 3, 0, {906, 909, 912}, {3, 3, 3}, 0};
+static const Want SCARLET_PARADOXES = {2026123100u, 2, 2, {1020, 1019}, {2, 2}, 0};
+static const Want VIOLET_PARADOXES = {2026123100u, 2, 2, {1017, 1018}, {2, 2}, 0};
+static const Want BOTH = {2026123200u, 5, 2, {906, 909, 912, 1020, 1019}, {3, 3, 3, 2, 2}, 0};
 // the crystals of the first day: each species' own, in the list's order; no other crystal is of a group
 static void crystals_of(const Want *w) {
     int n = 0, group = 0, left = w->each[0];
@@ -122,7 +127,7 @@ static uint32_t entries(int block, uint32_t *n) { T = got[block], Tn = LEN[block
 
 static void is_event(const Want *w) {
     static const int LEVEL[5] = {12, 20, 35, 45, 75};
-    uint32_t n, e = entries(ENEMIES, &n), seen[5][5] = {{0}};
+    uint32_t n, e = entries(ENEMIES, &n), seen[7][5] = {{0}};
     assert((int)n == 5 * w->n);
     for (uint32_t i = 0; i < n; i++) {
         uint32_t r = sub(to(e + 4 * i), 0), group = (uint32_t)num(r, 2, 1), star = (uint32_t)num(r, 3, 4);
@@ -132,7 +137,7 @@ static void is_event(const Want *w) {
         assert((int)num(mon, 0, 2) == w->species[group - 1] && (int)num(mon, 4, 4) == LEVEL[star - 1] && num(r, 8, 1) == num(mon, 4, 4));
         for (uint32_t k = 7; k <= 10; k++) assert(!num(sub(mon, k), 0, 2));
         assert(num(mon, 11, 4) == 1 && num(mon, 14, 4) == 1 && num(mon, 16, 1) >= 1 && num(mon, 13, 4) == (star >= 3));
-        assert(num(mon, 18, 4) == ((int)group > w->n - w->locked));  // (NO_RARE)
+        assert((int)num(mon, 18, 4) == ((int)group > w->n - w->shiny ? 2 : (int)group > w->n - w->locked));  // (RARE, NO_RARE)
         assert(!num(sub(mon, 15), 0, 4) && !num(sub(mon, 17), 5, 4) && !num(size, 0, 4) && !num(time, 0, 1));
         assert(num(boss, 0, 2) >= 500 && !!num(boss, 1, 1) == (star >= 4) && !!num(boss, 3, 2) == (star >= 4));
         for (uint32_t k = 10; k <= 15; k++) assert(!num(sub(boss, k), 0, 2));
@@ -170,6 +175,37 @@ static void the_paradoxes(void) {
     g_program_id = 0x0100A3D008C5C000ull, folder(), fresh(false), setenv("LARECOMP_SV_PARADOX_RAIDS_ANY", "1", 1);
     reads(false), is_event(&SCARLET_PARADOXES), unsetenv("LARECOMP_SV_PARADOX_RAIDS_ANY");
     paradox = false;
+}
+
+static const Want WAKE_ONLY = {2026123300u, 2, 2, {980, 987}, {2, 2}, 0};
+static const Want ALL_THREE = {2026123600u, 7, 4, {906, 909, 912, 1017, 1018, 980, 987}, {3, 3, 3, 2, 2, 2, 2}, 0};
+static const Want WAKE_SHINY = {2026123350u, 2, 2, {980, 987}, {2, 2}, 2};
+static const Want ALL_SHINY = {2026123650u, 7, 4, {906, 909, 912, 1017, 1018, 980, 987}, {3, 3, 3, 2, 2, 2, 2}, 2};
+static void the_wake_and_leaves(void) {
+    static uint8_t theirs[ID + 1][60000];
+    g_program_id = 0x0100A3D008C5C000ull, wake = true;
+    // the 5-star raids shut: nothing of them
+    five = 1, folder(), fresh(true), reads(false), assert(same() && !there("a/backups") && strstr(logged, "5-star"));
+    reads(true), is_event(&STARTERS_ONLY);
+    // the tests' variable
+    again(), setenv("LARECOMP_SV_WAKE_LEAVES_RAIDS_ANY", "1", 1), reads(false), is_event(&WAKE_ONLY), unsetenv("LARECOMP_SV_WAKE_LEAVES_RAIDS_ANY");
+    // open: both in both games, and the save's own event back when off
+    five = 2;
+    for (int violet = 0; violet < 2; violet++) {
+        g_program_id = violet ? 0x01008F6008C5E000ull : 0x0100A3D008C5C000ull;
+        folder(), fresh(true), memcpy(theirs, data, sizeof theirs), reads(false), is_event(&WAKE_ONLY), crystals_of(&WAKE_ONLY), assert(kinds(2) == 4);
+        again(), reads(false), assert(same());
+        wake = false, again(), reads(false), assert(!memcmp(got, theirs, sizeof theirs) && !kinds(2)), wake = true;
+    }
+    // all three at once (Violet)
+    folder(), fresh(false), quest("End", "End"), paradox = true, reads(true), is_event(&ALL_THREE), crystals_of(&ALL_THREE), assert(kinds(2) == 17);
+    // the shiny cheat: these two alone; turned on or off with the event there, it is made anew, never ours kept as the save's
+    shiny_cheat = true, again(), reads(true), is_event(&ALL_SHINY), assert(kinds(2) == 17);
+    paradox = false, folder(), fresh(true), memcpy(theirs, data, sizeof theirs), reads(false), is_event(&WAKE_SHINY);
+    shiny_cheat = false, again(), reads(false), is_event(&WAKE_ONLY), shiny_cheat = true, again(), reads(false), is_event(&WAKE_SHINY);
+    wake = false, again(), reads(false), assert(!memcmp(got, theirs, sizeof theirs) && !kinds(2));
+    // (on without them: the other events are as ever)
+    folder(), fresh(false), reads(true), is_event(&STARTERS_ONLY), shiny_cheat = false;
 }
 
 int main(void) {
@@ -227,5 +263,6 @@ int main(void) {
     // "backup" is read like "main"
     folder(), fresh(false), on = true, sv_starter_raids_save_read("a/save_0/backup", file, len), look(), is_event(&STARTERS_ONLY);
     the_paradoxes();
+    the_wake_and_leaves();
     puts("event raids: the event, the save's own kept and back - passed");
 }
