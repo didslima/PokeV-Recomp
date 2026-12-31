@@ -314,6 +314,13 @@ static int probe_magenta_seen;  // (set by the present's completion handler: a M
 static id<MTLBuffer> probe_buf;
 static ProbeLine *probe_lines;
 static int probe_n, probe_pass;
+// The numbers can't show a pattern (issue #270: striped ground), so each traced frame also writes a picture,
+// lasrecomp-passes-<n>.png beside the log: a tile a target (left: all of it; right: its middle, texel for texel).
+// Consecutive passes into the same target share the tile (the last one stays).
+#define SHEET_TILES 32
+static id<MTLTexture> sheet, sheet_of[SHEET_TILES];
+static int sheet_pass[SHEET_TILES], sheet_n, sheet_files;
+static bool probe_equal_le;  // this traced frame tests EQUAL as LESS_OR_EQUAL: does the picture change?
 static struct {  // the open pass, noted at begin_pass (st.rt may name the next pass's targets by end_pass)
     id<MTLTexture> out[4], in[6];
     char out_what[4][120];
@@ -322,7 +329,9 @@ static struct {  // the open pass, noted at begin_pass (st.rt may name the next 
     uint64_t fs[4], vs[4];
     int nfs, nvs;
     char depth[48];
+    uint32_t dfuncs, dwrites;  // depth functions the draws tested with (bit = NVN's number), and wrote with
 } probe_at;
+static id<MTLTexture> probe_depth;
 
 static int probe_on(void) { static int v = -1; if (v < 0) { const char *e = ENV("LARECOMP_PROBE"); v = e ? atoi(e) : 1; } return v; }
 
@@ -404,7 +413,80 @@ static void probe_add(int pass, bool input, id<MTLTexture> t, float fx, float fy
     probe_n++;
 }
 
+static void sheet_tile(int pass, id<MTLTexture> t, float fx, float fy) {
+    static id<MTLComputePipelineState> pipe_c, pipe_d;
+    static bool tried;
+    if (!tried) {
+        tried = true;
+        NSError *err = nil;
+        id<MTLLibrary> lib = [dev newLibraryWithSource:
+            @"#include <metal_stdlib>\nusing namespace metal;\n"
+             "static uint2 at(uint2 p, float2 size) {\n"
+             "  float2 q = p.x < 480 ? (float2(p) + 0.5f) / float2(480, 270) * size : size / 2 + float2(int2(p) - int2(720, 135));\n"
+             "  return uint2(clamp(q, float2(0), size - 1)); }\n"
+             "kernel void color(texture2d<float, access::read> t [[texture(0)]], texture2d<float, access::write> s [[texture(1)]],\n"
+             "    constant float2 &part [[buffer(0)]], constant uint2 &o [[buffer(1)]], uint2 p [[thread_position_in_grid]]) {\n"
+             "  float3 c = t.read(at(p, float2(t.get_width(), t.get_height()) * part)).rgb;\n"
+             "  if (any(c > 1.001f)) c = c / (1 + c);\n"
+             "  s.write(float4(c, 1), o + p); }\n"
+             "kernel void depth(depth2d<float, access::read> t [[texture(0)]], texture2d<float, access::write> s [[texture(1)]],\n"
+             "    constant float2 &part [[buffer(0)]], constant uint2 &o [[buffer(1)]], uint2 p [[thread_position_in_grid]]) {\n"
+             "  float d = t.read(at(p, float2(t.get_width(), t.get_height()) * part));\n"
+             "  s.write(float4(float3(fract(d * 256)), 1), o + p); }\n" options:nil error:&err];
+        id<MTLFunction> c = [lib newFunctionWithName:@"color"], d = [lib newFunctionWithName:@"depth"];
+        if (c) pipe_c = [dev newComputePipelineStateWithFunction:c error:&err];
+        if (d) pipe_d = [dev newComputePipelineStateWithFunction:d error:&err];
+        if (!pipe_c || !pipe_d) LOG("[probe] no pictures: %s\n", err.localizedDescription.UTF8String);
+    }
+    if (!t || t.width < 960 || t.textureType != MTLTextureType2D || t.sampleCount > 1 || !sheet) return;
+    if (t.usage != MTLTextureUsageUnknown && !(t.usage & MTLTextureUsageShaderRead)) return;
+    bool depth = t.pixelFormat == MTLPixelFormatDepth32Float || t.pixelFormat == MTLPixelFormatDepth32Float_Stencil8 ||
+                 t.pixelFormat == MTLPixelFormatDepth16Unorm;
+    if (!depth && !probe_readable(t)) return;
+    id<MTLComputePipelineState> pipe = depth ? pipe_d : pipe_c;
+    if (!pipe) return;
+    int k = 0;
+    while (k < sheet_n && !(sheet_of[k] == t && sheet_pass[k] >= pass - 1)) k++;
+    if (k == sheet_n) { if (sheet_n == SHEET_TILES) return; sheet_n++; }
+    sheet_of[k] = t;
+    sheet_pass[k] = pass;
+    float part[2] = {fx > 0 && fx <= 1 ? fx : 1, fy > 0 && fy <= 1 ? fy : 1};
+    uint32_t origin[2] = {(uint32_t)(k % 2) * 960, (uint32_t)(k / 2) * 270};
+    id<MTLComputeCommandEncoder> ce = [cb() computeCommandEncoder];
+    [ce setComputePipelineState:pipe];
+    [ce setTexture:t atIndex:0];
+    [ce setTexture:sheet atIndex:1];
+    [ce setBytes:part length:sizeof part atIndex:0];
+    [ce setBytes:origin length:sizeof origin atIndex:1];
+    [ce dispatchThreads:MTLSizeMake(960, 270, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+    [ce endEncoding];
+}
+
+static void sheet_begin(void) {
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                 width:1920 height:SHEET_TILES / 2 * 270 mipmapped:NO];
+    d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    d.storageMode = MTLStorageModeShared;
+    sheet = [dev newTextureWithDescriptor:d];
+    sheet_n = 0;
+    for (int i = 0; i < SHEET_TILES; i++) sheet_of[i] = nil;
+}
+
+// (the traced frame's command buffers have completed)
+static void sheet_save(void) {
+    if (!sheet || !sheet_n) { sheet = nil; return; }
+    char path[64];
+    snprintf(path, sizeof path, "lasrecomp-passes-%d.png", ++sheet_files);
+    for (int k = 0; k < sheet_n; k++)
+        LOG("[probe] %s tile %d (column %d, row %d): pass %d %lux%lu mtl %lu\n", path, k, k % 2, k / 2, sheet_pass[k],
+            (unsigned long)sheet_of[k].width, (unsigned long)sheet_of[k].height, (unsigned long)sheet_of[k].pixelFormat);
+    renderer_save_texture(sheet, path);
+    sheet = nil;
+    for (int i = 0; i < SHEET_TILES; i++) sheet_of[i] = nil;
+}
+
 static void probe_pass_begin(MTLRenderPassDescriptor *rp) {
+    probe_depth = rp.depthAttachment.texture;
     memset(&probe_at.nin, 0, sizeof probe_at - offsetof(__typeof__(probe_at), nin));
     id<MTLTexture> dt = rp.depthAttachment.texture ?: rp.stencilAttachment.texture;
     if (dt) snprintf(probe_at.depth, sizeof probe_at.depth, "%lux%lu mtl %lu", (unsigned long)dt.width, (unsigned long)dt.height, (unsigned long)dt.pixelFormat);
@@ -424,6 +506,7 @@ static void probe_pass_begin(MTLRenderPassDescriptor *rp) {
 
 static void probe_note_draw(uint64_t vs, uint64_t fs) {
     probe_at.draws++;
+    if (st.ds[0] && st.ds[2] < 32) probe_at.dfuncs |= 1u << st.ds[2], probe_at.dwrites |= st.ds[1] ? 1u << st.ds[2] : 0;
     int v = 0;
     while (v < probe_at.nvs && probe_at.vs[v] != vs) v++;
     if (v == probe_at.nvs && v < 4) probe_at.vs[probe_at.nvs++] = vs;
@@ -445,12 +528,16 @@ static void probe_pass_end(void) {
     for (int i = 0; i < 4; i++) {
         if (!probe_at.out[i]) continue;
         any = true;
-        snprintf(what, sizeof what, "%s | draws %d clears %d vs%s fs%s", probe_at.out_what[i], probe_at.draws, probe_at.clears, vs, fs);
+        snprintf(what, sizeof what, "%s | draws %d clears %d depth funcs %#x written %#x vs%s fs%s", probe_at.out_what[i],
+                 probe_at.draws, probe_at.clears, probe_at.dfuncs, probe_at.dwrites, vs, fs);
         probe_add(pass, false, probe_at.out[i], probe_at.fx[i], probe_at.fy[i], what);
+        if (probe_at.draws) sheet_tile(pass, probe_at.out[i], probe_at.fx[i], probe_at.fy[i]);
     }
     if (!any) {
-        snprintf(what, sizeof what, "no colour, depth %s | draws %d clears %d vs%s fs%s", probe_at.depth, probe_at.draws, probe_at.clears, vs, fs);
+        snprintf(what, sizeof what, "no colour, depth %s | draws %d clears %d depth funcs %#x written %#x vs%s fs%s", probe_at.depth,
+                 probe_at.draws, probe_at.clears, probe_at.dfuncs, probe_at.dwrites, vs, fs);
         probe_add(pass, false, nil, 1, 1, what);
+        if (probe_at.draws) sheet_tile(pass, probe_depth, 1, 1);
     }
     for (int i = 0; i < probe_at.nin; i++) {
         id<MTLTexture> t = probe_at.in[i];
@@ -518,6 +605,8 @@ void renderer_probe_present_done(id<MTLCommandBuffer> c, uint64_t frame) {
         }
         LOG("[probe] end of traced frame %llu: gpu %.1f ms (last pass with a magenta input: %d)\n", (unsigned long long)frame,
             total, last_bad_input);
+        sheet_save();
+        probe_equal_le = false;
         probe_buf = nil;
         free(probe_lines);
         probe_lines = NULL;
@@ -539,7 +628,8 @@ void renderer_probe_present_done(id<MTLCommandBuffer> c, uint64_t frame) {
     if (probe_on() == 2 && traces < 3) why = "asked";
     else if (magenta && n_magenta < 2) why = "magenta", n_magenta++;
     else if (!n_compute && first_dispatch_ms && now - first_dispatch_ms > 3000) why = "first compute scene", n_compute++;
-    else if (heavy_since && n_heavy < 2 && now - heavy_since > (n_heavy ? 60000 : 20000)) why = "heavy scene", n_heavy++;
+    else if (heavy_since && n_heavy < 2 && now - heavy_since > (n_heavy ? 36000 : 20000))
+        why = n_heavy ? "heavy scene, EQUAL tested as LESS_OR_EQUAL" : "heavy scene", probe_equal_le = n_heavy++ == 1;
     if (!why || !probe_pipeline()) return;
     probe_buf = [dev newBufferWithLength:(NSUInteger)PROBE_MAX * PROBE_BYTES options:MTLResourceStorageModeShared];
     probe_lines = malloc(PROBE_MAX * sizeof *probe_lines);
@@ -547,6 +637,7 @@ void renderer_probe_present_done(id<MTLCommandBuffer> c, uint64_t frame) {
     traces++;
     last = now;
     probe_n = probe_pass = 0;
+    sheet_begin();
     memset(probe_ms, 0, sizeof probe_ms);
     LOG("[probe] tracing the next frame: %s (%d passes a frame)\n", why, passes);
     memset(&probe_at.nin, 0, sizeof probe_at - offsetof(__typeof__(probe_at), nin));
@@ -753,8 +844,9 @@ void renderer_submit(void) {
         cmdbuf = nil;
         int traced = g_probe_trace && probe_pass > 0 && probe_pass <= PROBE_MAX ? probe_pass - 1 : -1;
         [c addCompletedHandler:^(id<MTLCommandBuffer> done) {
-            if (traced >= 0 && done.GPUEndTime > done.GPUStartTime) probe_ms[traced] += (done.GPUEndTime - done.GPUStartTime) * 1000.0;
-            stat_gpu_s += renderer_gpu_busy(done, false) / 1e9;
+            uint64_t busy = renderer_gpu_busy(done, false);
+            if (traced >= 0) probe_ms[traced] += busy / 1e6;
+            stat_gpu_s += busy / 1e9;
             if (done.error) LOG("[metal] command buffer error: %s\n", done.error.localizedDescription.UTF8String);
         }];
         [c commit];
@@ -3661,6 +3753,7 @@ static void draw(CmdRec *r, bool indexed) {
     }
     bool decal_le = (hw_scale > 1 || hw_eps > 0) && (st.poly[3] & 4) && !nobias &&
                     (st.poly_offset[0] < 0 || st.poly_offset[1] < 0) && st.ds[0] && !st.ds[1] && st.ds[2] == 3;
+    decal_le |= g_probe_trace && probe_equal_le && st.ds[0] && st.ds[2] == 3;  // (one traced frame: issue #270)
     // depth / stencil
     static uint64_t last_dsk;
     static id<MTLDepthStencilState> last_dss;

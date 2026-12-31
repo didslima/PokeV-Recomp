@@ -182,9 +182,11 @@ typedef struct {
 // Live textures (diagnostics: the overworld slowdown at 32:9 - the same textures used 870 MB and 4x the GPU time
 // until a window resize reallocated them; user 2026-10-09). Dumped when the frame rate stays low.
 static NvnTexture *g_reg[16384];
+static TexBackend *g_reg_b[16384];  // (the object is guest memory: the game may reuse it with no finalize, issue #270)
 static int g_reg_n;
 static void reg_add(NvnTexture *t, TexBackend *b) {
     if (b->reg || g_reg_n >= 16384) return;
+    g_reg_b[g_reg_n] = b;
     g_reg[g_reg_n++] = t;
     b->reg = g_reg_n;
 }
@@ -194,7 +196,8 @@ static void reg_remove(TexBackend *b) {
     if (i < 0 || i >= g_reg_n) { b->reg = 0; return; }
     NvnTexture *last = g_reg[--g_reg_n];
     g_reg[i] = last;
-    if (last && last->backend) ((TexBackend *)last->backend)->reg = i + 1;
+    g_reg_b[i] = g_reg_b[g_reg_n];
+    g_reg_b[i]->reg = i + 1;
     b->reg = 0;
 }
 static void dump_largest_textures(const char *why) {
@@ -202,8 +205,8 @@ static void dump_largest_textures(const char *why) {
     uint64_t sz[16];
     int n = 0;
     for (int i = 0; i < g_reg_n; i++) {
-        TexBackend *b = g_reg[i] ? (TexBackend *)g_reg[i]->backend : NULL;
-        if (!b || !b->tex) continue;
+        TexBackend *b = g_reg_b[i];
+        if (!b->tex || !g_reg[i] || (TexBackend *)g_reg[i]->backend != b) continue;  // (reused: its fields are another's)
         uint64_t a = b->tex.allocatedSize;
         if (n == 16 && a <= sz[15]) continue;  // (full: smaller than the 16th. The check came after the 16th entry
         int k = n < 16 ? n++ : 15;             //  was counted, against an unset sz[15] - an unset idx[15]: #102)
