@@ -137,6 +137,8 @@ static const struct { const char *en, *pt; } kMessages[] = {
     {"There is no save to set aside.", "Não há save para guardar."},
     {"Backup restored",
      "Backup restaurado"},
+    {"Wardrobe updated and verified (backup created).",
+     "Guarda-roupa atualizado e verificado (backup criado)."},
     {"Save exported",
      "Save exportado"},
     {"Save import failed",

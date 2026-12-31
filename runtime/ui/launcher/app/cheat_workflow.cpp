@@ -132,6 +132,43 @@ bool CheatWorkflow::refresh_shiny_charm(GameSlot slot, bool force) {
     return true;
 }
 
+void CheatWorkflow::refresh_clothing(GameSlot slot) {
+    const int sidx = slot_index(slot);
+    const std::string slot_name = slot_key(slot);
+    const std::string sr = deps_.resolve_save_root ? deps_.resolve_save_root(slot) : slot_default_save_root(slot);
+    const std::string main_path = sr + "/save_0/main";
+    const std::string key = deps_.save_fingerprint ? deps_.save_fingerprint(slot_name, main_path) : (slot_name + "|");
+    if (deps_.file_exists && !deps_.file_exists(main_path)) {
+        std::lock_guard<std::mutex> lk(mu_);
+        state_.clothing[sidx] = ClothingState{};
+        clothing_key_[sidx].clear();
+        return;
+    }
+    if ((deps_.is_game_in_play && deps_.is_game_in_play()) || (deps_.is_build_busy && deps_.is_build_busy())) return;
+    if (!client_.available() || jobs_.is_running(kClothingJobKey)) return;
+
+    uint64_t start_gen = 0;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (state_.apply_running || clothing_key_[sidx] == key) return;
+        state_.clothing[sidx] = ClothingState{};
+        start_gen = mutation_gen_;
+    }
+    jobs_.start(kClothingJobKey, [this, sidx, main_path, slot_name, sr, key, start_gen](const JobContext &ctx) -> JobResult {
+        ZaImportCallResult r = client_.query_cheat_cancellable(
+            main_path, slot_name, kClothingId, sr, [&ctx]() { return ctx.is_cancelled(); });
+        if (r.exit_code == -2) return {false, true, "cancelled"};
+        ClothingState st{};
+        const bool ok = r.exit_code == 0 && clothing_parse_state(r.last_line.c_str(), st);
+        std::lock_guard<std::mutex> lk(mu_);
+        if (mutation_gen_ == start_gen) {  // (an edit in between: read again)
+            state_.clothing[sidx] = st;
+            clothing_key_[sidx] = key;  // (a failed read too: not asked again until the save changes)
+        }
+        return {ok, false, ""};
+    });
+}
+
 bool CheatWorkflow::apply_cheats(GameSlot slot,
                                  const std::vector<std::pair<std::string, int>> &apply_items,
                                  const std::string &remove_id) {
@@ -208,8 +245,10 @@ bool CheatWorkflow::apply_cheats(GameSlot slot,
                 return;
             }
             ok = true;
+            const bool wardrobe = !filtered.empty() && filtered.front().first == kClothingId;
             msg = !remove_id.empty()
                       ? "Cheat removed and verified (backup created)."
+                      : wardrobe ? "Wardrobe updated and verified (backup created)."
                       : ("Applied " + std::to_string(filtered.size()) + " cheat(s) and verified save integrity (backup created).");
         };
 
@@ -230,6 +269,7 @@ bool CheatWorkflow::apply_cheats(GameSlot slot,
             state_.last_message[sidx] = msg;
             if (ok) {
                 state_.shiny_charm_by_slot[sidx].key.clear();
+                clothing_key_[sidx].clear();
                 if (state_.shiny_slot == slot) state_.shiny_charm.key.clear();
                 for (const auto &it : filtered) state_.applied_ids[sidx].push_back(it.first);
             }
@@ -258,7 +298,10 @@ void CheatWorkflow::invalidate_shiny_cache() {
     pending_query_ = false;
     pending_query_force_ = false;
     state_.shiny_charm.key.clear();
-    for (int i = 0; i < kGameSlotCount; i++) state_.shiny_charm_by_slot[i].key.clear();
+    for (int i = 0; i < kGameSlotCount; i++) {
+        state_.shiny_charm_by_slot[i].key.clear();
+        clothing_key_[i].clear();
+    }
 }
 
 CheatWorkflowSnapshot CheatWorkflow::snapshot() const {
