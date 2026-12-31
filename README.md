@@ -42,6 +42,9 @@ Wake and Iron Leaves in Tera Raids, and lets you earn Snacksworth's legendaries 
 v0.33.0 also adds a **Daily Poll** to the start screen: vote for your favourite of two Pokémon and see what everyone
 chose.
 
+**Don't miss a shiny:** from v0.34.0, wild shiny Pokémon can sparkle, sound a chime and show a message. All three are off
+until you turn them on, from the start screen's popup, **Tools > Cheats** or **F1**.
+
 Prefer the original game? Choose **Vanilla**. You can change the choice or select individual features in **Enhancements**
 on the start screen. Pokémon you catch stay in your save if you switch back to Vanilla.
 

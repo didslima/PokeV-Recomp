@@ -42,6 +42,9 @@ da outra versão, Walking Wake e Iron Leaves nas Tera Raids, e permite conquista
 A v0.33.0 também adiciona a **Enquete do dia** à tela inicial: vote no seu favorito entre dois Pokémon e veja o que todos
 escolheram.
 
+**Não perca um shiny:** a partir da v0.34.0, os Pokémon selvagens shiny podem brilhar, tocar um som e mostrar um aviso. As
+três opções ficam desligadas até você ligar, pelo popup da tela inicial, em **Ferramentas > Cheats** ou com **F1**.
+
 Prefere o jogo original? Escolha **Vanilla**. Você pode mudar a opção ou selecionar recursos individuais em
 **Aprimoramentos**, na tela inicial. Os Pokémon capturados continuam no seu save se você voltar para Vanilla.
 
