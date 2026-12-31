@@ -60,7 +60,7 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
   (the map's, and one by the fountain); this game's own is never moved. The game saves where they stand, so the same save
   in the other game shows its own person by the fountain. `[crossver]` log lines. `tools/test_sv_cross_version.py`.
   Also there: Snacksworth's 25 legendaries all by solo quests (`LARECOMP_SV_SNACK_LEGENDARIES=1`, off by default, on the
-  Enhancements page as beta, not in Complete Edition): the two solo marks of the game's table answered true to the script that reads it (at each talk).
+  Enhancements page as beta, part of Complete Edition): the two solo marks of the game's table answered true to the script that reads it (at each talk).
   Alone, the game has 13 of them (the rest are group quests). `[legends]` log lines.
 - `runtime/hle/sv_starter_raids.c`: Paldea's starters as an event of Tera Raids, three crystals of each a day
   (`LARECOMP_SV_STARTER_RAIDS=1`, off by default, on the Enhancements page). The game keeps the event in the save and draws

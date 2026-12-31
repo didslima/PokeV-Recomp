@@ -58,7 +58,7 @@ const std::vector<EnhancementDescriptor> &built_in_enhancements() {
         make("snack-legendaries", UI_TR("Snacksworth's legendaries, alone (beta)", "Lendários do Snacksworth sozinho (beta)"),
              UI_TR("In the Indigo Disk, all of Snacksworth's legendaries are earned by solo quests, without a Union Circle: also the other version's, and Rayquaza, Kyurem and Necrozma.",
                    "No Indigo Disk, todos os lendários do Snacksworth são conquistados por missões solo, sem Union Circle: também os da outra versão, além de Rayquaza, Kyurem e Necrozma."),
-             EnhancementCategory::Encounters, false),  // (beta: not seen working in the game yet)
+             EnhancementCategory::Encounters, true),
         // (not in Complete Edition while it is a prototype: nobody has tried it in the game on Windows or macOS)
         make(kOppositeLegendaryId, UI_TR("The other version's legendary", "O lendário da outra versão"),
              UI_TR("Experimental. After you catch the second Koraidon or Miraidon in Area Zero, the other game's one can be met there too, once, from the next time you start the game. It doesn't appear if you already have one in your party or boxes.",

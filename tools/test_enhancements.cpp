@@ -41,13 +41,13 @@ static std::set<std::string> booted(const char *slot) {
 int main(int argc, char **argv) {
     assert(argc == 2);
     root = argv[1];
-    const std::set<std::string> none, complete = {EXCLUSIVES, PAST, FUTURE, ARMOR, STARTERS};
+    const std::set<std::string> none, complete = {EXCLUSIVES, PAST, FUTURE, ARMOR, STARTERS, SNACKS};
     for (const char *game : {"scarlet", "violet"}) {
         // the original game: nothing chosen yet, Vanilla (also with choices kept from Custom), a damaged file
         profile(nullptr), assert(booted(game) == none);
         profile("version = 1\nprofile = vanilla\ncustom_enabled = opposite-legendary,armor-exchange\n"), assert(booted(game) == none);
         profile("version = 1\nprofile = BROKEN\ncustom_enabled = armor-exchange\n"), assert(booted(game) == none);
-        // Complete Edition: all but the prototype and the beta
+        // Complete Edition: all but the prototype
         GameplayProfileConfig cfg;
         cfg.active_profile = GameplayProfileKind::CompleteEdition;
         assert(save_gameplay_profile_file(root + "/gameplay_profiles.ini", cfg)), assert(booted(game) == complete);
@@ -65,7 +65,7 @@ int main(int argc, char **argv) {
     GameplayProfileConfig cfg;
     cfg.active_profile = GameplayProfileKind::CompleteEdition;
     assert(save_gameplay_profile_file(root + "/gameplay_profiles.ini", cfg));
-    for (const char *off : {"0", "2", "yes"}) setenv(ARMOR, off, 1), assert(booted("violet") == (std::set<std::string>{EXCLUSIVES, PAST, FUTURE, STARTERS}));
+    for (const char *off : {"0", "2", "yes"}) setenv(ARMOR, off, 1), assert(booted("violet") == (std::set<std::string>{EXCLUSIVES, PAST, FUTURE, STARTERS, SNACKS}));
     unsetenv(ARMOR), assert(booted("violet") == complete);
     rt_enhancements_clear();
     for (const char *e : ALL) assert(!rt_enhancement_on(e));
