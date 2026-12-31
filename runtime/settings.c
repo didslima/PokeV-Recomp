@@ -484,6 +484,7 @@ void settings_load(void) {
         if (!strcmp(key, "online_presence")) { g_settings.online_presence = atoi(val) != 0; continue; }
         if (!strcmp(key, "battle_poll")) { g_settings.battle_poll = atoi(val) != 0; continue; }
         if (!strcmp(key, "battle_seen")) { g_settings.battle_seen = atoi(val); continue; }
+        if (!strcmp(key, "shiny_intro_seen")) { g_settings.shiny_intro_seen = atoi(val) != 0; continue; }
         if (!strcmp(key, "net_redirect_host")) { strlcpy(g_settings.net_redirect_host, val, sizeof g_settings.net_redirect_host); continue; }
         if (!strcmp(key, "net_ca_file")) { strlcpy(g_settings.net_ca_file, val, sizeof g_settings.net_ca_file); continue; }
         if (!strcmp(key, "launcher_language")) {
@@ -869,9 +870,10 @@ static bool write_settings(FILE *f) {
     if (g_settings.game_dir_scarlet[0]) fprintf(f, "game_dir_scarlet = %s\n", g_settings.game_dir_scarlet);
     fprintf(f, "mods_order = %s\nmods_off = %s\nmods_violet_off = %s\nmods_scarlet_off = %s\n",
             g_settings.mods_order, g_settings.mods_off, g_settings.mods_violet_off, g_settings.mods_scarlet_off);
-    fprintf(f, "net_enabled = %d\nnet_redirect_host = %s\nnet_ca_file = %s\nonline_presence = %d\nbattle_poll = %d\nbattle_seen = %d\n",
+    fprintf(f, "net_enabled = %d\nnet_redirect_host = %s\nnet_ca_file = %s\nonline_presence = %d\nbattle_poll = %d\nbattle_seen = %d\nshiny_intro_seen = %d\n",
             g_settings.net_enabled, g_settings.net_redirect_host, g_settings.net_ca_file, g_settings.online_presence,
-            g_settings.battle_poll, g_settings.battle_seen);
+            g_settings.battle_poll, g_settings.battle_seen,
+            g_settings.shiny_intro_seen);
     bool ok = !ferror(f);
     return fclose(f) == 0 && ok;
 }

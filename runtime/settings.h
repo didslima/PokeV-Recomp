@@ -194,6 +194,7 @@ typedef struct {
     bool online_presence;         // anonymous 1-per-machine online counter in the launcher (on by default; click pill to toggle)
     bool battle_poll;             // the start screen's "battle of the day" card (battle_poll.h; on by default)
     int battle_seen;              // the last day whose battle was looked at (a dot on its button until then)
+    bool shiny_intro_seen;        // the start screen's one-time popup on the shiny options was closed (app_shell.cpp)
 } Settings;
 
 
