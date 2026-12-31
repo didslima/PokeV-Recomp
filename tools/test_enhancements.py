@@ -12,9 +12,9 @@ read = lambda p: (ROOT / p).read_text(encoding='utf-8')
 
 # every switch of the page is one the runtime asks about, and the other way round
 page = set(re.findall(r'"(LARECOMP_\w+)"', read('runtime/ui/launcher/domain/enhancements.cpp')))
-asked = set(re.findall(r'\b(?:rt_enhancement_on|on)\("(LARECOMP_\w+)"\)', read('runtime/hle/sv_cross_version.c') + read('runtime/hle/sv_opposite_legendary.c') + read('runtime/hle/sv_starter_raids.c')))
+asked = set(re.findall(r'\b(?:rt_enhancement_on|on)\("(LARECOMP_\w+)"\)', read('runtime/hle/sv_cross_version.c') + read('runtime/hle/sv_opposite_legendary.c') + read('runtime/hle/sv_starter_raids.c') + read('runtime/hle/sv_hisui_forms.c')))
 asked |= set(re.findall(r'"(LARECOMP_\w+)"', read('runtime/hle/sv_encounters_list.c')))
-assert page == asked and len(page) == 7, page ^ asked
+assert page == asked and len(page) == 8, page ^ asked
 boot = read('runtime/main.c').split('static void boot(')[1]
 assert 0 < boot.index('rt_enhancements_load(gid->slot)') < boot.index('gamelib_load(')
 

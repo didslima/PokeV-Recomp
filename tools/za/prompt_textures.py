@@ -47,6 +47,8 @@ ap.add_argument('--battle-tower', metavar='DIR', help="Scarlet / Violet's Battle
                 'tools/za/sv_battle_tower.py) into DIR; then make nothing else')
 ap.add_argument('--opposite-legendary', metavar=('DIR', 'GAME'), nargs=2, help="Area Zero's second legendary, for the other game's "
                 '(tools/za/sv_opposite_legendary.py): its scene, of GAME (scarlet, violet), into DIR; then make nothing else')
+ap.add_argument('--hisui-forms', metavar='DIR', help="Hisuian Pokémon in Paldea (tools/za/sv_hisui_forms.py): the encounter "
+                'table with their rows into DIR; then make nothing else')
 ap.add_argument('--tower-teams', metavar='FILE', help="its sets, instead of tools/tower/pool.txt's")
 ap.add_argument('--zukan-units', metavar='DIR', help="Scarlet / Violet's Pokédex heights / weights in the other unit "
                 'system into DIR/metric and DIR/imperial (settings units: tools/za/sv_zukan_units.py; then make nothing else)')
@@ -499,6 +501,17 @@ if args.opposite_legendary:
     except (sv_opposite_legendary.Error, ValueError, struct.error, IndexError, OSError) as e:
         sys.exit(f'opposite legendary: {type(e).__name__}: {e}')
     print('opposite legendary: made', flush=True)
+    sys.exit(0)
+
+
+# ------------------------------------------------------------------ Hisuian Pokémon (--hisui-forms)
+if args.hisui_forms:
+    import sv_hisui_forms
+    try:
+        sv_hisui_forms.make(open_game(args.romfs[0])[0], unpack, args.hisui_forms)
+    except (sv_hisui_forms.Error, ValueError, struct.error, IndexError, KeyError, OSError) as e:
+        sys.exit(f'hisuian forms: {type(e).__name__}: {e}')
+    print('hisuian forms: made', flush=True)
     sys.exit(0)
 
 
