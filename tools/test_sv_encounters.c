@@ -416,6 +416,17 @@ int main(void) {
     make(0), keep(), look();  // (a next boot with the rows somewhere else: the old addresses are gone)
     assert(ONLY(STON));
 
+    // Hisuian rows added to Paldea (sv_hisui_forms.c): not counted, the groups find theirs as ever
+    make(22);
+    for (int i = 0; i < 22; i++) {
+        uint64_t added = rows[ENC_PALDEA][TABLES[ENC_PALDEA].rows + i];
+        p16(added + 0x2c, i < 6 ? (uint16_t)(899 + i) : i == 6 ? 550 : 58), p8(added + 0x2e, i < 6 ? 0 : i == 6 ? 2 : 1);
+    }
+    keep(), none(), want(STON_G, "1"), look();
+    assert(ONLY(STON) && g_logs == 1);
+    make(1), keep(), look();  // (a row too many that isn't one of them: a mod's table)
+    assert(same() && strstr(g_log, "nothing changed"));
+
     // groups: each its own variable, in any order, a table checked while another group has rows of it changed
     make(0), keep(), none(), want(VALID_G, "1"), look();
     assert(ONLY(STUNKY, SKRELP));

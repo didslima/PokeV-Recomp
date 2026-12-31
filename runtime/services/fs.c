@@ -279,7 +279,7 @@ static void rom_dir_path(const uint8_t *dmeta, uint32_t dsize, uint32_t dir, cha
 // only when the list doesn't have it: so the game's data.trpfd is served without the layered files' entries
 // (trpfd_unlist). A mod's own data.trpfd is never used (it's made for the mod's game version).
 // seed + optional Xbox presentation + 15 user mods + Pokédex units + Battle Tower + Area Zero's second legendary
-static char layer_root[20][1100];
+static char layer_root[21][1100];
 static int nlayers = -1;
 static bool trinity;  // the RomFS has arc/data.trpfd
 static uint8_t *xbox_arc;
@@ -383,6 +383,14 @@ static void legendary_layer(void) {
     if (p) strlcpy(layer_root[nlayers++], p, sizeof *layer_root);
 }
 
+// Hisuian Pokémon in Paldea (runtime/hle/sv_hisui_forms.c, off by default): the encounter table with their rows. After the
+// mods too: one with its own table keeps it.
+static void hisui_layer(void) {
+    extern const char *sv_hisui_layer(void);
+    const char *p = sv_hisui_layer();
+    if (p) strlcpy(layer_root[nlayers++], p, sizeof *layer_root);
+}
+
 static void layer_init(void) {
     if (nlayers >= 0) return;
     nlayers = 0;
@@ -391,7 +399,7 @@ static void layer_init(void) {
     const char *seed = rando_seed_dir();
     if (seed) snprintf(layer_root[nlayers++], sizeof *layer_root, "%s/romfs", seed);
     DIR *d = opendir("mods");
-    if (!d) { units_layer(), tower_layer(), legendary_layer(); return; }
+    if (!d) { units_layer(), tower_layer(), legendary_layer(), hisui_layer(); return; }
     char names[15][256];
     int n = 0;
     settings_load();  // (the start screen's Mods page: mods_off, mods_order)
@@ -416,7 +424,7 @@ static void layer_init(void) {
         snprintf(layer_root[nlayers++], sizeof *layer_root, "mods/%s/romfs", names[i]);
         LOG("[fs] mod: %s\n", names[i]);
     }
-    units_layer(), tower_layer(), legendary_layer();
+    units_layer(), tower_layer(), legendary_layer(), hisui_layer();
 }
 
 static bool layer_file(const char *path, char *out, size_t cap) {

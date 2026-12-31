@@ -75,6 +75,7 @@ extern "C" {
 #include "romfs_build.h"
 #include "settings.h"
 #include "../hle/sv_battle_tower.h"
+#include "../hle/sv_hisui_forms.h"
 #include "../hle/sv_opposite_legendary.h"
 #include "input_bind.h"
 #include "xbox_attack_layout.h"
@@ -3416,6 +3417,47 @@ static launcher::LauncherAppState::ScenePrep opposite_scene_step(launcher::Launc
     return prep;
 }
 
+// Hisuian Pokémon (the Enhancements page; runtime/hle/sv_hisui_forms.c): the encounter table with their rows, made from the
+// player's romfs.bin into cache/hisui_forms/ by zaprompts --hisui-forms, as the scene above. One table for both games. Once
+// per game folder and run. Called every frame.
+static launcher::LauncherAppState::ScenePrep hisui_table_step(launcher::LauncherController &controller) {
+    using Prep = launcher::LauncherAppState::ScenePrep;
+    static PlatProc proc;
+    static Prep prep;
+    static std::string root;
+    const int i = launcher::slot_index(controller.state().active_game);
+    bool chosen = false;
+    for (const auto &item : controller.state().resolved_profile[i].items)
+        if (item.effective && item.descriptor.id == launcher::kHisuiFormsId) chosen = true;
+    if (proc) {
+        int r = plat_proc_wait(proc, false);
+        if (r >= 0) {
+            proc = NULL;
+            prep = sv_hisui_table_made() == SV_HISUI_MADE ? Prep::Ready : Prep::Failed;
+            log_err("[launcher] Hisuian Pokémon: %s (%d)\n", prep == Prep::Ready ? "made" : "NOT made, see its .log", r);
+        }
+    } else if (chosen && root != g_root) {
+        root = g_root;
+        prep = Prep::Ready;
+        if (sv_hisui_table_made() != SV_HISUI_MADE) {
+            char tool[1100];
+            std::string romfs = file_exists(g_root + "/romfs.bin") ? g_root + "/romfs.bin" : g_root + "/romfs";
+            prep = Prep::Failed;
+            if (!rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool))
+                log_err("[launcher] Hisuian Pokémon: no zaprompts here\n");
+            else {
+                mkdir("cache", 0755), mkdir(SV_HISUI_DIR, 0755);
+                const char *argv[] = {tool, "--romfs", romfs.c_str(), "--hisui-forms", SV_HISUI_DIR, NULL};
+                proc = plat_spawn(argv, SV_HISUI_DIR ".log", false);
+                if (proc) prep = Prep::Making;
+                log_err("[launcher] Hisuian Pokémon: %s\n", proc ? "being made" : "zaprompts didn't start");
+            }
+        }
+    }
+    controller.set_hisui_table(controller.state().active_game, prep);
+    return prep;
+}
+
 static uint64_t party_texture(const void *rgba, int w, int h) {
     return launcher::backend_ui_texture_create_rgba(rgba, w, h);
 }
@@ -4838,6 +4880,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     zukan_units_kick();
                     battle_tower_kick();
                     opposite_scene_step(controller);
+                    hisui_table_step(controller);
                 }
 
                 launcher::views::AppShellCallbacks shell_cb;
@@ -7241,8 +7284,9 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     // play: hand the window to the game - fullscreen now, if that is the setting (the start screen always opens in a
     // window: ui_window_init and menu_apply_window_requests leave it windowed while g_start_screen is set)
     g_plugin_prep.shutdown();
-    // (chosen a moment ago, then Play: the game reads the scene as it starts, so it has to be there. 15 s at most)
+    // (chosen a moment ago, then Play: the game reads these files as it starts, so they have to be there. 15 s each at most)
     for (int n = 0; n < 150 && opposite_scene_step(controller) == launcher::LauncherAppState::ScenePrep::Making; n++) usleep(100000);
+    for (int n = 0; n < 150 && hisui_table_step(controller) == launcher::LauncherAppState::ScenePrep::Making; n++) usleep(100000);
     controller.shutdown();
     g_files_size_cache.stop();
     g_files_size_cache_suspended = false;

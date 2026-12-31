@@ -142,6 +142,64 @@ bool profile_card(const char *id, const ui_design::FontSet &fonts,
 
 }  // namespace
 
+// How the Hisuian forms evolve, behind a show / hide button, as the trade evolutions' guide (tools_view.cpp). National
+// Dex order. The ones by Soothe Bell, and Lilligant, are what the option adds (tools/za/sv_hisui_forms.py); the others are
+// the game's own.
+static void hisui_guide(const ui_design::FontSet &fonts) {
+    const auto &t = ui_design::tokens();
+    static bool open = false;
+    if (ui::button("##hisui_guide_btn",
+                   open ? UI_TR("Hide evolution guide", "Ocultar guia de evoluções")
+                        : UI_TR("How it works & evolution list (National Dex order)", "Como funciona e lista de evoluções (ordem National Dex)"),
+                   ui::ButtonVariant::Ghost, true, open ? ui_design::Icon::ChevUp : ui_design::Icon::ChevDown,
+                   0.0f, ui_design::sc(26.0f)))
+        open = !open;
+    if (!open) return;
+    const std::string bell = std::string(" + ") + "Soothe Bell";
+    const std::string lv = UI_TR("Lv.", "Nv.");
+    const std::string use = UI_TR("Use", "Usar");
+    const struct { const char *dex, *evo; std::string how; } rows[] = {
+        {"#058", "Growlithe (Hisui) -> Arcanine", use + " Fire Stone"},
+        {"#100", "Voltorb (Hisui) -> Electrode", use + " Leaf Stone"},
+        {"#123", "Scyther -> Kleavor", lv + " 30" + bell},
+        {"#156", "Quilava -> Typhlosion (Hisui)", lv + " 36" + bell},
+        {"#211", "Qwilfish (Hisui) -> Overqwil", UI_TR("Level up knowing Barb Barrage", "Suba de nível sabendo Barb Barrage")},
+        {"#215", "Sneasel (Hisui) -> Sneasler", UI_TR("Level up by day + Razor Claw", "Suba de nível de dia + Razor Claw")},
+        {"#217", "Ursaring -> Ursaluna", lv + " 30" + bell},
+        {"#234", "Stantler -> Wyrdeer", lv + " 25" + bell},
+        {"#502", "Dewott -> Samurott (Hisui)", lv + " 36" + bell},
+        {"#548", "Petilil -> Lilligant (Hisui)", use + " Shiny Stone"},
+        {"#550", "Basculin (White) -> Basculegion", UI_TR("Level up after 294 recoil damage", "Suba de nível após 294 de dano de recuo")},
+        {"#570", "Zorua (Hisui) -> Zoroark", lv + " 30"},
+        {"#627", "Rufflet -> Braviary (Hisui)", lv + " 54" + bell},
+        {"#704", "Goomy -> Sliggoo (Hisui)", lv + " 40" + bell},
+        {"#705", "Sliggoo (Hisui) -> Goodra", lv + " 50 " + UI_TR("in the rain", "na chuva")},
+        {"#712", "Bergmite -> Avalugg (Hisui)", lv + " 37" + bell},
+        {"#723", "Dartrix -> Decidueye (Hisui)", lv + " 34" + bell},
+    };
+    ImGui::PushStyleColor(ImGuiCol_Text, t.text_secondary);
+    ImGui::TextWrapped("%s", UI_TR("Level up at or above the level listed (battle or Rare/Exp. Candy). With Soothe Bell, the Pokémon must be holding it to become the Hisuian one; without it, it evolves as usual. Sneasler, Overqwil, Basculegion and the other forms without the bell are the game's own evolutions.",
+                                   "Suba de nível no nível listado ou acima (batalha ou Rare/Exp. Candy). Com Soothe Bell, o Pokémon precisa estar segurando o item para virar o de Hisui; sem ele, evolui normalmente. Sneasler, Overqwil, Basculegion e as outras formas sem o item são evoluções do próprio jogo."));
+    ImGui::PopStyleColor();
+    if (ImGui::BeginTable("##hisui_evos", 3, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg)) {
+        ImGui::TableSetupColumn("dex");
+        ImGui::TableSetupColumn("evo", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableSetupColumn("how", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        for (const auto &r : rows) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextColored(t.text_muted, "%s", r.dex);
+            ImGui::TableNextColumn();
+            ImGui::TextWrapped("%s", r.evo);
+            ImGui::TableNextColumn();
+            ImGui::PushStyleColor(ImGuiCol_Text, t.status_success);
+            ImGui::TextWrapped("%s", r.how.c_str());
+            ImGui::PopStyleColor();
+        }
+        ImGui::EndTable();
+    }
+}
+
 void render_enhancements_view(LauncherController &ctrl, const ui_design::FontSet &fonts) {
     const auto &st = ctrl.state();
     const auto &t = ui_design::tokens();
@@ -325,7 +383,10 @@ void render_enhancements_view(LauncherController &ctrl, const ui_design::FontSet
                                                                                                        : d.description_pt.c_str()));
                         ImGui::PopStyleColor();
                         using Prep = LauncherAppState::ScenePrep;
-                        const Prep prep = item.effective && d.id == kOppositeLegendaryId ? st.opposite_scene[idx] : Prep::None;
+                        const Prep prep = !item.effective                ? Prep::None
+                                          : d.id == kOppositeLegendaryId ? st.opposite_scene[idx]
+                                          : d.id == kHisuiFormsId        ? st.hisui_table[idx]
+                                                                         : Prep::None;
                         if (prep == Prep::Making || prep == Prep::Failed) {
                             ImGui::PushStyleColor(ImGuiCol_Text, prep == Prep::Making ? t.status_info : t.status_warning);
                             ImGui::TextWrapped("%s", prep == Prep::Making
@@ -337,6 +398,7 @@ void render_enhancements_view(LauncherController &ctrl, const ui_design::FontSet
                         }
                         if (fonts.caption) ImGui::PopFont();
                     }
+                    if (d.id == kHisuiFormsId) hisui_guide(fonts);
                 }
                 ImGui::EndChild();
                 ImGui::PopStyleVar(3);
