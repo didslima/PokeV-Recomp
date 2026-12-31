@@ -24,6 +24,10 @@ function jsonResponse(body, status = 200) {
   });
 }
 
+import { BattleRoom } from "./battle.js";
+
+export { BattleRoom };
+
 export class PresenceRoom {
   constructor(state) {
     this.state = state;
@@ -115,6 +119,9 @@ export class PresenceRoom {
 
 export default {
   async fetch(request, env) {
+    if (new URL(request.url).pathname.startsWith("/battle/")) {
+      return env.BATTLE.get(env.BATTLE.idFromName("global")).fetch(request);
+    }
     const id = env.PRESENCE.idFromName("global");
     const stub = env.PRESENCE.get(id);
     return stub.fetch(request);

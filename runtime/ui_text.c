@@ -10,6 +10,20 @@
 #include <string.h>
 
 static const struct { const char *en, *zh, *es; } T[] = {
+    // ---- the daily poll (battle_view.cpp, menu.mm)
+    {"Daily Poll", "每日投票", "Encuesta del día"},
+    {"Poll", "投票", "Encuesta"},
+    {"Poll: vote", "投票：参与", "Encuesta: votar"},
+    {"Time left", "剩余时间", "Tiempo restante"},
+    {"Hide the daily poll?", "隐藏每日投票？", "¿Ocultar la encuesta del día?"},
+    {"A daily poll on the start screen: two Pokémon, vote for your favourite and see what everyone chose. Just for fun.", "启动画面上的每日投票：两只宝可梦，为你最喜欢的投票，看看大家的选择。纯属娱乐。", "Una encuesta diaria en la pantalla de inicio: dos Pokémon, vota por tu favorito y mira lo que eligieron todos. Solo por diversión."},
+    {"You can bring it back in Settings > Game.", "可在“设置 > 游戏”中重新开启。", "Puedes recuperarla en Ajustes > Juego."},
+    {"Hide", "隐藏", "Ocultar"},
+    {"Never show", "不再显示", "No mostrar más"},
+    {"Votes: %d", "票数：%d", "Votos: %d"},
+    {"Vote to see the result", "投票后查看结果", "Vota para ver el resultado"},
+    {"Yesterday", "昨天", "Ayer"},
+    {"%d days ago", "%d 天前", "Hace %d días"},
     // ---- fast_forward.c
     {"Fast forward is off while playing with others.",
      "与其他人一起游玩时，快进功能不可用。",

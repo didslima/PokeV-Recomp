@@ -8,6 +8,12 @@ Cloudflare Durable Object (fits on Cloudflare's free tier).
 - No IP addresses, usernames, hardware IDs, or save data are sent or stored.
 - Active sessions expire automatically after 2 minutes without a heartbeat.
 
+## Battle of the day
+
+The start screen's daily poll (`battle.js`, its own Durable Object, stored): one vote per machine ID, the counts only for
+who has voted, a new pair at 00:00 Mountain Time drawn from `PAIRS` (none again until all have come) (deploy to change the list), the last 3 days kept. The client's
+ID is sent only to vote, and to read the counts of a day it voted on. `python tools/test_battle_poll.py` tests both ends.
+
 ## Deploy
 
 ```bash

@@ -10,6 +10,7 @@
 #include "../../design/tokens.h"
 #include "../../cjk_font.h"
 #include "../../online_presence.h"
+#include "battle_view.h"
 #include "../../option_rows.h"
 #include "../../osk.h"
 #include "../components/dialogs.h"
@@ -780,6 +781,7 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
         OnlinePresenceSnapshot pres{};
         online_presence_snapshot(&pres);
         float left_clip_end = rx - ui_design::sc(16.0f);
+        float battle_right = rx - ui_design::sc(12.0f);
         if (pres.configured) {
             const float pad_x = ui_design::sc(8.0f);
             const float dot_r = ui_design::scf(4.5f);
@@ -808,6 +810,7 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
             const float sep_x = rx - ui_design::sc(12.0f);
             const float px = sep_x - ui_design::sc(12.0f) - pill_w;
             left_clip_end = px - ui_design::sc(12.0f);
+            battle_right = px - ui_design::sc(8.0f);
 
             root_dl->AddLine(ImVec2(sep_x, main_h + ui_design::sc(10.0f)),
                              ImVec2(sep_x, ds.y - ui_design::sc(10.0f)),
@@ -878,6 +881,10 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
                 }
             }
         }
+
+        // The battle of the day, beside the counter (hidden while off or before the server answers)
+        const float battle_left = render_battle_status(fonts, battle_right, main_h, status_h);
+        if (battle_left < battle_right) left_clip_end = battle_left - ui_design::sc(12.0f);
 
         root_dl->AddCircleFilled(ImVec2(ui_design::sc(16.0f), bar_cy), ui_design::scf(4.0f), ui_design::to_u32(dot_col), 12);
         ImVec2 lsz = cap->CalcTextSizeA(cap_sz, FLT_MAX, 0.0f, left_msg.c_str());

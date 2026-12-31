@@ -1487,6 +1487,16 @@ static void tab_game(bool in_game) {
                       "outros em metros e quilos). Vale a partir do próximo Jogar.")))
             g_settings.units_asked = true;  // (chosen here: the start screen's one-time question has its answer)
     }
+    if (!in_game) {  // (the start screen's card, and the way back from its "Never show")
+        const char *onoff[2] = {TR("Off", "Desligado"), TR("On", "Ligado")};
+        int on = g_settings.battle_poll;
+        if (opt_choice(TR("Daily Poll", "Enquete do dia"), &on, onoff, 2, 1,
+                       TR("A daily poll on the start screen: two Pokémon, vote for your favourite and see what everyone "
+                          "chose. Just for fun.",
+                          "Uma enquete diária na tela inicial: dois Pokémon, vote no seu favorito e veja o que todos "
+                          "escolheram. Só por diversão.")))
+            g_settings.battle_poll = on != 0;
+    }
     extern bool g_za_frame_hook;
     if (!in_game || g_za_frame_hook) {  // (runtime/hle/fast_forward.c)
         opt_section(TR("Fast forward", "Avanço rápido"));
