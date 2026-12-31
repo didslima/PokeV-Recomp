@@ -11,6 +11,8 @@ namespace launcher {
 
 // The one whose scene file is made from the player's own game files first (runtime/hle/sv_opposite_legendary.c)
 inline constexpr const char *kOppositeLegendaryId = "opposite-legendary";
+// And the one whose encounter table is (runtime/hle/sv_hisui_forms.c)
+inline constexpr const char *kHisuiFormsId = "hisuian-forms";
 
 const std::vector<EnhancementDescriptor> &built_in_enhancements();
 

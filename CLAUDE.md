@@ -45,7 +45,7 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
 - `runtime/hle/sv_iv_judge.c`: the Boxes' Judge from the start of the game, with the IVs as numbers (F1 > Cheats, off by
   default; `LARECOMP_SV_IV_JUDGE=1/0`). The save's own flag for it is never changed.
 - `runtime/ui/launcher/domain/enhancements.cpp`: the gameplay enhancements of the start screen's Enhancements page (unified
-  encounters, Paradox Pokémon, armor exchanges, starters in Tera Raids, Snacksworth's legendaries, the other version's legendary) and the runtime switch(es) each one is.
+  encounters, Paradox Pokémon, armor exchanges, starters and DLC Paradoxes in Tera Raids, Snacksworth's legendaries, the other version's legendary) and the runtime switch(es) each one is.
   The choice is a profile in `gameplay_profiles.ini`, read at each boot (`rt_enhancements_load`, also without the start
   screen); the runtime asks `rt_enhancement_on("LARECOMP_SV_...")` (`runtime/hle/enhancements.h`): the variable goes first
   where it is set (exactly `1` on, else off). Default Vanilla: none; the first Play asks once,
@@ -62,11 +62,20 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
   Also there: Snacksworth's 25 legendaries all by solo quests (`LARECOMP_SV_SNACK_LEGENDARIES=1`, off by default, on the
   Enhancements page as beta, part of Complete Edition): the two solo marks of the game's table answered true to the script that reads it (at each talk).
   Alone, the game has 13 of them (the rest are group quests). `[legends]` log lines.
-- `runtime/hle/sv_starter_raids.c`: Paldea's starters as an event of Tera Raids, three crystals of each a day
-  (`LARECOMP_SV_STARTER_RAIDS=1`, off by default, on the Enhancements page). The game keeps the event in the save and draws
-  from it each day, also offline: ours is put in the bytes the game has just read, never in the file. The save's own event
-  goes to `save_0/raid_event_before.bin` and comes back when off. Its tables changed: a new `EVENT_ID`, the old one in
-  `ours()`. `[starters]` log lines. `tools/test_sv_starter_raids.py`.
+- `runtime/hle/sv_starter_raids.c`: event Tera Raids of our own, two switches, both off by default, on the Enhancements page:
+  Paldea's starters, three crystals of each a day (`LARECOMP_SV_STARTER_RAIDS=1`), and the other game's two Indigo Disk
+  Paradoxes, two of each a day, never shiny (`LARECOMP_SV_PARADOX_RAIDS=1`; only once this game's own two of Perrin's quest
+  are met, read from the save; `..._ANY=1` for tests skips that, never edit the story in a save). The game keeps the event
+  in the save and draws from it each day, also offline: ours is put in the bytes the game has just read, never in the
+  file. One event only, so what is on is made into one (an ID each in `EVENT_IDS`). The save's own event goes to
+  `save_0/raid_event_before.bin` and comes back when off. Its tables changed: a new ID, the old one in `ours()`. Species are
+  the game's internal numbers, not the Pokédex's. `[raids]` log lines. `tools/test_sv_starter_raids.py`.
+- `runtime/hle/sv_hisui_forms.c`: Hisuian forms and 899-904 in Paldea's wild (`LARECOMP_SV_HISUI_FORMS=1`, off by default,
+  on the Enhancements page). The game's Paldea table with 22 rows added, a layer after the mods
+  (`cache/hisui_forms/`, made by `tools/za/sv_hisui_forms.py` from the player's files: each row a copy of one of the
+  game's, half as frequent; no mod's data). And the species table with evolutions into those forms (Soothe Bell at the
+  usual level; Petilil by Shiny Stone). `sv_encounters.c` doesn't count those rows (`sv_hisui_row`). Either changed: new
+  size / hash in `MADE`. `[hisui]` log lines. `tools/test_sv_hisui_forms.py`.
 - `runtime/hle/sv_opposite_legendary.c`: a prototype (`LARECOMP_SV_OPPOSITE_LEGENDARY=1`, off by default, on the Enhancements page but not in Complete Edition):
   Area Zero's second legendary (event `sub_018`) once more as the other game's, after this game's own is caught (from
   the next start of the game: the scene is read once). Its scene file is a layer (`cache/opposite_legendary/`, made by

@@ -17,8 +17,10 @@ const struct { const char *id, *env; } kSwitches[] = {
     {"paradox-pokemon", "LARECOMP_SV_PARADOX_FUTURE"},  // (Scarlet's)
     {"armor-exchange", "LARECOMP_SV_CROSS_VERSION_ARMOR"},
     {"starter-raids", "LARECOMP_SV_STARTER_RAIDS"},
+    {"paradox-raids", "LARECOMP_SV_PARADOX_RAIDS"},
     {"snack-legendaries", "LARECOMP_SV_SNACK_LEGENDARIES"},
     {kOppositeLegendaryId, "LARECOMP_SV_OPPOSITE_LEGENDARY"},
+    {kHisuiFormsId, "LARECOMP_SV_HISUI_FORMS"},
 };
 
 struct Text { const char *en, *pt; };
@@ -47,6 +49,10 @@ const std::vector<EnhancementDescriptor> &built_in_enhancements() {
              UI_TR("The other version's Paradox Pokémon also appear in Area Zero.",
                    "Os Pokémon Paradoxo da outra versão também aparecem na Área Zero."),
              EnhancementCategory::Encounters, true),
+        make(kHisuiFormsId, UI_TR("Hisuian Pokémon", "Pokémon de Hisui"),
+             UI_TR("Hisuian forms, and Pokémon first seen in Hisui such as Wyrdeer and Ursaluna, also appear in the wild in Paldea. To evolve into a Hisuian form, level up holding a Soothe Bell (Petilil: use a Shiny Stone). They stay in your save.",
+                   "Formas de Hisui, e Pokémon vistos primeiro em Hisui como Wyrdeer e Ursaluna, também aparecem na natureza em Paldea. Para evoluir para uma forma de Hisui, suba de nível segurando um Soothe Bell (Petilil: use uma Shiny Stone). Eles ficam no seu save."),
+             EnhancementCategory::Encounters, true),
         make("armor-exchange", UI_TR("Both armor exchanges", "As duas trocas de armadura"),
              UI_TR("In Zapapico, both people are there: one trades for the Auspicious Armor, the other for the Malicious Armor. Charcadet can evolve into Armarouge and Ceruledge in one game.",
                    "Em Zapapico, as duas pessoas estão lá: uma troca pela Auspicious Armor e a outra pela Malicious Armor. Charcadet pode evoluir para Armarouge e Ceruledge no mesmo jogo."),
@@ -55,6 +61,10 @@ const std::vector<EnhancementDescriptor> &built_in_enhancements() {
              UI_TR("Sprigatito, Fuecoco and Quaxly can be caught in Tera Raids, also without internet: each day, three glowing crystals of each in Paldea. If your save has another raid event, it comes back when you turn this off.",
                    "Sprigatito, Fuecoco e Quaxly podem ser capturados em Tera Raids, também sem internet: a cada dia, três cristais brilhantes de cada um em Paldea. Se o seu save tiver outro evento de raids, ele volta quando você desligar esta opção."),
              EnhancementCategory::Encounters, true),
+        make("paradox-raids", UI_TR("The other version's Paradoxes in Tera Raids", "Paradoxos da outra versão em Tera Raids"),
+             UI_TR("Gouging Fire and Raging Bolt in Violet, Iron Boulder and Iron Crown in Scarlet: after you meet your own two in Perrin's quest, two glowing crystals of each are in Paldea each day, from the next time you start the game. Never shiny, as in the quest.",
+                   "Gouging Fire e Raging Bolt no Violet, Iron Boulder e Iron Crown no Scarlet: depois de encontrar os seus dois na missão da Perrin, há dois cristais brilhantes de cada um em Paldea por dia, a partir da próxima vez que você abrir o jogo. Nunca shiny, como na missão."),
+              EnhancementCategory::Encounters, true),
         make("snack-legendaries", UI_TR("Snacksworth's legendaries, alone (beta)", "Lendários do Snacksworth sozinho (beta)"),
              UI_TR("In the Indigo Disk, all of Snacksworth's legendaries are earned by solo quests, without a Union Circle: also the other version's, and Rayquaza, Kyurem and Necrozma.",
                    "No Indigo Disk, todos os lendários do Snacksworth são conquistados por missões solo, sem Union Circle: também os da outra versão, além de Rayquaza, Kyurem e Necrozma."),
