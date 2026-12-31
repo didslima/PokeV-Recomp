@@ -1,7 +1,7 @@
 // Pokémon Scarlet / Violet 4.0.0: Shiny Alert (issue #205): when a wild Pokémon is generated shiny, a chime (settings
 // sv_shiny_sound; env LARECOMP_SV_SHINY_SOUND=1/0 goes first) and / or a notice in the top right corner (sv_shiny_notice,
-// LARECOMP_SV_SHINY_NOTICE=1/0). Both on F1 > Cheats, off by default. Nothing of the game changes (the sparkle around a
-// shiny in the field is the game's own).
+// LARECOMP_SV_SHINY_NOTICE=1/0). Both on F1 > Cheats, off by default. Nothing of the game changes (the sparkle over a
+// shiny in the field is another option: sv_shiny_sparkle.c).
 //
 // Which generations are wild spawns, and which came out shiny, is sv_shiny_rate.c's to say (rt_sv_shiny_wild_take), with
 // that option on or off. The moment to tell is the return of the C function the spawn script calls to generate

@@ -17,6 +17,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 
+#include "../hle/sv_shiny_sparkle.h"
 #include "../sv_plugin.h"
 #include "../hle.h"
 #include "../platform.h"
@@ -278,8 +279,8 @@ static void rom_dir_path(const uint8_t *dmeta, uint32_t dsize, uint32_t dir, cha
 // The game keeps its files in packs (arc/data.trpfs) listed by arc/data.trpfd, and reads a file from the RomFS
 // only when the list doesn't have it: so the game's data.trpfd is served without the layered files' entries
 // (trpfd_unlist). A mod's own data.trpfd is never used (it's made for the mod's game version).
-// seed + optional Xbox presentation + 15 user mods + Pokédex units + Battle Tower + Area Zero's second legendary
-static char layer_root[21][1100];
+// seed + optional Xbox presentation + 15 user mods + Pokédex units + Battle Tower + Area Zero's second legendary + Hisuian + shiny sparkle
+static char layer_root[22][1100];
 static int nlayers = -1;
 static bool trinity;  // the RomFS has arc/data.trpfd
 static uint8_t *xbox_arc;
@@ -391,6 +392,13 @@ static void hisui_layer(void) {
     if (p) strlcpy(layer_root[nlayers++], p, sizeof *layer_root);
 }
 
+// The sparkle over a wild shiny Pokémon (runtime/hle/sv_shiny_sparkle.c): the templates of its own emote bubble, two new
+// files.
+static void sparkle_layer(void) {
+    const char *p = sv_sparkle_layer();
+    if (p) strlcpy(layer_root[nlayers++], p, sizeof *layer_root);
+}
+
 static void layer_init(void) {
     if (nlayers >= 0) return;
     nlayers = 0;
@@ -399,7 +407,7 @@ static void layer_init(void) {
     const char *seed = rando_seed_dir();
     if (seed) snprintf(layer_root[nlayers++], sizeof *layer_root, "%s/romfs", seed);
     DIR *d = opendir("mods");
-    if (!d) { units_layer(), tower_layer(), legendary_layer(), hisui_layer(); return; }
+    if (!d) { units_layer(), tower_layer(), legendary_layer(), hisui_layer(), sparkle_layer(); return; }
     char names[15][256];
     int n = 0;
     settings_load();  // (the start screen's Mods page: mods_off, mods_order)
@@ -424,7 +432,7 @@ static void layer_init(void) {
         snprintf(layer_root[nlayers++], sizeof *layer_root, "mods/%s/romfs", names[i]);
         LOG("[fs] mod: %s\n", names[i]);
     }
-    units_layer(), tower_layer(), legendary_layer(), hisui_layer();
+    units_layer(), tower_layer(), legendary_layer(), hisui_layer(), sparkle_layer();
 }
 
 static bool layer_file(const char *path, char *out, size_t cap) {

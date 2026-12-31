@@ -1579,6 +1579,9 @@ static void sv_cheats_draw(float scale) {
     opt_toggle(TR("Shiny message", "Aviso de shiny na tela"), &g_settings.sv_shiny_notice, false,
                TR("A notice in the top right corner when a wild Pokémon appears shiny, at most one every 4 seconds. Leave it off if you play with a high shiny rate.",
                   "Um aviso no canto superior direito quando um Pokémon selvagem aparece shiny, no máximo um a cada 4 segundos. Deixe desligado se joga com a chance de shiny alta."));
+    opt_toggle(TR("Shiny sparkle", "Brilho no shiny"), &g_settings.sv_shiny_sparkle, false,  // (runtime/hle/sv_shiny_sparkle.c)
+               TR("A sparkle over a wild Pokémon that is shiny, for as long as it is there (in battle too). Pokémon that appear after this is turned on.",
+                  "Um brilho sobre o Pokémon selvagem que é shiny, enquanto ele estiver lá (na batalha também). Vale para os que aparecerem depois de ligar."));
     opt_section(TR("Boxes", "Caixas"));
     opt_toggle(TR("Judge with numbers", "Avaliação com números"), &g_settings.sv_iv_judge, false,  // (runtime/hle/sv_iv_judge.c)
                TR("The Boxes' Judge from the start of the game, with each individual value (IV) as a number, 0 to 31, "

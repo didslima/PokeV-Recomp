@@ -49,12 +49,14 @@ void sv_tower_call(uint64_t L, uint64_t f, uint64_t ci, uint64_t n);  // (sv_bat
 void sv_cross_version_call(uint64_t L, uint64_t f, uint64_t ci, uint64_t n);  // (sv_cross_version.c: too)
 void sv_opposite_call(uint64_t L, uint64_t f, uint64_t ci, uint64_t n);  // (sv_opposite_legendary.c: too)
 void sv_shiny_alert_call(uint64_t f);  // (sv_shiny_alert.c: too)
+void sv_shiny_sparkle_call(uint64_t L, uint64_t ci);  // (sv_shiny_sparkle.c: too)
 
 void rt_sv_move_arrival(uint64_t L, uint64_t f, uint64_t ci, uint64_t n) {
     sv_tower_call(L, f, ci, n);
     sv_cross_version_call(L, f, ci, n);
     sv_opposite_call(L, f, ci, n);
     sv_shiny_alert_call(f);
+    sv_shiny_sparkle_call(L, ci);
     if (f != DIST_FN || (uint32_t)n != 1) return;
     if (env < 0) {
         const char *e = getenv("LARECOMP_SV_MOVE_ARRIVAL");

@@ -85,6 +85,10 @@ std::vector<CheatEntry> default_cheat_catalog() {
          "A notice in the top right corner when a wild Pokémon appears shiny, at most one every 4 seconds. Leave it off if you play with a high shiny rate.",
          "Um aviso no canto superior direito quando um Pokémon selvagem aparece shiny, no máximo um a cada 4 segundos. Deixe desligado se joga com a chance de shiny alta.",
          false, 0, 0, true, 0, false, false, true},
+        {"shiny_sparkle", CHEAT_CAT_SHINY, "Shiny sparkle", "Brilho no shiny",
+          "A sparkle over a wild Pokémon that is shiny, for as long as it is there (in battle too). Pokémon that appear after this is turned on.",
+          "Um brilho sobre o Pokémon selvagem que é shiny, enquanto ele estiver lá (na batalha também). Vale para os que aparecerem depois de ligar.",
+          false, 0, 0, true, 0, false, false, true},
         // Exp. Share toggle: g_settings.exp_share (runtime/sv_plugin.c), also in F1 > Cheats. Forced off in Nuzlocke.
         {"exp_share", CHEAT_CAT_TRAINING, "Exp. Share", "Exp. Share",
          "Share battle experience with the whole party (on by default). Turn off so only Pokémon that enter battle earn experience. Off in Nuzlocke mode unless that rule is turned off.",
@@ -112,6 +116,7 @@ int cheat_icon_item(const std::string &id) {
         {"tera_raid_shiny", 1833},   // (the Tera Orb)
         {"shiny_sound", 632},       // (the Shiny Charm)
         {"shiny_notice", 632},
+        {"shiny_sparkle", 632},
         {"trade_evolution", 233},    // (Metal Coat, of Onix's and Scyther's trades: the game has no Linking Cord)
         {"exp_share", 216},          // (Exp. Share: extracted from the player's own game files into cache/item_icons)
         {"iv_judge", 795},           // (Bottle Cap: IV training / judging)
