@@ -2694,8 +2694,8 @@ static bool profile_prompt(float s, launcher::LauncherController &controller) {
         ImGui::TextUnformatted(TR("How do you want to play Scarlet and Violet?", "Como você quer jogar Scarlet e Violet?"));
         ImGui::Spacing();
         ImGui::TextWrapped("%s", TR("Vanilla: the original game, unchanged.", "Vanilla: o jogo original, sem mudanças."));
-        ImGui::TextWrapped("%s", TR("Complete Edition: the other version's exclusive wild Pokémon and Paradox Pokémon appear too, both of Charcadet's armors can be traded for, and Paldea's three starters, the other version's Indigo Disk Paradoxes, Walking Wake and Iron Leaves are in Tera Raids.",
-                                    "Edição Completa: os Pokémon selvagens exclusivos e os Pokémon Paradoxo da outra versão também aparecem, dá para trocar pelas duas armaduras do Charcadet, e os três iniciais de Paldea, os Paradoxos do Disco Índigo da outra versão, Walking Wake e Iron Leaves estão em Tera Raids."));
+        ImGui::TextWrapped("%s", TR("Complete Edition: the other version's exclusive wild Pokémon and Paradox Pokémon appear too, and Hisuian Pokémon with them; both of Charcadet's armors can be traded for; Paldea's three starters, the other version's Indigo Disk Paradoxes, Walking Wake and Iron Leaves are in Tera Raids; and Snacksworth's legendaries can be earned alone (beta).",
+                                    "Edição Completa: os Pokémon selvagens exclusivos e os Pokémon Paradoxo da outra versão também aparecem, e os Pokémon de Hisui com eles; dá para trocar pelas duas armaduras do Charcadet; os três iniciais de Paldea, os Paradoxos do Disco Índigo da outra versão, Walking Wake e Iron Leaves estão em Tera Raids; e os lendários do Snacksworth podem ser conquistados sozinho (beta)."));
         ImGui::Spacing();
         ImGui::TextDisabled("%s", TR("It applies to both games. You can change this any time in Enhancements.",
                                      "Vale para os dois jogos. Dá para mudar quando quiser em Aprimoramentos."));
