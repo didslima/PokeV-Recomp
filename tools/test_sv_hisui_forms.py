@@ -38,6 +38,46 @@ def read(d, p):
     return {i: (d[at:at + 8] if i in h.OFFSETS else at) for i, (_, at) in v.items()}
 
 
+def species_table(keys):
+    """one row per (species, form): the species struct and one evolution (level up at 30 into itself)"""
+    n = len(keys)
+    d = bytearray(struct.pack('<IHHHxxiI', 12, 6, 8, 4, 8, 4) + struct.pack('<I', n) + bytes(4 * n))
+    for k, (s, f) in enumerate(keys):
+        while len(d) % 4: d.append(0)
+        place = [4] + [0] * 22 + [8]
+        vt = len(d)
+        d += struct.pack('<26H', 52, 12, *place)
+        p = len(d)
+        d += struct.pack('<iHHI', p - vt, s, f, 4) + struct.pack('<I8H', 1, 30, 4, 0, 0, 0, 0, s, 0)
+        struct.pack_into('<I', d, 24 + 4 * k, p - (24 + 4 * k))
+    return bytes(d)
+
+
+def evolutions_of(d):
+    out = {}
+    for p in h.parse(d):
+        f, _ = h.table(d, p)
+        v = f[h.EVOS] + h.u32(d, f[h.EVOS])
+        out[h.u16(d, f[0]), h.u16(d, f[0] + 2)] = [struct.unpack_from('<8H', d, v + 4 + 16 * i) for i in range(h.u32(d, v))]
+    return out
+
+
+def evolutions():
+    keys = [e[0] for e in h.EVOLUTIONS + h.STONES]
+    table = species_table(keys + [(1, 0)])
+    out = h.add_evolutions(table)
+    before, after = evolutions_of(table), evolutions_of(out)
+    assert after[1, 0] == before[1, 0]
+    for key, level, s, f in h.EVOLUTIONS:  # (held, by day and by night, first: then the game's own)
+        assert after[key] == [(level, 19, 92, 0, 0, 0, s, f), (level, 20, 92, 0, 0, 0, s, f)] + before[key]
+    for key, stone, s, f in h.STONES:
+        assert after[key] == [(0, 8, stone, 0, 0, 0, s, f)] + before[key]
+    for bad in (out, species_table(keys[1:])):
+        try: h.add_evolutions(bad)
+        except h.Error: continue
+        raise AssertionError('accepted')
+
+
 def main():
     templates = [t for _, t in h.ROWS]
     have = sorted({(s, f) for s, f, _ in templates})
@@ -56,6 +96,7 @@ def main():
         try: h.add_rows(bad)
         except h.Error: continue
         raise AssertionError('accepted')
+    evolutions()
     print('sv_hisui_forms: ok')
 
 

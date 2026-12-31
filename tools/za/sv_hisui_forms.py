@@ -36,6 +36,22 @@ OFFSETS = {14, 15, 18, 19, 20, 27, 28, 29}
 SPECIES, FORM, WEIGHTS = 0, 2, (5, 7, 9, 11, 13)
 BAND = range(21, 26)  # (rate, type, species, sex, form)
 
+PERSONAL = 'avalon/data/personal_array.bin'
+PERSONAL_FNV = 0x9E1290BF07DAD563  # (4.0.0's species table)
+
+# Evolutions added (the game has none of these: it gets these forms only from Hisui's own games). Holding a Soothe Bell, at
+# the level the species evolves anyway (the SV+ mod's idea, with its item's code: 92), the Hisuian one comes out; without
+# it, the usual one. Lilligant evolves by a stone: the Shiny Stone, where the usual one takes the Sun Stone.
+BELL, SHINY = 92, 7  # (the game's numbers for an evolution's item)
+HELD_DAY, HELD_NIGHT, USE_ITEM = 19, 20, 8  # (methods)
+EVOLUTIONS = [  # (species, form) <- level, species, form
+    ((156, 0), 36, 157, 1), ((502, 0), 36, 503, 1), ((723, 0), 34, 724, 1), ((627, 0), 54, 628, 1),
+    ((704, 0), 40, 705, 1), ((712, 0), 37, 713, 1),
+    ((234, 0), 25, 899, 0), ((123, 0), 30, 900, 0), ((217, 0), 30, 901, 0),
+]
+STONES = [((548, 0), SHINY, 549, 1)]
+SPECIES_INFO, EVOS = 0, 23  # (the species row's fields; an evolution is 8 u16: level, method, item, 0, 0, 0, species, form)
+
 
 class Error(Exception):
     pass
@@ -134,19 +150,51 @@ def add_rows(d, rows=ROWS):
     return bytes(head) + bytes(d)
 
 
+def add_evolutions(d, evolutions=EVOLUTIONS, stones=STONES):
+    """the species table with the evolutions added, before the game's own (the first that applies wins): each changed
+    species' list is written again at the end of the file, and its row points there. Nothing else moves"""
+    out = bytearray(d)
+    at = {}
+    for p in parse(d):
+        f, _ = table(d, p)
+        at[u16(d, f[SPECIES_INFO]), u16(d, f[SPECIES_INFO] + 2)] = f
+    new = {}
+    for key, level, species, form in evolutions:
+        new.setdefault(key, []).extend((level, method, BELL, 0, 0, 0, species, form) for method in (HELD_DAY, HELD_NIGHT))
+    for key, stone, species, form in stones:
+        new.setdefault(key, []).append((0, USE_ITEM, stone, 0, 0, 0, species, form))
+    for key, add in new.items():
+        f = at.get(key)
+        if f is None or len(f) <= EVOS or f[EVOS] is None:
+            raise Error(f'species {key[0]} form {key[1]} has no evolutions to add to')
+        v = f[EVOS] + u32(d, f[EVOS])
+        old = [struct.unpack_from('<8H', d, v + 4 + 16 * i) for i in range(u32(d, v))]
+        if any(e[1:3] == a[1:3] and e[6:] == a[6:] for e in old for a in add):  # (the game's own lead there other ways)
+            raise Error(f'species {key[0]} has this evolution already')
+        while len(out) % 4: out.append(0)
+        struct.pack_into('<I', out, f[EVOS], len(out) - f[EVOS])
+        out += struct.pack('<I', len(add) + len(old))
+        for e in add + old: out += struct.pack('<8H', *e)
+    return bytes(out)
+
+
 def make(m, unpack, out):
     """the packs (data.trpfs), (compression, size, raw) -> bytes -> out/romfs/..., out/.made"""
-    try: data = sv_opposite_legendary.find(m, unpack, TABLE)
-    except sv_opposite_legendary.Error as e: raise Error(str(e))
-    if sv_opposite_legendary.fnv(data, 0xCBF29CE484222325) != FNV: raise Error("not version 4.0.0's encounter table")
-    path = os.path.join(out, 'romfs', TABLE)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    files = []
+    for name, want, change in ((TABLE, FNV, add_rows), (PERSONAL, PERSONAL_FNV, add_evolutions)):
+        try: data = sv_opposite_legendary.find(m, unpack, name)
+        except sv_opposite_legendary.Error as e: raise Error(str(e))
+        if sv_opposite_legendary.fnv(data, 0xCBF29CE484222325) != want: raise Error(f"not version 4.0.0's {name}")
+        files.append((os.path.join(out, 'romfs', name), change(data)))
     made = os.path.join(out, '.made')
-    if os.path.exists(made): os.remove(made)  # (stopped half-way, it isn't made: the runtime checks the file as well)
-    with open(path + '.part', 'wb') as f: f.write(add_rows(data))
-    os.replace(path + '.part', path)
+    if os.path.exists(made): os.remove(made)  # (stopped half-way, it isn't made: the runtime checks the files as well)
+    for path, data in files:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + '.part', 'wb') as f: f.write(data)
+        os.replace(path + '.part', path)
+    os.makedirs(out, exist_ok=True)
     with open(made, 'w') as f: f.write('1')
-    return path
+    return out
 
 
 def main():
