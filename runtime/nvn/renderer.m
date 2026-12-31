@@ -29,6 +29,11 @@ static NSMutableDictionary<NSString *, id> *cache;
 static uint64_t stat_wait_by[3], stat_wait_n[3];
 static uint64_t stat_clears_as_load, stat_clear_passes;  // (deferred clears)
 static uint64_t stat_draws, stat_skipped, stat_passes, stat_dispatches, stat_wait_ns, stat_flushes, stat_feedback_copies;
+// Transform feedback (issue #270): the game skins its characters with it, ~140 sessions a frame of point draws with the
+// rasterizer discarded, whose vertex shader's outputs the later draws read as vertex streams. xfb_pass: the open
+// encoder is the one with no targets those draws run in. stat_xfb: draws run that way
+static bool xfb_on, raster_discard, xfb_pass, xfb_in_pass;  // (xfb_in_pass: written by a draw of a pass with targets)
+static uint64_t xfb_addr[4], xfb_size[4], stat_xfb;
 static uint64_t stat_vcopy, stat_vcopy_bytes;  // vertex / index ranges copied at translation (dyn_copy)
 static double stat_gpu_s;
 enum { SKIP_NO_TARGET, SKIP_PROGRAM, SKIP_PENDING, SKIP_FAILED, SKIP_PRIMITIVE, SKIP_COMPUTE, SKIP_WHY };
@@ -52,7 +57,7 @@ bool g_debug_frame;
 void renderer_save_texture(id<MTLTexture> tex, const char *path);
 void renderer_save_texture_alpha(id<MTLTexture> tex, const char *path);
 void renderer_save_game_texture(NvnTexture *t, id<MTLTexture> tex, const char *path, const char *alpha_path);  // (metal.m)
-static char stats_text[320];
+static char stats_text[400];
 
 // ------------------------------------------------------------------ state
 typedef struct {
@@ -126,7 +131,7 @@ const char *renderer_stats(void) {
     struct task_vm_info vmi;
     mach_msg_type_number_t vn = TASK_VM_INFO_COUNT;
     uint64_t foot = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vmi, &vn) == KERN_SUCCESS ? vmi.phys_footprint : 0;
-    snprintf(stats_text, sizeof stats_text, "%llu draws, %llu skipped, %llu passes, %llu dispatches, %llu flushes, gpu %.0fms, wait %.0fms, compile %d/%.0fms, fbcopy %llu | tex %d (%.0f MB) views %d snaps %lu vcopy %llu/%.0fKB mem %.0f MB | waits fence %.0fms/%llu flush %.0fms/%llu all %.0fms/%llu | deferred: clears as load %llu, clear passes %llu | counters gpu %llu | pace %s, %llu frames over", stat_draws, stat_skipped,
+    snprintf(stats_text, sizeof stats_text, "%llu draws, %llu skipped, %llu xfb, %llu passes, %llu dispatches, %llu flushes, gpu %.0fms, wait %.0fms, compile %d/%.0fms, fbcopy %llu | tex %d (%.0f MB) views %d snaps %lu vcopy %llu/%.0fKB mem %.0f MB | waits fence %.0fms/%llu flush %.0fms/%llu all %.0fms/%llu | deferred: clears as load %llu, clear passes %llu | counters gpu %llu | pace %s, %llu frames over", stat_draws, stat_skipped, stat_xfb,
              stat_passes, stat_dispatches, stat_flushes, stat_gpu_s * 1000.0, (double)stat_wait_ns / 1e6 * 125.0 / 3.0, stat_compiles, stat_compile_ms, stat_feedback_copies,
              g_tex_live, g_tex_live_bytes / 1048576.0, g_views_live, (unsigned long)(g_snap_copies ? g_snap_copies.count : 0), (unsigned long long)stat_vcopy, stat_vcopy_bytes / 1024.0, foot / 1048576.0, stat_wait_by[0] / 24e3, (unsigned long long)stat_wait_n[0], stat_wait_by[1] / 24e3, (unsigned long long)stat_wait_n[1], stat_wait_by[2] / 24e3, (unsigned long long)stat_wait_n[2], (unsigned long long)stat_clears_as_load, (unsigned long long)stat_clear_passes,
              (unsigned long long)stat_counters_gpu, pace_is_slow() ? "30" : "60", (unsigned long long)pace_frames_over());
@@ -138,6 +143,7 @@ const char *renderer_stats(void) {
     stat_compiles = 0;
     stat_feedback_copies = 0;
     stat_compile_ms = 0;
+    stat_xfb = 0;
     stat_draws = stat_skipped = stat_passes = stat_dispatches = stat_flushes = stat_wait_ns = 0;
     stat_vcopy = stat_vcopy_bytes = 0;
     memset(stat_wait_by, 0, sizeof stat_wait_by); memset(stat_wait_n, 0, sizeof stat_wait_n);
@@ -650,6 +656,7 @@ static void end_pass(void) {
     if (enc) {
         [enc endEncoding];
         enc = nil;
+        if (xfb_pass) { xfb_pass = false; return; }  // (no targets: nothing to trace or dump)
         if (g_probe_trace) probe_pass_end();
         if (g_debug_frame && st.rt.ncolor && st.rt.color[0] && st.rt.color[0]->backend) {
             id<MTLTexture> t = renderer_texture(st.rt.color[0], nil, true);
@@ -2013,8 +2020,8 @@ static void compile_program(Prog *pr) {
     NSString *salt = getenv("LARECOMP_SHADER_SALT") ? [NSString stringWithFormat:@"\n// %s\n", getenv("LARECOMP_SHADER_SALT")] : @"";
     id<MTLLibrary> vl = [dev newLibraryWithSource:[@(pr->vi->msl) stringByAppendingString:salt] options:vopts error:&err];
     if (!vl) { LOG("[shader] VS compile failed: %s\n%s\n", err.localizedDescription.UTF8String, pr->vi->msl); pr->failed = true; return; }
-    id<MTLLibrary> fl = [dev newLibraryWithSource:[@(pr->fi->msl) stringByAppendingString:salt] options:nil error:&err];
-    if (!fl) { LOG("[shader] FS compile failed: %s\n%s\n", err.localizedDescription.UTF8String, pr->fi->msl); pr->failed = true; return; }
+    id<MTLLibrary> fl = pr->fi->msl ? [dev newLibraryWithSource:[@(pr->fi->msl) stringByAppendingString:salt] options:nil error:&err] : nil;
+    if (pr->fi->msl && !fl) { LOG("[shader] FS compile failed: %s\n%s\n", err.localizedDescription.UTF8String, pr->fi->msl); pr->failed = true; return; }
     g_lib_us += (uint64_t)((now_ms() - t0) * 1000);
     pr->vs = [vl newFunctionWithName:@"main0"];
     pr->fs = [fl newFunctionWithName:@"main0"];
@@ -2044,7 +2051,13 @@ static bool translate_program(Prog *pr, const uint8_t *vcode, size_t vmax, const
         return false;
     }
     fkey->vs_out_mask = pr->vi->out_mask;
-    pr->fi = slow_translate(fcode, fmax, STAGE_FRAGMENT, fkey);
+    if (fcode) pr->fi = slow_translate(fcode, fmax, STAGE_FRAGMENT, fkey);
+    else {  // (no fragment stage: no source, nothing bound)
+        pr->fi = calloc(1, sizeof *pr->fi);
+        pr->fi->stage = STAGE_FRAGMENT;
+        log_degraded(pr->vi->msl, "vs", vaddr);
+        return true;
+    }
     if (!pr->fi->msl) { LOG("[shader] FS translate failed: %s\n", pr->fi->error); pr->failed = true; return false; }
     log_degraded(pr->vi->msl, "vs", vaddr);
     log_degraded(pr->fi->msl, "fs", faddr);
@@ -2095,7 +2108,10 @@ static void prog_fp_check(Prog *pr, NvnProgram *p) {  // (the lookups below are 
 }
 
 static Prog *get_program(NvnProgram *p, ShaderKey *vkey, ShaderKey *fkey) {
-    if (!(p->stage_mask & 1) || !(p->stage_mask & 2)) return nil;
+    if (!(p->stage_mask & 1)) return nil;
+    // (vertex only: depth passes and transform feedback, as vulkan/exec.c; with the rasterizer discarded the fragment
+    // stage isn't wanted either)
+    bool has_fs = (p->stage_mask & 2) && !vkey->no_raster;
     // fast path: hash of the code addresses and keys
     uint64_t h = 0xcbf29ce484222325ull;
     for (int i = 0; i < 2; i++) { uint64_t a = p->stages[i].code_addr; for (int k = 0; k < 8; k++) { h ^= (a >> (k * 8)) & 0xFF; h *= 0x100000001B3ull; } }
@@ -2157,10 +2173,11 @@ static Prog *get_program(NvnProgram *p, ShaderKey *vkey, ShaderKey *fkey) {
     size_t vmax = p->stages[0].const_offset ? p->stages[0].const_offset : 0x10000;
     size_t fmax = p->stages[1].const_offset ? p->stages[1].const_offset : 0x10000;
     if (!translate_program(pr, (const uint8_t *)(uintptr_t)p->stages[0].code_addr, vmax,
-                           (const uint8_t *)(uintptr_t)p->stages[1].code_addr, fmax, vkey, fkey,
+                           has_fs ? (const uint8_t *)(uintptr_t)p->stages[1].code_addr : NULL, fmax, vkey, fkey,
                            p->stages[0].code_addr, p->stages[1].code_addr))
         return nil;
-    if (sync_shaders()) {
+    // (transform feedback: at once - a skipped skinning draw leaves its character's vertices unwritten)
+    if (sync_shaders() || vkey->xfb_count[0] | vkey->xfb_count[1] | vkey->xfb_count[2] | vkey->xfb_count[3]) {
         compile_program(pr);
         return pr->failed ? nil : pr;
     }
@@ -2876,8 +2893,38 @@ static void snap_note_vertex_bind(uint64_t addr, uint64_t size) {  // (LARECOMP_
             n++; LOG("[snap] vertex bind %llx+%llu overlaps copied %llx+%llu (%s, frame %llu)\n", (unsigned long long)addr, (unsigned long long)size, (unsigned long long)rs_tab[i].addr, (unsigned long long)rs_tab[i].size, addr < rs_tab[i].addr ? "from outside" : "inside", (unsigned long long)renderer_exec_frame());
         }
 }
+// The ranges transform feedback wrote lately (merged; forgotten after 120 frames unwritten). A storage read of them is
+// left in place: a copy made now, at translation, would hold what was there before the GPU skinned the mesh
+#define XFB_OUT 512
+static struct { uint64_t lo, hi, frame; } xfb_out[XFB_OUT];
+static int nxfb_out;
+static void xfb_wrote(uint64_t lo, uint64_t hi) {
+    extern uint64_t renderer_exec_frame(void);
+    uint64_t f = renderer_exec_frame();
+    int old = -1;
+    for (int i = 0; i < nxfb_out; i++) {
+        if (lo <= xfb_out[i].hi && hi >= xfb_out[i].lo) {
+            if (lo < xfb_out[i].lo) xfb_out[i].lo = lo;
+            if (hi > xfb_out[i].hi) xfb_out[i].hi = hi;
+            xfb_out[i].frame = f;
+            return;
+        }
+        if (old < 0 || xfb_out[i].frame < xfb_out[old].frame) old = i;
+    }
+    int k = nxfb_out < XFB_OUT ? nxfb_out++ : old;
+    xfb_out[k].lo = lo, xfb_out[k].hi = hi, xfb_out[k].frame = f;
+}
+static bool xfb_written(uint64_t addr, uint64_t size) {
+    extern uint64_t renderer_exec_frame(void);
+    uint64_t f = renderer_exec_frame();
+    for (int i = 0; i < nxfb_out; i++)
+        if (addr < xfb_out[i].hi && addr + size > xfb_out[i].lo && f - xfb_out[i].frame <= 120) return true;
+    return false;
+}
+
 // The address a binder of [addr, addr+size) uses: the original or its copy (cs_slot: bound by a compute dispatch)
 static uint64_t snap_storage(uint64_t addr, uint64_t size, bool cs_slot) {
+    if (nxfb_out && xfb_written(addr, size)) return addr;
     if (!snap_on() || !addr || !size || size > SNAP_RING / 8 || addr < GWIN_BASE || addr + size > snap_ring_base) return addr;
     extern int nvn_pool_flags_at(uint64_t addr);
     int pf = nvn_pool_flags_at(addr);
@@ -3562,6 +3609,7 @@ static void pipeline_desc(MTLRenderPipelineDescriptor *pd, Prog *pr, const Shade
         if (!r->color[i]) continue;
         MTLRenderPipelineColorAttachmentDescriptor *ca = pd.colorAttachments[i];
         uint32_t m = (r->channel_mask >> (i * 4)) & 0xF;
+        if (!pr->fs) m = 0;  // (no fragment stage: the colour targets stay as they are)
         ca.writeMask = (m & 1 ? MTLColorWriteMaskRed : 0) | (m & 2 ? MTLColorWriteMaskGreen : 0) |
                        (m & 4 ? MTLColorWriteMaskBlue : 0) | (m & 8 ? MTLColorWriteMaskAlpha : 0);
         if ((r->blend_on >> i) & 1) {  // (the record leaves out blending on integer targets)
@@ -3616,8 +3664,196 @@ static id prep_find_pipe(NSString *body) {
     return p;
 }
 
+// vertex streams a program reads (bit 31: an unbound attribute, the constant stream)
+static uint32_t streams_read(const ShaderInfo *vi) {
+    uint32_t used = 0;
+    for (int i = 0; i < 32; i++) {
+        if (!(vi->attr_mask & (1u << i))) continue;
+        uint32_t a = i < st.nattrib ? st.attrib[i] : 0x2E;
+        if (i >= st.nattrib || (a & 0xFF) == 0) used |= 1u << 31;
+        else used |= 1u << ((a >> 8) & 0x1F);
+    }
+    return used;
+}
+
+static void bind_streams(uint32_t used_streams) {
+    for (int s = 0; s < 12; s++) {
+        if (!(used_streams & (1u << s))) continue;
+        Range v = st.vbuf[s];
+        uint32_t stride = s < st.nstream ? st.stream[s][0] : 0;
+        uint64_t nv = stride & 3 ? (v.size + stride - 1) / stride : 0;  // (the last one may be cut short)
+        if (v.addr && nv && v.size <= 64u << 20) {
+            // The pipeline's stride is rounded up to 4 (Metal asks for it), so the vertices move to match: bound as
+            // they were, every one after the first was read from the wrong place (issue #270: broken character model).
+            uint32_t pad = (stride + 3) & ~3u;
+            id<MTLBuffer> packed = [dev newBufferWithLength:(NSUInteger)(nv * pad) options:MTLResourceStorageModeShared];
+            uint8_t *to = packed.contents;
+            for (uint64_t i = 0; i < nv; i++)
+                memcpy(to + i * pad, (const uint8_t *)(uintptr_t)v.addr + i * stride, v.size - i * stride < stride ? v.size - i * stride : stride);
+            [enc setVertexBuffer:packed offset:0 atIndex:18 + s];
+            static uint8_t told[256];
+            if (!told[stride & 0xFF]++) LOG("[metal] vertex stride %u is not a multiple of 4: repacked to %u\n", stride, pad);
+        }
+        else if (v.addr) bind_guest(enc, true, v.addr, v.size ? v.size : 16, 18 + s);
+        else { static const float zero[4]; [enc setVertexBytes:zero length:16 atIndex:18 + s]; }
+    }
+    if (used_streams & (1u << 31)) { static const float zero[4] = {0, 0, 0, 1}; [enc setVertexBytes:zero length:16 atIndex:30]; }
+}
+
+// the draw call itself (false: a primitive Metal can't draw)
+static bool issue_draw(CmdRec *r, bool indexed, uint32_t base_inst, uint32_t inst) {
+    // draw
+    bool native;
+    uint32_t mode = (uint32_t)r->x[0];
+    MTLPrimitiveType pt = prim_type(mode, &native);
+    if (!indexed) {
+        uint32_t first = (uint32_t)r->x[1], count = (uint32_t)r->x[2];
+        if (native) {
+            [enc drawPrimitives:pt vertexStart:first vertexCount:count instanceCount:inst baseInstance:base_inst];
+        } else if (mode == 6 || mode == 7 || mode == 9) {
+            uint32_t n;
+            id<MTLBuffer> ib = expand_indices(mode, count, NULL, 0, first, &n);
+            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:n indexType:MTLIndexTypeUInt32 indexBuffer:ib
+                     indexBufferOffset:0 instanceCount:inst baseVertex:0 baseInstance:base_inst];
+        } else return false;
+    } else {
+        uint32_t itype = (uint32_t)r->x[1], count = (uint32_t)r->x[2];
+        uint64_t iaddr = r->x[3];
+        int32_t base_vertex = (int32_t)r->x[4];
+        if (native && itype != 0) {
+            MTLIndexType it = itype == 1 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32;
+            uint32_t isz = itype == 1 ? 2 : 4;
+            id<MTLBuffer> ib;
+            uint64_t ioff;
+            bool in_heap = iaddr >= GWIN_BASE && iaddr + (uint64_t)count * isz <= GWIN_BASE + GWIN_SIZE && (iaddr % isz) == 0;
+            if (in_heap) { bind_note(1, iaddr, (uint64_t)count * isz); snap_note_vertex_bind(iaddr, (uint64_t)count * isz); }
+            if (in_heap && !dyn_copy(iaddr, (uint64_t)count * isz)) {
+                ib = g_guest_buffer; ioff = iaddr - GWIN_BASE;
+            } else {
+                ioff = ring_alloc((void *)(uintptr_t)iaddr, (uint64_t)count * isz); ib = ring;
+            }
+            [enc drawIndexedPrimitives:pt indexCount:count indexType:it indexBuffer:ib indexBufferOffset:ioff
+                         instanceCount:inst baseVertex:base_vertex baseInstance:base_inst];
+        } else {
+            uint32_t n;
+            id<MTLBuffer> ib;
+            if (native) {  // 8-bit indices: widen
+                uint32_t *w = malloc(count * 4 + 4);
+                for (uint32_t i = 0; i < count; i++) w[i] = ((const uint8_t *)(uintptr_t)iaddr)[i];
+                ib = [dev newBufferWithBytes:w length:count * 4 + 4 options:MTLResourceStorageModeShared];
+                free(w);
+                n = count;
+            } else {
+                ib = expand_indices(mode, count, (const void *)(uintptr_t)iaddr, (int)itype, 0, &n);
+                pt = MTLPrimitiveTypeTriangle;
+            }
+            [enc drawIndexedPrimitives:pt indexCount:n indexType:MTLIndexTypeUInt32 indexBuffer:ib indexBufferOffset:0
+                         instanceCount:inst baseVertex:base_vertex baseInstance:base_inst];
+        }
+    }
+    return true;
+}
+
+// Transform feedback's key and binding (the program's layout is in its control section)
+static void xfb_key(ShaderKey *vkey) {
+    const uint8_t *ctl = st.program->stages[0].control;
+    if (!xfb_on || !ctl) return;
+    for (int b = 0; b < 4; b++) {
+        vkey->xfb_count[b] = (uint8_t)*(const uint32_t *)(ctl + 0x4DC + 0x80 * b);
+        vkey->xfb_stride[b] = *(const uint16_t *)(ctl + 0x6DC + 2 * b);
+    }
+}
+
+static void xfb_bind(Prog *pr) {
+    if (!pr->vi->xfb_buffer) return;
+    uint32_t u[4][4] = {{0}};  // word offset in the window, size in words, on
+    const uint8_t *ctl = st.program->stages[0].control;
+    for (int b = 0; b < 4; b++) {
+        uint64_t a = xfb_addr[b], n = xfb_size[b];
+        // (a buffer the program doesn't write is left bound from an earlier session: not written)
+        if (!ctl || !*(const uint32_t *)(ctl + 0x4DC + 0x80 * b)) continue;
+        if (!n || (a & 3) || a < GWIN_BASE || a + n > GWIN_BASE + GWIN_SIZE) continue;
+        u[b][0] = (uint32_t)((a - GWIN_BASE) >> 2), u[b][1] = (uint32_t)(n >> 2), u[b][2] = 1;
+        xfb_wrote(a, a + n);
+    }
+    [enc setVertexBytes:u length:sizeof u atIndex:pr->vi->xfb_buffer];
+}
+
+// A draw with the rasterizer discarded: only its vertex shader's writes count (transform feedback, storage buffers).
+// It has no targets (and often none bound), so it runs in an encoder of its own without attachments, kept for the
+// draws that follow, each behind a barrier: one may read what the one before wrote
+static void draw_discard(CmdRec *r, bool indexed) {
+    ShaderKey vkey = {0}, fkey = {0};
+    vkey.flip_y = fkey.flip_y = nvn_window_origin() == 0;
+    vkey.depth_minus_one = nvn_depth_mode() == 0;
+    for (int i = 0; i < st.nattrib; i++) vkey.attr_kind[i] = (uint8_t)attr_kind(st.attrib[i] & 0xFF);
+    xfb_key(&vkey);
+    vkey.no_raster = 1;
+    Prog *pr = get_program(st.program, &vkey, &fkey);
+    if (!pr || !pr->ready) SKIP(SKIP_PROGRAM);
+    if (!pr->vi->uses_gmem_store) return;  // (nothing it does can be seen)
+
+    uint32_t mode = (uint32_t)r->x[0];
+    uint8_t topo = shader_topo_class(mode);
+    uint64_t h = hmix(hmix(0x9e3779b97f4a7c15ull, &pr, sizeof pr), &topo, 1);
+    h = hmix(hmix(h, st.attrib, sizeof st.attrib[0] * st.nattrib), st.stream, sizeof st.stream[0] * st.nstream);
+    if (!h) h = 1;
+    uint32_t slot = (uint32_t)(h ^ (h >> 29)) & (PIPE_TAB - 1);
+    while (pipe_tab[slot].key && pipe_tab[slot].key != h) slot = (slot + 1) & (PIPE_TAB - 1);
+    id<MTLRenderPipelineState> pipe = pipe_tab[slot].key ? (__bridge id<MTLRenderPipelineState>)pipe_tab[slot].pipe : nil;
+    if (!pipe) {
+        ShaderRec rec;
+        rec_from_state(&rec, false, mode);
+        rec.ncolor = 0, rec.depth = 0, rec.samples = 1, rec.a2c = 0;
+        MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+        pipeline_desc(pd, pr, &rec);
+        pd.rasterizationEnabled = NO;
+        NSString *pk = [NSString stringWithFormat:@"%u discard %@", g_boot_gen, pipeline_key(pd, pr)];
+        id pobj = cache[pk];
+        if (!pobj) {
+            NSError *err = nil;
+            pobj = TIMED_COMPILE(archive_render_pipeline(pd, &err));
+            if (!pobj) {
+                static int n;
+                if (n++ < 10) LOG("[metal] transform feedback pipeline failed: %s\n", err.localizedDescription.UTF8String);
+                pobj = [NSNull null];
+            }
+            cache[pk] = pobj;
+        }
+        if (pobj == [NSNull null]) SKIP(SKIP_FAILED);
+        pipe = pobj;
+        pipe_tab[slot].key = h;
+        pipe_tab[slot].pipe = (__bridge void *)pipe;  // retained by the cache dictionary
+    }
+
+    if (td_pending) td_flush_shader_textures(0, pr->vi);
+    if (enc && xfb_pass)
+        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers afterStages:MTLRenderStageVertex beforeStages:MTLRenderStageVertex];
+    else {
+        end_pass();
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.renderTargetWidth = 1;
+        rp.renderTargetHeight = 1;
+        rp.defaultRasterSampleCount = 1;
+        enc = [cb() renderCommandEncoderWithDescriptor:rp];
+        xfb_pass = true;
+        st.rt_dirty = true;  // (the next draw into targets opens its pass again)
+    }
+    [enc setRenderPipelineState:pipe];
+    bind_cbufs(0, pr->vi);
+    if (pr->vi->uses_gmem) [enc setVertexBuffer:g_guest_buffer offset:0 atIndex:GMEM_BUFFER_INDEX];
+    bind_textures(0, pr->vi);
+    xfb_bind(pr);
+    bind_streams(streams_read(pr->vi));
+    uint32_t inst = indexed ? (uint32_t)r->x[6] : (uint32_t)r->x[4];
+    if (!issue_draw(r, indexed, indexed ? (uint32_t)r->x[5] : (uint32_t)r->x[3], inst ? inst : 1)) SKIP(SKIP_PRIMITIVE);
+    stat_xfb++;
+}
+
 static void draw(CmdRec *r, bool indexed) {
-    if (!st.program || nothing_to_draw_into()) SKIP(SKIP_NO_TARGET);
+    if (!st.program) SKIP(SKIP_NO_TARGET);
+    if (raster_discard || (xfb_on && nothing_to_draw_into())) { draw_discard(r, indexed); return; }
+    if (nothing_to_draw_into()) SKIP(SKIP_NO_TARGET);
     static bool logged_modes;
     if (!logged_modes) {
         logged_modes = true;
@@ -3630,6 +3866,7 @@ static void draw(CmdRec *r, bool indexed) {
     vkey.depth_minus_one = nvn_depth_mode() == 0;
     for (int i = 0; i < st.nattrib; i++) vkey.attr_kind[i] = (uint8_t)attr_kind(st.attrib[i] & 0xFF);
     for (int i = 0; i < st.rt.ncolor; i++) if (st.rt.color[i]) fkey.rt_kind[i] = (uint8_t)rt_kind(st.rt.color[i]->format);
+    xfb_key(&vkey);  // (feedback that is rasterized too)
     Prog *pr = get_program(st.program, &vkey, &fkey);
     if (!pr || !pr->ready) SKIP(SKIP_PROGRAM);
     {   // mirror mode (runtime/hle/mirror.c): the scene's composite into the window image is drawn mirrored - the
@@ -3660,7 +3897,7 @@ static void draw(CmdRec *r, bool indexed) {
     {   // Interiors/dungeons draw a 16:9 backdrop quad over the still-rendered overworld: frames that
         // draw it are presented cropped to 16:9 (see backend_present).
         static uint64_t last_fs, last_hash;
-        uint64_t fs = st.program->stages[1].code_addr;
+        uint64_t fs = st.program->stage_mask & 2 ? st.program->stages[1].code_addr : 0;
         if (fs != last_fs) {
             last_fs = fs;
             last_hash = fs ? hmix(1469598103934665603ull, (const void *)(uintptr_t)(fs + 0x30), 0x200) : 0;
@@ -3720,14 +3957,7 @@ static void draw(CmdRec *r, bool indexed) {
         if (st.rt.color[i] && ((st.channel_mask >> (i * 4)) & 0xF)) snapshots_invalidate(st.rt.color[i]);
     begin_pass();
 
-    // vertex streams this draw reads (also computed inside the pipeline build on a cache miss)
-    uint32_t used_streams = 0;
-    for (int i = 0; i < 32; i++) {
-        if (!(pr->vi->attr_mask & (1u << i))) continue;
-        uint32_t a = i < st.nattrib ? st.attrib[i] : 0x2E;
-        if (i >= st.nattrib || (a & 0xFF) == 0) used_streams |= 1u << 31;
-        else used_streams |= 1u << ((a >> 8) & 0x1F);
-    }
+    uint32_t used_streams = streams_read(pr->vi);  // (also computed inside the pipeline build on a cache miss)
     // pipeline
     uint64_t phash = pipeline_state_hash(pr, (uint32_t)r->x[0]);
     uint32_t pslot = (uint32_t)(phash ^ (phash >> 29)) & (PIPE_TAB - 1);
@@ -3753,7 +3983,7 @@ static void draw(CmdRec *r, bool indexed) {
         if (pobj == pending) SKIP(SKIP_PENDING);
     }
     if (!pobj) {
-        if (shader_rec_recording()) shader_rec_note(&rec);
+        if (rec.fs && shader_rec_recording()) shader_rec_note(&rec);
         pobj = prep_find_pipe(body);  // prepared before the game
         if (pobj) cache[pk] = pobj;
         else shader_first_visit("pipeline", rec.vs, rec.fs, shader_code_hash((const uint8_t *)body.UTF8String, body.length));
@@ -3914,6 +4144,8 @@ static void draw(CmdRec *r, bool indexed) {
         [enc setVertexBuffer:dbgvs offset:0 atIndex:DBG_VS_BUFFER_INDEX];
     }
     if (pr->fi->uses_gmem) [enc setFragmentBuffer:g_guest_buffer offset:0 atIndex:GMEM_BUFFER_INDEX];
+    xfb_bind(pr);
+    if (pr->vi->xfb_buffer) xfb_in_pass = true;
     bind_textures(0, pr->vi);
     bind_textures(1, pr->fi);
     extern bool pets_hide_item_cursor(void);  // (the cursor is on the companion card: runtime/hle/pets.c)
@@ -4078,27 +4310,7 @@ static void draw(CmdRec *r, bool indexed) {
         if (draw_heart) { extern void texpatch_heart_tint(int kind, float tint[8]); texpatch_heart_tint(draw_heart, tint); }
         [enc setFragmentBytes:tint length:sizeof tint atIndex:19];
     }
-    for (int s = 0; s < 12; s++) {
-        if (!(used_streams & (1u << s))) continue;
-        Range v = st.vbuf[s];
-        uint32_t stride = s < st.nstream ? st.stream[s][0] : 0;
-        uint64_t nv = stride & 3 ? (v.size + stride - 1) / stride : 0;  // (the last one may be cut short)
-        if (v.addr && nv && v.size <= 64u << 20) {
-            // The pipeline's stride is rounded up to 4 (Metal asks for it), so the vertices move to match: bound as
-            // they were, every one after the first was read from the wrong place (issue #270: broken character model).
-            uint32_t pad = (stride + 3) & ~3u;
-            id<MTLBuffer> packed = [dev newBufferWithLength:(NSUInteger)(nv * pad) options:MTLResourceStorageModeShared];
-            uint8_t *to = packed.contents;
-            for (uint64_t i = 0; i < nv; i++)
-                memcpy(to + i * pad, (const uint8_t *)(uintptr_t)v.addr + i * stride, v.size - i * stride < stride ? v.size - i * stride : stride);
-            [enc setVertexBuffer:packed offset:0 atIndex:18 + s];
-            static uint8_t told[256];
-            if (!told[stride & 0xFF]++) LOG("[metal] vertex stride %u is not a multiple of 4: repacked to %u\n", stride, pad);
-        }
-        else if (v.addr) bind_guest(enc, true, v.addr, v.size ? v.size : 16, 18 + s);
-        else { static const float zero[4]; [enc setVertexBytes:zero length:16 atIndex:18 + s]; }
-    }
-    if (used_streams & (1u << 31)) { static const float zero[4] = {0, 0, 0, 1}; [enc setVertexBytes:zero length:16 atIndex:30]; }
+    bind_streams(used_streams);
 
     // Instanced draws with item spots among their instances (bushsanity: bushes are drawn in batches, each instance's
     // model matrix in vertex storage buffer 0, indexed by instance id): drawn as runs of instances, gold runs tinted.
@@ -4137,56 +4349,7 @@ static void draw(CmdRec *r, bool indexed) {
         else recolour_tint_draw(draw_recolour, tint);
         [enc setFragmentBytes:tint length:sizeof tint atIndex:19];
     }
-    // draw
-    bool native;
-    uint32_t mode = (uint32_t)r->x[0];
-    MTLPrimitiveType pt = prim_type(mode, &native);
-    if (!indexed) {
-        uint32_t first = (uint32_t)r->x[1], count = (uint32_t)r->x[2], base_inst = base_all + run_at[ri], inst = run_n[ri];
-        if (native) {
-            [enc drawPrimitives:pt vertexStart:first vertexCount:count instanceCount:inst baseInstance:base_inst];
-        } else if (mode == 6 || mode == 7 || mode == 9) {
-            uint32_t n;
-            id<MTLBuffer> ib = expand_indices(mode, count, NULL, 0, first, &n);
-            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:n indexType:MTLIndexTypeUInt32 indexBuffer:ib
-                     indexBufferOffset:0 instanceCount:inst baseVertex:0 baseInstance:base_inst];
-        } else SKIP(SKIP_PRIMITIVE);
-    } else {
-        uint32_t itype = (uint32_t)r->x[1], count = (uint32_t)r->x[2];
-        uint64_t iaddr = r->x[3];
-        int32_t base_vertex = (int32_t)r->x[4];
-        uint32_t base_inst = base_all + run_at[ri], inst = run_n[ri];
-        if (native && itype != 0) {
-            MTLIndexType it = itype == 1 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32;
-            uint32_t isz = itype == 1 ? 2 : 4;
-            id<MTLBuffer> ib;
-            uint64_t ioff;
-            bool in_heap = iaddr >= GWIN_BASE && iaddr + (uint64_t)count * isz <= GWIN_BASE + GWIN_SIZE && (iaddr % isz) == 0;
-            if (in_heap) { bind_note(1, iaddr, (uint64_t)count * isz); snap_note_vertex_bind(iaddr, (uint64_t)count * isz); }
-            if (in_heap && !dyn_copy(iaddr, (uint64_t)count * isz)) {
-                ib = g_guest_buffer; ioff = iaddr - GWIN_BASE;
-            } else {
-                ioff = ring_alloc((void *)(uintptr_t)iaddr, (uint64_t)count * isz); ib = ring;
-            }
-            [enc drawIndexedPrimitives:pt indexCount:count indexType:it indexBuffer:ib indexBufferOffset:ioff
-                         instanceCount:inst baseVertex:base_vertex baseInstance:base_inst];
-        } else {
-            uint32_t n;
-            id<MTLBuffer> ib;
-            if (native) {  // 8-bit indices: widen
-                uint32_t *w = malloc(count * 4 + 4);
-                for (uint32_t i = 0; i < count; i++) w[i] = ((const uint8_t *)(uintptr_t)iaddr)[i];
-                ib = [dev newBufferWithBytes:w length:count * 4 + 4 options:MTLResourceStorageModeShared];
-                free(w);
-                n = count;
-            } else {
-                ib = expand_indices(mode, count, (const void *)(uintptr_t)iaddr, (int)itype, 0, &n);
-                pt = MTLPrimitiveTypeTriangle;
-            }
-            [enc drawIndexedPrimitives:pt indexCount:n indexType:MTLIndexTypeUInt32 indexBuffer:ib indexBufferOffset:0
-                         instanceCount:inst baseVertex:base_vertex baseInstance:base_inst];
-        }
-    }
+    if (!issue_draw(r, indexed, base_all + run_at[ri], run_n[ri])) SKIP(SKIP_PRIMITIVE);
     }  // runs
     stat_draws++;
     if (dbg_this) {
@@ -4712,6 +4875,23 @@ static void exec_list(uint64_t handle, int depth) {
                 LOG("\n");
             }
             break;
+        case CMD_BEGIN_XFB: xfb_on = true; break;
+        case CMD_END_XFB:
+            xfb_on = false;
+            if (xfb_in_pass) { xfb_in_pass = false; end_pass(); st.rt_dirty = true; }
+            break;
+        case CMD_BIND_XFB_BUFFER:  // (index, address, size)
+            if (r->x[0] < 4) { xfb_addr[r->x[0]] = r->x[1]; xfb_size[r->x[0]] = r->x[2]; }
+            break;
+        case CMD_BIND_XFB_BUFFERS: {
+            const uint64_t *b = x;
+            for (uint64_t i = 0; i < r->x[1] && i < 4 && r->x[0] + i < 4; i++) {
+                xfb_addr[r->x[0] + i] = b[2 * i];
+                xfb_size[r->x[0] + i] = b[2 * i + 1];
+            }
+            break;
+        }
+        case CMD_SET_RASTERIZER_DISCARD: raster_discard = r->x[0] & 1; break;
         case CMD_DRAW_ARRAYS: draw(r, false); break;
         case CMD_DRAW_ELEMENTS: draw(r, true); break;
         case CMD_UPDATE_UNIFORM_BUFFER:
