@@ -1,5 +1,6 @@
-// Pokémon Scarlet / Violet 4.0.0: "is this Scarlet?" answered as the other game's, for a few functions of the scripts
-// that ask it about one thing the player switched on. Off by default; with everything off nothing here changes anything.
+// Pokémon Scarlet / Violet 4.0.0: a few answers of the game's to its scripts changed, each for one thing the player
+// switched on: "is this Scarlet?" answered as the other game's for a few functions that ask it, and the solo marks of
+// Snacksworth's table (below). Off by default; with everything off nothing here changes anything.
 //
 // Both games carry both games' scripts, texts and objects. The scripts tell the games apart by one question, asked in more
 // than a hundred places (the story, the ride Pokémon, the menus):
@@ -105,7 +106,8 @@ static const double BOTH[4] = {3154.663, 150.297, -2821.8, 0.36};  // where the 
 #define LOOK_FRAMES 600  // (the object is asked about before it is loaded)
 static int g_look;   // frames left to look for the person let in last (the scripts' thread only, as all below)
 static int g_other;  // who that is: SCARLET's or VIOLET's
-RT_ON_RESET(sv_cross_version_reset) { g_look = 0; }
+static bool g_legends_said;  // (one line a game: the table has 24 such marks, read again at every talk)
+RT_ON_RESET(sv_cross_version_reset) { g_look = 0, g_legends_said = false; }
 
 static int person(const uint8_t *name) { return is(name, OLD_MAN) ? SCARLET : is(name, OLD_WOMAN) ? VIOLET : -1; }
 static void name_told(uint64_t L, uint64_t ci) {
@@ -213,9 +215,37 @@ static void version_asked(uint64_t L, uint64_t ci) {
     }
 }
 
+// ---- Snacksworth's legendaries, all of them by solo quests (LARECOMP_SV_SNACK_LEGENDARIES)
+// Each of the 25 is a row of one table of the game's, with four marks: MissionA / MissionB, the snack is earned by solo BBQ
+// quests in Scarlet / Violet, TeamMissionA / TeamMissionB, by a group quest (Union Circle). Alone, 12 of them are out of
+// reach in each game: nine that are the other version's by solo quests, and Rayquaza, Kyurem and Necrozma in both. The
+// script reads the table into Lua records each time Snacksworth is talked to, mark by mark, with the row's getter (a C
+// function): here both solo marks are answered true. The group marks, the quests a snack costs, the save's state of each
+// legendary and the game's files are as they were, so off it is the game's own from the next talk, and whoever was released
+// stays released. The one thing that counts differently: a legendary released by a group quest is then also one of the
+// solo list's, and the game asks ten solo quests more for each that is already out (its own sum, not changed here).
+#define SNACK_LINE 60398  // the reader of the table (main_dynamic)
+#define SNACK_SIZE 75
+#define SNACK_PC_A 56  // where it asks for MissionA, and for MissionB
+#define SNACK_PC_B 60
+#define LUA_FALSE 0x01
+#define LUA_TRUE 0x11
+static void mark_read(uint64_t L, uint64_t ci) {
+    uint64_t res = rd64(L + 0x10) - 16;
+    if (rd8(res + 8) != LUA_FALSE) return;
+    uint64_t by = caller(ci, SNACK_LINE, SNACK_SIZE);
+    if (!by) return;
+    int pc = pc_of(by);
+    if ((pc != SNACK_PC_A && pc != SNACK_PC_B) || !on("LARECOMP_SV_SNACK_LEGENDARIES")) return;
+    *(uint8_t *)(uintptr_t)(res + 8) = LUA_TRUE;
+    if (!g_legends_said) LOG("[legends] Snacksworth's table: every legendary by solo quests\n");
+    g_legends_said = true;
+}
+
 // after a C function f of the scripts returned n results (rt_sv_move_arrival's arguments)
 void sv_cross_version_call(uint64_t L, uint64_t f, uint64_t ci, uint64_t n) {
     if ((uint32_t)n != 1) return;
     if (f == VERSION_FN) version_asked(L, ci);
     else if (f == NAME_FN) name_told(L, ci);
+    else mark_read(L, ci);  // (the row's getter: any table's, told by who asks)
 }

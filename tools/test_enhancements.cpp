@@ -19,7 +19,8 @@ using namespace launcher;
 #define ARMOR "LARECOMP_SV_CROSS_VERSION_ARMOR"
 #define STARTERS "LARECOMP_SV_STARTER_RAIDS"
 #define LEGENDARY "LARECOMP_SV_OPPOSITE_LEGENDARY"
-static const char *const ALL[] = {EXCLUSIVES, PAST, FUTURE, ARMOR, STARTERS, LEGENDARY};
+#define SNACKS "LARECOMP_SV_SNACK_LEGENDARIES"
+static const char *const ALL[] = {EXCLUSIVES, PAST, FUTURE, ARMOR, STARTERS, LEGENDARY, SNACKS};
 static std::string root;
 extern "C" const char *rt_data_root(void) { return root.c_str(); }
 
@@ -46,14 +47,14 @@ int main(int argc, char **argv) {
         profile(nullptr), assert(booted(game) == none);
         profile("version = 1\nprofile = vanilla\ncustom_enabled = opposite-legendary,armor-exchange\n"), assert(booted(game) == none);
         profile("version = 1\nprofile = BROKEN\ncustom_enabled = armor-exchange\n"), assert(booted(game) == none);
-        // Complete Edition: all but the prototype
+        // Complete Edition: all but the prototype and the beta
         GameplayProfileConfig cfg;
         cfg.active_profile = GameplayProfileKind::CompleteEdition;
         assert(save_gameplay_profile_file(root + "/gameplay_profiles.ini", cfg)), assert(booted(game) == complete);
         // Custom: what was picked and no more, one the program doesn't know left alone
         cfg.active_profile = GameplayProfileKind::Custom;
         const std::pair<const char *, std::set<std::string>> one[] = {{"unified-encounters", {EXCLUSIVES}}, {"paradox-pokemon", {PAST, FUTURE}},
-            {"armor-exchange", {ARMOR}}, {"starter-raids", {STARTERS}}, {kOppositeLegendaryId, {LEGENDARY}}, {"of-a-newer-version", {}}};
+            {"armor-exchange", {ARMOR}}, {"starter-raids", {STARTERS}}, {"snack-legendaries", {SNACKS}}, {kOppositeLegendaryId, {LEGENDARY}}, {"of-a-newer-version", {}}};
         for (const auto &o : one) {
             cfg.custom_enabled_ids = {o.first};
             assert(save_gameplay_profile_file(root + "/gameplay_profiles.ini", cfg)), assert(booted(game) == o.second);

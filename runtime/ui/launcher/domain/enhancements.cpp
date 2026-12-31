@@ -17,6 +17,7 @@ const struct { const char *id, *env; } kSwitches[] = {
     {"paradox-pokemon", "LARECOMP_SV_PARADOX_FUTURE"},  // (Scarlet's)
     {"armor-exchange", "LARECOMP_SV_CROSS_VERSION_ARMOR"},
     {"starter-raids", "LARECOMP_SV_STARTER_RAIDS"},
+    {"snack-legendaries", "LARECOMP_SV_SNACK_LEGENDARIES"},
     {kOppositeLegendaryId, "LARECOMP_SV_OPPOSITE_LEGENDARY"},
 };
 
@@ -54,6 +55,10 @@ const std::vector<EnhancementDescriptor> &built_in_enhancements() {
              UI_TR("Sprigatito, Fuecoco and Quaxly can be caught in Tera Raids, also without internet: each day, three glowing crystals of each in Paldea. If your save has another raid event, it comes back when you turn this off.",
                    "Sprigatito, Fuecoco e Quaxly podem ser capturados em Tera Raids, também sem internet: a cada dia, três cristais brilhantes de cada um em Paldea. Se o seu save tiver outro evento de raids, ele volta quando você desligar esta opção."),
              EnhancementCategory::Encounters, true),
+        make("snack-legendaries", UI_TR("Snacksworth's legendaries, alone (beta)", "Lendários do Snacksworth sozinho (beta)"),
+             UI_TR("In the Indigo Disk, all of Snacksworth's legendaries are earned by solo quests, without a Union Circle: also the other version's, and Rayquaza, Kyurem and Necrozma.",
+                   "No Indigo Disk, todos os lendários do Snacksworth são conquistados por missões solo, sem Union Circle: também os da outra versão, além de Rayquaza, Kyurem e Necrozma."),
+             EnhancementCategory::Encounters, false),  // (beta: not seen working in the game yet)
         // (not in Complete Edition while it is a prototype: nobody has tried it in the game on Windows or macOS)
         make(kOppositeLegendaryId, UI_TR("The other version's legendary", "O lendário da outra versão"),
              UI_TR("Experimental. After you catch the second Koraidon or Miraidon in Area Zero, the other game's one can be met there too, once, from the next time you start the game. It doesn't appear if you already have one in your party or boxes.",
