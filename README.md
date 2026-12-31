@@ -36,6 +36,12 @@ Find the other version's exclusive wild Pokémon in Paldea, Kitakami and the Blu
 brings both past and future Paradox Pokémon to Area Zero, lets you trade for either Charcadet armor in Zapapico, and
 adds Sprigatito, Fuecoco and Quaxly to Tera Raids. One game can have both Armarouge and Ceruledge.
 
+From v0.33.0, it also brings Hisuian Pokémon to Paldea's wild, puts the other version's Indigo Disk Paradoxes, Walking
+Wake and Iron Leaves in Tera Raids, and lets you earn Snacksworth's legendaries alone (beta).
+
+v0.33.0 also adds a **Daily Poll** to the start screen: vote for your favourite of two Pokémon and see what everyone
+chose.
+
 Prefer the original game? Choose **Vanilla**. You can change the choice or select individual features in **Enhancements**
 on the start screen. Pokémon you catch stay in your save if you switch back to Vanilla.
 
@@ -237,7 +243,8 @@ No, but you need to have unlocked the Academy Ace Tournament and to bring a leve
 
 Yes, from v0.28.0. Choose **Complete Edition** in **Enhancements** on the start screen: the other version's wild Pokémon and
 Paradox Pokémon appear too, and both of Charcadet's armors can be traded for. From v0.29.0, Sprigatito, Fuecoco and Quaxly are
-in Tera Raids as well. **Vanilla** is the original game.
+in Tera Raids as well. From v0.33.0, so are the other version's Indigo Disk Paradoxes, Walking Wake and Iron Leaves;
+Hisuian Pokémon appear in the wild, and Snacksworth's legendaries can be earned alone (beta). **Vanilla** is the original game.
 
 </details>
 
