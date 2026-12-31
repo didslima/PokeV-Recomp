@@ -1998,6 +1998,7 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
             if ((!c->glsl && c->stage == STAGE_VERTEX) || (compute_only && c->stage != STAGE_COMPUTE)) {
                 static const char *const v0[] = {"0u", "1u", "0u", "1u", "0xFFFFFFFEu", "0xFFFFFFFFu"};
                 set_reg(c, d, v0[k]);
+                if (!c->glsl) sp(&c->body, "    // degraded: lane id is 0 in this stage\n");
             } else {
                 c->uses_lane = true;
                 set_reg(c, d, fmt[k]);
@@ -2270,6 +2271,7 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         int pd = (int)bits(w, 48, 3);
         if (c->stage == STAGE_VERTEX && !c->glsl) {
             set_reg(c, d, R(a));  // no SIMD-group functions in MSL vertex functions: lane-local value
+            sp(&c->body, "    // degraded: vertex shuffle is the lane's own value\n");
         } else if (c->glsl) {  // (all stages: Vulkan subgroups. A quad xor - lane mask < 4 - is the subgroup xor in the quad)
             static const char *const fn_w[] = {"wshfl", "wup", "wdown", "wxor"},
                               *const fn_s[] = {"subgroupShuffle", "subgroupShuffleUp", "subgroupShuffleDown", "subgroupShuffleXor"};
