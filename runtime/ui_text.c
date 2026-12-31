@@ -15,8 +15,8 @@ static const struct { const char *en, *zh, *es; } T[] = {
     {"Shiny sparkle: wild shiny Pokémon sparkle.", "异色闪光：野生异色宝可梦身上会闪光。", "Brillo shiny: los Pokémon salvajes shiny destellan."},
     {"Shiny sound: a chime when one appears.", "异色提示音：出现时响起提示音。", "Sonido shiny: un tintineo cuando aparece uno."},
     {"Shiny message: a notice in the corner of the screen.", "异色提示消息：屏幕角落显示通知。", "Mensaje shiny: un aviso en la esquina de la pantalla."},
-    {"All off until you turn them on, in Tools > Cheats or with F1 while playing.", "默认全部关闭，可在“工具 > 作弊”中开启，或在游戏中按 F1。", "Todo está desactivado hasta que lo actives, en Herramientas > Trucos o con F1 mientras juegas."},
-    {"Got it", "知道了", "Entendido"},
+    {"They are off now. Turn all three on here, or one at a time in Tools > Cheats or with F1 while playing.", "目前处于关闭状态。可在此一次开启全部三项，或在“工具 > 作弊”中逐个开启，也可在游戏中按 F1。", "Ahora están desactivados. Activa los tres aquí, o de uno en uno en Herramientas > Trucos o con F1 mientras juegas."},
+    {"Turn on all three", "全部开启", "Activar los tres"},
     // ---- the daily poll (battle_view.cpp, menu.mm)
     {"Daily Poll", "每日投票", "Encuesta del día"},
     {"Poll", "投票", "Encuesta"},

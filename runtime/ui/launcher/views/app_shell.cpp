@@ -337,7 +337,7 @@ void draw_sparkle(ImDrawList *dl, ImVec2 c, float r, ImU32 col) {
 }
 
 // Once (settings shiny_intro_seen): what is new for shiny hunters (issue #205), on Home with a game set up and no other
-// question open. Every option stays off: the popup only says where they are.
+// question open. The options are off; "Turn on all three" is the player's one press for all of them.
 void render_shiny_intro(LauncherController &ctrl) {
     const auto &st = ctrl.state();
     if (!g_settings.shiny_intro_seen && st.active_section == NavSection::Home && ctrl.has_game_files(st.active_game) &&
@@ -363,25 +363,24 @@ void render_shiny_intro(LauncherController &ctrl) {
     ImGui::TextWrapped("%s", UI_TR("Shiny sound: a chime when one appears.", "Som de shiny: um toque quando um aparece."));
     ImGui::TextWrapped("%s", UI_TR("Shiny message: a notice in the corner of the screen.", "Aviso de shiny: uma mensagem no canto da tela."));
     ImGui::Spacing();
-    ImGui::TextWrapped("%s", UI_TR("All off until you turn them on, in Tools > Cheats or with F1 while playing.",
-                                   "Ficam desligados até você ligar, em Ferramentas > Cheats ou com F1 durante o jogo."));
+    ImGui::TextWrapped("%s", UI_TR("They are off now. Turn all three on here, or one at a time in Tools > Cheats or with F1 while playing.",
+                                   "Eles estão desligados. Ligue os três aqui, ou um de cada vez em Ferramentas > Cheats ou com F1 durante o jogo."));
     ImGui::PopStyleColor();
     ImGui::PopTextWrapPos();
     ui::divider(ui_design::SP_3);
 
-    bool done = false, open_cheats = false;
+    bool done = false;
     if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-    if (ui::button("##shiny_ok", UI_TR("Got it", "Entendi"))) done = true;
+    if (ui::button("##shiny_later", UI_TR("Not now", "Agora não"))) done = true;
     ImGui::SameLine(0.0f, ui_design::sc(ui_design::SP_2));
-    if (ui::button("##shiny_cheats", UI_TR("Open Cheats", "Abrir Cheats"), ui::ButtonVariant::Primary)) done = open_cheats = true;
+    if (ui::button("##shiny_on", UI_TR("Turn on all three", "Ligar os três"), ui::ButtonVariant::Primary)) {
+        g_settings.sv_shiny_sparkle = g_settings.sv_shiny_sound = g_settings.sv_shiny_notice = true;
+        done = true;
+    }
     if (done || ui::modal_cancel_requested()) {
         g_settings.shiny_intro_seen = true;
         settings_save();
         ImGui::CloseCurrentPopup();
-        if (open_cheats) {
-            ctrl.set_tools_subtab(ToolsSubTab::Cheats);
-            ctrl.navigate_to(NavSection::Tools);
-        }
     }
     ui::modal_end();
 }
