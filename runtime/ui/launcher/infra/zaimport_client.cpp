@@ -161,6 +161,14 @@ ZaImportCallResult ProcessZaImportClient::run_pokemon(const std::vector<std::str
     return run_pokemon_cancellable(args, log_dir, nullptr);
 }
 
+ZaImportCallResult ProcessZaImportClient::run_gift(const std::vector<std::string> &args,
+                                                   const std::string &log_dir) {
+    std::string log = log_dir + "/.gift-" + std::to_string(g_log_seq.fetch_add(1)) + ".log";
+    std::vector<std::string> full{"--gift"};
+    full.insert(full.end(), args.begin(), args.end());
+    return exec_args(full, log, true);
+}
+
 ZaImportCallResult ProcessZaImportClient::run_pokemon_cancellable(const std::vector<std::string> &args,
                                                                   const std::string &log_dir,
                                                                   const std::function<bool()> &is_cancelled) {

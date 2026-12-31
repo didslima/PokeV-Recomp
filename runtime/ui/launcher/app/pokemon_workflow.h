@@ -13,6 +13,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -26,6 +27,9 @@ enum class PokemonJobKind {
     List,
     Check,
     Apply,
+    GiftCheck,  // wonder cards (.wc9): what they'd add
+    GiftApply,  // added
+    Remove,     // Pokémon taken out of the save
 };
 
 enum class PokemonLoadErrorKind {
@@ -77,6 +81,14 @@ struct PokemonEditorState {
     unsigned rev = 0;
     unsigned checked_rev = 0;
     uint64_t check_due_ms = 0;
+
+    std::vector<std::string> cards;  // wonder cards' paths, and what they'd add: waiting for the player's yes
+    std::vector<pk::Gift> gifts;
+    std::string gifts_key;           // the save they were checked against
+    std::vector<PkSlot> removing;    // the Pokémon whose removal is being asked about
+    bool selecting = false;          // picking several of the open box's Pokémon, to remove them together
+    std::set<int> marked;            // the slots picked, in `box`
+    unsigned jumps = 0;              // counts the gifts that moved the page to their box (the view drops its search)
 };
 
 class PokemonWorkflow {
@@ -110,6 +122,23 @@ public:
     // Triggers async SaveEditGuard -> save-key verify -> backup -> zaimport --pokemon --apply.
     bool apply_edits();
 
+    // Wonder cards (issue 249): check_gifts() asks zaimport what they'd add (state().gifts); apply_gifts() adds them,
+    // locked and backed up as an edit is. Refused while there are unsaved edits.
+    bool check_gifts(const std::vector<std::string> &paths);
+    bool apply_gifts();
+    void cancel_gifts();
+
+    // ask_remove() picks a Pokémon to take out of the save; confirm_remove() does it, locked and backed up as an edit
+    // is. Refused while there are unsaved edits (the party closes up: their slots would move).
+    void ask_remove(PkSlot slot_pos);
+    void ask_remove_marked();
+    // Selecting is for the open box's slots alone: another box, another game or the save read again drops the marks
+    // (and set_selecting(false) ends it). toggle_mark() starts it; a locked or empty slot can't be marked.
+    void set_selecting(bool on);
+    void toggle_mark(int slot);
+    bool confirm_remove();
+    void cancel_remove();
+
     void select_mon(PkSlot slot_pos);
     void set_box(int box);
     void set_show_illegal_moves(bool show);
@@ -132,6 +161,7 @@ private:
         pk::Save save;
         pk::Catalog cat;
         std::vector<pk::Mon> mons;
+        std::vector<pk::Gift> gifts;
     };
 
     struct KeptEdits {  // the other game's, not saved yet

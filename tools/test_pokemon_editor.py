@@ -228,6 +228,41 @@ def check_game(t, src, game):
     m = t.edit(save, game, [edit_of(mons[0, 0], moves=[295])], '--check')['pokemon'][0]  # (Luster Purge)
     assert not m['legal'] and m['issues']
 
+    # removing: a box slot is emptied, the party closes up and keeps a battler; nobody else changes
+    def gone(mon, ok=True):
+        return t.run('--save', save, '--game', game, '--remove',
+                     t.edits({'edits': [{k: mon[k] for k in ('box', 'slot', 'fingerprint')}]}), ok=ok)
+    mons = fresh()
+    assert gone(mons[0, 7])['written'] is True
+    after = t.list(save, game)
+    mons.pop((0, 7))
+    assert after == mons, 'removing from a box changed something else'
+    # several box slots at once: all of them or none, and the party one at a time
+    def several(*picked, ok=True):
+        return t.run('--save', save, '--game', game, '--remove',
+                     t.edits({'edits': [{k: m[k] for k in ('box', 'slot', 'fingerprint')} for m in picked]}), ok=ok)
+    mons = fresh()
+    a, b = [m for k, m in sorted(mons.items()) if k[0] >= 0 and not m['locked']][:2]
+    untouched = save.read_bytes()
+    assert 'twice' in several(a, a, ok=False)['error']
+    assert 'has changed' in several(a, dict(b, fingerprint='0' * 16), ok=False)['error']
+    assert 'one at a time' in several(mons[-1, 0], a, ok=False)['error']
+    assert save.read_bytes() == untouched
+    assert several(a, b)['changed'] == 2
+    mons.pop((a['box'], a['slot']))
+    mons.pop((b['box'], b['slot']))
+    assert t.list(save, game) == mons, 'removing two changed something else'
+    mons = fresh()
+    second = mons[-1, 1]
+    gone(mons[-1, 0])
+    after = t.list(save, game)
+    assert (-1, 1) not in after and after[-1, 0]['fingerprint'] == second['fingerprint'], 'the party did not close up'
+    before = save.read_bytes()
+    assert 'can battle' in gone(after[-1, 0], ok=False)['error']
+    assert 'has changed' in gone(dict(after[0, 0], fingerprint='0' * 16), ok=False)['error']
+    assert save.read_bytes() == before
+    mons = fresh()
+
     # refused, and the save left alone: all of the edits or none
     good, pika = edit_of(mons[0, 0], level=20), mons[0, 7]
     for bad, why in ((dict(level=0), 'level'), (dict(level=101), 'level'), (dict(evs=[252, 252, 252, 0, 0, 0]), '510'),

@@ -3755,6 +3755,16 @@ static void SDLCALL picked_export_shell(void *userdata, const char *const *files
     pthread_mutex_unlock(&g_lock);
 }
 
+static std::vector<std::string> g_shell_card_picks;  // wonder cards for the Pokémon page (under g_lock)
+static bool is_wonder_card(const std::string &p) { return p.size() > 4 && pk::fold(p.substr(p.size() - 4)) == ".wc9"; }
+static void add_card_pick(const std::string &path) {
+    pthread_mutex_lock(&g_lock);
+    g_shell_card_picks.push_back(path);
+    pthread_mutex_unlock(&g_lock);
+}
+static void SDLCALL picked_cards_shell(void *, const char *const *files, int) {
+    for (const std::string &p : launcher::dialog_paths(files)) add_card_pick(p);  // (closed: nothing)
+}
 static void SDLCALL picked_fonts_shell(void *, const char *const *files, int) {
     const std::vector<std::string> picks = launcher::dialog_paths(files);
     pthread_mutex_lock(&g_lock);
@@ -4644,6 +4654,11 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         if (!use_legacy_shell && !fresh_save_export.empty()) {
             controller.request_export_save(fresh_save_export_slot, fresh_save_export);
         }
+        std::vector<std::string> fresh_cards;
+        pthread_mutex_lock(&g_lock);
+        fresh_cards.swap(g_shell_card_picks);
+        pthread_mutex_unlock(&g_lock);
+        if (pokemon_workflow && !fresh_cards.empty()) pokemon_workflow->check_gifts(fresh_cards);
         if (!use_legacy_shell && !fresh_font_picks.empty()) {
             controller.request_import_fonts(fresh_font_picks);
         }
@@ -4701,7 +4716,10 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
             if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) {
                 std::string path = e.drop.data;
                 if (!use_legacy_shell) {
-                    controller.handle_file_drop(path, is_dir(path) || is_nup(path));
+                    if (controller.state().active_section == launcher::NavSection::Pokemon && is_wonder_card(path))
+                        add_card_pick(path);
+                    else
+                        controller.handle_file_drop(path, is_dir(path) || is_nup(path));
                 } else {
                     if (g_tab == TAB_MODS) mod_install(path);
                     else if (g_tab == TAB_SAVES) { pthread_mutex_lock(&g_lock); g_save_pick = path; pthread_mutex_unlock(&g_lock); }
@@ -4858,6 +4876,10 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
 
                 // Stage 3C: Native Pokémon Manager callbacks (PKHeX.Core workflow + 6/frame throttled icons)
                 shell_cb.pokemon.workflow = pokemon_workflow.get();
+                shell_cb.pokemon.pick_cards = [win]() {
+                    static const SDL_DialogFileFilter card_f[] = {{"Wonder Card (.wc9)", "wc9"}};
+                    SDL_ShowOpenFileDialog(picked_cards_shell, NULL, win, card_f, 1, NULL, true);
+                };
                 // M4-H1: Never call party_icons_clear() mid-frame; pre-frame drain at line 3636 handles finished procs.
                 // Shared cache/party_icons/: use the Pokémon view's selected slot when Ready, else any Ready slot.
                 shell_cb.pokemon.kick_icons = [&controller, &pokemon_workflow]() {
