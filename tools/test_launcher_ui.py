@@ -92,6 +92,10 @@ void bind_capture_cancel(void) {}
 void online_presence_set_state(const char *, const char *) {}
 void online_presence_set_enabled(bool) {}
 void online_presence_snapshot(OnlinePresenceSnapshot *out) { if (out) *out = {}; }
+#include "ui/battle_poll.h"
+void battle_poll_refresh(void) {}
+void battle_poll_vote(int) {}
+void battle_poll_snapshot(BattleSnapshot *out) { *out = {}; }
 }
 
 int g_tab_request_ext = -1;
@@ -1606,6 +1610,7 @@ def build_harness(cxx, extra_flags, label, td, harness, name):
         str(ROOT / "runtime/ui/launcher/components/progress.cpp"),
         str(ROOT / "runtime/ui/launcher/components/toast_overlay.cpp"),
         str(ROOT / "runtime/ui/launcher/views/app_shell.cpp"),
+        str(ROOT / "runtime/ui/launcher/views/battle_view.cpp"),
         str(ROOT / "runtime/ui/launcher/views/dlc_panel.cpp"),
         str(ROOT / "runtime/ui/launcher/views/enhancements_view.cpp"),
         str(ROOT / "runtime/ui/launcher/views/games_view.cpp"),

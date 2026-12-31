@@ -39,6 +39,11 @@ void online_presence_stop(void);
 // Copy the latest snapshot for UI rendering (lock-protected, never blocks on network).
 void online_presence_snapshot(OnlinePresenceSnapshot *out);
 
+// The same Worker for the other things that talk to it (battle_poll.cpp): POST a JSON body to `path`, blocking; false
+// with no Worker URL, no curl, no answer or an HTTP error. Never on the UI thread.
+bool online_presence_post(const char *path, const char *body, char *resp, size_t resp_size);
+bool online_presence_available(void);
+
 // Pure helpers (also used by unit tests).
 bool online_presence_parse_stats(const char *json, OnlinePresenceSnapshot *out);
 bool online_presence_load_or_create_id(const char *data_root, char out[33]);

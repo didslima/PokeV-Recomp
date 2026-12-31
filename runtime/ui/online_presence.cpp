@@ -196,7 +196,7 @@ static bool curl_post_json(const std::string &curl, const std::string &url,
         return r;
     };
     std::string cmd = quote_win(curl) +
-                      " -sS --max-time " + timeout_str +
+                      " -sS -f --max-time " + timeout_str +
                       " --connect-timeout " + timeout_str +
                       " -H \"Content-Type: application/json\"" +
                       " -A \"PokeV-Recomp-Presence/1\"" +
@@ -260,7 +260,7 @@ static bool curl_post_json(const std::string &curl, const std::string &url,
         }
         const char *argv[] = {
             curl.c_str(),
-            "-s",
+            "-s", "-f",
             "--max-time", timeout_str.c_str(),
             "--connect-timeout", timeout_str.c_str(),
             "-H", "Content-Type: application/json",
@@ -394,6 +394,19 @@ void worker_loop() {
 }
 
 }  // namespace
+
+extern "C" bool online_presence_available(void) {
+    static const bool ok = !resolve_base_url().empty() && !updater_find_curl().empty();
+    return ok;
+}
+
+extern "C" bool online_presence_post(const char *path, const char *body, char *resp, size_t resp_size) {
+    if (!path || !body || !resp || !resp_size || !online_presence_available()) return false;
+    std::string out;
+    if (!curl_post_json(updater_find_curl(), resolve_base_url() + path, body, out) || out.size() >= resp_size) return false;
+    std::memcpy(resp, out.c_str(), out.size() + 1);
+    return true;
+}
 
 extern "C" void online_presence_start(const char *data_root, bool enabled) {
     auto &c = ctx();
