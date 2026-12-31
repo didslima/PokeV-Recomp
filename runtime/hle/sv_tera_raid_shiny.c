@@ -295,6 +295,8 @@ static void tables_load(void) {
 
 extern const char *fs_game_slot(void);
 
+int rt_sv_tera_raid_shiny_on(void) { return g_settings.sv_tera_raid_shiny && !g_settings.net_enabled; }
+
 uint64_t rt_sv_tera_raid_seed(uint64_t seed, uint32_t species, uint32_t form, uint32_t level) {
     if (!g_settings.sv_tera_raid_shiny) return seed;  // (off: not even logged; the game's own seed)
     static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;

@@ -72,9 +72,9 @@ std::vector<CheatEntry> default_cheat_catalog() {
          false, 0, 0, true, 0, false, false, true},
         {"tera_raid_shiny", CHEAT_CAT_SHINY, "Tera Raid Shiny Cheat", "Tera Raid Shiny Cheat",
          "Normal Paldea Tera Raids, offline: the raid Pok\xc3\xa9mon is shiny. Same species, stars and Tera Type; its IVs, nature, "
-         "ability and size are those of the shiny version. Not event or black raids.",
+         "ability and size are those of the shiny version. Not event or black raids, except the enhancement's Walking Wake and Iron Leaves (from the next start).",
          "Tera Raids normais de Paldea, offline: o Pok\xc3\xa9mon da raid \xc3\xa9 shiny. Mesma esp\xc3\xa9""cie, estrelas e Tera Type; IVs, "
-         "natureza, habilidade e tamanho s\xc3\xa3o os da vers\xc3\xa3o shiny. N\xc3\xa3o vale para raids de evento ou pretas.",
+         "natureza, habilidade e tamanho s\xc3\xa3o os da vers\xc3\xa3o shiny. N\xc3\xa3o vale para raids de evento ou pretas, exceto o Walking Wake e o Iron Leaves do aprimoramento (a partir da pr\xc3\xb3xima abertura do jogo).",
          false, 0, 0, true, 0, false, false, true},
         // Exp. Share toggle: g_settings.exp_share (runtime/sv_plugin.c), also in F1 > Cheats. Forced off in Nuzlocke.
         {"exp_share", CHEAT_CAT_TRAINING, "Exp. Share", "Exp. Share",

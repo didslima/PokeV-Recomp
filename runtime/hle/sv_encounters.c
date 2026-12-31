@@ -32,6 +32,7 @@
 #include "../platform.h"
 #include "enhancements.h"
 #include "sv_encounters.h"
+#include "sv_hisui_forms.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -194,6 +195,8 @@ static EncFind enc_read(int t, int own, EncTable *T, const char **why) {
         uint8_t *r = T->row[T->n];
         *why = "a row can't be read as one";
         if (!peek(rows[i], r, ENC_ROW_SIZE) || r[ENC_FLAGS] > 1 || r[ENC_FLAGS + 1] > 1) return ENC_BAD;
+        // (the Hisuian rows, sv_hisui_forms.c: not the game's, none of them in a group, so not counted)
+        if (t == ENC_PALDEA && sv_hisui_row(u16(r + 0x2c), r[0x2e])) continue;
         for (int k = 0; k < enc.n; k++)
             if (enc.held[k].at == rows[i]) r[ENC_FLAGS + own] = enc.held[k].was;
         for (int k = 0; k < 2; k++) alone[k] += r[ENC_FLAGS + k] && !r[ENC_FLAGS + !k];
