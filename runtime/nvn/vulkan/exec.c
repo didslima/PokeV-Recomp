@@ -13759,15 +13759,6 @@ static bool sw_enabled(void) {
         extern bool rec_on(void);
         int cpus = SDL_GetNumLogicalCPUCores();
         sw_n = e ? atoi(e) : !rec_on() ? 0 : cpus >= 12 ? 3 : cpus >= 8 ? 2 : 0;
-#ifdef _WIN32
-        // (issue #286, a test: AMD's integrated GPU on Windows - a Legion Go's render profiles had a third of the render
-        // thread in the driver under vkResetCommandPool, most of it the workers' pools, and waits on a driver lock while
-        // drawing. No workers, none of those pools. LARECOMP_VK_SHADOW_THREADS=<n> decides instead)
-        if (!e && g_vk.props.vendorID == 0x1002 && g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
-            sw_n = 0;
-            LOG("[sw] shadow workers off: a test on AMD integrated GPUs (issue #286)\n");
-        }
-#endif
         if (sw_n > SW_MAX - 1) sw_n = SW_MAX - 1;
         if (sw_n < 0 || g_vkc.render_pass) sw_n = 0;  // (Vulkan 1.2 render passes: no dynamic rendering inheritance here)
         for (int w = 1; w <= sw_n; w++) {

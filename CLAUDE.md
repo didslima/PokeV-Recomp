@@ -161,6 +161,8 @@ One-time setup: `tools/setup_windows.ps1` (MSYS2 UCRT64 toolchain). Fast exe reb
   - `LARECOMP_RENDER_THREAD=0` (translate on the game thread), `LARECOMP_VK_RECORDER=0`, `LARECOMP_VK_NO_SET_REUSE=1`,
     `LARECOMP_VK_NO_KEY_MEMO=1`, `LARECOMP_VK_NO_CBUF_LEAN=1`
   - `LARECOMP_VK_PAGES_OUTSIDE=0`, `LARECOMP_VK_NO_SLOT_MEMO=1`
+  - `LARECOMP_VK_ADDR_REPORT=1`: the GPU address binding report on AMD's Windows driver, off there by default (issue
+    #286: the game got slower the longer it ran); `=0` off anywhere
   - `LARECOMP_ISSUE22_FIX=0`: issue #22's workaround off (draw E, the Terastallized Water moves' particle draw, with
     its own vertex shader again: it stops NVIDIA GPUs; `docs/issue-22-gpu-hang.md`)
   - `LARECOMP_LATE_DISCARD=0`: issue #191's workaround off (the local lights' discard at the end of their shader: RADV's

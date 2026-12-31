@@ -157,6 +157,9 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL debug_cb(VkDebugUtilsMessageSeverityFlagBi
 
 static bool ab_inst_ext, ab_on;  // (GPU address binding report: below, after g_fault_ext)
 static void ab_messenger_create(void);
+#ifdef _WIN32
+static void ab_messenger_destroy(void);
+#endif
 // LARECOMP_VK_VALIDATION=1: Khronos validation layer (MSYS2 package vulkan-validation-layers)
 // LARECOMP_VK_VALIDATION_STOP=1: require that layer and its callback, and exit nonzero on the first error.
 static bool validating;  // the validation layer is on (validation_exit)
@@ -335,6 +338,10 @@ static bool g_fault_ext;
 // holding it, or the nearest ones on each side, and any freed object that held it (a use after free). The first
 // AB_KEEP events stay (the guest window import and other long-lived buffers are made at boot), later ones go to a
 // ring. LARECOMP_VK_ADDR_REPORT=0: off.
+// Off by default on AMD's Windows driver (issue #286; =1: on): with it, that driver keeps every bound range in a hash
+// map it searches under a lock on nearly every command, and the search grows with play - the recorder thread went from
+// 7 to 38 ms a frame in 25 minutes on a Legion Go, until the program was closed. TotK Recomp found the same
+// (valentderah/totk-pc-recomp#1174).
 typedef struct { uint64_t base, size, handle; uint32_t objtype, seq; uint8_t unbind, internal; } AbEvent;
 #define AB_KEEP 8192
 #define AB_RING (1u << 17)
@@ -375,6 +382,17 @@ static void ab_messenger_create(void) {
     ab_ev = calloc(AB_KEEP + AB_RING, sizeof *ab_ev);
     if (!ab_ev || !f || f(g_vk.inst, &mi, NULL, &ab_messenger) != VK_SUCCESS) { free(ab_ev); ab_ev = NULL; ab_inst_ext = false; }
 }
+
+#ifdef _WIN32
+static void ab_messenger_destroy(void) {
+    PFN_vkDestroyDebugUtilsMessengerEXT f =
+        (PFN_vkDestroyDebugUtilsMessengerEXT)vkGetInstanceProcAddr(g_vk.inst, "vkDestroyDebugUtilsMessengerEXT");
+    if (ab_messenger && f) f(g_vk.inst, ab_messenger, NULL);
+    ab_messenger = VK_NULL_HANDLE;
+    free(ab_ev);
+    ab_ev = NULL, ab_inst_ext = false;
+}
+#endif
 
 static const AbEvent *ab_at(uint32_t i) {  // i-th kept event, oldest first
     uint32_t kept = ab_n < AB_KEEP ? ab_n : AB_KEEP;
@@ -439,7 +457,7 @@ static void gmem_fault_explain(uint64_t va) {
 // At a device fault: what held the faulting page [addr, addr + precision), and the live objects nearest to it
 static void ab_explain(uint64_t addr, uint64_t prec) {
     if (!ab_on) { LOG("[vk]   address owner: unknown (%s)\n", ab_inst_ext ? "the driver has no address binding report" :
-                                                                  "no debug utils, or LARECOMP_VK_ADDR_REPORT=0"); return; }
+                                                                  "off: LARECOMP_VK_ADDR_REPORT=1 turns it on"); return; }
     while (atomic_flag_test_and_set_explicit(&ab_lock, memory_order_acquire)) {}
     uint32_t n = ab_count();
     uint8_t *freed = ab_freed_flags(n);
@@ -615,6 +633,11 @@ static void create_device(void) {
     if (fault) ext[n_ext++] = VK_EXT_DEVICE_FAULT_EXTENSION_NAME;
     g_fault_ext = fault;
     VkPhysicalDeviceAddressBindingReportFeaturesEXT ab_feat = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ADDRESS_BINDING_REPORT_FEATURES_EXT};
+    bool ab_amd_off = false;
+#ifdef _WIN32
+    // (the GPU is only known here: the messenger made with the instance goes too, before there is a device)
+    if (ab_inst_ext && g_vk.props.vendorID == 0x1002 && !ENV("LARECOMP_VK_ADDR_REPORT")) ab_amd_off = true, ab_messenger_destroy();
+#endif
     if (ab_inst_ext && has_ext(ep, ne, VK_EXT_DEVICE_ADDRESS_BINDING_REPORT_EXTENSION_NAME)) {  // (GPU address owners: ab_explain)
         VkPhysicalDeviceFeatures2 q = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &ab_feat};
         vkGetPhysicalDeviceFeatures2(g_vk.phys, &q);
@@ -623,6 +646,7 @@ static void create_device(void) {
         if (ab_on) ext[n_ext++] = VK_EXT_DEVICE_ADDRESS_BINDING_REPORT_EXTENSION_NAME;
     }
     LOG("[vk] GPU address binding report: %s\n", ab_on ? "on (a device fault names the object at its address)"
+        : ab_amd_off ? "off (it slows AMD's Windows driver down as you play; LARECOMP_VK_ADDR_REPORT=1: on)"
         : !ab_inst_ext ? "off (no debug utils, or LARECOMP_VK_ADDR_REPORT=0)" : "not offered by this driver");
     // (gpu_trace.h: the last command each stage reached, from the driver)
     g_ckpt = gt_wanted() && has_ext(ep, ne, VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
