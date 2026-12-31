@@ -62,8 +62,9 @@ Rode o jogo a 2x ou 3x. Segure **Tab** ou pressione os dois analógicos do contr
 
 - **Gráficos melhores:** resolução maior, DLAA, FSR, XeSS, reflexos na água, oclusão de ambiente, HDR e texturas HD.
 - **Editor de Pokémon:** mude golpes, IVs, EVs, natureza, Tera Type e mais, com checagem de legalidade e backups automáticos.
+  A partir da v0.32.0, ele também adiciona Pokémon a partir de arquivos de wonder card (`.wc9`) e os remove.
 - **Cheats opcionais:** itens, chance de shiny de 1/2048 a 1/64, evoluções por troca ao subir de nível e IVs exatos nas
-  Caixas desde o começo do jogo.
+  Caixas desde o começo do jogo. A partir da v0.32.0, também roupas, por categoria e cor.
 - **Mods:** instale pela tela inicial e ligue ou desligue cada um por jogo. O [Pokémon Compass](#pokemon-compass) também
   funciona.
 - **Os dois jogos em um lugar só:** Scarlet e Violet lado a lado, com saves separados.
@@ -78,6 +79,8 @@ Escolha ao começar uma nova aventura, e o próprio jogo aplica as regras:
 - **Uma captura por área**, e nenhuma segunda captura da mesma família evolutiva. Pokémon shiny são livres.
 - **Limite de nível** que sobe conforme você vence Ginásios, Titãs e chefes da Equipe Estrela (Team Star).
 - **Batalhas mais difíceis:** modo Set, e nenhum item além das Poké Balls.
+
+A partir da v0.32.0, todas as regras, menos a morte permanente (e o bloqueio do Link Play), podem ser desligadas.
 
 Dá para pular a abertura (numa aventura normal também) e acompanhar a jornada em **F1 > Nuzlocke**. Desmaios na Battle Tower não contam, e o Link Play
 fica bloqueado durante a jornada. [Veja todas as regras (em inglês)](docs/NUZLOCKE.md).
@@ -127,6 +130,9 @@ dependendo do seu processador. Algumas atualizações futuras precisam refazer p
 **DLC.** Ela é lida do próprio `.nsp`, com o seu `prod.keys`: deixe os dois na pasta que você escolher no passo 3, ou adicione
 quando quiser em **Adicionar DLC**, no **Início** ou em **Jogos**. Instalar a DLC em um emulador, ou copiar um save feito com ela, não a adiciona
 aqui. Um `.nup` que já tem a DLC não precisa de mais nada.
+
+**Texto em chinês ou coreano com caracteres faltando?** A partir da v0.32.0, **Adicionar Firmware** (**Jogos > Instalações**)
+importa as fontes do console a partir do `.zip` de firmware do seu próprio console. Pode pedir o seu `prod.keys`.
 
 **4. Clique em Jogar.** Pressione **F1** a qualquer momento para abrir as configurações.
 
