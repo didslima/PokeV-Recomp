@@ -195,10 +195,15 @@ static void recompute_keyboard(void) {
         bool ff = held_key(g_bind_ff[BIND_DEV_KEY]) && (was || !(SDL_GetModState() & (SDL_KMOD_ALT | SDL_KMOD_GUI)));
         ff_input(BIND_DEV_KEY, was = ff);
     }
-    key_lx = (held_key(g_bind_key[BIND_LS_RIGHT]) - held_key(g_bind_key[BIND_LS_LEFT])) * 32767;
-    key_ly = (held_key(g_bind_key[BIND_LS_UP]) - held_key(g_bind_key[BIND_LS_DOWN])) * 32767;
-    key_rx = (held_key(g_bind_key[BIND_RS_RIGHT]) - held_key(g_bind_key[BIND_RS_LEFT])) * 32767;
-    key_ry = (held_key(g_bind_key[BIND_RS_UP]) - held_key(g_bind_key[BIND_RS_DOWN])) * 32767;
+    // two directions held: 32767 / sqrt 2 on each axis, as far as a real stick reaches in a corner (full tilt on both
+    // is a tilt of 1.41, and the character ran that much faster with W+A: issue #299)
+    for (int s = 0; s < 2; s++) {
+        int x = held_key(g_bind_key[s ? BIND_RS_RIGHT : BIND_LS_RIGHT]) - held_key(g_bind_key[s ? BIND_RS_LEFT : BIND_LS_LEFT]);
+        int y = held_key(g_bind_key[s ? BIND_RS_UP : BIND_LS_UP]) - held_key(g_bind_key[s ? BIND_RS_DOWN : BIND_LS_DOWN]);
+        int m = x && y ? 23170 : 32767;
+        if (s) key_rx = x * m, key_ry = y * m;
+        else key_lx = x * m, key_ly = y * m;
+    }
 }
 
 // Controller buttons (and the triggers as buttons) -> Switch buttons through g_bind_pad; the sticks stay the sticks.
