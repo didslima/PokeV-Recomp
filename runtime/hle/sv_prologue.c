@@ -24,6 +24,7 @@
 
 void rt_request_skip_prologue(void);                // runtime/main.c
 void menu_notice(const char *text, int seconds);    // runtime/ui/menu.mm
+int fs_replace_file(const char *from, const char *to);  // runtime/services/fs.c
 
 static uint64_t rd64(const uint8_t *p) { return rd32(p) | (uint64_t)rd32(p + 4) << 32; }
 static void scene_state(const Save *s, const char *scene, char out[16]) {
@@ -66,16 +67,28 @@ static bool change(const Save *s, bool really) {
     return true;
 }
 
+// The new file is written beside the old one and takes its place in one step, so a failure leaves the old one there (it
+// was deleted first on Windows, whose rename doesn't replace: a rename that then failed left no save). A replace is tried
+// for a second (an antivirus may be reading the file just written). A failure says which file, what of it and why
 static bool write_file(const char *path, const uint8_t *p, size_t n) {
     char tmp[1300];
     snprintf(tmp, sizeof tmp, "%s.skip", path);
+    const char *step = "open";
     FILE *f = fopen(tmp, "wb");
-    bool ok = f && fwrite(p, 1, n, f) == n && !fflush(f) && !fsync(fileno(f));
-    if (f && fclose(f)) ok = false;
-#ifdef _WIN32
-    if (ok) unlink(path);  // (rename doesn't replace there; the bedroom's save is in backups/ by now)
-#endif
-    if (ok && !rename(tmp, path)) return true;
+    bool ok = f != NULL;
+    if (ok) step = "write", ok = fwrite(p, 1, n, f) == n && !fflush(f) && !fsync(fileno(f));
+    int error = ok ? 0 : errno;
+    if (f && fclose(f) && ok) step = "close", ok = false, error = errno;
+    if (ok) {
+        step = "replace", ok = false;
+        for (int i = 0; i < 6 && !ok; i++) {
+            if (i) usleep(200000);
+            ok = !fs_replace_file(tmp, path);
+        }
+        if (!ok) error = errno;  // (Windows' own code: fs_replace_file's line)
+    }
+    if (ok) return true;
+    LOG("[prologue] %s: %s failed (%s)\n", path, step, strerror(error));
     unlink(tmp);
     return false;
 }

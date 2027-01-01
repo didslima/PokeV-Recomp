@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <errno.h>
 #define HLE_H
 #define RT_H
 #define LOG(...) printf(__VA_ARGS__)
@@ -15,6 +16,11 @@ static uint64_t now_ns = 1;
 static uint64_t plat_now_ns(void) { return now_ns; }
 static Cpu *kernel_diag_cpu(bool *trusted) { *trusted = false; return NULL; }
 static void guest_call(Cpu *c, uint64_t addr) { (void)c, (void)addr; }
+static int fail_replace;  // (how many of the next replaces fail)
+int fs_replace_file(const char *from, const char *to) {
+    if (fail_replace) { fail_replace--, errno = EACCES; return -1; }
+    return rename(from, to);
+}
 #include "sv_prologue_under_test.c"
 const uint8_t *rt_lua_find(uint64_t t, const char *name) { (void)t, (void)name; return NULL; }
 const char *g_save_dir = "none";
@@ -137,6 +143,11 @@ int main(int argc, char **argv) {
     sv_prologue_reset(), no_save(), rt_sv_prologue_saved("c/save_0", "violet"), assert(!rt_sv_prologue_screen());
     make("d", "Start", true), file[100] ^= 1, assert(write_file("d/save_0/main", file, len + 32)), assert(!sv_prologue_skip("d"));
     assert(!sv_prologue_skip("none"));
+    // a replace that fails: the save is the one it was, nothing is left beside it; one that fails for a moment: done
+    make("g", "Start", true), fail_replace = 100, assert(!sv_prologue_skip("g"));
+    assert(save_read("g/save_0/main", &s) && in_prologue(&s)), free(s.p);
+    assert(access("g/save_0/main.skip", F_OK) && access("g/backups/main_before_skip.bak.skip", F_OK));
+    fail_replace = 2, assert(sv_prologue_skip("g") && !fail_replace);
     // off: nothing is asked
     setenv("LARECOMP_NUZLOCKE", "0", 1), sv_prologue_reset(), no_save();
     make("e", "Start", true), rt_sv_prologue_saved("e/save_0", "violet"), assert(!rt_sv_prologue_screen());
