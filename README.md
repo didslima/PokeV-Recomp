@@ -71,6 +71,8 @@ Run the game at 2x or 3x. Hold **Tab**, or press both sticks together on a contr
 - **Better graphics:** higher resolution, DLAA, FSR, XeSS, water reflections, ambient occlusion, HDR and HD textures.
 - **Pokémon editor:** change moves, IVs, EVs, nature, Tera Type and more, with a legality check and automatic backups.
   From v0.32.0, it also adds Pokémon from wonder card files (`.wc9`) and removes them.
+  The next release also takes Pokémon files (`.pk9`, and older `.pk*` converted by PKHeX.Core), into the boxes or the
+  party.
 - **Optional cheats:** items, shiny odds from 1/2048 to 1/64, trade evolutions by level-up, and exact IVs in the Boxes from
   the start of the game. From v0.32.0, clothing too, by category and colour.
 - **Mods:** install them from the start screen, then turn each one on or off per game.

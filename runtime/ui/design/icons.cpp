@@ -156,6 +156,17 @@ void draw_icon(ImDrawList *dl, Icon ic, ImVec2 c, float size, ImU32 col) {
             dl->AddRect({c.x - r * 0.60f, c.y - r * 0.52f}, {c.x + r * 0.60f, c.y + r * 0.82f}, col, size * 0.08f, 0, sw);
             break;
         }
+        case Icon::Plus: {
+            dl->AddLine({c.x - r * 0.72f, c.y}, {c.x + r * 0.72f, c.y}, col, sw * 1.1f);
+            dl->AddLine({c.x, c.y - r * 0.72f}, {c.x, c.y + r * 0.72f}, col, sw * 1.1f);
+            break;
+        }
+        case Icon::Select: {
+            dl->AddRect({c.x - r * 0.72f, c.y - r * 0.72f}, {c.x + r * 0.72f, c.y + r * 0.72f}, col, size * 0.12f, 0, sw);
+            ImVec2 p[3] = {{c.x - r * 0.36f, c.y}, {c.x - r * 0.08f, c.y + r * 0.28f}, {c.x + r * 0.40f, c.y - r * 0.26f}};
+            dl->AddPolyline(p, 3, col, 0, sw);
+            break;
+        }
         case Icon::ChevUp: {
             ImVec2 p[3] = {{c.x - r * 0.65f, c.y + r * 0.28f}, {c.x, c.y - r * 0.36f}, {c.x + r * 0.65f, c.y + r * 0.28f}};
             dl->AddPolyline(p, 3, col, 0, sw);

@@ -282,10 +282,12 @@ static inline bool read_catalog(const Json &j, Catalog &c) {
     return j["ok"].b() && c.ok();
 }
 
-// zaimport --gift: what each wonder card (.wc9) adds
+// zaimport --gift: what each wonder card (.wc9) or Pokémon file (.pk9, .pk*) adds
 struct GiftItem { std::string name; int quantity = 0, added = 0; };
 struct Gift {
-    std::string file, name;
+    std::string file, name, from;  // (from: the format a Pokémon file was converted from, "pk8")
+    std::vector<std::string> issues;  // why PKHeX says it isn't legal
+    bool item_removed = false;
     bool pokemon = false, shiny = false, caught_before = false, caught_after = false, legal = true;
     int level = 0, box = -1, slot = -1;
     std::vector<GiftItem> items;
@@ -296,9 +298,11 @@ static inline bool read_gifts(const Json &j, std::vector<Gift> &out) {
         Gift g;
         g.file = i["file"].str, g.name = i["name"].str, g.pokemon = i["kind"].str == "pokemon", g.shiny = i["shiny"].b();
         g.caught_before = i["dexCaughtBefore"].b(), g.caught_after = i["dexCaughtAfter"].b(), g.legal = i["legal"].b();
-        g.level = i["level"].i(), g.box = i["box"].i(-1), g.slot = i["slot"].i(-1);
+        g.level = i["level"].i(), g.box = i["box"].i(-1), g.slot = i["slot"].i(-1);  // (box -1: the party)
+        g.from = i["from"].str, g.item_removed = i["itemRemoved"].b();
+        for (auto &t : i["issues"].items) g.issues.push_back(t.str);
         for (auto &t : i["items"].items) g.items.push_back({t["name"].str, t["quantity"].i(), t["added"].i()});
-        if (g.pokemon ? g.name.empty() || g.box < 0 || g.slot < 0 : g.items.empty()) return false;
+        if (g.pokemon ? g.name.empty() || g.box < -1 || g.slot < 0 : g.items.empty()) return false;
         out.push_back(g);
     }
     return j["ok"].b() && !out.empty();
