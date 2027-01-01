@@ -2094,6 +2094,9 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         int size = (int)bits(w, 48, 3);
         int64_t off = sbits(w, 20, 24);
         c->info->uses_gmem = true;
+        // (here for both languages: marked only in GLSL's branches, a Mac took the faces' expressions, which do nothing but
+        // store, for draws with no effect - issue #270. The draw marks the pages it stores to: vertex cache copies go stale)
+        if (store) c->uses_gmem_store = c->info->uses_gmem_store = true;
         char addr[256];
         if (a == RZ) sprintf(addr, "ulong(%lld)", (long long)off);
         else if (wide) sprintf(addr, "((ulong(%s) << 32 | ulong(%s)) + ulong(%lld))", R(a + 1), R(a), (long long)off);
@@ -2140,8 +2143,6 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
                         }
                 }
             } else {
-                c->uses_gmem_store = true;
-                c->info->uses_gmem_store = true;
                 if (size < 4) {
                     uint32_t m = size < 2 ? 0xFFu : 0xFFFFu;
                     const char *bm = size < 2 ? "3ul" : "2ul";
@@ -2181,8 +2182,6 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
                         }
                 }
             } else {
-                c->uses_gmem_store = true;
-                c->info->uses_gmem_store = true;  // (the draw marks the pages it stores to: vertex cache copies go stale)
                 if (size < 4)
                     sp(&c->body, "      if (ok) { uint wi = uint(ga >> 2); uint sh = uint(ga & %s) * 8u; GMAND(wi, ~(0x%xu << sh)); "
                        "GMOR(wi, (%s & 0x%xu) << sh); }\n", size < 2 ? "3ul" : "2ul", size < 2 ? 0xFFu : 0xFFFFu, R(d),

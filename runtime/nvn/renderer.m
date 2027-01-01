@@ -36,6 +36,7 @@ static bool xfb_on, raster_discard, xfb_pass, xfb_in_pass;  // (xfb_in_pass: wri
 static uint64_t xfb_addr[4], xfb_size[4], stat_xfb;
 // (diagnostics, issue #270: what draws nothing without counting as skipped, and whether the game skins at all)
 static uint64_t stat_xfb_begins, stat_discarded, stat_part_binds, stat_indirect, stat_indirect_empty;
+static uint64_t stat_stores, stat_stores_seen, stat_stores_moved;  // the faces' store-only draws (stores_check)
 static uint64_t stat_vcopy, stat_vcopy_bytes;  // vertex / index ranges copied at translation (dyn_copy)
 static double stat_gpu_s;
 enum { SKIP_NO_TARGET, SKIP_PROGRAM, SKIP_PENDING, SKIP_FAILED, SKIP_PRIMITIVE, SKIP_COMPUTE, SKIP_WHY };
@@ -143,6 +144,10 @@ const char *renderer_stats(void) {
         LOG("[metal] skipped: no target %llu, program not ready %llu, pipeline building %llu, pipeline failed %llu, primitive %llu, dispatch %llu\n",
             stat_skip_why[0], stat_skip_why[1], stat_skip_why[2], stat_skip_why[3], stat_skip_why[4], stat_skip_why[5]);
     memset(stat_skip_why, 0, sizeof stat_skip_why);
+    if (stat_stores)
+        LOG("[metal] expressions: %llu store draws; in memory after the GPU: %llu of %llu samples with a pose\n", (unsigned long long)stat_stores,
+            (unsigned long long)__atomic_exchange_n(&stat_stores_moved, 0, __ATOMIC_RELAXED), (unsigned long long)__atomic_exchange_n(&stat_stores_seen, 0, __ATOMIC_RELAXED));
+    stat_stores = 0;
     stat_counters_gpu = 0;
     stat_compiles = 0;
     stat_feedback_copies = 0;
@@ -3864,6 +3869,27 @@ static bool pass_barriers(void) {
     return on;
 }
 
+// (diagnostics, issue #270: the expressions' way into memory can't be seen in a picture) About 8 times a second, whether
+// what a store-only draw was to write holds anything but zeros once the GPU is done with it. A resting face is all zeros
+static void stores_check(const ShaderInfo *vi) {
+    static uint64_t last;
+    uint64_t f = renderer_exec_frame();
+    stat_stores++;
+    if (!vi->ssbo_read || (last && f - last < 8)) return;
+    Range b = st.sbuf[0][__builtin_ctz(vi->ssbo_read)];
+    if (b.addr < GWIN_BASE || (b.addr & 3) || b.addr + b.size > GWIN_BASE + GWIN_SIZE) return;
+    last = f;
+    const uint32_t *w = (const uint32_t *)((const uint8_t *)g_guest_buffer.contents + (b.addr - GWIN_BASE));
+    uint64_t n = (b.size > 1u << 18 ? 1u << 18 : b.size) / 4;
+    [cb() addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        if (done.error) return;
+        bool any = false;
+        for (uint64_t i = 0; i < n && !any; i++) any = (w[i] & 0x7FFFFFFF) != 0;
+        __atomic_add_fetch(&stat_stores_seen, 1, __ATOMIC_RELAXED);
+        if (any) __atomic_add_fetch(&stat_stores_moved, 1, __ATOMIC_RELAXED);
+    }];
+}
+
 // A draw with the rasterizer discarded: only its vertex shader's writes count (transform feedback, storage buffers).
 // It has no targets (and often none bound), so it runs in an encoder of its own without attachments, kept for the
 // draws that follow, each behind a barrier: one may read what the one before wrote (a pass each without
@@ -3943,7 +3969,8 @@ static void draw_discard(CmdRec *r, bool indexed) {
     bind_streams(streams_read(pr->vi));
     uint32_t inst = indexed ? (uint32_t)r->x[6] : (uint32_t)r->x[4];
     if (!issue_draw(r, indexed, indexed ? (uint32_t)r->x[5] : (uint32_t)r->x[3], inst ? inst : 1)) SKIP(SKIP_PRIMITIVE);
-    stat_xfb++;
+    if (pr->vi->stores_gmem) stores_check(pr->vi);
+    if (pr->vi->xfb_buffer) stat_xfb++;
 }
 
 static void draw(CmdRec *r, bool indexed) {

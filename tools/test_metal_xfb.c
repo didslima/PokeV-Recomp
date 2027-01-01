@@ -52,10 +52,23 @@ static void program(uint8_t *blob) {
     memcpy(blob + 0x80, code, (size_t)nc * 8);
 }
 
+// The faces' expressions: no feedback and nothing rasterized, only stores. Record i (STRIDE bytes at OUT3) = (x * 2, y, z, w)
+enum { N = 64, STRIDE = 20, IN = 4096, OUT1 = 8192, OUT2 = 16384, OUT3 = 24576, OUT4 = 32768, SIZE = 65536 };
+static void store_program(uint8_t *blob) {
+    nc = 0;
+    op(attr(0xefd8000000000000ull, 0, 0x80, 4));   // ld r0..r3, a[0x80]
+    op(attr(0xefd8000000000000ull, 6, 0x2FC, 1));  // ld r6, a[vertex id]
+    op(imm32(0x1e00000000000000ull, 0, 0, 2.0f));  // fmul32i r0, r0, 2
+    op(0x3848000000000000ull | 4ull << 20 | PT7 | 6ull << 8 | 7);  // shl r7, r6, 4
+    op(0x3848000000000000ull | 2ull << 20 | PT7 | 6ull << 8 | 8);  // shl r8, r6, 2
+    op(0x5c10000000000000ull | 8ull << 20 | PT7 | 7ull << 8 | 7);  // iadd r7, r7, r8
+    op(0xeed8000000000000ull | 6ull << 48 | (uint64_t)OUT3 << 20 | PT7 | 7ull << 8 | 0);  // stg.b128 [r7 + OUT3], r0..r3
+    op(0xe300000000000000ull | PT7 | 15);                          // exit
+    memcpy(blob + 0x80, code, (size_t)nc * 8);
+}
+
 static int bad;
 #define CHECK(x, ...) do { if (!(x)) { bad++; printf("FAIL: " __VA_ARGS__); printf("\n"); } } while (0)
-
-enum { N = 64, STRIDE = 20, IN = 4096, OUT1 = 8192, OUT2 = 16384, SIZE = 65536 };
 
 #ifdef __APPLE__
 static void expect(const uint8_t *mem, int at, const float *in, int in_stride, const char *what) {
@@ -125,7 +138,7 @@ static void report_rasterized(id<MTLDevice> dev, const ShaderInfo *vi, MTLVertex
     printf("RASTERIZED STORES: %d of %d vertices written, %d of %d by the draw after it\n", ok[0], N, ok[1], N);
 }
 
-static const ShaderInfo *raster_vi;
+static const ShaderInfo *raster_vi, *store_vi;
 static void run(const ShaderInfo *vi) {
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
     if (!dev) { printf("SKIP: no Metal device here\n"); return; }
@@ -148,6 +161,11 @@ static void run(const ShaderInfo *vi) {
     id<MTLRenderPipelineState> skin = [dev newRenderPipelineStateWithDescriptor:pd error:&err];
     CHECK(skin, "the feedback pipeline: %s", err.localizedDescription.UTF8String);
     if (!skin) return;
+    id<MTLLibrary> sl = [dev newLibraryWithSource:[NSString stringWithUTF8String:store_vi->msl] options:o error:&err];
+    pd.vertexFunction = [sl newFunctionWithName:@"main0"];
+    id<MTLRenderPipelineState> store = sl ? [dev newRenderPipelineStateWithDescriptor:pd error:&err] : nil;
+    CHECK(store, "the storing pipeline: %s", err.localizedDescription.UTF8String);
+    if (!store) return;
     if (getenv("GEQUAL")) report_rasterized(dev, raster_vi, vd);
 
     // a later pass that draws from what the feedback wrote: vertex i's first four values at pixel i
@@ -202,6 +220,21 @@ static void run(const ShaderInfo *vi) {
         [e drawPrimitives:MTLPrimitiveTypePoint vertexStart:0 vertexCount:N instanceCount:1 baseInstance:0];
     }
     [e endEncoding];
+    // a store-only draw (a character's expression), then feedback that reads its records as vertices, in a pass after it
+    e = [cb renderCommandEncoderWithDescriptor:rp];
+    [e setRenderPipelineState:store];
+    [e setVertexBuffer:mem offset:0 atIndex:GMEM_BUFFER_INDEX];
+    [e setVertexBuffer:mem offset:IN atIndex:18];
+    [e drawPrimitives:MTLPrimitiveTypePoint vertexStart:0 vertexCount:N instanceCount:1 baseInstance:0];
+    [e endEncoding];
+    e = [cb renderCommandEncoderWithDescriptor:rp];
+    uint32_t u4[4][4] = {{OUT4 / 4, N * STRIDE / 4, 1}};
+    [e setRenderPipelineState:skin];
+    [e setVertexBuffer:mem offset:0 atIndex:GMEM_BUFFER_INDEX];
+    [e setVertexBytes:u4 length:sizeof u4 atIndex:vi->xfb_buffer];
+    [e setVertexBuffer:mem offset:OUT3 atIndex:18];
+    [e drawPrimitives:MTLPrimitiveTypePoint vertexStart:0 vertexCount:N instanceCount:1 baseInstance:0];
+    [e endEncoding];
     // (past the far plane, the points are there only with the clamp)
     static const struct { const char *what; float z; bool clamp, drawn, depth, gequal; } shows[] = {
         {"drawn by a later pass", 0.5f, false, true, false}, {"past the far plane, clipped", 2, false, false, false},
@@ -246,6 +279,15 @@ static void run(const ShaderInfo *vi) {
     CHECK(cb.status == MTLCommandBufferStatusCompleted, "the command buffer: %s", cb.error.localizedDescription.UTF8String);
     expect(m, OUT1, (const float *)(const void *)(m + IN), STRIDE, "first draw");
     expect(m, OUT2, (const float *)(const void *)(m + OUT1), STRIDE, "second draw, from the first's");
+    int stored = 0;
+    for (int i = 0; i < N; i++) {
+        float want[4], got[4];
+        memcpy(want, m + IN + i * STRIDE, 16), memcpy(got, m + OUT3 + i * STRIDE, 16);
+        want[0] *= 2;
+        stored += !memcmp(want, got, 16);
+    }
+    CHECK(stored == N, "store-only draw: %d of %d records written", stored, N);
+    expect(m, OUT4, (const float *)(const void *)(m + OUT3), STRIDE, "feedback from a store-only draw's records");
     for (int k = 0; k < nshow; k++) {
         const float *px = (const float *)back.contents + k * N * 4, none[4] = {-7, -7, -7, -7};
         int wrong = 0, first = 0, empty = 0;
@@ -263,13 +305,14 @@ static void run(const ShaderInfo *vi) {
         CHECK(!wrong, "%s: %d of %d points wrong; point %d is %g %g %g %g, the feedback's %g %g %g %g", shows[k].what, wrong, N, first,
               g[0], g[1], g[2], g[3], w[0], w[1], w[2], w[3]);
     }
-    if (!bad) printf("ran on the GPU: feedback, chained feedback, a later pass\n");
+    if (!bad) printf("ran on the GPU: feedback, chained feedback, store-only draw, feedback from it, a later pass\n");
 }
 #endif
 
 int main(void) {
     static uint8_t blob[0x400];
     program(blob);
+    maxwell_gmem_base = 0, maxwell_gmem_size = SIZE;  // (an address is an offset in the test's buffer)
     ShaderKey key = {0};
     key.xfb_count[0] = 5;
     key.xfb_stride[0] = STRIDE;
@@ -282,7 +325,19 @@ int main(void) {
     CHECK(vi->xfb_buffer && vi->uses_gmem_store, "no feedback buffer");
     CHECK(!!strstr(vi->msl, "switch (pc)") == (flat && !atoi(flat)), "not the branch form asked for");
     if (bad || getenv("SHOW")) puts(vi->msl);
+    CHECK(!vi->stores_gmem, "feedback alone counts as the game's own stores");
+    // (renderer.m drops a draw without targets unless its shader is marked so, and copies what it only reads: the mark
+    // was missing from MSL, and every face stayed still)
+    static uint8_t sblob[0x400];
+    store_program(sblob);
+    ShaderKey skey = {0};
+    skey.no_raster = 1;
+    ShaderInfo *si = maxwell_translate(sblob, sizeof sblob, STAGE_VERTEX, &skey);
+    CHECK(si && si->msl, "store-only program not translated: %s", si ? si->error : "?");
+    CHECK(si->uses_gmem && si->uses_gmem_store && si->stores_gmem, "store-only program not marked as storing (%d %d %d)",
+          si->uses_gmem, si->uses_gmem_store, si->stores_gmem);
 #ifdef __APPLE__
+    store_vi = si;
     key.no_raster = 0;
     raster_vi = maxwell_translate(blob, sizeof blob, STAGE_VERTEX, &key);
     if (!bad) @autoreleasepool { run(vi); }
