@@ -79,7 +79,8 @@ static void expect(const uint8_t *mem, int at, const float *in, int in_stride, c
 static void run(const ShaderInfo *vi) {
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
     if (!dev) { printf("SKIP: no Metal device here\n"); return; }
-    printf("device: %s\n", dev.name.UTF8String);
+    bool barriers = [dev supportsFamily:(MTLGPUFamily)5001];  // (renderer.m's pass_barriers)
+    printf("device: %s, %s\n", dev.name.UTF8String, barriers ? "barriers inside a pass" : "a pass for each feedback draw");
     NSError *err = nil;
     MTLCompileOptions *o = [MTLCompileOptions new];
     o.preserveInvariance = YES;
@@ -135,7 +136,8 @@ static void run(const ShaderInfo *vi) {
     id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
     int from[2] = {IN, OUT1}, to[2] = {OUT1, OUT2};
     for (int k = 0; k < 2; k++) {
-        if (k) [e memoryBarrierWithScope:MTLBarrierScopeBuffers afterStages:MTLRenderStageVertex beforeStages:MTLRenderStageVertex];
+        if (k && barriers) [e memoryBarrierWithScope:MTLBarrierScopeBuffers afterStages:MTLRenderStageVertex beforeStages:MTLRenderStageVertex];
+        else if (k) { [e endEncoding]; e = [cb renderCommandEncoderWithDescriptor:rp]; }
         uint32_t u[4][4] = {{(uint32_t)to[k] / 4, N * STRIDE / 4, 1}};
         [e setRenderPipelineState:skin];
         [e setVertexBuffer:mem offset:0 atIndex:GMEM_BUFFER_INDEX];

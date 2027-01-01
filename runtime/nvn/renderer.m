@@ -3796,9 +3796,21 @@ static void log_discarded(void) {
         (unsigned long long)st.program->stages[1].code_addr, xfb_on, st.rt.ncolor, st.rt.depth != NULL);
 }
 
+// Whether a render pass takes a memory barrier: Metal 3 GPUs (Apple's feature tables: Apple3 on). CI's paravirtual one
+// doesn't (its validation stops the process there; tools/test_metal_xfb.c asks the same)
+static bool pass_barriers(void) {
+    static int on = -1;
+    if (on < 0) {
+        on = [dev supportsFamily:(MTLGPUFamily)5001];  // (MTLGPUFamilyMetal3: a number, for macOS 12 and older)
+        LOG("[metal] barriers inside a render pass: %s\n", on ? "yes" : "no (a pass for each feedback draw)");
+    }
+    return on;
+}
+
 // A draw with the rasterizer discarded: only its vertex shader's writes count (transform feedback, storage buffers).
 // It has no targets (and often none bound), so it runs in an encoder of its own without attachments, kept for the
-// draws that follow, each behind a barrier: one may read what the one before wrote
+// draws that follow, each behind a barrier: one may read what the one before wrote (a pass each without
+// pass_barriers: Metal orders passes by the tracked guest buffer)
 static void draw_discard(CmdRec *r, bool indexed) {
     ShaderKey vkey = {0}, fkey = {0};
     vkey.flip_y = fkey.flip_y = nvn_window_origin() == 0;
@@ -3849,7 +3861,7 @@ static void draw_discard(CmdRec *r, bool indexed) {
     }
 
     if (td_pending) td_flush_shader_textures(0, pr->vi);
-    if (enc && xfb_pass)
+    if (enc && xfb_pass && pass_barriers())
         [enc memoryBarrierWithScope:MTLBarrierScopeBuffers afterStages:MTLRenderStageVertex beforeStages:MTLRenderStageVertex];
     else {
         end_pass();
