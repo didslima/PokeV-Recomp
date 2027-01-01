@@ -34,6 +34,8 @@ static uint64_t stat_draws, stat_skipped, stat_passes, stat_dispatches, stat_wai
 // encoder is the one with no targets those draws run in. stat_xfb: draws run that way
 static bool xfb_on, raster_discard, xfb_pass, xfb_in_pass;  // (xfb_in_pass: written by a draw of a pass with targets)
 static uint64_t xfb_addr[4], xfb_size[4], stat_xfb;
+// (diagnostics, issue #270: what draws nothing without counting as skipped, and whether the game skins at all)
+static uint64_t stat_xfb_begins, stat_discarded, stat_part_binds, stat_indirect, stat_indirect_empty;
 static uint64_t stat_vcopy, stat_vcopy_bytes;  // vertex / index ranges copied at translation (dyn_copy)
 static double stat_gpu_s;
 enum { SKIP_NO_TARGET, SKIP_PROGRAM, SKIP_PENDING, SKIP_FAILED, SKIP_PRIMITIVE, SKIP_COMPUTE, SKIP_WHY };
@@ -57,7 +59,7 @@ bool g_debug_frame;
 void renderer_save_texture(id<MTLTexture> tex, const char *path);
 void renderer_save_texture_alpha(id<MTLTexture> tex, const char *path);
 void renderer_save_game_texture(NvnTexture *t, id<MTLTexture> tex, const char *path, const char *alpha_path);  // (metal.m)
-static char stats_text[400];
+static char stats_text[600];
 
 // ------------------------------------------------------------------ state
 typedef struct {
@@ -87,6 +89,7 @@ static struct {
     RtState rt;
     bool rt_dirty;
     NvnProgram *program;
+    NvnProgram comp;  // (BindProgram by stage bits: program is this one while any stage is bound)
     uint8_t blend[8][8];
     uint32_t channel_mask;
     uint8_t color_state[4], ds[8], ms[0x18], poly[4];
@@ -103,6 +106,7 @@ static struct {
     float depth_range[16][2];
     float blend_color[4];
     uint32_t stencil_ref[2], stencil_mask[2], stencil_vmask[2];
+    bool depth_clamp;  // nvnCommandBufferSetDepthClamp
     bool prim_restart;
     uint32_t restart_index;
     uint64_t copy_row_stride, copy_image_stride;
@@ -131,7 +135,7 @@ const char *renderer_stats(void) {
     struct task_vm_info vmi;
     mach_msg_type_number_t vn = TASK_VM_INFO_COUNT;
     uint64_t foot = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vmi, &vn) == KERN_SUCCESS ? vmi.phys_footprint : 0;
-    snprintf(stats_text, sizeof stats_text, "%llu draws, %llu skipped, %llu xfb, %llu passes, %llu dispatches, %llu flushes, gpu %.0fms, wait %.0fms, compile %d/%.0fms, fbcopy %llu | tex %d (%.0f MB) views %d snaps %lu vcopy %llu/%.0fKB mem %.0f MB | waits fence %.0fms/%llu flush %.0fms/%llu all %.0fms/%llu | deferred: clears as load %llu, clear passes %llu | counters gpu %llu | pace %s, %llu frames over", stat_draws, stat_skipped, stat_xfb,
+    snprintf(stats_text, sizeof stats_text, "%llu draws, %llu skipped, %llu xfb (%llu begins), %llu discarded, %llu partial binds, %llu indirect (%llu empty), %llu passes, %llu dispatches, %llu flushes, gpu %.0fms, wait %.0fms, compile %d/%.0fms, fbcopy %llu | tex %d (%.0f MB) views %d snaps %lu vcopy %llu/%.0fKB mem %.0f MB | waits fence %.0fms/%llu flush %.0fms/%llu all %.0fms/%llu | deferred: clears as load %llu, clear passes %llu | counters gpu %llu | pace %s, %llu frames over", stat_draws, stat_skipped, stat_xfb, stat_xfb_begins, stat_discarded, stat_part_binds, stat_indirect, stat_indirect_empty,
              stat_passes, stat_dispatches, stat_flushes, stat_gpu_s * 1000.0, (double)stat_wait_ns / 1e6 * 125.0 / 3.0, stat_compiles, stat_compile_ms, stat_feedback_copies,
              g_tex_live, g_tex_live_bytes / 1048576.0, g_views_live, (unsigned long)(g_snap_copies ? g_snap_copies.count : 0), (unsigned long long)stat_vcopy, stat_vcopy_bytes / 1024.0, foot / 1048576.0, stat_wait_by[0] / 24e3, (unsigned long long)stat_wait_n[0], stat_wait_by[1] / 24e3, (unsigned long long)stat_wait_n[1], stat_wait_by[2] / 24e3, (unsigned long long)stat_wait_n[2], (unsigned long long)stat_clears_as_load, (unsigned long long)stat_clear_passes,
              (unsigned long long)stat_counters_gpu, pace_is_slow() ? "30" : "60", (unsigned long long)pace_frames_over());
@@ -143,7 +147,7 @@ const char *renderer_stats(void) {
     stat_compiles = 0;
     stat_feedback_copies = 0;
     stat_compile_ms = 0;
-    stat_xfb = 0;
+    stat_xfb = stat_xfb_begins = stat_discarded = stat_part_binds = stat_indirect = stat_indirect_empty = 0;
     stat_draws = stat_skipped = stat_passes = stat_dispatches = stat_flushes = stat_wait_ns = 0;
     stat_vcopy = stat_vcopy_bytes = 0;
     memset(stat_wait_by, 0, sizeof stat_wait_by); memset(stat_wait_n, 0, sizeof stat_wait_n);
@@ -331,7 +335,7 @@ static struct {  // the open pass, noted at begin_pass (st.rt may name the next 
     id<MTLTexture> out[4], in[6];
     char out_what[4][120];
     float fx[4], fy[4];
-    int nin, draws, clears;
+    int nin, draws, clears, discarded;
     uint64_t fs[4], vs[4];
     int nfs, nvs;
     char depth[48];
@@ -534,14 +538,14 @@ static void probe_pass_end(void) {
     for (int i = 0; i < 4; i++) {
         if (!probe_at.out[i]) continue;
         any = true;
-        snprintf(what, sizeof what, "%s | draws %d clears %d depth funcs %#x written %#x vs%s fs%s", probe_at.out_what[i],
-                 probe_at.draws, probe_at.clears, probe_at.dfuncs, probe_at.dwrites, vs, fs);
+        snprintf(what, sizeof what, "%s | draws %d discarded %d clears %d depth funcs %#x written %#x vs%s fs%s", probe_at.out_what[i],
+                 probe_at.draws, probe_at.discarded, probe_at.clears, probe_at.dfuncs, probe_at.dwrites, vs, fs);
         probe_add(pass, false, probe_at.out[i], probe_at.fx[i], probe_at.fy[i], what);
         if (probe_at.draws) sheet_tile(pass, probe_at.out[i], probe_at.fx[i], probe_at.fy[i]);
     }
     if (!any) {
-        snprintf(what, sizeof what, "no colour, depth %s | draws %d clears %d depth funcs %#x written %#x vs%s fs%s", probe_at.depth,
-                 probe_at.draws, probe_at.clears, probe_at.dfuncs, probe_at.dwrites, vs, fs);
+        snprintf(what, sizeof what, "no colour, depth %s | draws %d discarded %d clears %d depth funcs %#x written %#x vs%s fs%s", probe_at.depth,
+                 probe_at.draws, probe_at.discarded, probe_at.clears, probe_at.dfuncs, probe_at.dwrites, vs, fs);
         probe_add(pass, false, nil, 1, 1, what);
         if (probe_at.draws) sheet_tile(pass, probe_depth, 1, 1);
     }
@@ -1492,6 +1496,7 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
     [enc setDepthStencilState:[dev newDepthStencilStateWithDescriptor:dd]];
     [enc setStencilReferenceValue:sval];
     [enc setCullMode:MTLCullModeNone];
+    [enc setDepthClipMode:MTLDepthClipModeClip];
     int w, h;
     pass_size(&w, &h);
     [enc setViewport:(MTLViewport){0, 0, w, h, 0, 1}];
@@ -3779,6 +3784,18 @@ static void xfb_bind(Prog *pr) {
     [enc setVertexBytes:u length:sizeof u atIndex:pr->vi->xfb_buffer];
 }
 
+// (diagnostics, issue #270: the first draws of each vertex shader that the discard leaves with nothing to do)
+static void log_discarded(void) {
+    static uint64_t seen[32];
+    static int n;
+    uint64_t vs = st.program->stages[0].code_addr, key = vs << 1 | xfb_on;
+    for (int i = 0; i < n; i++) if (seen[i] == key) return;
+    if (n == 32) return;
+    seen[n++] = key;
+    LOG("[discard] vs %llx fs %llx xfb %d colour targets %d depth %d\n", (unsigned long long)vs,
+        (unsigned long long)st.program->stages[1].code_addr, xfb_on, st.rt.ncolor, st.rt.depth != NULL);
+}
+
 // A draw with the rasterizer discarded: only its vertex shader's writes count (transform feedback, storage buffers).
 // It has no targets (and often none bound), so it runs in an encoder of its own without attachments, kept for the
 // draws that follow, each behind a barrier: one may read what the one before wrote
@@ -3791,7 +3808,12 @@ static void draw_discard(CmdRec *r, bool indexed) {
     vkey.no_raster = 1;
     Prog *pr = get_program(st.program, &vkey, &fkey);
     if (!pr || !pr->ready) SKIP(SKIP_PROGRAM);
-    if (!pr->vi->uses_gmem_store) return;  // (nothing it does can be seen)
+    if (!pr->vi->uses_gmem_store) {  // (nothing it does can be seen)
+        stat_discarded++;
+        if (g_probe_trace) probe_at.discarded++;
+        log_discarded();
+        return;
+    }
 
     uint32_t mode = (uint32_t)r->x[0];
     uint8_t topo = shader_topo_class(mode);
@@ -4087,6 +4109,9 @@ static void draw(CmdRec *r, bool indexed) {
     // rasterizer
     uint8_t cull = st.poly[0];
     if (vkey.flip_x) cull = 0;  // (mirror mode's composite: one full-screen quad, either winding)
+    static int noclamp = -1;  // LARECOMP_NO_DEPTH_CLAMP=1: ignored, as in vulkan/exec.c
+    if (noclamp < 0) noclamp = getenv("LARECOMP_NO_DEPTH_CLAMP") != NULL;
+    [enc setDepthClipMode:st.depth_clamp && !noclamp ? MTLDepthClipModeClamp : MTLDepthClipModeClip];
     [enc setCullMode:cull == 1 ? MTLCullModeFront : cull == 2 ? MTLCullModeBack : MTLCullModeNone];
     bool ccw = st.poly[1] == 1;
     [enc setFrontFacingWinding:(ccw != vkey.flip_y) ? MTLWindingCounterClockwise : MTLWindingClockwise];
@@ -4363,6 +4388,58 @@ static void draw(CmdRec *r, bool indexed) {
                                                 f[(512 + i * 8 + v) * 4], f[(512 + i * 8 + v) * 4 + 1], f[(512 + i * 8 + v) * 4 + 2]);
             LOG("\n");
         }
+    }
+}
+
+// Indirect draws (the game makes them in every session; they were dropped here without a word, issue #270). Drawn from
+// a checked copy of the parameters, as vulkan/exec.c does on macOS: nothing there stops a GPU busy with one endless draw
+// (an instance count of 0x3f800000, 1.0f, was seen in Violet's first scene), the whole Mac freezes. An instance count
+// that the culling compute writes is then the last finished one
+static void draw_indirect(CmdRec *r) {
+    bool elements = r->op == CMD_DRAW_ELEMENTS_INDIRECT || r->op == CMD_MULTI_DRAW_ELEMENTS_INDIRECT_COUNT;
+    bool multi = r->op == CMD_MULTI_DRAW_ARRAYS_INDIRECT_COUNT || r->op == CMD_MULTI_DRAW_ELEMENTS_INDIRECT_COUNT;
+    int k = elements ? 3 : 1;  // the indirect buffer's argument
+    uint64_t ind = r->x[k];
+    uint32_t n = 1, stride = elements ? 20 : 16;
+    if (multi) {
+        uint64_t cnt = r->x[k + 1];
+        n = (uint32_t)r->x[k + 2];
+        if (cnt >= GUEST_LO) { uint32_t c = *(const uint32_t *)(uintptr_t)cnt; if (c < n) n = c; }
+        if (r->x[k + 3]) stride = (uint32_t)r->x[k + 3];
+    }
+    static int nlog;
+    if (nlog++ < 8) LOG("[metal] indirect draw op %u: %u draw(s) at %llx stride %u\n", r->op, n, (unsigned long long)ind, stride);
+    if (ind < GUEST_LO || n > 4096) return;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t p[5] = {0};
+        memcpy(p, (const void *)(uintptr_t)(ind + (uint64_t)i * stride), elements ? 20 : 16);
+        stat_indirect++;
+        if (!p[0] || !p[1]) { stat_indirect_empty++; continue; }  // (no vertices or no instances)
+        if (p[1] == 0x3f800000u) p[1] = 1;
+        uint32_t binst = elements ? p[4] : p[3];
+        const char *bad = p[0] > (1u << 22) || p[1] > (1u << 16) || (uint64_t)p[0] * p[1] > (1ull << 26) ? "count" : NULL;
+        for (int a = 0; a < st.nattrib && !bad; a++) {  // (ind_args_bad there: instances past their stream's buffer)
+            if (!(st.attrib[a] & 0xFF)) continue;
+            uint32_t s = st.attrib[a] >> 8 & 0x1F, off = st.attrib[a] >> 13;
+            if (s >= (uint32_t)st.nstream || !st.stream[s][1] || !st.stream[s][0] || !st.vbuf[s].size) continue;
+            if ((uint64_t)binst * st.stream[s][0] + off + 4 > st.vbuf[s].size) bad = "base instance";
+        }
+        if (bad) {
+            static int nbad;
+            if (nbad++ < 40) LOG("[ibguard] skipped indirect draw (%s): %u %u %u %d %u\n", bad, p[0], p[1], p[2], (int)p[3], p[4]);
+            stat_skipped++;
+            continue;
+        }
+        CmdRec d;
+        memset(&d, 0, sizeof d);
+        d.op = elements ? CMD_DRAW_ELEMENTS : CMD_DRAW_ARRAYS;
+        d.x[0] = r->x[0];
+        if (elements) {  // x: mode, index type, count, index buffer, base vertex, base instance, instances
+            d.x[1] = r->x[1], d.x[2] = p[0];
+            d.x[3] = r->x[2] + (uint64_t)p[2] * (r->x[1] == 0 ? 1 : r->x[1] == 1 ? 2 : 4);
+            d.x[4] = (uint64_t)(int64_t)(int32_t)p[3], d.x[5] = p[4], d.x[6] = p[1];
+        } else d.x[1] = p[2], d.x[2] = p[0], d.x[3] = p[3], d.x[4] = p[1];  // x: mode, first, count, base instance, instances
+        draw(&d, elements);
     }
 }
 
@@ -4658,6 +4735,29 @@ static void copy_texture(const TexRefRec *src, const TexRefRec *dst, uint64_t fl
 }
 
 // ------------------------------------------------------------------ executor
+// (program, NVNshaderStageBits): a game may bind its stages from several programs, as vulkan/exec.c. Taking the last
+// program bound whole left the skinning draws without one: invisible characters (issue #270)
+static void bind_program(NvnProgram *p, uint32_t bits) {
+    uint32_t m = bits ? bits : 0x3F;
+    for (int i = 0; i < 6; i++) {
+        if (!(m >> i & 1)) continue;
+        if (p && (p->stage_mask >> i & 1)) st.comp.stages[i] = p->stages[i], st.comp.stage_mask |= 1u << i;
+        else memset(&st.comp.stages[i], 0, sizeof st.comp.stages[i]), st.comp.stage_mask &= ~(1u << i);
+    }
+    st.program = st.comp.stage_mask ? &st.comp : NULL;
+    // (diagnostics: binds that aren't "all of this program's stages and no others")
+    uint32_t has = p ? p->stage_mask : 0;
+    if (m == 0x3F || m == has) return;
+    stat_part_binds++;
+    static uint32_t seen[32];
+    static int n;
+    uint32_t key = m | has << 8 | (p ? 1u << 16 : 0);
+    for (int i = 0; i < n; i++) if (seen[i] == key) return;
+    if (n == 32) return;
+    seen[n++] = key;
+    LOG("[bind] stage bits %#x program %s stages %#x -> bound %#x\n", m, p ? "set" : "null", has, st.comp.stage_mask);
+}
+
 static void exec_list(uint64_t handle, int depth) {
     uint64_t p = handle;
     for (int guard = 0; guard < 10000000; guard++) {
@@ -4672,7 +4772,7 @@ static void exec_list(uint64_t handle, int depth) {
             for (uint64_t i = 0; i < r->x[0] && depth < 8; i++) exec_list(h[i], depth + 1);
             break;
         }
-        case CMD_BIND_PROGRAM: st.program = (NvnProgram *)(uintptr_t)r->x[0]; break;
+        case CMD_BIND_PROGRAM: bind_program((NvnProgram *)(uintptr_t)r->x[0], (uint32_t)r->x[1] & 0x3F); break;
         case CMD_BIND_BLEND: { uint8_t *b = x; memcpy(st.blend[b[0] & 7], b, 8); break; }
         case CMD_BIND_CHANNEL_MASK: memcpy(&st.channel_mask, x, 4); break;
         case CMD_BIND_COLOR: memcpy(st.color_state, x, 4); break;
@@ -4875,7 +4975,7 @@ static void exec_list(uint64_t handle, int depth) {
                 LOG("\n");
             }
             break;
-        case CMD_BEGIN_XFB: xfb_on = true; break;
+        case CMD_BEGIN_XFB: xfb_on = true; stat_xfb_begins++; break;
         case CMD_END_XFB:
             xfb_on = false;
             if (xfb_in_pass) { xfb_in_pass = false; end_pass(); st.rt_dirty = true; }
@@ -4891,9 +4991,14 @@ static void exec_list(uint64_t handle, int depth) {
             }
             break;
         }
+        case CMD_SET_DEPTH_CLAMP: st.depth_clamp = r->x[0] & 1; break;
         case CMD_SET_RASTERIZER_DISCARD: raster_discard = r->x[0] & 1; break;
         case CMD_DRAW_ARRAYS: draw(r, false); break;
         case CMD_DRAW_ELEMENTS: draw(r, true); break;
+        case CMD_DRAW_ARRAYS_INDIRECT: case CMD_DRAW_ELEMENTS_INDIRECT:
+        case CMD_MULTI_DRAW_ARRAYS_INDIRECT_COUNT: case CMD_MULTI_DRAW_ELEMENTS_INDIRECT_COUNT:
+            draw_indirect(r);
+            break;
         case CMD_UPDATE_UNIFORM_BUFFER:
             // (buffer, size, offset, dataSize, data): apply the update in command order
             memcpy((void *)(uintptr_t)(r->x[0] + r->x[2]), x, r->x[3]);
@@ -4917,7 +5022,11 @@ static void exec_list(uint64_t handle, int depth) {
             static int gpu = -1;
             if (gpu < 0) gpu = !(getenv("LARECOMP_MTL_COUNTER") && !strcmp(getenv("LARECOMP_MTL_COUNTER"), "cpu"));
             static uint64_t *prev_out;  // (frame pacing: the pair's start)
-            out[0] = 0;
+            // SAMPLES_PASSED (occlusion queries: the game tests its objects with point draws and skips those that pass no
+            // samples): no occlusion queries here, so a count that always grows - every object visible, as vulkan/exec.c.
+            // A zero hid the house and the characters, whose skinning the game then never submits (issue #270)
+            static uint64_t samples;
+            out[0] = type == 1 ? (samples += 1u << 20) : 0;
             uint64_t now_ticks = ns_to_gpu_ticks(plat_now_ns());
             // (overlap) the game reads this pair before its GPU work is done: the end counter reports the latest
             // completed pair's GPU span after this pair's start (the frame before, as a frame-late measurement)
@@ -4956,7 +5065,14 @@ static void exec_list(uint64_t handle, int depth) {
             renderer_flush();
             memmove((void *)(uintptr_t)r->x[1], (void *)(uintptr_t)r->x[0], r->x[2]);
             break;
-        default: break;
+        default: {  // (said once each: the indirect draws were lost here in silence until issue #270)
+            static uint64_t seen[2];
+            if (r->op < CMD_COUNT && !(seen[r->op >> 6] >> (r->op & 63) & 1)) {
+                seen[r->op >> 6] |= 1ull << (r->op & 63);
+                LOG("[metal] command %u isn't handled\n", r->op);
+            }
+            break;
+        }
         }
         p += r->size;
     }
