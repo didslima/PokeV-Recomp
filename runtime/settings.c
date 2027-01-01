@@ -564,6 +564,7 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "npc_detail")) { int v = atoi(val); g_settings.npc_detail = v < 1 ? 1 : v > 16 ? 16 : v; }
         else if (!strcmp(key, "pokemon_detail")) { int v = atoi(val); g_settings.pokemon_detail = v < 1 ? 1 : v > 16 ? 16 : v; }
+        else if (!strcmp(key, "spawn_distance")) { int v = atoi(val); g_settings.spawn_distance = v == 60 || v == 80 ? v : 0; }
         else if (!strcmp(key, "anim_distance")) { int v = atoi(val); g_settings.anim_distance = v < 1 ? 1 : v > 16 ? 16 : v; }
         else if (!strcmp(key, "people_anim_distance")) { int v = atoi(val); g_settings.people_anim_distance = v < 1 ? 1 : v > 16 ? 16 : v; }
         else if (!strcmp(key, "bloom")) { int v = atoi(val); g_settings.bloom = v <= 0 ? -1 : v > 200 ? 200 : v; }
@@ -786,6 +787,7 @@ static bool write_settings(FILE *f) {
     fprintf(f, "world_detail_buildings = %d\n", g_settings.world_parts[4]);
     fprintf(f, "npc_detail = %d\n", g_settings.npc_detail < 1 ? 1 : g_settings.npc_detail);
     fprintf(f, "pokemon_detail = %d\n", g_settings.pokemon_detail < 1 ? 1 : g_settings.pokemon_detail);
+    fprintf(f, "spawn_distance = %d\n", g_settings.spawn_distance);
     fprintf(f, "anim_distance = %d\n", g_settings.anim_distance < 1 ? 1 : g_settings.anim_distance);
     fprintf(f, "people_anim_distance = %d\n", g_settings.people_anim_distance < 1 ? 1 : g_settings.people_anim_distance);
     fprintf(f, "bloom = %d\n", g_settings.bloom < 0 ? 0 : g_settings.bloom == 0 ? 100 : g_settings.bloom);

@@ -1025,6 +1025,28 @@ static void tab_display(bool in_game) {
                           "nítida; Desligado: sem brilho nenhum. Sem custo. Muda na hora.")))
             g_settings.bloom = mv[mi];
     }
+    {   // how far wild Pokémon appear (hle/sv_spawn_distance.c): the game reads its table once, at boot
+        const char *ss[] = {TR("40 m (Game)", "40 m (do jogo)"), "60 m", "80 m"};
+        static const int sv[] = {0, 60, 80};
+        static int boot = -1;
+        if (boot < 0) boot = g_settings.spawn_distance;
+        int si = 0;
+        for (int i = 0; i < 3; i++) if (sv[i] == g_settings.spawn_distance) si = i;
+        if (opt_choice(TR("Pokémon spawn distance", "Distância de surgimento dos Pokémon"), &si, ss, 3, 0,
+                       TR("How far away wild Pokémon appear. Farther also means more of them at once (the game's 15, then 30 "
+                          "or 48), so the field isn't left emptier. It costs GPU and CPU time where many are around. A change "
+                          "applies from the next start.",
+                          "A que distância os Pokémon selvagens surgem. Mais longe também significa mais deles ao mesmo tempo "
+                          "(15 no jogo, depois 30 ou 48), para o campo não ficar mais vazio. Custa tempo da GPU e da CPU onde "
+                          "há muitos. Uma mudança vale a partir do próximo início.")))
+            g_settings.spawn_distance = sv[si];
+        if (g_settings.spawn_distance != boot) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.71f, 0.27f, 1));
+            ImGui::TextWrapped("%s", TR("Restart the game to apply the spawn distance.",
+                                        "Reinicie o jogo para aplicar a distância de surgimento."));
+            ImGui::PopStyleColor();
+        }
+    }
     {   // World detail, as four settings (hle/npc_detail.c rt_sv_world_part; settings.c settings_world_sync): each part's
         // level. The game's memory is sized at start for the highest of them: one raised past that applies from the
         // next start (said under the rows), one lowered at once.

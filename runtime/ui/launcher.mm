@@ -78,6 +78,7 @@ extern "C" {
 #include "../hle/sv_battle_tower.h"
 #include "../hle/sv_hisui_forms.h"
 #include "../hle/sv_shiny_sparkle.h"
+#include "../hle/sv_spawn_distance.h"
 #include "../hle/sv_opposite_legendary.h"
 #include "input_bind.h"
 #include "xbox_attack_layout.h"
@@ -3506,6 +3507,36 @@ static void shiny_sparkle_step(void) {
     }
 }
 
+// Wild Pokémon from farther away (F1 > Video; runtime/hle/sv_spawn_distance.c): its tables, made from the player's
+// romfs.bin into cache/spawn_distance/ by zaprompts --spawn-distance, whatever the option (the menu sets it in game).
+// Once per game folder and run. Called every frame.
+static void spawn_distance_step(void) {
+    static PlatProc proc;
+    static std::string root;
+    if (proc) {
+        int r = plat_proc_wait(proc, false);
+        if (r >= 0) {
+            proc = NULL;
+            log_err("[launcher] spawn distance: %s (%d)\n", sv_spawn_made() ? "made" : "NOT made, see its .log", r);
+        }
+    } else if (root != g_root) {
+        const bool packed = file_exists(g_root + "/romfs.bin");
+        if (!packed && !file_exists(g_root + "/romfs/arc/data.trpfs")) return;  // (no game there yet)
+        root = g_root;
+        if (sv_spawn_made()) return;
+        char tool[1100];
+        std::string romfs = g_root + (packed ? "/romfs.bin" : "/romfs");
+        if (!rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool)) {
+            log_err("[launcher] spawn distance: no zaprompts here\n");
+            return;
+        }
+        mkdir("cache", 0755), mkdir(SV_SPAWN_DIR, 0755);
+        const char *argv[] = {tool, "--romfs", romfs.c_str(), "--spawn-distance", SV_SPAWN_DIR, NULL};
+        proc = plat_spawn(argv, SV_SPAWN_DIR ".log", false);
+        log_err("[launcher] spawn distance: %s\n", proc ? "being made" : "zaprompts didn't start");
+    }
+}
+
 static uint64_t party_texture(const void *rgba, int w, int h) {
     return launcher::backend_ui_texture_create_rgba(rgba, w, h);
 }
@@ -4946,6 +4977,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     opposite_scene_step(controller);
                     hisui_table_step(controller);
                     shiny_sparkle_step();
+                    spawn_distance_step();
                 }
 
                 launcher::views::AppShellCallbacks shell_cb;
