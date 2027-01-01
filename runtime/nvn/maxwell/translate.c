@@ -2781,6 +2781,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     const ShaderKey *key = c->key;
     int stage = c->stage;
     bool xfb = stage == STAGE_VERTEX && key && (key->xfb_count[0] | key->xfb_count[1] | key->xfb_count[2] | key->xfb_count[3]);
+    info->stores_gmem = info->uses_gmem_store;
     if (xfb) { info->uses_gmem = true; c->uses_gmem_store = true; info->uses_gmem_store = true; }
     Str body = {0};
     glsl_rewrite(c, &body, c->body.buf ? c->body.buf : "");
@@ -3251,6 +3252,7 @@ static ShaderInfo *translate(const uint8_t *blob, size_t max_size, int stage, co
     // transform feedback (issue #270: the characters' skinning; without it a Mac drew only their shadows): the written
     // outputs go to global memory, as glsl_finish does. Its offsets come in a buffer the shader's constants leave free
     bool xfb = stage == STAGE_VERTEX && key && (key->xfb_count[0] | key->xfb_count[1] | key->xfb_count[2] | key->xfb_count[3]);
+    info->stores_gmem = info->uses_gmem_store;
     if (xfb) {
         int at = GMEM_BUFFER_INDEX - 1;
         while (at >= 2 && (info->cbuf_mask & (1u << at))) at--;

@@ -16,7 +16,7 @@ typedef struct {
     float replay_ms, gpu_ms, pipe_wait_ms, xlate_ms, tex_uploads;
     // Picture / presentation info
     uint32_t win_w, win_h, image_w, image_h, scene_w, scene_h;
-    int scaler; // 0 none (1:1), 1 bilinear, 2 fsr1, 3 xess, 4 downscale
+    int scaler; // 0 none (1:1), 1 bilinear, 2 fsr1, 3 xess, 4 downscale, 5 metalfx
     // Machine stats (sampled twice per second in full mode)
     char cpu_name[64];
     float cpu_total_pct, cpu_game_pct, cpu_temp_c;

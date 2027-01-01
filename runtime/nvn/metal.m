@@ -1561,6 +1561,27 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
     if (hitch_ms > 0 && prev_present > 0 && (now - prev_present) * 1000 > hitch_ms)
         LOG("[hitch] t=%.2f frame %llu gap %.0f ms\n", now, (unsigned long long)frame, (now - prev_present) * 1000);
     prev_present = now;
+    {   // the FPS counter and the performance overlay (perfmon.c), as vulkan/device.c: without the frame times they fell
+        // back on how often the menu draws itself - 19 shown at 60, or a number standing still (issues #270 and #313)
+        extern void perfmon_frame_ex(uint64_t interval_ns, double replay_ms, double gpu_ms,
+                                     double pipe_ms, double xlate_ms, double tex_uploads);
+        extern void perfmon_set_picture(uint32_t win_w, uint32_t win_h, uint32_t img_w, uint32_t img_h,
+                                        uint32_t scene_w, uint32_t scene_h, int scaler);
+        extern uint64_t g_gpu_total_ns, g_gpu_win_ns;
+        static uint64_t prev_ns, prev_gpu;
+        uint64_t now_ns = SDL_GetTicksNS();
+        uint64_t gpu = __atomic_load_n(&g_gpu_total_ns, __ATOMIC_RELAXED) + __atomic_load_n(&g_gpu_win_ns, __ATOMIC_RELAXED);
+        if (prev_ns) {
+            CGSize win = layer.drawableSize;
+            if (b && b->tex && win.width > 0) {
+                uint32_t ww = (uint32_t)win.width, wh = (uint32_t)win.height, iw = (uint32_t)b->tex.width, ih = (uint32_t)b->tex.height;
+                int sc = iw == ww && ih == wh ? 0 : iw > ww || ih > wh ? 4 : g_settings.upscaler == UPSCALE_METALFX ? 5 : 1;
+                perfmon_set_picture(ww, wh, iw, ih, (uint32_t)lroundf(1920 * g_rs_x), (uint32_t)lroundf(1080 * g_rs_y), sc);
+            }
+            perfmon_frame_ex(now_ns - prev_ns, -1, (gpu - prev_gpu) / 1e6, -1, -1, -1);
+        }
+        prev_ns = now_ns, prev_gpu = gpu;
+    }
     if (now - last_fps_time >= fps_iv) {
         extern const char *game_level_name(void);
         if (last_fps_time > 0) LOG("[metal] t=%.1f frame %llu %.1f fps max %.0fms level %s (%s)\n", now, (unsigned long long)frame,

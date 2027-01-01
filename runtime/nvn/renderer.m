@@ -2927,10 +2927,62 @@ static bool xfb_written(uint64_t addr, uint64_t size) {
     return false;
 }
 
+// The storage ranges the GPU may have written lately: bound by a compute dispatch, or by a draw whose shader stores to
+// memory (the faces' expressions). Forgotten after 120 frames unbound; 4 ways a set, the oldest makes room
+#define GPU_OUT_SETS 256
+static struct { uint64_t addr, size, frame; } gpu_out[GPU_OUT_SETS][4];
+static void gpu_out_note(uint64_t addr, uint64_t size) {
+    uint64_t f = renderer_exec_frame();
+    __typeof__(gpu_out[0][0]) *w = gpu_out[((addr * 0x9E3779B97F4A7C15ull) >> 40) % GPU_OUT_SETS];
+    int k = 0;
+    for (int i = 0; i < 4; i++) {
+        if (w[i].addr == addr && w[i].size == size) { k = i; break; }
+        if (w[i].frame < w[k].frame) k = i;
+    }
+    w[k].addr = addr, w[k].size = size, w[k].frame = f;
+}
+static bool gpu_out_has(uint64_t addr, uint64_t size) {
+    uint64_t f = renderer_exec_frame();
+    for (int s = 0; s < GPU_OUT_SETS; s++)
+        for (int i = 0; i < 4; i++)
+            if (gpu_out[s][i].size && addr < gpu_out[s][i].addr + gpu_out[s][i].size && addr + size > gpu_out[s][i].addr &&
+                f - gpu_out[s][i].frame <= 120) return true;
+    return false;
+}
+// A game on physical memory (Scarlet / Violet), as vulkan/exec.c snap_storage: what a draw reads as storage is copied
+// at translation, once a frame per range, and compute slots stay in place. The text's glyph blocks are such reads, and
+// until a save is loaded they lie in memory no pool covers, which the pool rules below (Link's Awakening's) leave in
+// place: the game rewrote them while the GPU still drew the frame before - letters missing, blinking, out of their
+// place in the dialogues (issue #313). Vulkan copies what the OS says the CPU wrote lately; no such tracking here, so
+// everything small is copied but what the GPU itself may have written (its contents aren't there yet at translation).
+// A few ranges and KB a frame.
+static uint64_t snap_phys(uint64_t addr, uint64_t size, bool cs_slot) {
+    if (cs_slot) { gpu_out_note(addr, size); return addr; }
+    if (size > 65536) return addr;
+    uint64_t f = renderer_exec_frame();
+    static struct { uint64_t addr, size, frame, at; } memo[1024];
+    __typeof__(memo[0]) *m = &memo[(((addr * 0x9E3779B97F4A7C15ull) ^ size) >> 40) & 1023];
+    if (m->addr == addr && m->size == size && m->frame == f + 1) return m->at;
+    static uint64_t used, used_frame;  // (the ring holds 4 frames of copies: no slot comes round while the GPU may read it)
+    if (used_frame != f) used_frame = f, used = 0;
+    uint64_t need = (size + 255) & ~255ull, at = addr;
+    if (used + need <= SNAP_RING / 4 && !gpu_out_has(addr, size)) {
+        uint64_t c = ring_take(need, NULL);
+        if (c) {
+            memcpy((void *)(uintptr_t)c, (const void *)(uintptr_t)addr, size);
+            used += need;
+            at = c;
+        }
+    }
+    *m = (__typeof__(*m)){addr, size, f + 1, at};
+    return at;
+}
+
 // The address a binder of [addr, addr+size) uses: the original or its copy (cs_slot: bound by a compute dispatch)
 static uint64_t snap_storage(uint64_t addr, uint64_t size, bool cs_slot) {
     if (nxfb_out && xfb_written(addr, size)) return addr;
     if (!snap_on() || !addr || !size || size > SNAP_RING / 8 || addr < GWIN_BASE || addr + size > snap_ring_base) return addr;
+    if (GWIN_BASE != HEAP_BASE) return snap_phys(addr, size, cs_slot);
     extern int nvn_pool_flags_at(uint64_t addr);
     int pf = nvn_pool_flags_at(addr);
     if (pf < 0 || (pf & 1)) return addr;  // (CPU_NO_ACCESS: static data, nothing to race with)
@@ -3047,7 +3099,12 @@ static void bind_cbufs(int stage, ShaderInfo *si) {
             for (int i = 0; i < 16; i++) {
                 uint32_t *e = &drv[(base + 16 * i) / 4];
                 uint64_t sa = st.sbuf[stage][i].addr;
-                if (sa && (si->ssbo_read & (1u << i))) { bind_note(2, sa, st.sbuf[stage][i].size); sa = snap_storage(sa, st.sbuf[stage][i].size, false); }
+                if (sa && (si->ssbo_read & (1u << i))) { bind_note(2, sa, st.sbuf[stage][i].size);
+                    // (a shader that stores to memory: in place, its stores must reach the game's memory and not a copy.
+                    // The faces' expressions are written so: vulkan/exec.c snap_draw_mask)
+                    if (si->stores_gmem && GWIN_BASE != HEAP_BASE) gpu_out_note(sa, st.sbuf[stage][i].size);
+                    else sa = snap_storage(sa, st.sbuf[stage][i].size, false);
+                }
                 e[0] = (uint32_t)sa;
                 e[1] = (uint32_t)(sa >> 32);
                 e[2] = (uint32_t)st.sbuf[stage][i].size;
@@ -4632,7 +4689,28 @@ static void copy_texture_to_buffer(const TexRefRec *src, uint64_t dst) {
     renderer_flush();  // the CPU may read the result right after the fence
 }
 
+static void copy_texture_gpu(const TexRefRec *src, const TexRefRec *dst, uint64_t flags);
+// A copy into a pitch-linear texture (a stride: memory the CPU reads as it is) also lands in guest memory, with the
+// texture's own row pitch: the game crops and encodes the profile photo from there, and read zeros - a black photo on
+// the enrollment screen, saved black (issues #270 and #313; vulkan/exec.c copy_texture). One copy per photo, so the
+// wait for the GPU is fine. LARECOMP_LINEAR_WRITEBACK=0: the texture only.
 static void copy_texture(const TexRefRec *src, const TexRefRec *dst, uint64_t flags) {
+    copy_texture_gpu(src, dst, flags);
+    NvnTexture *dt = (NvnTexture *)(uintptr_t)dst->tex;
+    static int on = -1;
+    if (on < 0) on = !ENV("LARECOMP_LINEAR_WRITEBACK") || atoi(ENV("LARECOMP_LINEAR_WRITEBACK")) != 0;
+    if (!on || !src->tex || !dt || !dt->stride || (dst->has_view && (dst->view.setmask & 1) && dst->view.base_level)) return;
+    const FormatInfo *fi = nvn_format_info(dt->format);
+    if (!fi || fi->bw != 1 || fi->bh != 1 || !fi->bpb || fi->bpb == 3 || dt->stride < (uint64_t)dt->width * fi->bpb) return;
+    TexRefRec whole = *dst;  // (the whole image: the rows the CPU sees, at the texture's pitch)
+    memset(whole.region, 0, sizeof whole.region);
+    uint64_t row = st.copy_row_stride, img = st.copy_image_stride;
+    st.copy_row_stride = dt->stride, st.copy_image_stride = dt->stride * dt->height;
+    copy_texture_to_buffer(&whole, dt->addr);
+    st.copy_row_stride = row, st.copy_image_stride = img;
+}
+
+static void copy_texture_gpu(const TexRefRec *src, const TexRefRec *dst, uint64_t flags) {
     snap_reason = "tex2tex"; snapshots_invalidate(NULL);
     NvnTexture *st_ = (NvnTexture *)(uintptr_t)src->tex, *dt = (NvnTexture *)(uintptr_t)dst->tex;
     if (!st_ || !dt) return;
@@ -4753,6 +4831,7 @@ static void copy_texture(const TexRefRec *src, const TexRefRec *dst, uint64_t fl
 }
 
 // ------------------------------------------------------------------ executor
+static bool list_fenced;  // the list being run has a FenceSync: its submission ends with it (execute_one)
 // (program, NVNshaderStageBits): a game may bind its stages from several programs, as vulkan/exec.c. Taking the last
 // program bound whole left the skinning draws without one: invisible characters (issue #270)
 static void bind_program(NvnProgram *p, uint32_t bits) {
@@ -5028,6 +5107,7 @@ static void exec_list(uint64_t handle, int depth) {
             if (fence_flush) renderer_flush();
             extern void nvn_sync_set_seq(uint64_t guest, uint64_t seq);
             if (r->x[1]) nvn_sync_set_seq(r->x[1], renderer_fence_seq());
+            list_fenced = true;
             break;
         }
         case CMD_REPORT_COUNTER: {
@@ -5233,19 +5313,30 @@ void renderer_reset(void) {
     st_defaults();
 }
 
-void backend_execute(uint64_t handle);
-void backend_execute_batch(const uint64_t *handles, int n) { for (int i = 0; i < n; i++) backend_execute(handles[i]); }
-
-void backend_execute(uint64_t handle) {
+// submit: commit after this list (else its work goes on into the next list's command buffer)
+static void execute_one(uint64_t handle, bool submit) {
     @autoreleasepool {
         exec_list(handle, 0);
         static int sync_submit = -1;
         if (sync_submit < 0) sync_submit = getenv("LARECOMP_SYNC_SUBMIT") ? 1 : 0;
         if (sync_submit) renderer_flush();  // old behaviour: finish the GPU work before returning
-        else renderer_submit();  // the guest fences (nvnSyncWait) before reusing memory the GPU reads
-        if (counters_want_next()) {  // (a timing counter ended the list: its buffer after it, empty)
-            (void)cb();
-            renderer_submit();
-        }
+        else if (submit || list_fenced) {
+            renderer_submit();  // the guest fences (nvnSyncWait) before reusing memory the GPU reads
+            if (counters_want_next()) {  // (a timing counter ended the list: its buffer after it, empty)
+                (void)cb();
+                renderer_submit();
+            }
+        } else end_pass();  // (a pass never spans two lists, as when each was committed)
+        list_fenced = false;
     }
+}
+void backend_execute(uint64_t handle) { execute_one(handle, true); }
+// The game hands its command lists over a frame at a time: they go to the GPU in a few command buffers instead of one
+// each (~95 a frame on an M1 in the open world, issue #313), as vulkan/exec.c. One still ends every 8 passes
+// (begin_pass), after a list with a fence in it (a waiter on another thread must not find it uncommitted) and with the
+// call. LARECOMP_SUBMIT_EACH=1: one per list, as before.
+void backend_execute_batch(const uint64_t *handles, int n) {
+    static int each = -1;
+    if (each < 0) each = ENV("LARECOMP_SUBMIT_EACH") && atoi(ENV("LARECOMP_SUBMIT_EACH"));
+    for (int i = 0; i < n; i++) execute_one(handles[i], each || i == n - 1);
 }
