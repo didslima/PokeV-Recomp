@@ -46,22 +46,24 @@ typedef struct {
                             // after flip_y: keys without it hash as before - shader caches stay valid.)
     uint32_t vs_out_mask;   // fragment: varyings the vertex shader provides
     uint8_t glsl;           // emit Vulkan GLSL (see the contract above) instead of MSL
-    uint32_t stencil_slots; // (GLSL) texture handle slots ((handle_offset - 0x20) / 8) bound in stencil mode
+    uint32_t stencil_slots; // texture handle slots ((handle_offset - 0x20) / 8) bound in stencil mode
                             // (NVN depth/stencil mode STENCIL) or with an unsigned integer format: a usampler,
                             // results read as uint bits (what Maxwell's texture fetches give for those)
-    // (GLSL vertex) transform feedback: buffer b takes xfb_count[b] 32-bit output components, xfb_stride[b] bytes per
+    // (vertex) transform feedback: buffer b takes xfb_count[b] 32-bit output components, xfb_stride[b] bytes per
     // vertex. The written varying components go to the buffers in order (location, then x..w). Where (and whether)
-    // per draw: rscale[66 + b] = (word offset of buffer b in global memory, -, on, -) as uint bits (binding 18).
+    // per draw: GLSL rscale[66 + b] = (word offset of buffer b in global memory, size in words, on, -) as uint bits
+    // (binding 18); MSL the same four uints a buffer at buffer index ShaderInfo.xfb_buffer.
     uint8_t xfb_count[4];
     uint16_t xfb_stride[4];
     uint32_t sint_slots;    // (GLSL) the slots with a signed integer format: an isampler, results read as int bits
+    uint8_t no_raster;      // (MSL vertex) rasterizer discarded: the vertex function returns nothing (its writes only)
 } ShaderKey;
 
 typedef struct {
     uint32_t handle_offset;  // byte offset of the texture handle in the bound texture cbuf
     uint8_t type;            // TEXTYPE_*
     bool shadow, is_array, is_image, bindless;
-    bool stencil;            // (GLSL) a stencil view or unsigned integer format: usampler (ShaderKey.stencil_slots)
+    bool stencil;            // a stencil view (or, GLSL, an unsigned integer format): usampler / texture<uint> (ShaderKey.stencil_slots)
     bool sint;               // (GLSL) a signed integer format: isampler (ShaderKey.sint_slots)
     uint32_t bindless_cbuf, bindless_offset;
 } ShaderTexture;
@@ -84,12 +86,14 @@ typedef struct {
                             // dispatch's storage buffers - when found, stores too (copied back after the dispatch).
                             // runtime/nvn/vulkan/exec.c
     bool uses_gmem_store;   // writes global memory (STG)
+    bool stores_gmem;       // ... by the game's own program (not the transform feedback Metal writes as stores)
     bool uses_tint;        // fragment: reads the per-draw tint (buffer 19, float4[4]) applied to color target 0
     uint16_t ssbo_read;     // storage buffer slots whose binding (address) the shader reads from the driver constants
                             // (c0 0x110 + 16 * i vertex, 0x510 + 16 * i fragment): the slots it actually uses
     bool uses_rscale;       // reads the resolution-scale table (fragment/compute buffer 18): float4 [0] = render
                             // target scale, [1 + i] = allocation scale of texture i
     uint32_t local_mem;     // bytes of local memory
+    uint8_t xfb_buffer;     // (MSL vertex with transform feedback) the buffer index of its uint4[4] (ShaderKey.xfb_count)
     uint32_t num_insts;
     char error[256];        // set when translation fails
 } ShaderInfo;

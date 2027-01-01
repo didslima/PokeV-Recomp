@@ -29,6 +29,14 @@ static NSMutableDictionary<NSString *, id> *cache;
 static uint64_t stat_wait_by[3], stat_wait_n[3];
 static uint64_t stat_clears_as_load, stat_clear_passes;  // (deferred clears)
 static uint64_t stat_draws, stat_skipped, stat_passes, stat_dispatches, stat_wait_ns, stat_flushes, stat_feedback_copies;
+// Transform feedback (issue #270): the game skins its characters with it, ~140 sessions a frame of point draws with the
+// rasterizer discarded, whose vertex shader's outputs the later draws read as vertex streams. xfb_pass: the open
+// encoder is the one with no targets those draws run in. stat_xfb: draws run that way
+static bool xfb_on, raster_discard, xfb_pass, xfb_in_pass;  // (xfb_in_pass: written by a draw of a pass with targets)
+static uint64_t xfb_addr[4], xfb_size[4], stat_xfb;
+// (diagnostics, issue #270: what draws nothing without counting as skipped, and whether the game skins at all)
+static uint64_t stat_xfb_begins, stat_discarded, stat_part_binds, stat_indirect, stat_indirect_empty;
+static uint64_t stat_stores, stat_stores_seen, stat_stores_moved;  // the faces' store-only draws (stores_check)
 static uint64_t stat_vcopy, stat_vcopy_bytes;  // vertex / index ranges copied at translation (dyn_copy)
 static double stat_gpu_s;
 enum { SKIP_NO_TARGET, SKIP_PROGRAM, SKIP_PENDING, SKIP_FAILED, SKIP_PRIMITIVE, SKIP_COMPUTE, SKIP_WHY };
@@ -52,7 +60,7 @@ bool g_debug_frame;
 void renderer_save_texture(id<MTLTexture> tex, const char *path);
 void renderer_save_texture_alpha(id<MTLTexture> tex, const char *path);
 void renderer_save_game_texture(NvnTexture *t, id<MTLTexture> tex, const char *path, const char *alpha_path);  // (metal.m)
-static char stats_text[320];
+static char stats_text[600];
 
 // ------------------------------------------------------------------ state
 typedef struct {
@@ -82,6 +90,7 @@ static struct {
     RtState rt;
     bool rt_dirty;
     NvnProgram *program;
+    NvnProgram comp;  // (BindProgram by stage bits: program is this one while any stage is bound)
     uint8_t blend[8][8];
     uint32_t channel_mask;
     uint8_t color_state[4], ds[8], ms[0x18], poly[4];
@@ -98,6 +107,7 @@ static struct {
     float depth_range[16][2];
     float blend_color[4];
     uint32_t stencil_ref[2], stencil_mask[2], stencil_vmask[2];
+    bool depth_clamp;  // nvnCommandBufferSetDepthClamp
     bool prim_restart;
     uint32_t restart_index;
     uint64_t copy_row_stride, copy_image_stride;
@@ -126,7 +136,7 @@ const char *renderer_stats(void) {
     struct task_vm_info vmi;
     mach_msg_type_number_t vn = TASK_VM_INFO_COUNT;
     uint64_t foot = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vmi, &vn) == KERN_SUCCESS ? vmi.phys_footprint : 0;
-    snprintf(stats_text, sizeof stats_text, "%llu draws, %llu skipped, %llu passes, %llu dispatches, %llu flushes, gpu %.0fms, wait %.0fms, compile %d/%.0fms, fbcopy %llu | tex %d (%.0f MB) views %d snaps %lu vcopy %llu/%.0fKB mem %.0f MB | waits fence %.0fms/%llu flush %.0fms/%llu all %.0fms/%llu | deferred: clears as load %llu, clear passes %llu | counters gpu %llu | pace %s, %llu frames over", stat_draws, stat_skipped,
+    snprintf(stats_text, sizeof stats_text, "%llu draws, %llu skipped, %llu xfb (%llu begins), %llu discarded, %llu partial binds, %llu indirect (%llu empty), %llu passes, %llu dispatches, %llu flushes, gpu %.0fms, wait %.0fms, compile %d/%.0fms, fbcopy %llu | tex %d (%.0f MB) views %d snaps %lu vcopy %llu/%.0fKB mem %.0f MB | waits fence %.0fms/%llu flush %.0fms/%llu all %.0fms/%llu | deferred: clears as load %llu, clear passes %llu | counters gpu %llu | pace %s, %llu frames over", stat_draws, stat_skipped, stat_xfb, stat_xfb_begins, stat_discarded, stat_part_binds, stat_indirect, stat_indirect_empty,
              stat_passes, stat_dispatches, stat_flushes, stat_gpu_s * 1000.0, (double)stat_wait_ns / 1e6 * 125.0 / 3.0, stat_compiles, stat_compile_ms, stat_feedback_copies,
              g_tex_live, g_tex_live_bytes / 1048576.0, g_views_live, (unsigned long)(g_snap_copies ? g_snap_copies.count : 0), (unsigned long long)stat_vcopy, stat_vcopy_bytes / 1024.0, foot / 1048576.0, stat_wait_by[0] / 24e3, (unsigned long long)stat_wait_n[0], stat_wait_by[1] / 24e3, (unsigned long long)stat_wait_n[1], stat_wait_by[2] / 24e3, (unsigned long long)stat_wait_n[2], (unsigned long long)stat_clears_as_load, (unsigned long long)stat_clear_passes,
              (unsigned long long)stat_counters_gpu, pace_is_slow() ? "30" : "60", (unsigned long long)pace_frames_over());
@@ -134,10 +144,15 @@ const char *renderer_stats(void) {
         LOG("[metal] skipped: no target %llu, program not ready %llu, pipeline building %llu, pipeline failed %llu, primitive %llu, dispatch %llu\n",
             stat_skip_why[0], stat_skip_why[1], stat_skip_why[2], stat_skip_why[3], stat_skip_why[4], stat_skip_why[5]);
     memset(stat_skip_why, 0, sizeof stat_skip_why);
+    if (stat_stores)
+        LOG("[metal] expressions: %llu store draws; in memory after the GPU: %llu of %llu samples with a pose\n", (unsigned long long)stat_stores,
+            (unsigned long long)__atomic_exchange_n(&stat_stores_moved, 0, __ATOMIC_RELAXED), (unsigned long long)__atomic_exchange_n(&stat_stores_seen, 0, __ATOMIC_RELAXED));
+    stat_stores = 0;
     stat_counters_gpu = 0;
     stat_compiles = 0;
     stat_feedback_copies = 0;
     stat_compile_ms = 0;
+    stat_xfb = stat_xfb_begins = stat_discarded = stat_part_binds = stat_indirect = stat_indirect_empty = 0;
     stat_draws = stat_skipped = stat_passes = stat_dispatches = stat_flushes = stat_wait_ns = 0;
     stat_vcopy = stat_vcopy_bytes = 0;
     memset(stat_wait_by, 0, sizeof stat_wait_by); memset(stat_wait_n, 0, sizeof stat_wait_n);
@@ -314,15 +329,24 @@ static int probe_magenta_seen;  // (set by the present's completion handler: a M
 static id<MTLBuffer> probe_buf;
 static ProbeLine *probe_lines;
 static int probe_n, probe_pass;
+// The numbers can't show a pattern (issue #270: striped ground), so each traced frame also writes a picture,
+// lasrecomp-passes-<n>.png beside the log: a tile a target (left: all of it; right: its middle, texel for texel).
+// Consecutive passes into the same target share the tile (the last one stays).
+#define SHEET_TILES 32
+static id<MTLTexture> sheet, sheet_of[SHEET_TILES];
+static int sheet_pass[SHEET_TILES], sheet_n, sheet_files;
+static bool probe_equal_le;  // this traced frame tests EQUAL as LESS_OR_EQUAL: does the picture change?
 static struct {  // the open pass, noted at begin_pass (st.rt may name the next pass's targets by end_pass)
     id<MTLTexture> out[4], in[6];
     char out_what[4][120];
     float fx[4], fy[4];
-    int nin, draws, clears;
+    int nin, draws, clears, discarded;
     uint64_t fs[4], vs[4];
     int nfs, nvs;
     char depth[48];
+    uint32_t dfuncs, dwrites;  // depth functions the draws tested with (bit = NVN's number), and wrote with
 } probe_at;
+static id<MTLTexture> probe_depth;
 
 static int probe_on(void) { static int v = -1; if (v < 0) { const char *e = ENV("LARECOMP_PROBE"); v = e ? atoi(e) : 1; } return v; }
 
@@ -404,7 +428,80 @@ static void probe_add(int pass, bool input, id<MTLTexture> t, float fx, float fy
     probe_n++;
 }
 
+static void sheet_tile(int pass, id<MTLTexture> t, float fx, float fy) {
+    static id<MTLComputePipelineState> pipe_c, pipe_d;
+    static bool tried;
+    if (!tried) {
+        tried = true;
+        NSError *err = nil;
+        id<MTLLibrary> lib = [dev newLibraryWithSource:
+            @"#include <metal_stdlib>\nusing namespace metal;\n"
+             "static uint2 at(uint2 p, float2 size) {\n"
+             "  float2 q = p.x < 480 ? (float2(p) + 0.5f) / float2(480, 270) * size : size / 2 + float2(int2(p) - int2(720, 135));\n"
+             "  return uint2(clamp(q, float2(0), size - 1)); }\n"
+             "kernel void color(texture2d<float, access::read> t [[texture(0)]], texture2d<float, access::write> s [[texture(1)]],\n"
+             "    constant float2 &part [[buffer(0)]], constant uint2 &o [[buffer(1)]], uint2 p [[thread_position_in_grid]]) {\n"
+             "  float3 c = t.read(at(p, float2(t.get_width(), t.get_height()) * part)).rgb;\n"
+             "  if (any(c > 1.001f)) c = c / (1 + c);\n"
+             "  s.write(float4(c, 1), o + p); }\n"
+             "kernel void depth(depth2d<float, access::read> t [[texture(0)]], texture2d<float, access::write> s [[texture(1)]],\n"
+             "    constant float2 &part [[buffer(0)]], constant uint2 &o [[buffer(1)]], uint2 p [[thread_position_in_grid]]) {\n"
+             "  float d = t.read(at(p, float2(t.get_width(), t.get_height()) * part));\n"
+             "  s.write(float4(float3(fract(d * 256)), 1), o + p); }\n" options:nil error:&err];
+        id<MTLFunction> c = [lib newFunctionWithName:@"color"], d = [lib newFunctionWithName:@"depth"];
+        if (c) pipe_c = [dev newComputePipelineStateWithFunction:c error:&err];
+        if (d) pipe_d = [dev newComputePipelineStateWithFunction:d error:&err];
+        if (!pipe_c || !pipe_d) LOG("[probe] no pictures: %s\n", err.localizedDescription.UTF8String);
+    }
+    if (!t || t.width < 960 || t.textureType != MTLTextureType2D || t.sampleCount > 1 || !sheet) return;
+    if (t.usage != MTLTextureUsageUnknown && !(t.usage & MTLTextureUsageShaderRead)) return;
+    bool depth = t.pixelFormat == MTLPixelFormatDepth32Float || t.pixelFormat == MTLPixelFormatDepth32Float_Stencil8 ||
+                 t.pixelFormat == MTLPixelFormatDepth16Unorm;
+    if (!depth && !probe_readable(t)) return;
+    id<MTLComputePipelineState> pipe = depth ? pipe_d : pipe_c;
+    if (!pipe) return;
+    int k = 0;
+    while (k < sheet_n && !(sheet_of[k] == t && sheet_pass[k] >= pass - 1)) k++;
+    if (k == sheet_n) { if (sheet_n == SHEET_TILES) return; sheet_n++; }
+    sheet_of[k] = t;
+    sheet_pass[k] = pass;
+    float part[2] = {fx > 0 && fx <= 1 ? fx : 1, fy > 0 && fy <= 1 ? fy : 1};
+    uint32_t origin[2] = {(uint32_t)(k % 2) * 960, (uint32_t)(k / 2) * 270};
+    id<MTLComputeCommandEncoder> ce = [cb() computeCommandEncoder];
+    [ce setComputePipelineState:pipe];
+    [ce setTexture:t atIndex:0];
+    [ce setTexture:sheet atIndex:1];
+    [ce setBytes:part length:sizeof part atIndex:0];
+    [ce setBytes:origin length:sizeof origin atIndex:1];
+    [ce dispatchThreads:MTLSizeMake(960, 270, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+    [ce endEncoding];
+}
+
+static void sheet_begin(void) {
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                 width:1920 height:SHEET_TILES / 2 * 270 mipmapped:NO];
+    d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    d.storageMode = MTLStorageModeShared;
+    sheet = [dev newTextureWithDescriptor:d];
+    sheet_n = 0;
+    for (int i = 0; i < SHEET_TILES; i++) sheet_of[i] = nil;
+}
+
+// (the traced frame's command buffers have completed)
+static void sheet_save(void) {
+    if (!sheet || !sheet_n) { sheet = nil; return; }
+    char path[64];
+    snprintf(path, sizeof path, "lasrecomp-passes-%d.png", ++sheet_files);
+    for (int k = 0; k < sheet_n; k++)
+        LOG("[probe] %s tile %d (column %d, row %d): pass %d %lux%lu mtl %lu\n", path, k, k % 2, k / 2, sheet_pass[k],
+            (unsigned long)sheet_of[k].width, (unsigned long)sheet_of[k].height, (unsigned long)sheet_of[k].pixelFormat);
+    renderer_save_texture(sheet, path);
+    sheet = nil;
+    for (int i = 0; i < SHEET_TILES; i++) sheet_of[i] = nil;
+}
+
 static void probe_pass_begin(MTLRenderPassDescriptor *rp) {
+    probe_depth = rp.depthAttachment.texture;
     memset(&probe_at.nin, 0, sizeof probe_at - offsetof(__typeof__(probe_at), nin));
     id<MTLTexture> dt = rp.depthAttachment.texture ?: rp.stencilAttachment.texture;
     if (dt) snprintf(probe_at.depth, sizeof probe_at.depth, "%lux%lu mtl %lu", (unsigned long)dt.width, (unsigned long)dt.height, (unsigned long)dt.pixelFormat);
@@ -424,6 +521,7 @@ static void probe_pass_begin(MTLRenderPassDescriptor *rp) {
 
 static void probe_note_draw(uint64_t vs, uint64_t fs) {
     probe_at.draws++;
+    if (st.ds[0] && st.ds[2] < 32) probe_at.dfuncs |= 1u << st.ds[2], probe_at.dwrites |= st.ds[1] ? 1u << st.ds[2] : 0;
     int v = 0;
     while (v < probe_at.nvs && probe_at.vs[v] != vs) v++;
     if (v == probe_at.nvs && v < 4) probe_at.vs[probe_at.nvs++] = vs;
@@ -445,12 +543,16 @@ static void probe_pass_end(void) {
     for (int i = 0; i < 4; i++) {
         if (!probe_at.out[i]) continue;
         any = true;
-        snprintf(what, sizeof what, "%s | draws %d clears %d vs%s fs%s", probe_at.out_what[i], probe_at.draws, probe_at.clears, vs, fs);
+        snprintf(what, sizeof what, "%s | draws %d discarded %d clears %d depth funcs %#x written %#x vs%s fs%s", probe_at.out_what[i],
+                 probe_at.draws, probe_at.discarded, probe_at.clears, probe_at.dfuncs, probe_at.dwrites, vs, fs);
         probe_add(pass, false, probe_at.out[i], probe_at.fx[i], probe_at.fy[i], what);
+        if (probe_at.draws) sheet_tile(pass, probe_at.out[i], probe_at.fx[i], probe_at.fy[i]);
     }
     if (!any) {
-        snprintf(what, sizeof what, "no colour, depth %s | draws %d clears %d vs%s fs%s", probe_at.depth, probe_at.draws, probe_at.clears, vs, fs);
+        snprintf(what, sizeof what, "no colour, depth %s | draws %d discarded %d clears %d depth funcs %#x written %#x vs%s fs%s", probe_at.depth,
+                 probe_at.draws, probe_at.discarded, probe_at.clears, probe_at.dfuncs, probe_at.dwrites, vs, fs);
         probe_add(pass, false, nil, 1, 1, what);
+        if (probe_at.draws) sheet_tile(pass, probe_depth, 1, 1);
     }
     for (int i = 0; i < probe_at.nin; i++) {
         id<MTLTexture> t = probe_at.in[i];
@@ -518,6 +620,8 @@ void renderer_probe_present_done(id<MTLCommandBuffer> c, uint64_t frame) {
         }
         LOG("[probe] end of traced frame %llu: gpu %.1f ms (last pass with a magenta input: %d)\n", (unsigned long long)frame,
             total, last_bad_input);
+        sheet_save();
+        probe_equal_le = false;
         probe_buf = nil;
         free(probe_lines);
         probe_lines = NULL;
@@ -539,7 +643,8 @@ void renderer_probe_present_done(id<MTLCommandBuffer> c, uint64_t frame) {
     if (probe_on() == 2 && traces < 3) why = "asked";
     else if (magenta && n_magenta < 2) why = "magenta", n_magenta++;
     else if (!n_compute && first_dispatch_ms && now - first_dispatch_ms > 3000) why = "first compute scene", n_compute++;
-    else if (heavy_since && n_heavy < 2 && now - heavy_since > (n_heavy ? 60000 : 20000)) why = "heavy scene", n_heavy++;
+    else if (heavy_since && n_heavy < 2 && now - heavy_since > (n_heavy ? 36000 : 20000))
+        why = n_heavy ? "heavy scene, EQUAL tested as LESS_OR_EQUAL" : "heavy scene", probe_equal_le = n_heavy++ == 1;
     if (!why || !probe_pipeline()) return;
     probe_buf = [dev newBufferWithLength:(NSUInteger)PROBE_MAX * PROBE_BYTES options:MTLResourceStorageModeShared];
     probe_lines = malloc(PROBE_MAX * sizeof *probe_lines);
@@ -547,6 +652,7 @@ void renderer_probe_present_done(id<MTLCommandBuffer> c, uint64_t frame) {
     traces++;
     last = now;
     probe_n = probe_pass = 0;
+    sheet_begin();
     memset(probe_ms, 0, sizeof probe_ms);
     LOG("[probe] tracing the next frame: %s (%d passes a frame)\n", why, passes);
     memset(&probe_at.nin, 0, sizeof probe_at - offsetof(__typeof__(probe_at), nin));
@@ -559,6 +665,7 @@ static void end_pass(void) {
     if (enc) {
         [enc endEncoding];
         enc = nil;
+        if (xfb_pass) { xfb_pass = false; return; }  // (no targets: nothing to trace or dump)
         if (g_probe_trace) probe_pass_end();
         if (g_debug_frame && st.rt.ncolor && st.rt.color[0] && st.rt.color[0]->backend) {
             id<MTLTexture> t = renderer_texture(st.rt.color[0], nil, true);
@@ -753,8 +860,9 @@ void renderer_submit(void) {
         cmdbuf = nil;
         int traced = g_probe_trace && probe_pass > 0 && probe_pass <= PROBE_MAX ? probe_pass - 1 : -1;
         [c addCompletedHandler:^(id<MTLCommandBuffer> done) {
-            if (traced >= 0 && done.GPUEndTime > done.GPUStartTime) probe_ms[traced] += (done.GPUEndTime - done.GPUStartTime) * 1000.0;
-            stat_gpu_s += renderer_gpu_busy(done, false) / 1e9;
+            uint64_t busy = renderer_gpu_busy(done, false);
+            if (traced >= 0) probe_ms[traced] += busy / 1e6;
+            stat_gpu_s += busy / 1e9;
             if (done.error) LOG("[metal] command buffer error: %s\n", done.error.localizedDescription.UTF8String);
         }];
         [c commit];
@@ -1393,6 +1501,7 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
     [enc setDepthStencilState:[dev newDepthStencilStateWithDescriptor:dd]];
     [enc setStencilReferenceValue:sval];
     [enc setCullMode:MTLCullModeNone];
+    [enc setDepthClipMode:MTLDepthClipModeClip];
     int w, h;
     pass_size(&w, &h);
     [enc setViewport:(MTLViewport){0, 0, w, h, 0, 1}];
@@ -1921,8 +2030,8 @@ static void compile_program(Prog *pr) {
     NSString *salt = getenv("LARECOMP_SHADER_SALT") ? [NSString stringWithFormat:@"\n// %s\n", getenv("LARECOMP_SHADER_SALT")] : @"";
     id<MTLLibrary> vl = [dev newLibraryWithSource:[@(pr->vi->msl) stringByAppendingString:salt] options:vopts error:&err];
     if (!vl) { LOG("[shader] VS compile failed: %s\n%s\n", err.localizedDescription.UTF8String, pr->vi->msl); pr->failed = true; return; }
-    id<MTLLibrary> fl = [dev newLibraryWithSource:[@(pr->fi->msl) stringByAppendingString:salt] options:nil error:&err];
-    if (!fl) { LOG("[shader] FS compile failed: %s\n%s\n", err.localizedDescription.UTF8String, pr->fi->msl); pr->failed = true; return; }
+    id<MTLLibrary> fl = pr->fi->msl ? [dev newLibraryWithSource:[@(pr->fi->msl) stringByAppendingString:salt] options:nil error:&err] : nil;
+    if (pr->fi->msl && !fl) { LOG("[shader] FS compile failed: %s\n%s\n", err.localizedDescription.UTF8String, pr->fi->msl); pr->failed = true; return; }
     g_lib_us += (uint64_t)((now_ms() - t0) * 1000);
     pr->vs = [vl newFunctionWithName:@"main0"];
     pr->fs = [fl newFunctionWithName:@"main0"];
@@ -1952,7 +2061,13 @@ static bool translate_program(Prog *pr, const uint8_t *vcode, size_t vmax, const
         return false;
     }
     fkey->vs_out_mask = pr->vi->out_mask;
-    pr->fi = slow_translate(fcode, fmax, STAGE_FRAGMENT, fkey);
+    if (fcode) pr->fi = slow_translate(fcode, fmax, STAGE_FRAGMENT, fkey);
+    else {  // (no fragment stage: no source, nothing bound)
+        pr->fi = calloc(1, sizeof *pr->fi);
+        pr->fi->stage = STAGE_FRAGMENT;
+        log_degraded(pr->vi->msl, "vs", vaddr);
+        return true;
+    }
     if (!pr->fi->msl) { LOG("[shader] FS translate failed: %s\n", pr->fi->error); pr->failed = true; return false; }
     log_degraded(pr->vi->msl, "vs", vaddr);
     log_degraded(pr->fi->msl, "fs", faddr);
@@ -1985,6 +2100,7 @@ static uint64_t prog_content_key(uint64_t vh, uint64_t fh, const ShaderKey *vkey
     b = (const uint8_t *)vkey;
     for (size_t i = 0; i < sizeof *vkey; i++) { h ^= b[i]; h *= 0x100000001B3ull; }
     for (int i = 0; i < 8; i++) { h ^= fkey->rt_kind[i]; h *= 0x100000001B3ull; }
+    if (fkey->stencil_slots) { h ^= fkey->stencil_slots; h *= 0x100000001B3ull; }
     return h;
 }
 
@@ -2002,13 +2118,17 @@ static void prog_fp_check(Prog *pr, NvnProgram *p) {  // (the lookups below are 
 }
 
 static Prog *get_program(NvnProgram *p, ShaderKey *vkey, ShaderKey *fkey) {
-    if (!(p->stage_mask & 1) || !(p->stage_mask & 2)) return nil;
+    if (!(p->stage_mask & 1)) return nil;
+    // (vertex only: depth passes and transform feedback, as vulkan/exec.c; with the rasterizer discarded the fragment
+    // stage isn't wanted either)
+    bool has_fs = (p->stage_mask & 2) && !vkey->no_raster;
     // fast path: hash of the code addresses and keys
     uint64_t h = 0xcbf29ce484222325ull;
     for (int i = 0; i < 2; i++) { uint64_t a = p->stages[i].code_addr; for (int k = 0; k < 8; k++) { h ^= (a >> (k * 8)) & 0xFF; h *= 0x100000001B3ull; } }
     const uint8_t *vb = (const uint8_t *)vkey;
     for (size_t i = 0; i < sizeof *vkey; i++) { h ^= vb[i]; h *= 0x100000001B3ull; }
     for (int i = 0; i < 8; i++) { h ^= fkey->rt_kind[i]; h *= 0x100000001B3ull; }
+    if (fkey->stencil_slots) { h ^= fkey->stencil_slots; h *= 0x100000001B3ull; }
     if (!h) h = 1;
     uint32_t slot = (uint32_t)(h ^ (h >> 31)) & (PROG_TAB - 1);
     while (prog_tab[slot].key && prog_tab[slot].key != h) slot = (slot + 1) & (PROG_TAB - 1);
@@ -2020,9 +2140,10 @@ static Prog *get_program(NvnProgram *p, ShaderKey *vkey, ShaderKey *fkey) {
     // (every byte of the keys, in hex: NSData's description shows only the first 16 and last 8 bytes of the 52-byte
     // key, so variants differing in attr_kind[16..], depth_minus_one, flip_y or a later field shared one entry -
     // whichever variant came first served the others)
-    char kb[2 * (sizeof *vkey + 8) + 1], *kp = kb;
+    char kb[2 * (sizeof *vkey + 8) + 9], *kp = kb;
     for (size_t i = 0; i < sizeof *vkey; i++) kp += snprintf(kp, 3, "%02x", vb[i]);
     for (int i = 0; i < 8; i++) kp += snprintf(kp, 3, "%02x", fkey->rt_kind[i]);
+    if (fkey->stencil_slots) snprintf(kp, 9, "%08x", fkey->stencil_slots);
     NSString *key = [NSString stringWithFormat:@"%llx/%llx/%s", p->stages[0].code_addr, p->stages[1].code_addr, kb];
     Prog *pr = cache[key];
     if (!pr) {  // prepared before the game (the same code and keys)
@@ -2062,10 +2183,11 @@ static Prog *get_program(NvnProgram *p, ShaderKey *vkey, ShaderKey *fkey) {
     size_t vmax = p->stages[0].const_offset ? p->stages[0].const_offset : 0x10000;
     size_t fmax = p->stages[1].const_offset ? p->stages[1].const_offset : 0x10000;
     if (!translate_program(pr, (const uint8_t *)(uintptr_t)p->stages[0].code_addr, vmax,
-                           (const uint8_t *)(uintptr_t)p->stages[1].code_addr, fmax, vkey, fkey,
+                           has_fs ? (const uint8_t *)(uintptr_t)p->stages[1].code_addr : NULL, fmax, vkey, fkey,
                            p->stages[0].code_addr, p->stages[1].code_addr))
         return nil;
-    if (sync_shaders()) {
+    // (transform feedback: at once - a skipped skinning draw leaves its character's vertices unwritten)
+    if (sync_shaders() || vkey->xfb_count[0] | vkey->xfb_count[1] | vkey->xfb_count[2] | vkey->xfb_count[3]) {
         compile_program(pr);
         return pr->failed ? nil : pr;
     }
@@ -2281,6 +2403,52 @@ static NvnTexture *shader_texture_object(int stage, ShaderTexture *st_) {
     return ((NvnTexEntry *)st.tpool->entries)[tic].tex;
 }
 
+// NVN's depth / stencil mode STENCIL (the view's, else the texture's): the shader reads the stencil values, an integer
+// texture. Scarlet / Violet's deferred lighting takes each pixel's shading model and its "skip" bit from there; given
+// the depth instead, it read bits of the depth value - a regular lattice along each triangle's plane, the stripes on
+// every lit surface (issue #270; the Vulkan side had the same, exec.c).
+static bool stencil_bound(uint64_t h) {
+    uint32_t tic = h & 0xFFFFF;
+    if (!h || !st.tpool || tic >= (uint32_t)st.tpool->count) return false;
+    const NvnTexEntry *e = &((NvnTexEntry *)st.tpool->entries)[tic];
+    return e->tex && renderer_format_has_stencil(e->tex->format) &&
+           (e->has_view && (e->view.setmask & 16) ? e->view.ds_mode : e->tex->ds_mode) == 1;
+}
+
+// The handle slots this fragment shader reads that are bound that way. Only those: other draws run with the lighting's
+// stencil view still bound, and would each get a variant of their own.
+static uint32_t stencil_slots_read(const ShaderInfo *si) {
+    uint32_t mask = 0;
+    for (int i = 0; i < si->ntex; i++) {
+        int slot = ((int)si->tex[i].handle_offset - 0x20) / 8;
+        if (!si->tex[i].shadow && !si->tex[i].bindless && slot >= 0 && slot < 32 && stencil_bound(st.tex[1][slot]))
+            mask |= 1u << slot;
+    }
+    return mask;
+}
+
+// The stencil plane of a depth / stencil texture (a 1x1 zero texture for anything else: a texture<uint> can't be given
+// a float one)
+static id<MTLTexture> stencil_view(id<MTLTexture> tex) {
+    if (tex && tex.pixelFormat == MTLPixelFormatX32_Stencil8) return tex;
+    if (tex && tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8 && (tex.usage & MTLTextureUsagePixelFormatView))
+        return view_cached(tex, 0x7000000000000000ull, ^{ return [tex newTextureViewWithPixelFormat:MTLPixelFormatX32_Stencil8]; });
+    static id<MTLTexture> zero;
+    if (!zero) {
+        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Uint width:1 height:1 mipmapped:NO];
+        d.usage = MTLTextureUsageShaderRead;
+        zero = [dev newTextureWithDescriptor:d];
+        uint8_t z = 0;
+        [zero replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:&z bytesPerRow:1];
+    }
+    static bool logged;
+    if (!logged) {
+        logged = true;
+        LOG("[metal] no stencil view for a texture of mtl format %lu: zeros instead (logged once)\n", tex ? (unsigned long)tex.pixelFormat : 0ul);
+    }
+    return zero;
+}
+
 static bool is_attachment(NvnTexture *t) {
     if (!t) return false;
     if (t == st.rt.depth) return true;
@@ -2334,6 +2502,7 @@ static void resolve_feedback(Prog *pr) {
                 d.textureType = src.textureType == MTLTextureType2DMultisample ? MTLTextureType2DMultisample : MTLTextureType2D;
                 d.sampleCount = src.sampleCount;
                 d.usage = MTLTextureUsageShaderRead;  // (only same-format views of it: compressible)
+                if (src.pixelFormat == MTLPixelFormatDepth32Float_Stencil8) d.usage |= MTLTextureUsagePixelFormatView;  // (stencil_view)
                 d.storageMode = MTLStorageModePrivate;
                 dst = [dev newTextureWithDescriptor:d];
                 copies[key] = dst;
@@ -2438,6 +2607,7 @@ static void bind_textures(int stage, ShaderInfo *si) {
                         fc = [fc newTextureViewWithPixelFormat:fc.pixelFormat textureType:MTLTextureType2DArray levels:NSMakeRange(0, 1) slices:NSMakeRange(0, 1)];
                     tex = fc;
                 }
+            if (st_->stencil) tex = stencil_view(tex);
             if (g_debug_frame && e->tex && e->tex->addr) {
                 uint64_t total = tegra_total_size(&e->tex->layout), nz = 0;
                 const uint8_t *p = (const uint8_t *)(uintptr_t)e->tex->addr;
@@ -2733,9 +2903,91 @@ static void snap_note_vertex_bind(uint64_t addr, uint64_t size) {  // (LARECOMP_
             n++; LOG("[snap] vertex bind %llx+%llu overlaps copied %llx+%llu (%s, frame %llu)\n", (unsigned long long)addr, (unsigned long long)size, (unsigned long long)rs_tab[i].addr, (unsigned long long)rs_tab[i].size, addr < rs_tab[i].addr ? "from outside" : "inside", (unsigned long long)renderer_exec_frame());
         }
 }
+// The ranges transform feedback wrote lately (merged; forgotten after 120 frames unwritten). A storage read of them is
+// left in place: a copy made now, at translation, would hold what was there before the GPU skinned the mesh
+#define XFB_OUT 512
+static struct { uint64_t lo, hi, frame; } xfb_out[XFB_OUT];
+static int nxfb_out;
+static void xfb_wrote(uint64_t lo, uint64_t hi) {
+    extern uint64_t renderer_exec_frame(void);
+    uint64_t f = renderer_exec_frame();
+    int old = -1;
+    for (int i = 0; i < nxfb_out; i++) {
+        if (lo <= xfb_out[i].hi && hi >= xfb_out[i].lo) {
+            if (lo < xfb_out[i].lo) xfb_out[i].lo = lo;
+            if (hi > xfb_out[i].hi) xfb_out[i].hi = hi;
+            xfb_out[i].frame = f;
+            return;
+        }
+        if (old < 0 || xfb_out[i].frame < xfb_out[old].frame) old = i;
+    }
+    int k = nxfb_out < XFB_OUT ? nxfb_out++ : old;
+    xfb_out[k].lo = lo, xfb_out[k].hi = hi, xfb_out[k].frame = f;
+}
+static bool xfb_written(uint64_t addr, uint64_t size) {
+    extern uint64_t renderer_exec_frame(void);
+    uint64_t f = renderer_exec_frame();
+    for (int i = 0; i < nxfb_out; i++)
+        if (addr < xfb_out[i].hi && addr + size > xfb_out[i].lo && f - xfb_out[i].frame <= 120) return true;
+    return false;
+}
+
+// The storage ranges the GPU may have written lately: bound by a compute dispatch, or by a draw whose shader stores to
+// memory (the faces' expressions). Forgotten after 120 frames unbound; 4 ways a set, the oldest makes room
+#define GPU_OUT_SETS 256
+static struct { uint64_t addr, size, frame; } gpu_out[GPU_OUT_SETS][4];
+static void gpu_out_note(uint64_t addr, uint64_t size) {
+    uint64_t f = renderer_exec_frame();
+    __typeof__(gpu_out[0][0]) *w = gpu_out[((addr * 0x9E3779B97F4A7C15ull) >> 40) % GPU_OUT_SETS];
+    int k = 0;
+    for (int i = 0; i < 4; i++) {
+        if (w[i].addr == addr && w[i].size == size) { k = i; break; }
+        if (w[i].frame < w[k].frame) k = i;
+    }
+    w[k].addr = addr, w[k].size = size, w[k].frame = f;
+}
+static bool gpu_out_has(uint64_t addr, uint64_t size) {
+    uint64_t f = renderer_exec_frame();
+    for (int s = 0; s < GPU_OUT_SETS; s++)
+        for (int i = 0; i < 4; i++)
+            if (gpu_out[s][i].size && addr < gpu_out[s][i].addr + gpu_out[s][i].size && addr + size > gpu_out[s][i].addr &&
+                f - gpu_out[s][i].frame <= 120) return true;
+    return false;
+}
+// A game on physical memory (Scarlet / Violet), as vulkan/exec.c snap_storage: what a draw reads as storage is copied
+// at translation, once a frame per range, and compute slots stay in place. The text's glyph blocks are such reads, and
+// until a save is loaded they lie in memory no pool covers, which the pool rules below (Link's Awakening's) leave in
+// place: the game rewrote them while the GPU still drew the frame before - letters missing, blinking, out of their
+// place in the dialogues (issue #313). Vulkan copies what the OS says the CPU wrote lately; no such tracking here, so
+// everything small is copied but what the GPU itself may have written (its contents aren't there yet at translation).
+// A few ranges and KB a frame.
+static uint64_t snap_phys(uint64_t addr, uint64_t size, bool cs_slot) {
+    if (cs_slot) { gpu_out_note(addr, size); return addr; }
+    if (size > 65536) return addr;
+    uint64_t f = renderer_exec_frame();
+    static struct { uint64_t addr, size, frame, at; } memo[1024];
+    __typeof__(memo[0]) *m = &memo[(((addr * 0x9E3779B97F4A7C15ull) ^ size) >> 40) & 1023];
+    if (m->addr == addr && m->size == size && m->frame == f + 1) return m->at;
+    static uint64_t used, used_frame;  // (the ring holds 4 frames of copies: no slot comes round while the GPU may read it)
+    if (used_frame != f) used_frame = f, used = 0;
+    uint64_t need = (size + 255) & ~255ull, at = addr;
+    if (used + need <= SNAP_RING / 4 && !gpu_out_has(addr, size)) {
+        uint64_t c = ring_take(need, NULL);
+        if (c) {
+            memcpy((void *)(uintptr_t)c, (const void *)(uintptr_t)addr, size);
+            used += need;
+            at = c;
+        }
+    }
+    *m = (__typeof__(*m)){addr, size, f + 1, at};
+    return at;
+}
+
 // The address a binder of [addr, addr+size) uses: the original or its copy (cs_slot: bound by a compute dispatch)
 static uint64_t snap_storage(uint64_t addr, uint64_t size, bool cs_slot) {
+    if (nxfb_out && xfb_written(addr, size)) return addr;
     if (!snap_on() || !addr || !size || size > SNAP_RING / 8 || addr < GWIN_BASE || addr + size > snap_ring_base) return addr;
+    if (GWIN_BASE != HEAP_BASE) return snap_phys(addr, size, cs_slot);
     extern int nvn_pool_flags_at(uint64_t addr);
     int pf = nvn_pool_flags_at(addr);
     if (pf < 0 || (pf & 1)) return addr;  // (CPU_NO_ACCESS: static data, nothing to race with)
@@ -2852,7 +3104,12 @@ static void bind_cbufs(int stage, ShaderInfo *si) {
             for (int i = 0; i < 16; i++) {
                 uint32_t *e = &drv[(base + 16 * i) / 4];
                 uint64_t sa = st.sbuf[stage][i].addr;
-                if (sa && (si->ssbo_read & (1u << i))) { bind_note(2, sa, st.sbuf[stage][i].size); sa = snap_storage(sa, st.sbuf[stage][i].size, false); }
+                if (sa && (si->ssbo_read & (1u << i))) { bind_note(2, sa, st.sbuf[stage][i].size);
+                    // (a shader that stores to memory: in place, its stores must reach the game's memory and not a copy.
+                    // The faces' expressions are written so: vulkan/exec.c snap_draw_mask)
+                    if (si->stores_gmem && GWIN_BASE != HEAP_BASE) gpu_out_note(sa, st.sbuf[stage][i].size);
+                    else sa = snap_storage(sa, st.sbuf[stage][i].size, false);
+                }
                 e[0] = (uint32_t)sa;
                 e[1] = (uint32_t)(sa >> 32);
                 e[2] = (uint32_t)st.sbuf[stage][i].size;
@@ -3419,6 +3676,7 @@ static void pipeline_desc(MTLRenderPipelineDescriptor *pd, Prog *pr, const Shade
         if (!r->color[i]) continue;
         MTLRenderPipelineColorAttachmentDescriptor *ca = pd.colorAttachments[i];
         uint32_t m = (r->channel_mask >> (i * 4)) & 0xF;
+        if (!pr->fs) m = 0;  // (no fragment stage: the colour targets stay as they are)
         ca.writeMask = (m & 1 ? MTLColorWriteMaskRed : 0) | (m & 2 ? MTLColorWriteMaskGreen : 0) |
                        (m & 4 ? MTLColorWriteMaskBlue : 0) | (m & 8 ? MTLColorWriteMaskAlpha : 0);
         if ((r->blend_on >> i) & 1) {  // (the record leaves out blending on integer targets)
@@ -3473,8 +3731,257 @@ static id prep_find_pipe(NSString *body) {
     return p;
 }
 
+// vertex streams a program reads (bit 31: an unbound attribute, the constant stream)
+static uint32_t streams_read(const ShaderInfo *vi) {
+    uint32_t used = 0;
+    for (int i = 0; i < 32; i++) {
+        if (!(vi->attr_mask & (1u << i))) continue;
+        uint32_t a = i < st.nattrib ? st.attrib[i] : 0x2E;
+        if (i >= st.nattrib || (a & 0xFF) == 0) used |= 1u << 31;
+        else used |= 1u << ((a >> 8) & 0x1F);
+    }
+    return used;
+}
+
+static void bind_streams(uint32_t used_streams) {
+    for (int s = 0; s < 12; s++) {
+        if (!(used_streams & (1u << s))) continue;
+        Range v = st.vbuf[s];
+        uint32_t stride = s < st.nstream ? st.stream[s][0] : 0;
+        uint64_t nv = stride & 3 ? (v.size + stride - 1) / stride : 0;  // (the last one may be cut short)
+        if (v.addr && nv && v.size <= 64u << 20) {
+            // The pipeline's stride is rounded up to 4 (Metal asks for it), so the vertices move to match: bound as
+            // they were, every one after the first was read from the wrong place (issue #270: broken character model).
+            uint32_t pad = (stride + 3) & ~3u;
+            id<MTLBuffer> packed = [dev newBufferWithLength:(NSUInteger)(nv * pad) options:MTLResourceStorageModeShared];
+            uint8_t *to = packed.contents;
+            for (uint64_t i = 0; i < nv; i++)
+                memcpy(to + i * pad, (const uint8_t *)(uintptr_t)v.addr + i * stride, v.size - i * stride < stride ? v.size - i * stride : stride);
+            [enc setVertexBuffer:packed offset:0 atIndex:18 + s];
+            static uint8_t told[256];
+            if (!told[stride & 0xFF]++) LOG("[metal] vertex stride %u is not a multiple of 4: repacked to %u\n", stride, pad);
+        }
+        else if (v.addr) bind_guest(enc, true, v.addr, v.size ? v.size : 16, 18 + s);
+        else { static const float zero[4]; [enc setVertexBytes:zero length:16 atIndex:18 + s]; }
+    }
+    if (used_streams & (1u << 31)) { static const float zero[4] = {0, 0, 0, 1}; [enc setVertexBytes:zero length:16 atIndex:30]; }
+}
+
+// the draw call itself (false: a primitive Metal can't draw)
+static bool issue_draw(CmdRec *r, bool indexed, uint32_t base_inst, uint32_t inst) {
+    // draw
+    bool native;
+    uint32_t mode = (uint32_t)r->x[0];
+    MTLPrimitiveType pt = prim_type(mode, &native);
+    if (!indexed) {
+        uint32_t first = (uint32_t)r->x[1], count = (uint32_t)r->x[2];
+        if (native) {
+            [enc drawPrimitives:pt vertexStart:first vertexCount:count instanceCount:inst baseInstance:base_inst];
+        } else if (mode == 6 || mode == 7 || mode == 9) {
+            uint32_t n;
+            id<MTLBuffer> ib = expand_indices(mode, count, NULL, 0, first, &n);
+            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:n indexType:MTLIndexTypeUInt32 indexBuffer:ib
+                     indexBufferOffset:0 instanceCount:inst baseVertex:0 baseInstance:base_inst];
+        } else return false;
+    } else {
+        uint32_t itype = (uint32_t)r->x[1], count = (uint32_t)r->x[2];
+        uint64_t iaddr = r->x[3];
+        int32_t base_vertex = (int32_t)r->x[4];
+        if (native && itype != 0) {
+            MTLIndexType it = itype == 1 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32;
+            uint32_t isz = itype == 1 ? 2 : 4;
+            id<MTLBuffer> ib;
+            uint64_t ioff;
+            bool in_heap = iaddr >= GWIN_BASE && iaddr + (uint64_t)count * isz <= GWIN_BASE + GWIN_SIZE && (iaddr % isz) == 0;
+            if (in_heap) { bind_note(1, iaddr, (uint64_t)count * isz); snap_note_vertex_bind(iaddr, (uint64_t)count * isz); }
+            if (in_heap && !dyn_copy(iaddr, (uint64_t)count * isz)) {
+                ib = g_guest_buffer; ioff = iaddr - GWIN_BASE;
+            } else {
+                ioff = ring_alloc((void *)(uintptr_t)iaddr, (uint64_t)count * isz); ib = ring;
+            }
+            [enc drawIndexedPrimitives:pt indexCount:count indexType:it indexBuffer:ib indexBufferOffset:ioff
+                         instanceCount:inst baseVertex:base_vertex baseInstance:base_inst];
+        } else {
+            uint32_t n;
+            id<MTLBuffer> ib;
+            if (native) {  // 8-bit indices: widen
+                uint32_t *w = malloc(count * 4 + 4);
+                for (uint32_t i = 0; i < count; i++) w[i] = ((const uint8_t *)(uintptr_t)iaddr)[i];
+                ib = [dev newBufferWithBytes:w length:count * 4 + 4 options:MTLResourceStorageModeShared];
+                free(w);
+                n = count;
+            } else {
+                ib = expand_indices(mode, count, (const void *)(uintptr_t)iaddr, (int)itype, 0, &n);
+                pt = MTLPrimitiveTypeTriangle;
+            }
+            [enc drawIndexedPrimitives:pt indexCount:n indexType:MTLIndexTypeUInt32 indexBuffer:ib indexBufferOffset:0
+                         instanceCount:inst baseVertex:base_vertex baseInstance:base_inst];
+        }
+    }
+    return true;
+}
+
+// Transform feedback's key and binding (the program's layout is in its control section)
+static void xfb_key(ShaderKey *vkey) {
+    const uint8_t *ctl = st.program->stages[0].control;
+    if (!xfb_on || !ctl) return;
+    for (int b = 0; b < 4; b++) {
+        vkey->xfb_count[b] = (uint8_t)*(const uint32_t *)(ctl + 0x4DC + 0x80 * b);
+        vkey->xfb_stride[b] = *(const uint16_t *)(ctl + 0x6DC + 2 * b);
+    }
+}
+
+static void xfb_bind(Prog *pr) {
+    if (!pr->vi->xfb_buffer) return;
+    uint32_t u[4][4] = {{0}};  // word offset in the window, size in words, on
+    const uint8_t *ctl = st.program->stages[0].control;
+    for (int b = 0; b < 4; b++) {
+        uint64_t a = xfb_addr[b], n = xfb_size[b];
+        // (a buffer the program doesn't write is left bound from an earlier session: not written)
+        if (!ctl || !*(const uint32_t *)(ctl + 0x4DC + 0x80 * b)) continue;
+        if (!n || (a & 3) || a < GWIN_BASE || a + n > GWIN_BASE + GWIN_SIZE) continue;
+        u[b][0] = (uint32_t)((a - GWIN_BASE) >> 2), u[b][1] = (uint32_t)(n >> 2), u[b][2] = 1;
+        xfb_wrote(a, a + n);
+    }
+    [enc setVertexBytes:u length:sizeof u atIndex:pr->vi->xfb_buffer];
+}
+
+// (diagnostics, issue #270: the first draws of each vertex shader that the discard leaves with nothing to do)
+static void log_discarded(void) {
+    static uint64_t seen[32];
+    static int n;
+    uint64_t vs = st.program->stages[0].code_addr, key = vs << 1 | xfb_on;
+    for (int i = 0; i < n; i++) if (seen[i] == key) return;
+    if (n == 32) return;
+    seen[n++] = key;
+    LOG("[discard] vs %llx fs %llx xfb %d colour targets %d depth %d\n", (unsigned long long)vs,
+        (unsigned long long)st.program->stages[1].code_addr, xfb_on, st.rt.ncolor, st.rt.depth != NULL);
+}
+
+// Whether a render pass takes a memory barrier: Metal 3 GPUs (Apple's feature tables: Apple3 on). CI's paravirtual one
+// doesn't (its validation stops the process there; tools/test_metal_xfb.c asks the same)
+static bool pass_barriers(void) {
+    static int on = -1;
+    if (on < 0) {
+        on = [dev supportsFamily:(MTLGPUFamily)5001];  // (MTLGPUFamilyMetal3: a number, for macOS 12 and older)
+        LOG("[metal] barriers inside a render pass: %s\n", on ? "yes" : "no (a pass for each feedback draw)");
+    }
+    return on;
+}
+
+// (diagnostics, issue #270: the expressions' way into memory can't be seen in a picture) About 8 times a second, whether
+// what a store-only draw was to write holds anything but zeros once the GPU is done with it. A resting face is all zeros
+static void stores_check(const ShaderInfo *vi) {
+    static uint64_t last;
+    uint64_t f = renderer_exec_frame();
+    stat_stores++;
+    if (!vi->ssbo_read || (last && f - last < 8)) return;
+    Range b = st.sbuf[0][__builtin_ctz(vi->ssbo_read)];
+    if (b.addr < GWIN_BASE || (b.addr & 3) || b.addr + b.size > GWIN_BASE + GWIN_SIZE) return;
+    last = f;
+    const uint32_t *w = (const uint32_t *)((const uint8_t *)g_guest_buffer.contents + (b.addr - GWIN_BASE));
+    uint64_t n = (b.size > 1u << 18 ? 1u << 18 : b.size) / 4;
+    [cb() addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        if (done.error) return;
+        bool any = false;
+        for (uint64_t i = 0; i < n && !any; i++) any = (w[i] & 0x7FFFFFFF) != 0;
+        __atomic_add_fetch(&stat_stores_seen, 1, __ATOMIC_RELAXED);
+        if (any) __atomic_add_fetch(&stat_stores_moved, 1, __ATOMIC_RELAXED);
+    }];
+}
+
+// A draw with the rasterizer discarded: only its vertex shader's writes count (transform feedback, storage buffers).
+// It has no targets (and often none bound), so it runs in an encoder of its own without attachments, kept for the
+// draws that follow, each behind a barrier: one may read what the one before wrote (a pass each without
+// pass_barriers: Metal orders passes by the tracked guest buffer)
+static void draw_discard(CmdRec *r, bool indexed) {
+    ShaderKey vkey = {0}, fkey = {0};
+    vkey.flip_y = fkey.flip_y = nvn_window_origin() == 0;
+    vkey.depth_minus_one = nvn_depth_mode() == 0;
+    for (int i = 0; i < st.nattrib; i++) vkey.attr_kind[i] = (uint8_t)attr_kind(st.attrib[i] & 0xFF);
+    xfb_key(&vkey);
+    vkey.no_raster = 1;
+    Prog *pr = get_program(st.program, &vkey, &fkey);
+    if (!pr || !pr->ready) SKIP(SKIP_PROGRAM);
+    if (!pr->vi->uses_gmem_store) {  // (nothing it does can be seen)
+        stat_discarded++;
+        if (g_probe_trace) probe_at.discarded++;
+        log_discarded();
+        return;
+    }
+
+    uint32_t mode = (uint32_t)r->x[0];
+    uint8_t topo = shader_topo_class(mode);
+    uint64_t h = hmix(hmix(0x9e3779b97f4a7c15ull, &pr, sizeof pr), &topo, 1);
+    h = hmix(hmix(h, st.attrib, sizeof st.attrib[0] * st.nattrib), st.stream, sizeof st.stream[0] * st.nstream);
+    if (!h) h = 1;
+    uint32_t slot = (uint32_t)(h ^ (h >> 29)) & (PIPE_TAB - 1);
+    while (pipe_tab[slot].key && pipe_tab[slot].key != h) slot = (slot + 1) & (PIPE_TAB - 1);
+    id<MTLRenderPipelineState> pipe = pipe_tab[slot].key ? (__bridge id<MTLRenderPipelineState>)pipe_tab[slot].pipe : nil;
+    if (!pipe) {
+        ShaderRec rec;
+        rec_from_state(&rec, false, mode);
+        rec.ncolor = 0, rec.depth = 0, rec.samples = 1, rec.a2c = 0;
+        MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+        pipeline_desc(pd, pr, &rec);
+        pd.rasterizationEnabled = NO;
+        NSString *pk = [NSString stringWithFormat:@"%u discard %@", g_boot_gen, pipeline_key(pd, pr)];
+        id pobj = cache[pk];
+        if (!pobj) {
+            NSError *err = nil;
+            pobj = TIMED_COMPILE(archive_render_pipeline(pd, &err));
+            if (!pobj) {
+                static int n;
+                if (n++ < 10) LOG("[metal] transform feedback pipeline failed: %s\n", err.localizedDescription.UTF8String);
+                pobj = [NSNull null];
+            }
+            cache[pk] = pobj;
+        }
+        if (pobj == [NSNull null]) SKIP(SKIP_FAILED);
+        pipe = pobj;
+        pipe_tab[slot].key = h;
+        pipe_tab[slot].pipe = (__bridge void *)pipe;  // retained by the cache dictionary
+    }
+
+    if (td_pending) td_flush_shader_textures(0, pr->vi);
+    // (between the game's own stores and feedback a new pass, not a barrier: one a character at most, and the order is
+    // then Metal's own)
+    static bool was_store;
+    bool same = was_store == pr->vi->stores_gmem;
+    was_store = pr->vi->stores_gmem;
+    if (enc && xfb_pass && same && pass_barriers())
+        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers afterStages:MTLRenderStageVertex beforeStages:MTLRenderStageVertex];
+    else {
+        end_pass();
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.renderTargetWidth = 1;
+        rp.renderTargetHeight = 1;
+        rp.defaultRasterSampleCount = 1;
+        enc = [cb() renderCommandEncoderWithDescriptor:rp];
+        xfb_pass = true;
+        st.rt_dirty = true;  // (the next draw into targets opens its pass again)
+    }
+    [enc setRenderPipelineState:pipe];
+    bind_cbufs(0, pr->vi);
+    if (pr->vi->uses_gmem) [enc setVertexBuffer:g_guest_buffer offset:0 atIndex:GMEM_BUFFER_INDEX];
+    bind_textures(0, pr->vi);
+    xfb_bind(pr);
+    bind_streams(streams_read(pr->vi));
+    uint32_t inst = indexed ? (uint32_t)r->x[6] : (uint32_t)r->x[4];
+    if (!issue_draw(r, indexed, indexed ? (uint32_t)r->x[5] : (uint32_t)r->x[3], inst ? inst : 1)) SKIP(SKIP_PRIMITIVE);
+    if (pr->vi->stores_gmem) stores_check(pr->vi);
+    if (pr->vi->xfb_buffer) stat_xfb++;
+}
+
 static void draw(CmdRec *r, bool indexed) {
-    if (!st.program || nothing_to_draw_into()) SKIP(SKIP_NO_TARGET);
+    if (!st.program) SKIP(SKIP_NO_TARGET);
+    // (no fragment stage and no depth target: nothing it rasterizes can be seen, only what its vertex shader stores.
+    // The characters' expressions are such point draws, with the scene's colour targets still bound: each writes the
+    // 48-byte records the skinning after it reads as vertices. In a pass of those targets, unordered among
+    // themselves, every face kept its neutral pose: eyes open behind closed eyelashes - issue #270)
+    bool stores_only = !(st.program->stage_mask & 2) && !st.rt.depth;
+    if (raster_discard || stores_only || (xfb_on && nothing_to_draw_into())) { draw_discard(r, indexed); return; }
+    if (nothing_to_draw_into()) SKIP(SKIP_NO_TARGET);
     static bool logged_modes;
     if (!logged_modes) {
         logged_modes = true;
@@ -3487,6 +3994,7 @@ static void draw(CmdRec *r, bool indexed) {
     vkey.depth_minus_one = nvn_depth_mode() == 0;
     for (int i = 0; i < st.nattrib; i++) vkey.attr_kind[i] = (uint8_t)attr_kind(st.attrib[i] & 0xFF);
     for (int i = 0; i < st.rt.ncolor; i++) if (st.rt.color[i]) fkey.rt_kind[i] = (uint8_t)rt_kind(st.rt.color[i]->format);
+    xfb_key(&vkey);  // (feedback that is rasterized too)
     Prog *pr = get_program(st.program, &vkey, &fkey);
     if (!pr || !pr->ready) SKIP(SKIP_PROGRAM);
     {   // mirror mode (runtime/hle/mirror.c): the scene's composite into the window image is drawn mirrored - the
@@ -3509,10 +4017,15 @@ static void draw(CmdRec *r, bool indexed) {
             if (!pr || !pr->ready) SKIP(SKIP_PROGRAM);
         }
     }
+    fkey.stencil_slots = stencil_slots_read(pr->fi);
+    if (fkey.stencil_slots) {  // (its variant reading those as integers)
+        pr = get_program(st.program, &vkey, &fkey);
+        if (!pr || !pr->ready) SKIP(SKIP_PROGRAM);
+    }
     {   // Interiors/dungeons draw a 16:9 backdrop quad over the still-rendered overworld: frames that
         // draw it are presented cropped to 16:9 (see backend_present).
         static uint64_t last_fs, last_hash;
-        uint64_t fs = st.program->stages[1].code_addr;
+        uint64_t fs = st.program->stage_mask & 2 ? st.program->stages[1].code_addr : 0;
         if (fs != last_fs) {
             last_fs = fs;
             last_hash = fs ? hmix(1469598103934665603ull, (const void *)(uintptr_t)(fs + 0x30), 0x200) : 0;
@@ -3572,14 +4085,7 @@ static void draw(CmdRec *r, bool indexed) {
         if (st.rt.color[i] && ((st.channel_mask >> (i * 4)) & 0xF)) snapshots_invalidate(st.rt.color[i]);
     begin_pass();
 
-    // vertex streams this draw reads (also computed inside the pipeline build on a cache miss)
-    uint32_t used_streams = 0;
-    for (int i = 0; i < 32; i++) {
-        if (!(pr->vi->attr_mask & (1u << i))) continue;
-        uint32_t a = i < st.nattrib ? st.attrib[i] : 0x2E;
-        if (i >= st.nattrib || (a & 0xFF) == 0) used_streams |= 1u << 31;
-        else used_streams |= 1u << ((a >> 8) & 0x1F);
-    }
+    uint32_t used_streams = streams_read(pr->vi);  // (also computed inside the pipeline build on a cache miss)
     // pipeline
     uint64_t phash = pipeline_state_hash(pr, (uint32_t)r->x[0]);
     uint32_t pslot = (uint32_t)(phash ^ (phash >> 29)) & (PIPE_TAB - 1);
@@ -3605,7 +4111,7 @@ static void draw(CmdRec *r, bool indexed) {
         if (pobj == pending) SKIP(SKIP_PENDING);
     }
     if (!pobj) {
-        if (shader_rec_recording()) shader_rec_note(&rec);
+        if (rec.fs && shader_rec_recording()) shader_rec_note(&rec);
         pobj = prep_find_pipe(body);  // prepared before the game
         if (pobj) cache[pk] = pobj;
         else shader_first_visit("pipeline", rec.vs, rec.fs, shader_code_hash((const uint8_t *)body.UTF8String, body.length));
@@ -3661,15 +4167,22 @@ static void draw(CmdRec *r, bool indexed) {
     }
     bool decal_le = (hw_scale > 1 || hw_eps > 0) && (st.poly[3] & 4) && !nobias &&
                     (st.poly_offset[0] < 0 || st.poly_offset[1] < 0) && st.ds[0] && !st.ds[1] && st.ds[2] == 3;
-    // depth / stencil
+    decal_le |= g_probe_trace && probe_equal_le && st.ds[0] && st.ds[2] == 3;  // (one traced frame: issue #270)
+    // depth / stencil. Without a depth target nothing is tested or written, as in Vulkan: Metal compares with a depth all
+    // the same, and a full-screen pass drawn with GEQUAL left over from the scene came out empty (issue #313: the scene's
+    // half-size copy and the bloom's chain black, and the distance blur painted the sky with them)
+    uint8_t ds[8];
+    memcpy(ds, st.ds, 8);
+    if (!st.rt.depth || !renderer_format_is_depth(st.rt.depth->format) || st.rt.depth->format == 0x31) ds[0] = ds[1] = 0;
+    if (!st.rt.depth) ds[3] = 0;
     static uint64_t last_dsk;
     static id<MTLDepthStencilState> last_dss;
-    uint64_t dsk = hmix(hmix(hmix(0xcbf29ce484222325ull, st.ds, 8), st.stencil_mask, sizeof st.stencil_mask), st.stencil_vmask, sizeof st.stencil_vmask) ^ decal_le;
+    uint64_t dsk = hmix(hmix(hmix(0xcbf29ce484222325ull, ds, 8), st.stencil_mask, sizeof st.stencil_mask), st.stencil_vmask, sizeof st.stencil_vmask) ^ decal_le;
     id<MTLDepthStencilState> dss = dsk == last_dsk ? last_dss : nil;
     NSString *dk = nil;
     if (!dss) {
-        dk = [NSString stringWithFormat:@"ds %02x%02x%02x%02x%02x%02x%02x%02x %x %x %x %x%s", st.ds[0], st.ds[1], st.ds[2], st.ds[3],
-                    st.ds[4], st.ds[5], st.ds[6], st.ds[7], st.stencil_mask[0], st.stencil_vmask[0], st.stencil_mask[1], st.stencil_vmask[1],
+        dk = [NSString stringWithFormat:@"ds %02x%02x%02x%02x%02x%02x%02x%02x %x %x %x %x%s", ds[0], ds[1], ds[2], ds[3],
+                    ds[4], ds[5], ds[6], ds[7], st.stencil_mask[0], st.stencil_vmask[0], st.stencil_mask[1], st.stencil_vmask[1],
                     decal_le ? " le" : ""];
         dss = cache[dk];
     }
@@ -3677,16 +4190,16 @@ static void draw(CmdRec *r, bool indexed) {
         MTLDepthStencilDescriptor *dd = [MTLDepthStencilDescriptor new];
         static int nodt = -1;
         if (nodt < 0) nodt = getenv("LARECOMP_NO_DEPTH_TEST") != NULL;
-        if (st.ds[0] && !nodt) {
-            dd.depthCompareFunction = decal_le ? MTLCompareFunctionLessEqual : compare_fn(st.ds[2]);
-            dd.depthWriteEnabled = st.ds[1] != 0;
+        if (ds[0] && !nodt) {
+            dd.depthCompareFunction = decal_le ? MTLCompareFunctionLessEqual : compare_fn(ds[2]);
+            dd.depthWriteEnabled = ds[1] != 0;
         }
         else { dd.depthCompareFunction = MTLCompareFunctionAlways; dd.depthWriteEnabled = NO; }
-        if (st.ds[3]) {
-            uint32_t ops = st.ds[5] | st.ds[6] << 8 | st.ds[7] << 16;
+        if (ds[3]) {
+            uint32_t ops = ds[5] | ds[6] << 8 | ds[7] << 16;
             for (int f = 0; f < 2; f++) {
                 MTLStencilDescriptor *sd = [MTLStencilDescriptor new];
-                sd.stencilCompareFunction = compare_fn(f ? st.ds[4] >> 4 : st.ds[4] & 0xF);
+                sd.stencilCompareFunction = compare_fn(f ? ds[4] >> 4 : ds[4] & 0xF);
                 uint32_t o = f ? ops >> 12 : ops;
                 sd.stencilFailureOperation = stencil_op(o & 0xF);
                 sd.depthFailureOperation = stencil_op((o >> 4) & 0xF);
@@ -3708,6 +4221,9 @@ static void draw(CmdRec *r, bool indexed) {
     // rasterizer
     uint8_t cull = st.poly[0];
     if (vkey.flip_x) cull = 0;  // (mirror mode's composite: one full-screen quad, either winding)
+    static int noclamp = -1;  // LARECOMP_NO_DEPTH_CLAMP=1: ignored, as in vulkan/exec.c
+    if (noclamp < 0) noclamp = getenv("LARECOMP_NO_DEPTH_CLAMP") != NULL;
+    [enc setDepthClipMode:st.depth_clamp && !noclamp ? MTLDepthClipModeClamp : MTLDepthClipModeClip];
     [enc setCullMode:cull == 1 ? MTLCullModeFront : cull == 2 ? MTLCullModeBack : MTLCullModeNone];
     bool ccw = st.poly[1] == 1;
     [enc setFrontFacingWinding:(ccw != vkey.flip_y) ? MTLWindingCounterClockwise : MTLWindingClockwise];
@@ -3765,6 +4281,8 @@ static void draw(CmdRec *r, bool indexed) {
         [enc setVertexBuffer:dbgvs offset:0 atIndex:DBG_VS_BUFFER_INDEX];
     }
     if (pr->fi->uses_gmem) [enc setFragmentBuffer:g_guest_buffer offset:0 atIndex:GMEM_BUFFER_INDEX];
+    xfb_bind(pr);
+    if (pr->vi->xfb_buffer) xfb_in_pass = true;
     bind_textures(0, pr->vi);
     bind_textures(1, pr->fi);
     extern bool pets_hide_item_cursor(void);  // (the cursor is on the companion card: runtime/hle/pets.c)
@@ -3929,27 +4447,7 @@ static void draw(CmdRec *r, bool indexed) {
         if (draw_heart) { extern void texpatch_heart_tint(int kind, float tint[8]); texpatch_heart_tint(draw_heart, tint); }
         [enc setFragmentBytes:tint length:sizeof tint atIndex:19];
     }
-    for (int s = 0; s < 12; s++) {
-        if (!(used_streams & (1u << s))) continue;
-        Range v = st.vbuf[s];
-        uint32_t stride = s < st.nstream ? st.stream[s][0] : 0;
-        uint64_t nv = stride & 3 ? (v.size + stride - 1) / stride : 0;  // (the last one may be cut short)
-        if (v.addr && nv && v.size <= 64u << 20) {
-            // The pipeline's stride is rounded up to 4 (Metal asks for it), so the vertices move to match: bound as
-            // they were, every one after the first was read from the wrong place (issue #270: broken character model).
-            uint32_t pad = (stride + 3) & ~3u;
-            id<MTLBuffer> packed = [dev newBufferWithLength:(NSUInteger)(nv * pad) options:MTLResourceStorageModeShared];
-            uint8_t *to = packed.contents;
-            for (uint64_t i = 0; i < nv; i++)
-                memcpy(to + i * pad, (const uint8_t *)(uintptr_t)v.addr + i * stride, v.size - i * stride < stride ? v.size - i * stride : stride);
-            [enc setVertexBuffer:packed offset:0 atIndex:18 + s];
-            static uint8_t told[256];
-            if (!told[stride & 0xFF]++) LOG("[metal] vertex stride %u is not a multiple of 4: repacked to %u\n", stride, pad);
-        }
-        else if (v.addr) bind_guest(enc, true, v.addr, v.size ? v.size : 16, 18 + s);
-        else { static const float zero[4]; [enc setVertexBytes:zero length:16 atIndex:18 + s]; }
-    }
-    if (used_streams & (1u << 31)) { static const float zero[4] = {0, 0, 0, 1}; [enc setVertexBytes:zero length:16 atIndex:30]; }
+    bind_streams(used_streams);
 
     // Instanced draws with item spots among their instances (bushsanity: bushes are drawn in batches, each instance's
     // model matrix in vertex storage buffer 0, indexed by instance id): drawn as runs of instances, gold runs tinted.
@@ -3988,56 +4486,7 @@ static void draw(CmdRec *r, bool indexed) {
         else recolour_tint_draw(draw_recolour, tint);
         [enc setFragmentBytes:tint length:sizeof tint atIndex:19];
     }
-    // draw
-    bool native;
-    uint32_t mode = (uint32_t)r->x[0];
-    MTLPrimitiveType pt = prim_type(mode, &native);
-    if (!indexed) {
-        uint32_t first = (uint32_t)r->x[1], count = (uint32_t)r->x[2], base_inst = base_all + run_at[ri], inst = run_n[ri];
-        if (native) {
-            [enc drawPrimitives:pt vertexStart:first vertexCount:count instanceCount:inst baseInstance:base_inst];
-        } else if (mode == 6 || mode == 7 || mode == 9) {
-            uint32_t n;
-            id<MTLBuffer> ib = expand_indices(mode, count, NULL, 0, first, &n);
-            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:n indexType:MTLIndexTypeUInt32 indexBuffer:ib
-                     indexBufferOffset:0 instanceCount:inst baseVertex:0 baseInstance:base_inst];
-        } else SKIP(SKIP_PRIMITIVE);
-    } else {
-        uint32_t itype = (uint32_t)r->x[1], count = (uint32_t)r->x[2];
-        uint64_t iaddr = r->x[3];
-        int32_t base_vertex = (int32_t)r->x[4];
-        uint32_t base_inst = base_all + run_at[ri], inst = run_n[ri];
-        if (native && itype != 0) {
-            MTLIndexType it = itype == 1 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32;
-            uint32_t isz = itype == 1 ? 2 : 4;
-            id<MTLBuffer> ib;
-            uint64_t ioff;
-            bool in_heap = iaddr >= GWIN_BASE && iaddr + (uint64_t)count * isz <= GWIN_BASE + GWIN_SIZE && (iaddr % isz) == 0;
-            if (in_heap) { bind_note(1, iaddr, (uint64_t)count * isz); snap_note_vertex_bind(iaddr, (uint64_t)count * isz); }
-            if (in_heap && !dyn_copy(iaddr, (uint64_t)count * isz)) {
-                ib = g_guest_buffer; ioff = iaddr - GWIN_BASE;
-            } else {
-                ioff = ring_alloc((void *)(uintptr_t)iaddr, (uint64_t)count * isz); ib = ring;
-            }
-            [enc drawIndexedPrimitives:pt indexCount:count indexType:it indexBuffer:ib indexBufferOffset:ioff
-                         instanceCount:inst baseVertex:base_vertex baseInstance:base_inst];
-        } else {
-            uint32_t n;
-            id<MTLBuffer> ib;
-            if (native) {  // 8-bit indices: widen
-                uint32_t *w = malloc(count * 4 + 4);
-                for (uint32_t i = 0; i < count; i++) w[i] = ((const uint8_t *)(uintptr_t)iaddr)[i];
-                ib = [dev newBufferWithBytes:w length:count * 4 + 4 options:MTLResourceStorageModeShared];
-                free(w);
-                n = count;
-            } else {
-                ib = expand_indices(mode, count, (const void *)(uintptr_t)iaddr, (int)itype, 0, &n);
-                pt = MTLPrimitiveTypeTriangle;
-            }
-            [enc drawIndexedPrimitives:pt indexCount:n indexType:MTLIndexTypeUInt32 indexBuffer:ib indexBufferOffset:0
-                         instanceCount:inst baseVertex:base_vertex baseInstance:base_inst];
-        }
-    }
+    if (!issue_draw(r, indexed, base_all + run_at[ri], run_n[ri])) SKIP(SKIP_PRIMITIVE);
     }  // runs
     stat_draws++;
     if (dbg_this) {
@@ -4051,6 +4500,58 @@ static void draw(CmdRec *r, bool indexed) {
                                                 f[(512 + i * 8 + v) * 4], f[(512 + i * 8 + v) * 4 + 1], f[(512 + i * 8 + v) * 4 + 2]);
             LOG("\n");
         }
+    }
+}
+
+// Indirect draws (the game makes them in every session; they were dropped here without a word, issue #270). Drawn from
+// a checked copy of the parameters, as vulkan/exec.c does on macOS: nothing there stops a GPU busy with one endless draw
+// (an instance count of 0x3f800000, 1.0f, was seen in Violet's first scene), the whole Mac freezes. An instance count
+// that the culling compute writes is then the last finished one
+static void draw_indirect(CmdRec *r) {
+    bool elements = r->op == CMD_DRAW_ELEMENTS_INDIRECT || r->op == CMD_MULTI_DRAW_ELEMENTS_INDIRECT_COUNT;
+    bool multi = r->op == CMD_MULTI_DRAW_ARRAYS_INDIRECT_COUNT || r->op == CMD_MULTI_DRAW_ELEMENTS_INDIRECT_COUNT;
+    int k = elements ? 3 : 1;  // the indirect buffer's argument
+    uint64_t ind = r->x[k];
+    uint32_t n = 1, stride = elements ? 20 : 16;
+    if (multi) {
+        uint64_t cnt = r->x[k + 1];
+        n = (uint32_t)r->x[k + 2];
+        if (cnt >= GUEST_LO) { uint32_t c = *(const uint32_t *)(uintptr_t)cnt; if (c < n) n = c; }
+        if (r->x[k + 3]) stride = (uint32_t)r->x[k + 3];
+    }
+    static int nlog;
+    if (nlog++ < 8) LOG("[metal] indirect draw op %u: %u draw(s) at %llx stride %u\n", r->op, n, (unsigned long long)ind, stride);
+    if (ind < GUEST_LO || n > 4096) return;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t p[5] = {0};
+        memcpy(p, (const void *)(uintptr_t)(ind + (uint64_t)i * stride), elements ? 20 : 16);
+        stat_indirect++;
+        if (!p[0] || !p[1]) { stat_indirect_empty++; continue; }  // (no vertices or no instances)
+        if (p[1] == 0x3f800000u) p[1] = 1;
+        uint32_t binst = elements ? p[4] : p[3];
+        const char *bad = p[0] > (1u << 22) || p[1] > (1u << 16) || (uint64_t)p[0] * p[1] > (1ull << 26) ? "count" : NULL;
+        for (int a = 0; a < st.nattrib && !bad; a++) {  // (ind_args_bad there: instances past their stream's buffer)
+            if (!(st.attrib[a] & 0xFF)) continue;
+            uint32_t s = st.attrib[a] >> 8 & 0x1F, off = st.attrib[a] >> 13;
+            if (s >= (uint32_t)st.nstream || !st.stream[s][1] || !st.stream[s][0] || !st.vbuf[s].size) continue;
+            if ((uint64_t)binst * st.stream[s][0] + off + 4 > st.vbuf[s].size) bad = "base instance";
+        }
+        if (bad) {
+            static int nbad;
+            if (nbad++ < 40) LOG("[ibguard] skipped indirect draw (%s): %u %u %u %d %u\n", bad, p[0], p[1], p[2], (int)p[3], p[4]);
+            stat_skipped++;
+            continue;
+        }
+        CmdRec d;
+        memset(&d, 0, sizeof d);
+        d.op = elements ? CMD_DRAW_ELEMENTS : CMD_DRAW_ARRAYS;
+        d.x[0] = r->x[0];
+        if (elements) {  // x: mode, index type, count, index buffer, base vertex, base instance, instances
+            d.x[1] = r->x[1], d.x[2] = p[0];
+            d.x[3] = r->x[2] + (uint64_t)p[2] * (r->x[1] == 0 ? 1 : r->x[1] == 1 ? 2 : 4);
+            d.x[4] = (uint64_t)(int64_t)(int32_t)p[3], d.x[5] = p[4], d.x[6] = p[1];
+        } else d.x[1] = p[2], d.x[2] = p[0], d.x[3] = p[3], d.x[4] = p[1];  // x: mode, first, count, base instance, instances
+        draw(&d, elements);
     }
 }
 
@@ -4225,7 +4726,28 @@ static void copy_texture_to_buffer(const TexRefRec *src, uint64_t dst) {
     renderer_flush();  // the CPU may read the result right after the fence
 }
 
+static void copy_texture_gpu(const TexRefRec *src, const TexRefRec *dst, uint64_t flags);
+// A copy into a pitch-linear texture (a stride: memory the CPU reads as it is) also lands in guest memory, with the
+// texture's own row pitch: the game crops and encodes the profile photo from there, and read zeros - a black photo on
+// the enrollment screen, saved black (issues #270 and #313; vulkan/exec.c copy_texture). One copy per photo, so the
+// wait for the GPU is fine. LARECOMP_LINEAR_WRITEBACK=0: the texture only.
 static void copy_texture(const TexRefRec *src, const TexRefRec *dst, uint64_t flags) {
+    copy_texture_gpu(src, dst, flags);
+    NvnTexture *dt = (NvnTexture *)(uintptr_t)dst->tex;
+    static int on = -1;
+    if (on < 0) on = !ENV("LARECOMP_LINEAR_WRITEBACK") || atoi(ENV("LARECOMP_LINEAR_WRITEBACK")) != 0;
+    if (!on || !src->tex || !dt || !dt->stride || (dst->has_view && (dst->view.setmask & 1) && dst->view.base_level)) return;
+    const FormatInfo *fi = nvn_format_info(dt->format);
+    if (!fi || fi->bw != 1 || fi->bh != 1 || !fi->bpb || fi->bpb == 3 || dt->stride < (uint64_t)dt->width * fi->bpb) return;
+    TexRefRec whole = *dst;  // (the whole image: the rows the CPU sees, at the texture's pitch)
+    memset(whole.region, 0, sizeof whole.region);
+    uint64_t row = st.copy_row_stride, img = st.copy_image_stride;
+    st.copy_row_stride = dt->stride, st.copy_image_stride = dt->stride * dt->height;
+    copy_texture_to_buffer(&whole, dt->addr);
+    st.copy_row_stride = row, st.copy_image_stride = img;
+}
+
+static void copy_texture_gpu(const TexRefRec *src, const TexRefRec *dst, uint64_t flags) {
     snap_reason = "tex2tex"; snapshots_invalidate(NULL);
     NvnTexture *st_ = (NvnTexture *)(uintptr_t)src->tex, *dt = (NvnTexture *)(uintptr_t)dst->tex;
     if (!st_ || !dt) return;
@@ -4346,6 +4868,30 @@ static void copy_texture(const TexRefRec *src, const TexRefRec *dst, uint64_t fl
 }
 
 // ------------------------------------------------------------------ executor
+static bool list_fenced;  // the list being run has a FenceSync: its submission ends with it (execute_one)
+// (program, NVNshaderStageBits): a game may bind its stages from several programs, as vulkan/exec.c. Taking the last
+// program bound whole left the skinning draws without one: invisible characters (issue #270)
+static void bind_program(NvnProgram *p, uint32_t bits) {
+    uint32_t m = bits ? bits : 0x3F;
+    for (int i = 0; i < 6; i++) {
+        if (!(m >> i & 1)) continue;
+        if (p && (p->stage_mask >> i & 1)) st.comp.stages[i] = p->stages[i], st.comp.stage_mask |= 1u << i;
+        else memset(&st.comp.stages[i], 0, sizeof st.comp.stages[i]), st.comp.stage_mask &= ~(1u << i);
+    }
+    st.program = st.comp.stage_mask ? &st.comp : NULL;
+    // (diagnostics: binds that aren't "all of this program's stages and no others")
+    uint32_t has = p ? p->stage_mask : 0;
+    if (m == 0x3F || m == has) return;
+    stat_part_binds++;
+    static uint32_t seen[32];
+    static int n;
+    uint32_t key = m | has << 8 | (p ? 1u << 16 : 0);
+    for (int i = 0; i < n; i++) if (seen[i] == key) return;
+    if (n == 32) return;
+    seen[n++] = key;
+    LOG("[bind] stage bits %#x program %s stages %#x -> bound %#x\n", m, p ? "set" : "null", has, st.comp.stage_mask);
+}
+
 static void exec_list(uint64_t handle, int depth) {
     uint64_t p = handle;
     for (int guard = 0; guard < 10000000; guard++) {
@@ -4360,7 +4906,7 @@ static void exec_list(uint64_t handle, int depth) {
             for (uint64_t i = 0; i < r->x[0] && depth < 8; i++) exec_list(h[i], depth + 1);
             break;
         }
-        case CMD_BIND_PROGRAM: st.program = (NvnProgram *)(uintptr_t)r->x[0]; break;
+        case CMD_BIND_PROGRAM: bind_program((NvnProgram *)(uintptr_t)r->x[0], (uint32_t)r->x[1] & 0x3F); break;
         case CMD_BIND_BLEND: { uint8_t *b = x; memcpy(st.blend[b[0] & 7], b, 8); break; }
         case CMD_BIND_CHANNEL_MASK: memcpy(&st.channel_mask, x, 4); break;
         case CMD_BIND_COLOR: memcpy(st.color_state, x, 4); break;
@@ -4563,8 +5109,30 @@ static void exec_list(uint64_t handle, int depth) {
                 LOG("\n");
             }
             break;
+        case CMD_BEGIN_XFB: xfb_on = true; stat_xfb_begins++; break;
+        case CMD_END_XFB:
+            xfb_on = false;
+            if (xfb_in_pass) { xfb_in_pass = false; end_pass(); st.rt_dirty = true; }
+            break;
+        case CMD_BIND_XFB_BUFFER:  // (index, address, size)
+            if (r->x[0] < 4) { xfb_addr[r->x[0]] = r->x[1]; xfb_size[r->x[0]] = r->x[2]; }
+            break;
+        case CMD_BIND_XFB_BUFFERS: {
+            const uint64_t *b = x;
+            for (uint64_t i = 0; i < r->x[1] && i < 4 && r->x[0] + i < 4; i++) {
+                xfb_addr[r->x[0] + i] = b[2 * i];
+                xfb_size[r->x[0] + i] = b[2 * i + 1];
+            }
+            break;
+        }
+        case CMD_SET_DEPTH_CLAMP: st.depth_clamp = r->x[0] & 1; break;
+        case CMD_SET_RASTERIZER_DISCARD: raster_discard = r->x[0] & 1; break;
         case CMD_DRAW_ARRAYS: draw(r, false); break;
         case CMD_DRAW_ELEMENTS: draw(r, true); break;
+        case CMD_DRAW_ARRAYS_INDIRECT: case CMD_DRAW_ELEMENTS_INDIRECT:
+        case CMD_MULTI_DRAW_ARRAYS_INDIRECT_COUNT: case CMD_MULTI_DRAW_ELEMENTS_INDIRECT_COUNT:
+            draw_indirect(r);
+            break;
         case CMD_UPDATE_UNIFORM_BUFFER:
             // (buffer, size, offset, dataSize, data): apply the update in command order
             memcpy((void *)(uintptr_t)(r->x[0] + r->x[2]), x, r->x[3]);
@@ -4576,6 +5144,7 @@ static void exec_list(uint64_t handle, int depth) {
             if (fence_flush) renderer_flush();
             extern void nvn_sync_set_seq(uint64_t guest, uint64_t seq);
             if (r->x[1]) nvn_sync_set_seq(r->x[1], renderer_fence_seq());
+            list_fenced = true;
             break;
         }
         case CMD_REPORT_COUNTER: {
@@ -4588,7 +5157,11 @@ static void exec_list(uint64_t handle, int depth) {
             static int gpu = -1;
             if (gpu < 0) gpu = !(getenv("LARECOMP_MTL_COUNTER") && !strcmp(getenv("LARECOMP_MTL_COUNTER"), "cpu"));
             static uint64_t *prev_out;  // (frame pacing: the pair's start)
-            out[0] = 0;
+            // SAMPLES_PASSED (occlusion queries: the game tests its objects with point draws and skips those that pass no
+            // samples): no occlusion queries here, so a count that always grows - every object visible, as vulkan/exec.c.
+            // A zero hid the house and the characters, whose skinning the game then never submits (issue #270)
+            static uint64_t samples;
+            out[0] = type == 1 ? (samples += 1u << 20) : 0;
             uint64_t now_ticks = ns_to_gpu_ticks(plat_now_ns());
             // (overlap) the game reads this pair before its GPU work is done: the end counter reports the latest
             // completed pair's GPU span after this pair's start (the frame before, as a frame-late measurement)
@@ -4627,7 +5200,14 @@ static void exec_list(uint64_t handle, int depth) {
             renderer_flush();
             memmove((void *)(uintptr_t)r->x[1], (void *)(uintptr_t)r->x[0], r->x[2]);
             break;
-        default: break;
+        default: {  // (said once each: the indirect draws were lost here in silence until issue #270)
+            static uint64_t seen[2];
+            if (r->op < CMD_COUNT && !(seen[r->op >> 6] >> (r->op & 63) & 1)) {
+                seen[r->op >> 6] |= 1ull << (r->op & 63);
+                LOG("[metal] command %u isn't handled\n", r->op);
+            }
+            break;
+        }
         }
         p += r->size;
     }
@@ -4770,19 +5350,30 @@ void renderer_reset(void) {
     st_defaults();
 }
 
-void backend_execute(uint64_t handle);
-void backend_execute_batch(const uint64_t *handles, int n) { for (int i = 0; i < n; i++) backend_execute(handles[i]); }
-
-void backend_execute(uint64_t handle) {
+// submit: commit after this list (else its work goes on into the next list's command buffer)
+static void execute_one(uint64_t handle, bool submit) {
     @autoreleasepool {
         exec_list(handle, 0);
         static int sync_submit = -1;
         if (sync_submit < 0) sync_submit = getenv("LARECOMP_SYNC_SUBMIT") ? 1 : 0;
         if (sync_submit) renderer_flush();  // old behaviour: finish the GPU work before returning
-        else renderer_submit();  // the guest fences (nvnSyncWait) before reusing memory the GPU reads
-        if (counters_want_next()) {  // (a timing counter ended the list: its buffer after it, empty)
-            (void)cb();
-            renderer_submit();
-        }
+        else if (submit || list_fenced) {
+            renderer_submit();  // the guest fences (nvnSyncWait) before reusing memory the GPU reads
+            if (counters_want_next()) {  // (a timing counter ended the list: its buffer after it, empty)
+                (void)cb();
+                renderer_submit();
+            }
+        } else end_pass();  // (a pass never spans two lists, as when each was committed)
+        list_fenced = false;
     }
+}
+void backend_execute(uint64_t handle) { execute_one(handle, true); }
+// The game hands its command lists over a frame at a time: they go to the GPU in a few command buffers instead of one
+// each (~95 a frame on an M1 in the open world, issue #313), as vulkan/exec.c. One still ends every 8 passes
+// (begin_pass), after a list with a fence in it (a waiter on another thread must not find it uncommitted) and with the
+// call. LARECOMP_SUBMIT_EACH=1: one per list, as before.
+void backend_execute_batch(const uint64_t *handles, int n) {
+    static int each = -1;
+    if (each < 0) each = ENV("LARECOMP_SUBMIT_EACH") && atoi(ENV("LARECOMP_SUBMIT_EACH"));
+    for (int i = 0; i < n; i++) execute_one(handles[i], each || i == n - 1);
 }

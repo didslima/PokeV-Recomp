@@ -182,9 +182,11 @@ typedef struct {
 // Live textures (diagnostics: the overworld slowdown at 32:9 - the same textures used 870 MB and 4x the GPU time
 // until a window resize reallocated them; user 2026-10-09). Dumped when the frame rate stays low.
 static NvnTexture *g_reg[16384];
+static TexBackend *g_reg_b[16384];  // (the object is guest memory: the game may reuse it with no finalize, issue #270)
 static int g_reg_n;
 static void reg_add(NvnTexture *t, TexBackend *b) {
     if (b->reg || g_reg_n >= 16384) return;
+    g_reg_b[g_reg_n] = b;
     g_reg[g_reg_n++] = t;
     b->reg = g_reg_n;
 }
@@ -194,7 +196,8 @@ static void reg_remove(TexBackend *b) {
     if (i < 0 || i >= g_reg_n) { b->reg = 0; return; }
     NvnTexture *last = g_reg[--g_reg_n];
     g_reg[i] = last;
-    if (last && last->backend) ((TexBackend *)last->backend)->reg = i + 1;
+    g_reg_b[i] = g_reg_b[g_reg_n];
+    g_reg_b[i]->reg = i + 1;
     b->reg = 0;
 }
 static void dump_largest_textures(const char *why) {
@@ -202,8 +205,8 @@ static void dump_largest_textures(const char *why) {
     uint64_t sz[16];
     int n = 0;
     for (int i = 0; i < g_reg_n; i++) {
-        TexBackend *b = g_reg[i] ? (TexBackend *)g_reg[i]->backend : NULL;
-        if (!b || !b->tex) continue;
+        TexBackend *b = g_reg_b[i];
+        if (!b->tex || !g_reg[i] || (TexBackend *)g_reg[i]->backend != b) continue;  // (reused: its fields are another's)
         uint64_t a = b->tex.allocatedSize;
         if (n == 16 && a <= sz[15]) continue;  // (full: smaller than the 16th. The check came after the 16th entry
         int k = n < 16 ? n++ : 15;             //  was counted, against an unset sz[15] - an unset idx[15]: #102)
@@ -443,7 +446,9 @@ static void create_backend_texture(NvnTexture *t, TexBackend *b) {
     // No ShaderWrite (images are never bound on Metal) and PixelFormatView only for a texture the game views in another
     // format (backend_texture_view_format): either flag keeps Apple GPUs from compressing the texture losslessly, which
     // cost 6-11% of the GPU time at 5120x1440 (2026-10-18).
-    d.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget | (t->format_views ? MTLTextureUsagePixelFormatView : 0);
+    // (a depth / stencil texture is read through its stencil plane too: renderer.m stencil_view)
+    d.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget |
+              (t->format_views || d.pixelFormat == MTLPixelFormatDepth32Float_Stencil8 ? MTLTextureUsagePixelFormatView : 0);
     b->format_views = t->format_views;
     d.storageMode = MTLStorageModePrivate;
     // Depth stays uncompressed: compressed, the ambient occlusion around walls, trees and furniture disappeared (every
@@ -1556,6 +1561,27 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
     if (hitch_ms > 0 && prev_present > 0 && (now - prev_present) * 1000 > hitch_ms)
         LOG("[hitch] t=%.2f frame %llu gap %.0f ms\n", now, (unsigned long long)frame, (now - prev_present) * 1000);
     prev_present = now;
+    {   // the FPS counter and the performance overlay (perfmon.c), as vulkan/device.c: without the frame times they fell
+        // back on how often the menu draws itself - 19 shown at 60, or a number standing still (issues #270 and #313)
+        extern void perfmon_frame_ex(uint64_t interval_ns, double replay_ms, double gpu_ms,
+                                     double pipe_ms, double xlate_ms, double tex_uploads);
+        extern void perfmon_set_picture(uint32_t win_w, uint32_t win_h, uint32_t img_w, uint32_t img_h,
+                                        uint32_t scene_w, uint32_t scene_h, int scaler);
+        extern uint64_t g_gpu_total_ns, g_gpu_win_ns;
+        static uint64_t prev_ns, prev_gpu;
+        uint64_t now_ns = SDL_GetTicksNS();
+        uint64_t gpu = __atomic_load_n(&g_gpu_total_ns, __ATOMIC_RELAXED) + __atomic_load_n(&g_gpu_win_ns, __ATOMIC_RELAXED);
+        if (prev_ns) {
+            CGSize win = layer.drawableSize;
+            if (b && b->tex && win.width > 0) {
+                uint32_t ww = (uint32_t)win.width, wh = (uint32_t)win.height, iw = (uint32_t)b->tex.width, ih = (uint32_t)b->tex.height;
+                int sc = iw == ww && ih == wh ? 0 : iw > ww || ih > wh ? 4 : g_settings.upscaler == UPSCALE_METALFX ? 5 : 1;
+                perfmon_set_picture(ww, wh, iw, ih, (uint32_t)lroundf(1920 * g_rs_x), (uint32_t)lroundf(1080 * g_rs_y), sc);
+            }
+            perfmon_frame_ex(now_ns - prev_ns, -1, (gpu - prev_gpu) / 1e6, -1, -1, -1);
+        }
+        prev_ns = now_ns, prev_gpu = gpu;
+    }
     if (now - last_fps_time >= fps_iv) {
         extern const char *game_level_name(void);
         if (last_fps_time > 0) LOG("[metal] t=%.1f frame %llu %.1f fps max %.0fms level %s (%s)\n", now, (unsigned long long)frame,

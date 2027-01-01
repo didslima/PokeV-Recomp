@@ -607,7 +607,7 @@ static int tex_slot(Ctx *c, uint32_t index, int type, bool shadow, bool array) {
     t->shadow = shadow;
     t->is_array = array;
     int hs = ((int)index * 4 - 0x20) / 8;  // (the handle slot the renderer binds, exec.c shader_texture_object)
-    t->stencil = c->glsl && c->key && hs >= 0 && hs < 32 && ((c->key->stencil_slots >> hs) & 1);
+    t->stencil = (c->glsl || !shadow) && c->key && hs >= 0 && hs < 32 && ((c->key->stencil_slots >> hs) & 1);
     t->sint = c->glsl && c->key && hs >= 0 && hs < 32 && !t->stencil && ((c->key->sint_slots >> hs) & 1);
     return s;
 }
@@ -626,7 +626,9 @@ static const char *tex_type_name(int t) {
 
 // Write texture results: component mask selects which of r,g,b,a go to consecutive registers.
 static void write_tex_result(Ctx *c, int slot, const char *call, uint32_t mask, int d0, int d1, bool texs, bool f16) {
-    if (c->info->tex[slot].stencil) sp(&c->body, "    { float4 t = stc(%s);\n", call);  // (stencil: uint in .x)
+    // (MSL keeps the integers as they are: small values as float bits are denormals, which an Apple GPU may flush)
+    if (!c->glsl && (c->info->tex[slot].stencil || c->info->tex[slot].sint)) sp(&c->body, "    { auto t = %s;\n", call);
+    else if (c->info->tex[slot].stencil) sp(&c->body, "    { float4 t = stc(%s);\n", call);  // (stencil: uint in .x)
     else if (c->info->tex[slot].sint) sp(&c->body, "    { float4 t = itc(%s);\n", call);
     else sp(&c->body, "    { float4 t = %s;\n", call);
     if (f16) {
@@ -2092,6 +2094,9 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         int size = (int)bits(w, 48, 3);
         int64_t off = sbits(w, 20, 24);
         c->info->uses_gmem = true;
+        // (here for both languages: marked only in GLSL's branches, a Mac took the faces' expressions, which do nothing but
+        // store, for draws with no effect - issue #270. The draw marks the pages it stores to: vertex cache copies go stale)
+        if (store) c->uses_gmem_store = c->info->uses_gmem_store = true;
         char addr[256];
         if (a == RZ) sprintf(addr, "ulong(%lld)", (long long)off);
         else if (wide) sprintf(addr, "((ulong(%s) << 32 | ulong(%s)) + ulong(%lld))", R(a + 1), R(a), (long long)off);
@@ -2138,8 +2143,6 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
                         }
                 }
             } else {
-                c->uses_gmem_store = true;
-                c->info->uses_gmem_store = true;
                 if (size < 4) {
                     uint32_t m = size < 2 ? 0xFFu : 0xFFFFu;
                     const char *bm = size < 2 ? "3ul" : "2ul";
@@ -2179,8 +2182,6 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
                         }
                 }
             } else {
-                c->uses_gmem_store = true;
-                c->info->uses_gmem_store = true;  // (the draw marks the pages it stores to: vertex cache copies go stale)
                 if (size < 4)
                     sp(&c->body, "      if (ok) { uint wi = uint(ga >> 2); uint sh = uint(ga & %s) * 8u; GMAND(wi, ~(0x%xu << sh)); "
                        "GMOR(wi, (%s & 0x%xu) << sh); }\n", size < 2 ? "3ul" : "2ul", size < 2 ? 0xFFu : 0xFFFFu, R(d),
@@ -2779,6 +2780,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     const ShaderKey *key = c->key;
     int stage = c->stage;
     bool xfb = stage == STAGE_VERTEX && key && (key->xfb_count[0] | key->xfb_count[1] | key->xfb_count[2] | key->xfb_count[3]);
+    info->stores_gmem = info->uses_gmem_store;
     if (xfb) { info->uses_gmem = true; c->uses_gmem_store = true; info->uses_gmem_store = true; }
     Str body = {0};
     glsl_rewrite(c, &body, c->body.buf ? c->body.buf : "");
@@ -3181,7 +3183,7 @@ static ShaderInfo *translate(const uint8_t *blob, size_t max_size, int stage, co
         if ((w & 0xfff0000000000000ull) == 0xe250000000000000ull) {  // BRX: its jump table's targets, else any instruction
             any_branch = true;
             bool known = false;
-            if (c->glsl && c->nbrx < 32) {
+            if (c->nbrx < 32) {  // (MSL too, issue #270: without it every instruction was a case)
                 int k = c->nbrx;
                 c->brx_pc[k] = (uint32_t)(i * 8), c->brx_ntgt[k] = 0;
                 known = brx_table_labels(code, i, end, blob, max_size, label, c->brx_tgt[k], &c->brx_ntgt[k]);
@@ -3246,6 +3248,19 @@ static ShaderInfo *translate(const uint8_t *blob, size_t max_size, int stage, co
     sp(&s, "static inline uint hpack(float2 r, uint merge, uint old) { if (merge == 1u) return as_type<uint>(r.x); half2 o = as_type<half2>(old), n = half2(r); if (merge == 2u) o.x = n.x; else if (merge == 3u) o.y = n.y; else o = n; return as_type<uint>(o); }\n");
     sp(&s, "static inline uint prmt(uint a, uint b, uint sel) { uint r = 0; for (uint i = 0; i < 4; i++) { uint s = (sel >> (i * 4)) & 7u; uint byte = s < 4 ? (a >> (s * 8)) & 0xFFu : (b >> ((s - 4) * 8)) & 0xFFu; r |= byte << (i * 8); } return r; }\n");
 
+    // transform feedback (issue #270: the characters' skinning; without it a Mac drew only their shadows): the written
+    // outputs go to global memory, as glsl_finish does. Its offsets come in a buffer the shader's constants leave free
+    bool xfb = stage == STAGE_VERTEX && key && (key->xfb_count[0] | key->xfb_count[1] | key->xfb_count[2] | key->xfb_count[3]);
+    info->stores_gmem = info->uses_gmem_store;
+    if (xfb) {
+        int at = GMEM_BUFFER_INDEX - 1;
+        while (at >= 2 && (info->cbuf_mask & (1u << at))) at--;
+        if (at < 2) fail(c, "transform feedback: no free buffer index");
+        info->xfb_buffer = (uint8_t)at;
+        info->uses_gmem = info->uses_gmem_store = true;
+        if (c->fail) { free(s.buf); free(c->body.buf); free(c); return info; }
+    }
+
     // inputs/outputs
     if (stage == STAGE_VERTEX) {
         sp(&s, "struct VIn {\n");
@@ -3291,6 +3306,7 @@ static ShaderInfo *translate(const uint8_t *blob, size_t max_size, int stage, co
         }
         sp(&args, ", device uchar *gmem [[buffer(%d)]]", GMEM_BUFFER_INDEX);
     }
+    if (xfb) sp(&args, ", constant uint4 *xfbp_ [[buffer(%d)]]", info->xfb_buffer);
     if (c->uses_rscale && stage != STAGE_VERTEX) {
         sp(&args, ", constant float4 *rscale [[buffer(18)]]");
         info->uses_rscale = true;
@@ -3313,11 +3329,13 @@ static ShaderInfo *translate(const uint8_t *blob, size_t max_size, int stage, co
     for (int i = 0; i < info->ntex; i++) {
         ShaderTexture *t = &info->tex[i];
         const char *tn = tex_type_name(t->type);
-        sp(&args, ", %s%s<float> t%d [[texture(%d)]]", t->shadow ? "depth" : "texture", tn, i, i);
+        sp(&args, ", %s%s<%s> t%d [[texture(%d)]]", t->shadow ? "depth" : "texture", tn,
+           t->stencil ? "uint" : t->sint ? "int" : "float", i, i);
         if (!smap) sp(&args, ", sampler s%d [[sampler(%d)]]", i, i);
     }
     if (stage == STAGE_VERTEX) {
-        sp(&s, "vertex VOut main0(VIn in [[stage_in]], uint vid [[vertex_id]], uint iid [[instance_id]]%s%s) {\n",
+        sp(&s, "vertex %s main0(VIn in [[stage_in]], uint vid [[vertex_id]], uint iid [[instance_id]]%s%s) {\n",
+           key && key->no_raster ? "void" : "VOut",
            (maxwell_dbg_vs && blob == maxwell_dbg_vs) ? ", device float4 *dbgout [[buffer(29)]]" : "",
            args.buf ? args.buf : "");
         sp(&s, "  VOut out = {};\n  out.pos = float4(0, 0, 0, 1);\n");
@@ -3342,7 +3360,17 @@ static ShaderInfo *translate(const uint8_t *blob, size_t max_size, int stage, co
     if (c->uses_cc) sp(&s, "  uint cc = 0; bool ccz = false, ccs = false;\n");
     if (c->uses_local) sp(&s, "  uint lmem[%d] = {};\n", LMEM_WORDS);
     if (dbg) sp(&s, maxwell_dbg_pc == 0xffffffffu ? "  float dbgv = 1.0f;\n" : "  float dbgv = -1.0f;\n");
-    if (any_branch) {
+    // (straight-line form, as glsl_finish: Apple's compiler runs the deferred lighting's 1500-case state machine badly -
+    // 33 ms of a 48 ms frame on an M4, issue #270. LARECOMP_SHADER_FLAT=0: off)
+    Str flat = {0};
+    static int msl_flat = -1;
+    if (msl_flat < 0) { const char *e = getenv("LARECOMP_SHADER_FLAT"); msl_flat = !e || atoi(e) != 0; }
+    if (any_branch && msl_flat && !dbg && glsl_flatten(c, c->body.buf ? c->body.buf : "", &flat)) {
+        sp(&s, "  uint tgt = 0u;  // (straight-line form: the address being skipped to, 0 running - glsl_flatten)\n");
+        sp(&s, "%s", flat.buf ? flat.buf : "");
+        free(flat.buf);
+    } else if (any_branch) {
+        free(flat.buf);
         sp(&s, "  uint pc = 8u; uint ssy_0 = 0u; uint ssy_1 = 0u; uint ssy_2 = 0u; uint ssy_3 = 0u; uint ssy_4 = 0u; uint ssy_5 = 0u; uint ssy_6 = 0u; uint ssy_7 = 0u; uint ssy_8 = 0u; uint ssy_9 = 0u; uint ssy_10 = 0u; uint ssy_11 = 0u; uint ssy_12 = 0u; uint ssy_13 = 0u; uint ssy_14 = 0u; uint ssy_15 = 0u; uint pbk_0 = 0u; uint pbk_1 = 0u; uint pbk_2 = 0u; uint pbk_3 = 0u; uint pbk_4 = 0u; uint pbk_5 = 0u; uint pbk_6 = 0u; uint pbk_7 = 0u; uint pbk_8 = 0u; uint pbk_9 = 0u; uint pbk_10 = 0u; uint pbk_11 = 0u; uint pbk_12 = 0u; uint pbk_13 = 0u; uint pbk_14 = 0u; uint pbk_15 = 0u; uint pcnt_0 = 0u;\n");
         sp(&s, "  bool exit_now = false;\n");
         sp(&s, "  for (uint guard = 0; guard < 100000u; guard++) {\n  switch (pc) {\n");
@@ -3351,12 +3379,25 @@ static ShaderInfo *translate(const uint8_t *blob, size_t max_size, int stage, co
     } else {
         sp(&s, "  do {\n%s  } while (false);\n", c->body.buf ? c->body.buf : "");
     }
+    if (xfb) {  // the written varying components, in order, to the buffers (ShaderKey.xfb_count), nothing past their size
+        int b = 0, k = 0;
+        for (int i = 0; i < 32 && b < 4; i++)
+            for (int comp = 0; comp < 4 && b < 4; comp++) {
+                if (!(c->out_comp[i] & (1u << comp))) continue;
+                while (b < 4 && k >= key->xfb_count[b]) { b++; k = 0; }
+                if (b >= 4) break;
+                unsigned sw = (unsigned)(key->xfb_stride[b] / 4);
+                sp(&s, "  if (xfbp_[%d].z != 0u && vid * %uu + %du < xfbp_[%d].y) ((device uint *)gmem)[xfbp_[%d].x + vid * %uu + %du] = as_type<uint>(out.v%d[%d]);\n",
+                   b, sw, k, b, b, sw, k, i, comp);
+                k++;
+            }
+    }
     if (stage == STAGE_VERTEX) {
         if (key && key->flip_y) sp(&s, "  out.pos.y = -out.pos.y;\n");
         if (key && key->flip_x) sp(&s, "  out.pos.x = -out.pos.x;\n");
         if (key && key->depth_minus_one) sp(&s, "  out.pos.z = (out.pos.z + out.pos.w) * 0.5f;\n");
         if (maxwell_dbg_vs && blob == maxwell_dbg_vs) sp(&s, "  if (iid < 64u && vid < 8u) { dbgout[iid * 8u + vid] = out.pos; dbgout[512u + iid * 8u + vid] = %s; }\n", (c->out_attr_mask & 2u) ? "out.v1" : "float4(0)");
-        sp(&s, "  return out;\n}\n");
+        sp(&s, key && key->no_raster ? "  return;\n}\n" : "  return out;\n}\n");
     } else if (stage == STAGE_FRAGMENT) {
         sp(&s, "  FOut o;\n");
         int r = 0;
