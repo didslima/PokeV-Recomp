@@ -1,0 +1,126 @@
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -12751,6 +12751,23 @@
+     return v ? (float)atof(v) : def;
+ }
+ 
++
++// Optional material-pair diagnostic only. Keep the guest clock, light paths,
++// ray sampling phase, motion vectors and temporal accumulation running.
++static uint64_t light_pair_window(uint64_t f) {
++    if (gtao_env("SCARLET_PAIR_LOCK",0)!=1.f) return 0;
++    float n=gtao_env("LARECOMP_MATERIAL_PAIR",0);
++    if (!(n>=1.f && n<=16777215.f) || n!=(float)(uint64_t)n) return 0;
++    uint64_t a=(uint64_t)n;
++    return f+4>=a && f<=a+34 ? a : 0;
++}
++static float light_cloud_time(uint64_t frame,uint64_t a) {
++    return (float)((a ? (a>4?a-4:0) : frame)%2592000u)/60.f;
++}
++static bool light_hold_ev(uint64_t f,uint64_t a,bool valid) {
++    return a && f>a && valid;
++}
++
+ // F1 > Ambient occlusion (ambient_occlusion: 0 off, 1 low, 2 medium, 3 high; LARECOMP_GTAO=<0-3> overrides it)
+ static int gtao_level(void) {
+     static int env = -2;  // (read once: it is asked on every draw, and getenv is slow on Windows)
+@@ -12987,7 +13004,18 @@
+                 if (!portals && water_path_enabled() && gtao_env("LARECOMP_WORLD_DOME",0))
+                     world_cloud[0]=rain_coverage(world_cloud[0],rain_target,amount);
+             }
+-            world_cloud[1]=(float)(frame%2592000u)/60.f;
++            uint64_t lock=light_pair_window(vk_frame_counter());
++            world_cloud[1]=light_cloud_time(frame,lock);
++            if (lock) {
++                static uint64_t held;
++                static float coverage;
++                if (held!=lock) { held=lock; coverage=world_cloud[0]; }
++                world_cloud[0]=coverage;
++                uint64_t f=vk_frame_counter();
++                if (f==lock || f==lock+32)
++                    LOG("[pair-light] cloud frame=%llu time=%.6f coverage=%.5f\n",
++                        (unsigned long long)f,world_cloud[1],world_cloud[0]);
++            }
+             memcpy(params_pc+1,world_cloud,sizeof world_cloud);
+             for (int i=0;i<4;i++) params_pc[4+i]=(float)((address>>(16*i))&65535u);
+         }
+@@ -14474,7 +14502,26 @@
+             memcpy(pc+26,&lamp_hits.address,8);
+             vk_full_barrier(cb);
+         }
++        uint64_t skinN=light_pair_window(frame);
++        float tone=fminf(.85f,fmaxf(0.f,gtao_env("SCARLET_SKIN_TONE",0)));
++        bool skinTrial=tone>0.f && skinN && frame>skinN && frame<=skinN+32 &&
++            !lamp && !pair && !gather && !room_active && world_relight && !pc[30] &&
++            pc[19]==3.f && pc[31]==.25f && pc[29]>=0 && decoded_material && world_night_weight<.10f;
++        bool skinAudit=skinTrial && frame==skinN+32 && gtao_env("LARECOMP_WORLD_ACTOR_PALETTE",0)==0.f;
++        if(tone>0.f && skinN && (frame==skinN||frame==skinN+1||frame==skinN+32))
++            LOG("[skin-tone] frame=%llu enabled=%d amount=%.3f\n",(unsigned long long)frame,skinTrial,tone);
++        if(skinAudit){
++            post_pass_ex(cb,"world_apply.frag",a,8,tb,NULL,false,NULL,7);
++            palette_pair[0]=post_image(98,w,h);
++            post_pass(cb,"bounce_view.frag",&lit,1,palette_pair[0],NULL,false);
++        }
++        if(skinTrial)pc[19]=3.f-.25f*tone;
+         post_pass_ex(cb,lamp?"world_apply_lamp.frag":"world_apply.frag",a,8,tb,NULL,false,NULL,pc[30]?0:7);
++        if(skinTrial)pc[19]=3.f;
++        if(skinAudit){
++            palette_pair[1]=post_image(99,w,h);
++            post_pass(cb,"bounce_view.frag",&lit,1,palette_pair[1],NULL,false);
++        }
+         if(lamp){ pc[19]=3.f;pc[26]=tb->width;pc[27]=tb->height; }
+         if (gather) {
+             gather_pair[1]=post_image(72,tb->width,tb->height);
+@@ -14980,7 +15027,12 @@
+             TexBackend *meter=post_image_f(48+k,1,1,VK_FORMAT_R32_SFLOAT);
+             VkImageView old=valid?post_view(post_image_f(49-k,1,1,VK_FORMAT_R32_SFLOAT)):target;
+             VkImageView samples[]={target,dnow,old};
+-            float controls[32]={key,3.f*night+1.5f*day,valid};
++            uint64_t lock=room_active ? 0 : light_pair_window(f);
++            bool hold=light_hold_ev(f,lock,valid);
++            if (lock && (f==lock || f==lock+32 || (f>lock && !valid)))
++                LOG("[pair-light] meter frame=%llu valid=%d hold=%d key=%.6f\n",
++                    (unsigned long long)f,(int)valid,(int)hold,key);
++            float controls[32]={key,3.f*night+1.5f*day,valid,hold};
+             post_pc_big=controls;
+             post_pass(vk_cmd(),"world_adapt.frag",samples,3,meter,NULL,false);
+             VkImageView gain=post_view(meter);
+--- a/runtime/nvn/vulkan/shaders.c
++++ b/runtime/nvn/vulkan/shaders.c
+@@ -509,6 +509,7 @@
+             "layout(push_constant) uniform Params {vec4 controls;} pc;\n"
+             "layout(location=0) out float ev;\n"
+             "void main(){\n"
++            "    if(pc.controls.w>.5){ev=texelFetch(prior,ivec2(0),0).r;return;}\n"
+             "    ivec2 size=textureSize(hdr,0);\n"
+             "    float sum=0.,count=0.;\n"
+             "    for(int y=0;y<18;y++)for(int x=0;x<32;x++){\n"
+@@ -2882,7 +2883,7 @@
+             "    uint model=(tag>>3u)&7u;\n"
+             "    if(model==2u || model==3u) packedValue.g=0.;\n"
+             "    // Preserve RGB including window classification in blue. A is local to the decoded material copy.\n"
+-            "    packedValue.a=tag==1u?1.:(tag==0u?.5:0.);\n"
++            "    packedValue.a=tag==1u?1.:(tag==0u?.5:(tag==21u?.125:0.));\n"
+             "    return packedValue;\n"
+             "}\n"
+             "void main(){\n"
+@@ -3214,6 +3215,19 @@
+             "        }\n"
+             "        vec3 direct=(diffuse*diffuseSun/3.14159265+spec)*pc.eye.rgb*(nl*v);\n"
+             "        vec3 indirect=diffuse*gi.rgb+reflected/max(glossWeight,.035);\n"
++            "        // Preserve luminance of the actual traced bounce independently at every\n"
++            "        // skin pixel. Keep sun, reflections, ambient occlusion and eye glints.\n"
++            "        if(pc.eye.w>2.5&&pc.eye.w<3.&&pc.opts.y>=0.&&abs(props.a-.125)<.003){\n"
++            "            vec3 y0=vec3(.2126,.7152,.0722);\n"
++            "            vec3 traced=diffuse*gi.rgb;\n"
++            "            float y=dot(traced,y0),value=dot(diffuse,y0);\n"
++            "            if(y>0.&&value>.001){\n"
++            "                vec3 palette=diffuse*(y/value);\n"
++            "                float softShade=1.-smoothstep(.055,.36,nl*v);\n"
++            "                float strength=clamp(4.*(3.-pc.eye.w),0.,.85)*softShade;\n"
++            "                indirect+=strength*(palette-traced);\n"
++            "            }\n"
++            "        }\n"
+             "        if(pc.opts.z<0.){\n"
+             "            vec3 Y=vec3(.2126,.7152,.0722);\n"
+             "            color=vec4(dot(indirect,Y)/max(dot(direct+indirect,Y),1e-6),0.,1.,1.);return;\n"

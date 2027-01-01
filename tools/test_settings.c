@@ -9,6 +9,10 @@ bool bind_settings_load(const char *key, const char *val) { (void)key; (void)val
 void bind_settings_save(FILE *file) { (void)file; }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "save-pt")) {
+        settings_load();
+        return settings_save_checked() ? 0 : 1;
+    }
     if (argc == 2 && !strcmp(argv[1], "install-dirs")) {
         settings_load();
         assert(!strcmp(g_settings.game_dir_violet, "/SSD A/Violet"));
@@ -177,6 +181,14 @@ int main(int argc, char **argv) {
         assert(g_settings.units == atoi(argv[2]) && g_settings.units_asked == (atoi(argv[2]) != 0));
         g_settings.units = atoi(argv[3]);
         g_settings.units_asked = atoi(argv[3]) != 0;  // (asked: absent = not yet, for older files too)
+        settings_save();
+        return 0;
+    }
+    if (argc == 4 && !strcmp(argv[1], "planar-only")) {
+        settings_load();
+        assert(g_settings.planar_only == atoi(argv[2]));
+        assert(g_settings.water_mode == 2);
+        g_settings.planar_only = atoi(argv[3]);
         settings_save();
         return 0;
     }

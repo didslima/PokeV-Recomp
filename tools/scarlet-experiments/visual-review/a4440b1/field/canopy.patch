@@ -1,0 +1,53 @@
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -8461,6 +8461,39 @@
+ // distances (per-batch records in memory). That distance, divided by the factor, moves every step that much farther:
+ // the game's own record values stay. The pass is found by its translation (the one line computing that distance, in
+ // a shader reading cb5[19]); the factor is read when it's translated - from the next start. LARECOMP_WORLD_DETAIL.
++
++static char *canopy_source(const char *src){
++    const char *entry="void main() {";
++    const char *first="r15 = as_u(((-as_f(r11)) + as_f(r4)) * 0.250000f);";
++    const char *cull="{ bool cmp = (as_f(r15) < as_f(r14)); bool pp = true;";
++    const char *tests[]={
++        "{ bool cmp = (as_f(r15) >= as_f(r14)); bool pp = true;",
++        "{ bool cmp = (as_f(r15) >= as_f(r6)); bool pp = true;",
++        "{ bool cmp = (as_f(r15) < as_f(r4)); bool pp = p0;",
++        "{ bool cmp = (as_f(r15) < as_f(r6)); bool pp = true;",
++        "{ bool cmp = (as_f(r15) >= as_f(r4)); bool pp = true;"};
++    const char *start=strstr(src,entry), *p=strstr(src,first), *q=strstr(src,cull);
++    if(!start||!p||!q||start>=p||p>=q||strstr(p+1,first)||strstr(q+1,cull)||
++       !strstr(src,"cb5[19][2]")||!strstr(src,"cb0[50][0]")||strstr(src,"constant_id"))return NULL;
++    const char *at=q;
++    for(int i=0;i<5;i++){
++        const char *run=strstr(at,tests[i]);
++        if(!run||strstr(run+1,tests[i]))return NULL;
++        if(!i)q=run;
++        at=run+1;
++    }
++    const char *head="";
++    const char *lod=
++       "{float u=as_f(r15); if(u>2.5 && u<96.){\n"
++       "    float expand=smoothstep(2.5,10.,u)*(1.-smoothstep(42.,96.,u));\n"
++       "    r15=as_u(u*(1.-.225*expand));}}\n    ";
++    size_t cap=strlen(src)+strlen(head)+strlen(lod)+1;
++    char *result=malloc(cap);
++    if(!result)return NULL;
++    int n=snprintf(result,cap,"%.*s%s%.*s%s%s",(int)(start-src),src,head,(int)(q-start),start,lod,q);
++    if(n<0||(size_t)n>=cap){free(result);return NULL;}
++    return result;
++}
+ static void world_detail_cs(ShaderInfo *si) {
+     extern int rt_sv_world_part(const char *part);
+     static const char pat[] = "r15 = as_u(((-as_f(r11)) + as_f(r4)));";
+@@ -8475,6 +8508,10 @@
+     memcpy(s, si->msl, head);
+     memcpy(s + head, rep, rl);
+     memcpy(s + head + rl, at + pl, n - head - pl + 1);
++    if(f==4 && ENV("SCARLET_CANOPY_LOD") && !strcmp(ENV("SCARLET_CANOPY_LOD"),"1")){
++        char *tier=canopy_source(s);
++        if(tier){free(s);s=tier;}
++    }
+     free(si->msl);  // (maxwell_free frees the new one)
+     si->msl = s;
+     LOG("[world] instanced culling / LOD pass: distances x%d\n", f);

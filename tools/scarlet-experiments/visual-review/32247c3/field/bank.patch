@@ -1,0 +1,202 @@
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -2418,7 +2418,7 @@
+     VkShaderModule gs;       // layered drawing without shaderOutputLayer (layer_gs.h); or NULL
+     bool capture_mixed;   // only allow known opaque materials on mixed passes
+     int stone;             // albedo slot for optional stone displacement
+-    bool surface_profile, hedge_program, inlay_program, mineral, lamp_program, lawn_program, road_program, plant_motion;
++    bool surface_profile, hedge_program, inlay_program, mineral, lamp_program, lawn_program, road_program, plant_motion, strata_program;
+     bool world_point, world_inline, world_probe, world_window, world_rain;
+     int world_kind, world_cutout;
+     bool harbor;
+@@ -2556,6 +2556,154 @@
+ 
+ static uint64_t hmix(uint64_t h, const void *p, size_t n);
+ 
++
++static char *strata_source(const char *src){
++    const char *entry="void main() {", *start=strstr(src,entry);
++    if(!start || !strstr(src,"uniform sampler2DArray t0;") ||
++       !strstr(src,"layout(location = 1) in vec4 v1;") || !strstr(src,"vec4 rscale[65]"))return NULL;
++    static const char funcs[]=
++    "\n"
++    "vec3 sodNormal(vec3 data){\n"
++    "    uvec3 b=uvec3(round(data*255.));\n"
++    "    vec2 e=vec2(b.x*16u+(b.y>>4),(b.y&15u)*256u+b.z)*(2./4095.)-1.;\n"
++    "    vec3 n=vec3(e,1.-dot(abs(e),vec2(1.)));\n"
++    "    n.xy+=mix(vec2(1),vec2(-1),greaterThanEqual(e,vec2(0)))*max(-n.z,0.);\n"
++    "    return normalize(n);\n"
++    "}\n"
++    "vec3 sodPack(vec3 n){\n"
++    "    vec2 e=n.xy/dot(abs(n),vec3(1));\n"
++    "    if(n.z<0.)e=(1.-abs(e.yx))*mix(vec2(-1),vec2(1),greaterThanEqual(e,vec2(0)));\n"
++    "    uvec2 b=uvec2(round(clamp(e*.5+.5,0.,1.)*4095.));\n"
++    "    return vec3(b.x>>4,((b.x&15u)<<4)|(b.y>>8),b.y&255u)/255.;\n"
++    "}\n"
++    "\n"
++    "// C1 compact support. Give neighbouring cells different lengths and\n"
++    "// lean directions without letting lobes cross a cell boundary. The\n"
++    "// height gradient is analytic and uses the same footprint as pigment.\n"
++    "vec4 lawnSprig(vec2 pos,mat2 rot,vec2 origin,float fp){\n"
++    "    vec2 grid=(rot*pos+origin)*vec2(6.7,2.95);\n"
++    "    uvec2 cell=uvec2(ivec2(floor(grid)));\n"
++    "    uint h=cell.x*0x9e3779b9u^cell.y*0x85ebca6bu;\n"
++    "    h^=h>>16;h*=0x846ca68bu;h^=h>>15;\n"
++    "    vec4 r=unpackUnorm4x8(h);\n"
++    "    vec2 delta=fract(grid)-.5-(r.xy-.5)*vec2(.16,.095);\n"
++    "    float lean=(r.w-.5)*.54;\n"
++    "    delta.x-=lean*delta.y;\n"
++    "    vec2 radius=vec2(.227+.073*r.z,.324+.112*r.x);\n"
++    "    vec2 t=delta/radius;\n"
++    "    float support=max(0.,1.-dot(t,t));\n"
++    "    float lobe=support*support;\n"
++    "    float filterWidth=fp*6.7/radius.x;\n"
++    "    float visibility=1./(1.+.42*filterWidth*filterWidth);\n"
++    "    float height=(.003+.0025*r.y);\n"
++    "    vec2 slope=4.*height*support*t/radius;\n"
++    "    slope.y-=slope.x*lean;\n"
++    "    slope=(slope*vec2(6.7,2.95))*rot;\n"
++    "    return visibility*vec4(slope,lobe*(.158+.36*(r.z-.5)+.37*t.y),lobe);\n"
++    "}\n"
++    "\n"
++    "float turfWeight(vec4 t) {\n"
++    "    if(min(t.z,t.w)<0. || abs(t.z+t.w-1.)>.0001)return 0.;\n"
++    "    ivec2 id=ivec2(round(t.xy*255.));\n"
++    "    return (id.x==0?t.z:0.)+(id.y==0?t.w:0.);\n"
++    "}\n"
++    "vec2 turfFraction(vec2 f, vec4 w, float rough, float fade) {\n"
++    "    // Gradient of the game's four-corner ST0 mask. At shared cell\n"
++    "    // boundaries normal displacement is zero and tangent slope agrees.\n"
++    "    vec2 g=vec2(mix(w.y-w.x,w.w-w.z,f.y),mix(w.z-w.x,w.w-w.y,f.x));\n"
++    "    float tooth=clamp((rough-.908)*13.,-1.,1.);\n"
++    "    return f+f*(1.-f)*g*(.58*tooth*fade);\n"
++    "}\n";
++    static const char init[]=
++    "\n"
++    "    vec4 tuft=vec4(0);\n"
++    "    float turfB=.908;\n"
++    "    vec2 turfFoot=fwidth(v1.xz);\n"
++    "    vec2 turfMix=vec2(0);\n";
++    static const char warp[]=
++    "\n"
++    "    if(rscale[8].x==7967.){\n"
++    "        float dist=length(v1.xz-uintBitsToFloat(cb5[19].xz));\n"
++    "        float fade=(1.-smoothstep(8.,18.,dist))*(1.-smoothstep(.012,.036,max(turfFoot.x,turfFoot.y)));\n"
++    "        float edge=min(min(v1.x-2000.,2500.-v1.x),min(v1.z+1000.,-500.-v1.z));\n"
++    "        turfMix=turfFraction(fract(vec2(as_f(r55),as_f(r54))),tuft,turfB,fade*smoothstep(2.,5.,edge));\n"
++    "        r2=as_u(turfMix.x);\n"
++    "    }\n";
++    const char *p=start+strlen(entry);
++    static const char blades[]=
++    "\n"
++    "    if(rscale[8].x==7967.){\n"
++    "        float dist=length(v1.xz-uintBitsToFloat(cb5[19].xz));\n"
++    "        float fp=max(turfFoot.x,turfFoot.y);\n"
++    "        float edge=min(min(v1.x-2000.,2500.-v1.x),min(v1.z+1000.,-500.-v1.z));\n"
++    "        float amount=mix(mix(tuft.x,tuft.y,turfMix.x),mix(tuft.z,tuft.w,turfMix.x),turfMix.y);\n"
++    "        float green=c1.g-max(c1.r,c1.b);\n"
++    "        float gate=smoothstep(.22,.91,amount)*smoothstep(.045,.127,green)*\n"
++    "          smoothstep(2.,5.,edge)*(1.-smoothstep(11.,22.,dist))*(1.-smoothstep(.021,.071,fp));\n"
++    "        vec3 n=sodNormal(c2.rgb);\n"
++    "        gate*=smoothstep(.56,.88,n.y);\n"
++    "        if(gate>.001){\n"
++    "            vec2 p=v1.xz-vec2(2250.,-750.);\n"
++    "            vec4 grass=lawnSprig(p,mat2(.8,.6,-.6,.8),vec2(.153,.704),fp)\n"
++    "                +lawnSprig(p,mat2(.28,-.96,.96,.28),vec2(.178,.318),fp)\n"
++    "                +lawnSprig(p,mat2(.96,-.28,.28,.96),vec2(.803,.139),fp)\n"
++    "                +lawnSprig(p,mat2(.6,-.8,.8,.6),vec2(.437,.511),fp);\n"
++    "            float mask=min(grass.w,1.);\n"
++    "            grass/=max(grass.w,1.);\n"
++    "            // Center on 4*integral of the average lobe, with matching\n"
++    "            // footprint loss in shadow and highlight. Keep the native\n"
++    "            // mask and native normal across grazing and material seams.\n"
++    "            float avg=.415/(1.+.42*(fp*25.4)*(fp*25.4));\n"
++    "            float pigment=clamp(grass.z-.162*avg,-.22,.31);\n"
++    "            c1.rgb*=1.+gate*(vec3(pigment)+vec3(.11,.014,-.085)*(mask-avg));\n"
++    "            c1.a=clamp(c1.a+gate*.032*(mask-avg),0.,1.);\n"
++    "            vec3 perturb=vec3(grass.x,0.,grass.y);\n"
++    "            perturb*=min(1.,.24*inversesqrt(max(.000001,dot(perturb,perturb))));\n"
++    "            vec3 v=normalize(uintBitsToFloat(cb5[19].xyz)-v1.xyz);\n"
++    "            c2.rgb=sodPack(normalize(n+perturb*gate*smoothstep(.095,.33,dot(n,v))));\n"
++    "        }\n"
++    "    }\n";
++    size_t cap=strlen(src)+sizeof funcs+sizeof init+sizeof warp+sizeof blades+2048;
++    char *result=malloc(cap);
++    if(!result)return NULL;
++    size_t w=snprintf(result,cap,"%.*s%s%s%s",(int)(start-src),src,funcs,entry,init);
++    int masks=0,norms=0;
++    while(1){
++        const char *at=strstr(p,"vec4 t = tex");
++        if(!at)break;
++        const char *e=strchr(at,';');if(!e || w>=cap)goto fail;
++        w+=snprintf(result+w,cap-w,"%.*s",(int)(e+1-p),p);
++        if(w>=cap)goto fail;
++        if(!strncmp(at,"vec4 t = texelFetch(t0,",strlen("vec4 t = texelFetch(t0,"))){
++            if(masks>=4)goto fail;
++            w+=snprintf(result+w,cap-w," tuft[%d]=turfWeight(t);",masks++);
++        }
++        if(!strncmp(at,"vec4 t = texture(t3,",strlen("vec4 t = texture(t3,"))){
++            const char *sel=strstr(at,"float(min(r");
++            if(!sel||sel>=e)goto fail;
++            unsigned reg;
++            if(sscanf(sel,"float(min(r%u,",&reg)!=1 || reg>89u)goto fail;
++            w+=snprintf(result+w,cap-w," if(r%u==0u)turfB=t.b;",reg);
++            norms++;
++        }
++        p=e+1;
++    }
++    const char *x="r2 = as_u((as_f(r55) + (-as_f(r2))));";
++    const char *y="r0 = as_u((as_f(r54) + (-as_f(r16))));";
++    const char *u=strstr(p,x),*v=strstr(p,y);
++    if(!u||!v||u>=v||masks!=4||norms!=8||w>=cap)goto fail;
++    u+=strlen(x);v+=strlen(y);
++    w+=snprintf(result+w,cap-w,"%.*s%s%.*s if(rscale[8].x==7967.)r0=as_u(turfMix.y);%s",
++        (int)(u-p),p,warp,(int)(v-u),u,v);
++    if(w>=cap)goto fail;
++    char *tail=strstr(result,"  c4[3] = as_f(r19);");
++    if(!tail || strstr(tail+1,"  c4[3] = as_f(r19);"))goto fail;
++    tail+=strlen("  c4[3] = as_f(r19);");
++    memmove(tail+strlen(blades),tail,strlen(tail)+1);
++    memcpy(tail,blades,strlen(blades));
++    return result;
++fail:free(result);return NULL;
++}
+ #include "surface_profile.h"
+ static pthread_once_t surface_once=PTHREAD_ONCE_INIT;
+ static void load_surface_profiles(void) {
+@@ -2902,6 +3050,15 @@
+                     free(text);
+                     if(spv){ p->lawn_program=true; p->surface_profile=true; return spv; }
+                 }
++            }
++        }
++        if(ENV("SCARLET_LAWN_BANK") && atoi(ENV("SCARLET_LAWN_BANK"))==1 &&
++           p->fi->ntex==5 && p->code[1] && p->cmax[1]>=0x230 &&
++           hmix(1469598103934665603ull,(const void *)(uintptr_t)(p->code[1]+0x30),0x200)==0x36be4e67b917a52eull){
++            char *text=strata_source(src);
++            if(text){
++                uint32_t *spv=vk_glsl_to_spirv(text,STAGE_FRAGMENT,name,words);free(text);
++                if(spv){ p->strata_program=true; p->surface_profile=true; return spv; }
+             }
+         }
+         bool hedge=p->fi->ntex==3 && p->code[1] && p->cmax[1]>=0x230 &&
+@@ -10469,6 +10626,19 @@
+             }
+         }
+     }
++    static const SurfaceProfile strata_flag={.value={7967.f}};
++    if(pr->strata_program && pr->surface_profile && pr->fi->ntex==5 && st.rt.ncolor==8 &&
++       (st.stencil_ref[0]&255)==0 && g_cur_fs_hash==0x36be4e67b917a52eull && !raster_discard){
++        const uint64_t keys[]={0x7fa4237ebebfa02eull,0x1d5f242f7b137c5cull,
++             0x6170ef76861a9914ull,0xe3b9a7d8c0d56651ull,0x846e2c9fe7f6e315ull};
++        bool valid=!profiles[2];
++        for(int i=0;i<5 && valid;i++){
++            NvnTexture *t=FTEX(i);
++            const TexBackend *b=t?t->backend:NULL;
++            if(!b || b->data_hash!=keys[i]) valid=false;
++        }
++        if(valid)profiles[2]=&strata_flag;
++    }
+     // The hedge and several props share a program. Soften only the original
+     // hedge BC5 slopes and keep the native opacity, UVs and mip selection.
+     if (pr->hedge_program && pr->surface_profile && pr->fi->ntex==3 && st.rt.ncolor==8 &&

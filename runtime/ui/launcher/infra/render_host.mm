@@ -1,4 +1,5 @@
 #include "render_host.h"
+#include "../../window_mode.h"
 #include "texture_store.h"
 #include "utf8_path.h"
 #include "window_fit.h"
@@ -395,7 +396,7 @@ void RenderHost::shutdown(bool apply_fullscreen_on_play) {
 
     if (apply_fullscreen_on_play && win_ && g_settings.fullscreen &&
         !std::getenv("LARECOMP_WINDOW") && !std::getenv("LARECOMP_HIDDEN")) {
-        SDL_SetWindowFullscreen(win_, true);
+        game_window_fullscreen(win_, true);
     }
     if (win_) SDL_SetWindowMinimumSize(win_, 0, 0);  // (the start screen's: the game's window may be any size)
 

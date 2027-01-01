@@ -1,0 +1,236 @@
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -2407,7 +2407,7 @@
+     VkShaderModule gs;       // layered drawing without shaderOutputLayer (layer_gs.h); or NULL
+     bool capture_mixed;   // only allow known opaque materials on mixed passes
+     int stone;             // albedo slot for optional stone displacement
+-    bool surface_profile, hedge_program, inlay_program, mineral, lamp_program, lawn_program;
++    bool surface_profile, hedge_program, inlay_program, mineral, lamp_program, lawn_program, plant_motion;
+     bool world_point, world_inline, world_probe, world_window, world_rain;
+     int world_kind, world_cutout;
+     uint8_t grass_cluster;
+@@ -2919,7 +2919,8 @@
+         char *cluster = NULL;
+         const char *clumps = ENV("LARECOMP_WORLD_GRASS_CLUSTERS");
+         int layers = clumps ? atoi(clumps) : 0;
+-        if (p->capture_slots == 9 && p->world_kind == 5 && p->vi->out_mask == 15 &&
++        if (p->plant_motion)layers=2;
++        if (p->capture_slots == 9 && ((p->world_kind == 5 && p->vi->out_mask == 15) || p->plant_motion) &&
+             (p->vi->cbuf_mask & 0x3f0u) == 0x3f0u && layers > 0)
+             cluster = grass_cluster_vertex(p->vi->msl, layers >= 2);
+         char *vs = p->world_cutout==WORLD_RIDGE ? world_ridge_vertex(p->vi->msl) :
+@@ -3270,6 +3271,14 @@
+             if ((foliage || cascade) && hash!=0xc79ca6d14538aa7eull && (p->vi->out_mask & 1) &&
+                 strstr(p->fi->msl,binding) && (!transform || strstr(p->fi->msl,"cb8[1]")))
+                 p->world_cutout = world_coverage(p->fi->msl,slot+1+(transform?3:0));
++            // Match the exact wind scroll, interaction and instancing
++            // layout. No skinned meshes or indirect compute culling.
++            p->plant_motion=(hash==0x43c5602763354e94ull || hash==0x5aac009b4db97cc1ull) &&
++                p->world_kind==1 && !p->vi->uses_gmem && p->vi->out_mask==47 &&
++                (p->vi->cbuf_mask&0x3f0u)==0x3f0u && (p->vi->cbuf_mask&0x3fc00u)==0u &&
++                strstr(p->vi->msl,"cb4[55][3]") && strstr(p->vi->msl,"cb4[54][0]") &&
++                strstr(p->vi->msl,"cb4[56][0]") && strstr(p->vi->msl,"gl_InstanceIndex") &&
++                meadow_enabled();
+             // The sparse cliff variant reads two normal channels from t3.
+             // Its first color layer uses t1 and the cb8[1] UV transform.
+             if (hash == 0x3d29d0c7102a6831ull && p->vi->out_mask == 61 &&
+@@ -10768,10 +10777,30 @@
+     bool cluster = pr->grass_cluster && pr->capture_slots == 9 && nruns == 1 && !raster_discard &&
+                    !(g_ind_gpu && ind_ok) && st.rt.ncolor >= 4 && (st.stencil_ref[0]&255) == 1 &&
+                    base_inst < 4096 && inst && inst <= 4096 - base_inst && use_index &&
+-                   (icount == 18 || icount == 42);
++                   (pr->plant_motion ? ((icount==36 || icount==582) && inst*icount<=16384u) : (icount == 18 || icount == 42));
+     if (cluster) {
+         for (int s=0; s<17; s++)
+             if ((vl.used_streams & (1u<<s)) && vl.divisor[s]) cluster = false;
++        // Preserve the named layers, and limit the alternate understory to
++        // live Starter grass roots. Unidentified wind draws never get copies.
++        if (cluster && meadow_enabled()) {
++            NvnTexture *tex=pr->fi->ntex ? shader_texture_object(1,&pr->fi->tex[0]) : NULL;
++            const TexBackend *b=tex?tex->backend:NULL;
++            uint64_t key=b?b->data_hash:0;
++            const TexBackend *be[3]={b,NULL,NULL};
++            for(int j=1;j<3 && j<(int)pr->fi->ntex;j++){
++                NvnTexture *map=shader_texture_object(1,&pr->fi->tex[j]);
++                if(map)be[j]=map->backend;
++            }
++            // Exact alpha-card pairs only. The same program also draws flowers and bushes.
++            bool grass=icount==36 && pr->fi->ntex==2 && key==0xf2ce55313e848d5aull &&
++                g_cur_fs_hash==0x43c5602763354e94ull && be[1] && be[1]->data_hash==0xbef99167f5692d0bull;
++            bool plume=icount==582 && pr->fi->ntex==3 && key==0x17d93f5fce86b37aull &&
++                g_cur_fs_hash==0x5aac009b4db97cc1ull && be[1] && be[1]->data_hash==0x52a64c83a30ce907ull &&
++                be[2] && be[2]->data_hash==0x086d54d51263180full;
++            cluster=st.rt.ncolor==8 && pr->plant_motion && capture_row[2]==447.f && topo==3 &&
++                    (grass||plume);
++        }
+     }
+     if (nruns == 1 && !raster_discard) {  // (the characters' draws, kept to be drawn again into the motion vectors)
+         MvDrawCall dc = {.kind = g_ind_gpu && ind_ok ? 2 : use_index ? 1 : 0, .indexed = indexed, .cluster = cluster ? pr->grass_cluster : 0};
+@@ -17652,6 +17681,11 @@
+     // Scarlet's tall and short grass use different vertex addresses.
+     // Identify the captured grass material and its wind/instance layout.
+     // An explicit LARECOMP_OBJMV_WIND list still overrides discovery.
++    // Reuse the current instance lists and their matching per-batch
++    // constants. Only the camera (5) and wind (4) belong to the previous
++    // frame. Instance order and the visible batch can change each frame.
++    if (mo_wind_auto && pr->capture_slots==9 && pr->plant_motion)
++        return (1u<<31) | 0x3c0u;
+     if (mo_wind_auto && pr->capture_slots==9 && pr->world_kind==5 &&
+         pr->vi && (pr->vi->cbuf_mask&0x3f0u)==0x3f0u)
+         return (1u<<31) | (1u<<9) | (1u<<6);
+@@ -17696,6 +17730,8 @@
+     bool pvd = mo_pv_draw;  // (a menu's character / Pokémon image, pv_*: its own motion image, objmv_replay_pv)
+     if (gmem || !objmv_on() || !(pvd || fsr2_scene_pass())) return;
+     uint32_t wkeep = mo_wind_keep(pr);
++    if(pr->plant_motion && mo_wind_auto &&
++       (!dc->cluster || (st.stencil_ref[0]&255)!=1 || st.rt.ncolor!=8 || dc->kind==2))return;
+     bool wind = wkeep != 0;
+     if (!wind) {
+         if (!xm_buf || !st.nstream || ss.vb[0] != xm_buf || !(ss.vb_known & 1) || st.stream[0][0] != 12 || st.stream[0][1]) return;
+@@ -17741,6 +17777,21 @@
+         uint64_t key = v0.addr ^ ((uint64_t)(uintptr_t)pr * 0x9E3779B97F4A7C15ull) ^ (k * 0xC2B2AE3D27D4EB4Full);
+         MvCbuf *c = mo_cbuf(key ? key : 1, f);
+         if (!c) break;
++        // A swath of flowers can reuse one mesh over many draws. Our
++        // only previous state is camera and weather. If their data is
++        // identical, avoid using another slot in the actor draw table.
++        if(pr->plant_motion && mo_wind_auto && c->frame[cur]==f &&
++           c->mask==mask && c->size==v0.size && (mask & ~wkeep)==0x30u){
++            bool same=true;
++            for(int j=4;j<=5;j++){
++                Range u=st.ubuf[0][j-3];
++                if(!u.addr||!u.size||u.size>65536||c->len[cur][j]!=u.size||
++                   memcmp((const void *)(uintptr_t)u.addr,c->data[cur][j],u.size)){
++                    same=false;break;
++                }
++            }
++            if(same){e=c;break;}
++        }
+         if (c->frame[cur] != f) { e = c; break; }  // (the first of the pair's entries not taken yet this frame)
+     }
+     if (!e) {
+--- a/runtime/nvn/vulkan/ray_capture.c
++++ b/runtime/nvn/vulkan/ray_capture.c
+@@ -371,6 +371,16 @@
+     char tail[sizeof prefix + sizeof inverse_camera + sizeof projection + sizeof columns + 64];
+     snprintf(tail,sizeof tail,"%s%s%s%s}\n",ridge ? projection : "",prefix,
+              terrain ? "world=vec4(v1.xyz,1.);\n" : inverse_camera,ridge ? columns : "");
++    if(strstr(source,"meadowFlex") && strstr(source,"float cover=")){
++        const char *key="objectKey=row.x>0.?";
++        const char *m=strstr(tail,key);
++        if(!m)return NULL;
++        const char *marker="(uint(gl_InstanceIndex)&65536u)==0u&&";
++        size_t pos=(size_t)(m-tail)+strlen("objectKey=");
++        if(strlen(tail)+strlen(marker)>=sizeof tail)return NULL;
++        memmove(tail+pos+strlen(marker),tail+pos,strlen(tail+pos)+1);
++        memcpy(tail+pos,marker,strlen(marker));
++    }
+     return shell_wrap(source,tail);
+ }
+ 
+--- a/runtime/nvn/vulkan/grass.h
++++ b/runtime/nvn/vulkan/grass.h
+@@ -12,3 +12,9 @@
+                    char **out_vert, char **out_frag);
+ const char *grass_geometry(void);
+ char *shell_wrap(const char *source, const char *tail);
++
++#include <stdlib.h>
++static inline bool meadow_enabled(void) {
++    const char *v=getenv("SCARLET_UNDERSTORY"), *legacy=getenv("LARECOMP_WORLD_GRASS_CLUSTERS");
++    return v && atoi(v)==1 && (!legacy || atoi(legacy)==0);
++}
+--- a/runtime/nvn/vulkan/grass.c
++++ b/runtime/nvn/vulkan/grass.c
+@@ -31,11 +31,34 @@
+     // Smooth two-metre patches vary the fill of neighbouring copies. Use the
+     // unshifted CB9 root for both layers, so neither the camera nor wind can
+     // swim through the pattern. Their offset radii stay inside the old bounds.
+-    char extra[2560];
++    char extra[4096];
++    // CB5[4:8] is the guest's rigid world-to-view transform. Recover
++    // eye XZ from its columns once per root. Every vertex of a culled
++    // copy collapses to the same point, including in the motion replay.
++    // The added rings are represented as clipped, degenerate primitives
++    // outside the near range. Negative w also rejects crossing frames in
++    // the motion pass. This leaves the original root completely unchanged.
++    const char *near_gate=meadow_enabled() ?
++        "        vec3 tr=uintBitsToFloat(cb5[7].xyz);\n"
++        "        vec2 eye=-vec2(dot(tr,uintBitsToFloat(cb5[4].xyz)),dot(tr,uintBitsToFloat(cb5[6].xyz)));\n"
++        "        float cover=1.-smoothstep(9.,19.,distance(root,eye));\n"
++        "        if(!(cover>0.)){\n"
++        "            gl_Position=vec4(0.,0.,0.,-1.);v0=v1=v2=v3=v5=vec4(0.);return;\n"
++        "        }\n" : "";
++    const char *meadow=meadow_enabled() ?
++        "        float summer=(.69*growth+.31*float(key&65535u)/65535.);\n"
++        "        meadowFlex=.84+.35*float(key>>16)/65535.;\n"
++        "        meadowDye=mix(vec3(1.09,.98,.90),vec3(.92,1.04,1.02),summer);\n"
++        "        radius=(radius+.067)*cover;\n"
++        "        clusterBlade.xz*=1.02;\n"
++        "        clusterBlade.xz+=clusterBlade.y*(.018+.056*growth)*direction;\n"
++        "        clusterBlade.y*=.89;clusterBlade.xyz*=cover;\n" : "";
+     int len = snprintf(extra, sizeof extra,
+         "\n    vec4 clusterBlade=a0;\n"
++        "    float meadowFlex=1.;vec3 meadowDye=vec3(1);\n"
+         "    if ((uint(gl_InstanceIndex)&65536u)!=0u) {\n"
+         "        vec2 root=vec2(as_f(r%u),as_f(r%u));\n"
++        "%s"
+         "        vec2 grid=root*.47;\n"
+         "        uvec2 cell=uvec2(ivec2(floor(grid)));\n"
+         "        uvec4 h=((cell.x+uvec4(0,1,0,1))*0x9e3779b9u)^((cell.y+uvec4(0,0,1,1))*0x85ebca6bu);\n"
+@@ -51,22 +74,23 @@
+         "        bool shortLayer=(uint(gl_InstanceIndex)&131072u)!=0u;\n"
+         "        if (shortLayer) key^=0x9e3779b9u;\n"
+         "        key^=key>>16; key*=0x846ca68bu; key^=key>>16;\n"
+-        "        clusterBlade.y*=.44+.24*growth+.26*float(key&65535u)/65535.;\n"
+-        "        clusterBlade.xz*=.60+.25*growth+.09*float(key>>16)/65535.;\n"
++        "        clusterBlade.y*=.61+.19*growth+.21*float(key&65535u)/65535.;\n"
++        "        clusterBlade.xz*=.73+.16*growth+.09*float(key>>16)/65535.;\n"
+         "        if (shortLayer) {\n"
+         "            angle+=2.05+.72*float((key>>8)&255u)/255.;\n"
+         "            radius=.25-radius;\n"
+-        "            clusterBlade.y*=.63;\n"
++        "            clusterBlade.y*=.81;\n"
+         "            clusterBlade.xz*=.92;\n"
+         "        }\n"
+         "        vec2 direction=vec2(cos(angle),sin(angle));\n"
+         "        if (%s) {\n"
+-        "            clusterBlade.xz*=.73;\n"
+-        "            clusterBlade.xz+=clusterBlade.y*(shortLayer?.40:.285)*direction;\n"
++        "            clusterBlade.xz*=.98;\n"
++        "            clusterBlade.xz+=clusterBlade.y*(shortLayer?.235:.125)*direction;\n"
+         "        }\n"
++        "%s"
+         "        r%u=as_u(root.x+direction.x*radius);\n"
+         "        r%u=as_u(root.y+direction.y*radius);\n"
+-        "    }\n#define a0 clusterBlade\n", x, z, x, z, dense ? "true" : "false", x, z);
++        "    }\n#define a0 clusterBlade\n", x, z, near_gate, x, z, dense ? "true" : "false", meadow, x, z);
+     if (len <= 0 || (size_t)len >= sizeof extra) return NULL;
+     static const char undo[] = "\n#undef a0\n";
+     char *result = malloc(strlen(source) + sizeof remap + sizeof extra + sizeof undo);
+@@ -81,6 +105,25 @@
+     memcpy(result + off, extra, (size_t)len);
+     memcpy(result + off + len, end, strlen(end));
+     memcpy(result + off + len + strlen(end), undo, sizeof undo);
++    if(meadow_enabled()){
++        // Adjust the native gust gain before the guest normalizes the
++        // complete bend. Preserve the movement of each parent and use the
++        // same coefficient in the previous-frame replay.
++        const char *gain="as_f(cb7[12][1])";
++        const char *insert="(as_f(cb7[12][1])*meadowFlex)";
++        const char *dye="    if((uint(gl_InstanceIndex)&65536u)!=0u)v5.xyz*=meadowDye;\n";
++        char *atGain=strstr(result,gain),*tail=strstr(result,"    break;\n  } while (false);");
++        if(!atGain || !tail || atGain>tail || strstr(atGain+strlen(gain),gain) ||
++           !strstr(result,"v5[2] = ") || !strstr(result,"v5[0] = ")){free(result);return NULL;}
++        size_t cap=strlen(result)+strlen(insert)+strlen(dye)+4;
++        char *s=malloc(cap);
++        if(!s){free(result);return NULL;}
++        const char *rest=atGain+strlen(gain);
++        int n=snprintf(s,cap,"%.*s%s%.*s%s%s",(int)(atGain-result),result,insert,(int)(tail-rest),rest,dye,tail);
++        free(result);
++        if(n<0 || (size_t)n>=cap){free(s);return NULL;}
++        return s;
++    }
+     return result;
+ }
+ 

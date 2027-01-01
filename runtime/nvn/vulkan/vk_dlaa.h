@@ -9,6 +9,17 @@
 // F1 > Video > Temporal anti-aliasing DLAA, as it was when the game started (NGX needs its extensions at device
 // creation, so a change applies after a restart); LARECOMP_DLAA=0 / 1 overrides it
 bool vk_dlaa_wanted(void);
+
+// Native-resolution HDR Ray Reconstruction. Keep DLAA history independent.
+typedef struct {
+    VkImage image[3]; // world normal + roughness, diffuse albedo, specular albedo
+    VkImageView view[3];
+    VkImage hit;
+    VkImageView hit_view;
+    float world_to_view[16], view_to_clip[16];
+} VkRrGuides;
+bool vk_rr_available(void);
+bool vk_rr_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f, VkRrGuides *guides);
 // The instance / device extensions NGX asks for, added to ext (n of them so far, room for max)
 void vk_dlaa_instance_exts(const char **ext, uint32_t *n, uint32_t max);
 void vk_dlaa_device_exts(VkInstance inst, VkPhysicalDevice phys, const VkExtensionProperties *have, uint32_t nhave, const char **ext, uint32_t *n, uint32_t max);
@@ -16,6 +27,8 @@ void vk_dlaa_device_exts(VkInstance inst, VkPhysicalDevice phys, const VkExtensi
 void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev);
 // NGX is up and DLSS can run on this GPU
 bool vk_dlaa_available(void);
+bool vk_nr_available(void);
+bool vk_nr_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *frame);
 // ... and DLSS feature `slot` (1, 2: exec.c pv_resolve's) didn't fail to be made this run (false: it's not tried again)
 bool vk_dlaa_slot_usable(int slot);
 // DLAA can also resolve the scene's light before the game's post-processing (false once its HDR feature failed: the

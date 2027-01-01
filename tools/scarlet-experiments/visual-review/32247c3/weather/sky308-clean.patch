@@ -1,0 +1,105 @@
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -15148,11 +15148,19 @@
+                 int saved_count=post_nearest_count;
+                 post_pc_big=pc_sky;
+                 post_nearest_count=3;
+-                TexBackend *curve=post_image_f(73,tb->width,tb->height,VK_FORMAT_R16_SFLOAT);
+-                VkImageView inputs[]={target,dnow,dpre};
+-                post_pass(vk_cmd(),"world_sky_stops.frag",inputs,3,curve,NULL,false);
+-                VkImageView adjustment=post_view(curve);
+-                post_pass_ex(vk_cmd(),"world_gain.frag",&adjustment,1,tb,NULL,false,NULL,3);
++                if(gtao_env("LARECOMP_WORLD_PAINT_SKY",0)>0.f){
++                    TexBackend *canvas=post_image_f(103,tb->width,tb->height,VK_FORMAT_R16G16B16A16_SFLOAT);
++                    VkImageView inputs[]={target,dnow,dpre};
++                    post_pass(vk_cmd(),"world_paint_sky.frag",inputs,3,canvas,NULL,false);
++                    VkImageView overlay=post_view(canvas);
++                    post_pass_ex(vk_cmd(),"world_led_apply.frag",&overlay,1,tb,NULL,false,NULL,5);
++                } else {
++                    TexBackend *curve=post_image_f(73,tb->width,tb->height,VK_FORMAT_R16_SFLOAT);
++                    VkImageView inputs[]={target,dnow,dpre};
++                    post_pass(vk_cmd(),"world_sky_stops.frag",inputs,3,curve,NULL,false);
++                    VkImageView adjustment=post_view(curve);
++                    post_pass_ex(vk_cmd(),"world_gain.frag",&adjustment,1,tb,NULL,false,NULL,3);
++                }
+                 post_pc_big=prev_pc;
+                 post_nearest_count=saved_count;
+             }
+--- a/runtime/nvn/vulkan/shaders.c
++++ b/runtime/nvn/vulkan/shaders.c
+@@ -746,6 +746,75 @@
+             "    uvec3 b=uvec3(round(texelFetch(normalTex,p,0).rgb*255.));\n"
+             "    vec3 n=normalOf(vec2(b.x*16u+(b.y>>4),(b.y&15u)*256u+b.z)*(2./4095.)-1.);\n"
+             "    weight=smoothstep(.64,.90,n.y)*(1.-smoothstep(.38,.58,rough));\n"
++            "}\n";
++    }
++    if (!strcmp(name, "world_paint_sky.frag")) {
++        *stage = STAGE_FRAGMENT;
++        return
++            "#version 460\n"
++            "layout(binding=0) uniform sampler2D hdr;\n"
++            "layout(binding=1) uniform sampler2D nowDepth;\n"
++            "layout(binding=2) uniform sampler2D preDepth;\n"
++            "layout(push_constant) uniform Params {mat4 invVP;vec4 eye;vec4 sun;vec4 dims;vec4 opts;} pc;\n"
++            "layout(location=0) out vec4 paint;\n"
++            "const vec3 luma=vec3(.2126,.7152,.0722);\n"
++            "bool skyAt(ivec2 p){\n"
++            "    return texelFetch(nowDepth,p,0).r==0. && texelFetch(preDepth,p,0).r==0.;\n"
++            "}\n"
++            "float field(ivec2 p,ivec2 dim,float center){\n"
++            "    p=clamp(p,ivec2(0),dim-1);\n"
++            "    if(!skyAt(p))return center;\n"
++            "    return log2(max(1.e-4,dot(texelFetch(hdr,p,0).rgb,luma)));\n"
++            "}\n"
++            "void main(){\n"
++            "    paint=vec4(0.);\n"
++            "    ivec2 dim=textureSize(hdr,0),p=ivec2(gl_FragCoord.xy);\n"
++            "    if(any(notEqual(textureSize(nowDepth,0),dim))||any(notEqual(textureSize(preDepth,0),dim)))return;\n"
++            "    if(!skyAt(p))return;\n"
++            "    vec2 uv=gl_FragCoord.xy/vec2(dim);\n"
++            "    vec4 h=pc.invVP*vec4((uv*2.-1.)*vec2(1,-1),0.,1.);\n"
++            "    vec3 D=normalize(h.xyz-h.w*pc.eye.xyz);\n"
++            "    vec3 L=normalize(pc.sun.xyz);\n"
++            "    float shield=max(.022,pc.opts.x*3.);\n"
++            "    float dome=pc.opts.y*smoothstep(shield,shield+.045,length(D-L))*smoothstep(.035,.145,D.y);\n"
++            "    if(dome<=0.)return;\n"
++            "    vec3 src=max(vec3(0.),texelFetch(hdr,p,0).rgb);\n"
++            "    float peak=max(src.r,max(src.g,src.b));\n"
++            "    if(peak<=0.)return;\n"
++            "    float low=min(src.r,min(src.g,src.b));\n"
++            "    float exposure=dome*smoothstep(.55,.83,low/peak);\n"
++            "    float excess=max(0.,peak-pc.opts.z);\n"
++            "    float roll=pc.opts.z+excess/(1.+excess/pc.opts.w);\n"
++            "    vec3 base=src*mix(1.,min(1.,roll/peak),exposure);\n"
++            "    // Keep twilight, strongly colored effects, the solar disk and the horizon.\n"
++            "    float brush=dome*smoothstep(.055,.185,D.y)*smoothstep(.13,.41,L.y)\n"
++            "                *smoothstep(.32,.54,low/peak)*(1.-smoothstep(3.,7.,peak));\n"
++            "    paint=vec4(base,1.);\n"
++            "    if(brush<=0.)return;\n"
++            "    // Broad local gradients only; never use terrain to sharpen a cloud.\n"
++            "    ivec2 dx=ivec2(max(1,int(round(4.*float(dim.y)/1080.))),0);\n"
++            "    float center=log2(max(1.e-4,dot(src,luma)));\n"
++            "    float surround=.25*(field(p+dx,dim,center)+field(p-dx,dim,center)\n"
++            "                      +field(p+dx.yx,dim,center)+field(p-dx.yx,dim,center));\n"
++            "    float accent=.075*clamp((center-surround)*2.,-1.,1.);\n"
++            "    float y=max(1.e-4,dot(base,luma));\n"
++            "    // Blue air has both G and B above R. Cool cloud bases have G near R.\n"
++            "    float sky=smoothstep(.042,.180,(base.g-base.r)/y);\n"
++            "    float planes=.37+.15*smoothstep(.34,.55,y)+.215*smoothstep(.535,.72,y)\n"
++            "                +.18*smoothstep(.74,.91,y)+.058*smoothstep(.91,1.12,y);\n"
++            "    float tone=mix(y,planes,(.68-.34*smoothstep(.66,.91,y))*smoothstep(.26,.42,y));\n"
++            "    float direct=smoothstep(.51,.81,tone+.21*(base.r-base.b));\n"
++            "    vec3 cool=mix(vec3(.755,.855,1.35),vec3(.93,.91,1.19),smoothstep(.41,.61,tone));\n"
++            "    vec3 ivory=mix(vec3(1.082,1.,.803),vec3(1.038,1.,.911),smoothstep(.80,1.,tone));\n"
++            "    vec3 tint=mix(cool,ivory,direct);\n"
++            "    vec3 cloud=tone*tint+.34*(base-y);\n"
++            "    vec3 clearSky=base*vec3(.54,.835,1.155);\n"
++            "    vec3 color=mix(cloud,clearSky,sky)*exp2(accent);\n"
++            "    // Ease luminous rims into the shoulder without boosting white clipping.\n"
++            "    float top=max(color.r,max(color.g,color.b));\n"
++            "    float t=max(0.,top-.91);\n"
++            "    color*=min(1.,(.91+t/(1.+t/.385))/max(1.e-4,top));\n"
++            "    paint.rgb=mix(base,max(color,vec3(0.)),brush*(.94-.36*smoothstep(.76,1.08,y)));\n"
+             "}\n";
+     }
+     if (!strcmp(name, "world_sky_stops.frag")) {

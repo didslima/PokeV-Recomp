@@ -1,0 +1,124 @@
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -2919,6 +2919,7 @@
+         char *cluster = NULL;
+         const char *clumps = ENV("LARECOMP_WORLD_GRASS_CLUSTERS");
+         int layers = clumps ? atoi(clumps) : 0;
++        if (!layers && ENV("SCARLET_MEADOW") && atoi(ENV("SCARLET_MEADOW"))==1) layers=1;
+         if (p->capture_slots == 9 && p->world_kind == 5 && p->vi->out_mask == 15 &&
+             (p->vi->cbuf_mask & 0x3f0u) == 0x3f0u && layers > 0)
+             cluster = grass_cluster_vertex(p->vi->msl, layers >= 2);
+@@ -10772,6 +10773,16 @@
+     if (cluster) {
+         for (int s=0; s<17; s++)
+             if ((vl.used_streams & (1u<<s)) && vl.divisor[s]) cluster = false;
++        // Preserve the named layers, and limit the alternate understory to
++        // live Starter grass roots. Unidentified wind draws never get copies.
++        if (cluster && meadow_enabled()) {
++            NvnTexture *tex=pr->fi->ntex ? shader_texture_object(1,&pr->fi->tex[0]) : NULL;
++            const TexBackend *b=tex?tex->backend:NULL;
++            uint64_t key=b?b->data_hash:0;
++            cluster=st.rt.ncolor==8 && g_cur_fs_hash==0x3f511ba3c85ab509ull &&
++                ((icount==42 && (key==0x5f6f8e7cfd5e06f3ull || key==0xf969ce440ab6ed1dull)) ||
++                 (icount==18 && key==0xe6503d4369b993afull));
++        }
+     }
+     if (nruns == 1 && !raster_discard) {  // (the characters' draws, kept to be drawn again into the motion vectors)
+         MvDrawCall dc = {.kind = g_ind_gpu && ind_ok ? 2 : use_index ? 1 : 0, .indexed = indexed, .cluster = cluster ? pr->grass_cluster : 0};
+--- a/runtime/nvn/vulkan/ray_capture.c
++++ b/runtime/nvn/vulkan/ray_capture.c
+@@ -371,6 +371,16 @@
+     char tail[sizeof prefix + sizeof inverse_camera + sizeof projection + sizeof columns + 64];
+     snprintf(tail,sizeof tail,"%s%s%s%s}\n",ridge ? projection : "",prefix,
+              terrain ? "world=vec4(v1.xyz,1.);\n" : inverse_camera,ridge ? columns : "");
++    if(strstr(source,"meadowFlex") && strstr(source,"float cover=")){
++        const char *key="objectKey=row.x>0.?";
++        const char *m=strstr(tail,key);
++        if(!m)return NULL;
++        const char *marker="(uint(gl_InstanceIndex)&65536u)==0u&&";
++        size_t pos=(size_t)(m-tail)+strlen("objectKey=");
++        if(strlen(tail)+strlen(marker)>=sizeof tail)return NULL;
++        memmove(tail+pos+strlen(marker),tail+pos,strlen(tail+pos)+1);
++        memcpy(tail+pos,marker,strlen(marker));
++    }
+     return shell_wrap(source,tail);
+ }
+ 
+--- a/runtime/nvn/vulkan/grass.h
++++ b/runtime/nvn/vulkan/grass.h
+@@ -12,3 +12,9 @@
+                    char **out_vert, char **out_frag);
+ const char *grass_geometry(void);
+ char *shell_wrap(const char *source, const char *tail);
++
++#include <stdlib.h>
++static inline bool meadow_enabled(void) {
++    const char *v=getenv("SCARLET_MEADOW"), *legacy=getenv("LARECOMP_WORLD_GRASS_CLUSTERS");
++    return v && atoi(v)==1 && (!legacy || atoi(legacy)==0);
++}
+--- a/runtime/nvn/vulkan/grass.c
++++ b/runtime/nvn/vulkan/grass.c
+@@ -31,9 +31,24 @@
+     // Smooth two-metre patches vary the fill of neighbouring copies. Use the
+     // unshifted CB9 root for both layers, so neither the camera nor wind can
+     // swim through the pattern. Their offset radii stay inside the old bounds.
+-    char extra[2560];
++    char extra[4096];
++    // CB5[4:8] is the guest's rigid world-to-view transform. Recover
++    // eye XZ from its columns once per root. Every vertex of a culled
++    // copy collapses to the same point, including in the motion replay.
++    const char *meadow=meadow_enabled() ?
++        "        vec3 tr=uintBitsToFloat(cb5[7].xyz);\n"
++        "        vec2 eye=-vec2(dot(tr,uintBitsToFloat(cb5[4].xyz)),dot(tr,uintBitsToFloat(cb5[6].xyz)));\n"
++        "        float cover=1.-smoothstep(7.,14.,distance(root,eye));\n"
++        "        float summer=(.69*growth+.31*float(key&65535u)/65535.);\n"
++        "        meadowFlex=.84+.35*float(key>>16)/65535.;\n"
++        "        meadowDye=mix(vec3(1.09,.98,.90),vec3(.92,1.04,1.02),summer);\n"
++        "        radius=(radius-.024)*cover;\n"
++        "        clusterBlade.xz*=1.02;\n"
++        "        clusterBlade.xz+=clusterBlade.y*(.085+.12*growth)*direction;\n"
++        "        clusterBlade.y*=1.075;clusterBlade.xyz*=cover;\n" : "";
+     int len = snprintf(extra, sizeof extra,
+         "\n    vec4 clusterBlade=a0;\n"
++        "    float meadowFlex=1.;vec3 meadowDye=vec3(1);\n"
+         "    if ((uint(gl_InstanceIndex)&65536u)!=0u) {\n"
+         "        vec2 root=vec2(as_f(r%u),as_f(r%u));\n"
+         "        vec2 grid=root*.47;\n"
+@@ -64,9 +79,10 @@
+         "            clusterBlade.xz*=.73;\n"
+         "            clusterBlade.xz+=clusterBlade.y*(shortLayer?.40:.285)*direction;\n"
+         "        }\n"
++        "%s"
+         "        r%u=as_u(root.x+direction.x*radius);\n"
+         "        r%u=as_u(root.y+direction.y*radius);\n"
+-        "    }\n#define a0 clusterBlade\n", x, z, x, z, dense ? "true" : "false", x, z);
++        "    }\n#define a0 clusterBlade\n", x, z, x, z, dense ? "true" : "false", meadow, x, z);
+     if (len <= 0 || (size_t)len >= sizeof extra) return NULL;
+     static const char undo[] = "\n#undef a0\n";
+     char *result = malloc(strlen(source) + sizeof remap + sizeof extra + sizeof undo);
+@@ -81,6 +97,25 @@
+     memcpy(result + off, extra, (size_t)len);
+     memcpy(result + off + len, end, strlen(end));
+     memcpy(result + off + len + strlen(end), undo, sizeof undo);
++    if(meadow_enabled()){
++        // Adjust the native gust gain before the guest normalizes the
++        // complete bend. Preserve the movement of each parent and use the
++        // same coefficient in the previous-frame replay.
++        const char *gain="as_f(cb7[12][1])";
++        const char *insert="(as_f(cb7[12][1])*meadowFlex)";
++        const char *dye="    if((uint(gl_InstanceIndex)&65536u)!=0u)v1.xyz*=meadowDye;\n";
++        char *atGain=strstr(result,gain),*tail=strstr(result,"    break;\n  } while (false);");
++        if(!atGain || !tail || atGain>tail || strstr(atGain+strlen(gain),gain) ||
++           !strstr(result,"v1[2] = ") || !strstr(result,"v1[0] = ")){free(result);return NULL;}
++        size_t cap=strlen(result)+strlen(insert)+strlen(dye)+4;
++        char *s=malloc(cap);
++        if(!s){free(result);return NULL;}
++        const char *rest=atGain+strlen(gain);
++        int n=snprintf(s,cap,"%.*s%s%.*s%s%s",(int)(atGain-result),result,insert,(int)(tail-rest),rest,dye,tail);
++        free(result);
++        if(n<0 || (size_t)n>=cap){free(s);return NULL;}
++        return s;
++    }
+     return result;
+ }
+ 

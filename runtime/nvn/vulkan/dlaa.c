@@ -106,6 +106,13 @@ static struct {
     // [1] / [2]: that feature couldn't be made - not tried again this run (the menu asked for it every frame: two
     // creation calls and a log line each time). The scene's own failure is N.failed (DLAA off).
     bool sfail[3];
+    bool rr_available, nr_available;
+    NgxParam *rr_params;
+    NgxHandle *rr;
+    uint32_t rw, rh;
+    NgxHandle *nr;
+    NgxParam *nr_params;
+    uint32_t nr_w, nr_h;
     bool hdr_failed;  // the scene's-light (HDR) feature failed: that resolve is off for the run, the picture's goes on
 } N;
 
@@ -149,6 +156,8 @@ bool vk_dlaa_wanted(void) {
     if (wanted < 0) {
         const char *e = getenv("LARECOMP_DLAA");
         wanted = e && *e ? atoi(e) != 0 : g_settings.taa == TAA_DLAA;
+        const char *rr=getenv("LARECOMP_WORLD_RR");
+        if (rr && atoi(rr)) wanted=1;
     }
     return wanted;
 #endif
@@ -403,6 +412,22 @@ void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) {
         G.available = vk_dlssg_wanted() && !dlssg_lacks && p_geti(caps, "FrameGeneration.Available", &fg) && fg == 1;
         if (vk_dlssg_wanted()) LOG("[dlssg] %s\n", G.available ? "available" : "unavailable on this GPU or driver");
         p_geti(caps, "SuperSampling.Available", &avail);
+        const char *rr=getenv("LARECOMP_WORLD_RR");
+        if (vk_dlaa_wanted() && rr && atoi(rr)) {
+            int supported=0, init=0, update=0;
+            p_geti(caps,"SuperSamplingDenoising.FeatureInitResult",&init);
+            p_geti(caps,"SuperSamplingDenoising.NeedsUpdatedDriver",&update);
+            N.rr_available=p_geti(caps,"SuperSamplingDenoising.Available",&supported) && supported && !update;
+            LOG("[rr] feature 13 available=%d init=%08x update=%d\n",N.rr_available,(unsigned)init,update);
+        }
+        const char *nr = getenv("LARECOMP_DLSSNR");
+        if (nr && atoi(nr)) {
+            int supported = 0, init = 0, update = 0;
+            p_geti(caps, "DLSSNR.FeatureInitResult", &init);
+            p_geti(caps, "DLSSNR.NeedsUpdatedDriver", &update);
+            N.nr_available = p_geti(caps, "DLSSNR.Available", &supported) && supported && !update;
+            LOG("[nr] feature 18 available=%d init=%08x update=%d\n", N.nr_available, (unsigned)init, update);
+        }
         p_geti(caps, "SuperSampling.NeedsUpdatedDriver", &driver);
     }
     N.available = avail != 0;
@@ -444,6 +469,72 @@ static int fail_hdr(void) {
     static int v = -1;
     if (v < 0) v = getenv("LARECOMP_DLAA_FAIL_HDR") ? atoi(getenv("LARECOMP_DLAA_FAIL_HDR")) : 0;
     return v;
+}
+
+// Vulkan NGX feature 18. Parameter names checked against Longshot's
+// gpu/vk/vk_dlss.cpp. Only use the installed driver's capability path.
+bool vk_nr_available(void) { return N.nr_available && vk_dlaa_available(); }
+
+bool vk_nr_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) {
+    if (!vk_nr_available() || f->hdr || f->slot || f->w != f->ow || f->h != f->oh) return false;
+    bool reset = f->reset;
+    if (N.nr && (f->w != N.nr_w || f->h != N.nr_h)) {
+        vkDeviceWaitIdle(dev);
+        N.release(N.nr);
+        N.nr = NULL;
+        if (N.destroy_params) N.destroy_params(N.nr_params);
+        N.nr_params = NULL;
+    }
+    NgxResult result;
+    if (!N.nr) {
+        result = N.alloc_params(&N.nr_params);
+        NgxParam *p = N.nr_params;
+        if (!NGX_OK(result) || !p) goto failed;
+        p_setu(p, "CreationNodeMask", 1);
+        p_setu(p, "VisibilityNodeMask", 1);
+        p_setu(p, "DLSSNR.Enabled", 1);
+        p_setu(p, "DLSSNR.Width", f->w);
+        p_setu(p, "DLSSNR.Height", f->h);
+        p_setu(p, "DLSSNR.Hint.Render.Preset", 0);
+        p_setu(p, "DLSSNR.Style", 0);
+        p_setu(p, "DLSSNR.UseAutoMask", 1);
+        p_setu(p, "DLSSNR.UICorrection", 0);
+        result = N.create(cmd, 18, p, &N.nr);
+        if (!NGX_OK(result) || !N.nr) goto failed;
+        N.nr_w = f->w;
+        N.nr_h = f->h;
+        reset = true;
+        LOG("[nr] created %ux%u\n", f->w, f->h);
+    }
+    NgxParam *p = N.nr_params;
+    NgxResourceVK resources[] = {
+        res_image(f->color_view, f->color, f->color_format, f->w, f->h, VK_IMAGE_ASPECT_COLOR_BIT, false),
+        res_image(f->depth_view, f->depth, f->depth_format, f->w, f->h, VK_IMAGE_ASPECT_DEPTH_BIT, false),
+        res_image(f->mv_view, f->mv, VK_FORMAT_R16G16_SFLOAT, f->w, f->h, VK_IMAGE_ASPECT_COLOR_BIT, false),
+        res_image(f->out_view, f->out, f->out_format, f->w, f->h, VK_IMAGE_ASPECT_COLOR_BIT, true)
+    };
+    static const char *names[] = {"DLSSNR.Color", "DLSSNR.Depth", "DLSSNR.MVec", "DLSSNR.Output"};
+    for (int i = 0; i < 4; ++i) {
+        char key[64];
+        p_setp(p, names[i], &resources[i]);
+        snprintf(key, sizeof key, "%sSubrectBaseX", names[i]); p_setu(p, key, 0);
+        snprintf(key, sizeof key, "%sSubrectBaseY", names[i]); p_setu(p, key, 0);
+        snprintf(key, sizeof key, "%sSubrectWidth", names[i]); p_setu(p, key, f->w);
+        snprintf(key, sizeof key, "%sSubrectHeight", names[i]); p_setu(p, key, f->h);
+    }
+    p_setu(p, "DLSSNR.DepthInverted", 1);
+    p_setu(p, "DLSSNR.Reset", reset);
+    p_setf(p, "DLSSNR.MVecScaleX", 1);
+    p_setf(p, "DLSSNR.MVecScaleY", 1);
+    result = N.evaluate(cmd, N.nr, p, NULL);
+    if (!NGX_OK(result)) goto failed;
+    static bool logged;
+    if (!logged) { LOG("[nr] evaluated neural rendering before HUD\n"); logged = true; }
+    return true;
+failed:
+    LOG("[nr] NGX failed %08x, keeping DLAA\n", (unsigned)result);
+    N.nr_available = false;
+    return false;
 }
 
 bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) {
@@ -540,6 +631,84 @@ bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) {
         }
         return f->hdr ? hdr_fail("DLSS evaluation", r) : fail("DLSS evaluation", r);
     }
+    return true;
+}
+
+bool vk_rr_available(void) { return N.rr_available; }
+
+static bool rr_fail(const char *where, NgxResult result) {
+    N.rr_available=false;
+    LOG("[rr] %s failed (%08x), preserving Vulkan result\n",where,(unsigned)result);
+    return false;
+}
+
+bool vk_rr_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f, VkRrGuides *g) {
+    if (!N.rr_available || !f->hdr || f->w!=f->ow || f->h!=f->oh) return false;
+    NgxResult r;
+    if (!N.rr_params) {
+        r=N.alloc_params(&N.rr_params);
+        if (!NGX_OK(r) || !N.rr_params) return rr_fail("parameter allocation",r);
+    }
+    NgxParam *p=N.rr_params;
+    if (N.rr && (f->w!=N.rw || f->h!=N.rh)) {
+        vkDeviceWaitIdle(dev);
+        N.release(N.rr);
+        N.rr=NULL;
+    }
+    bool fresh=!N.rr;
+    if (fresh) {
+        p_setu(p,"CreationNodeMask",1);
+        p_setu(p,"VisibilityNodeMask",1);
+        p_setu(p,"Width",f->w);
+        p_setu(p,"Height",f->h);
+        p_setu(p,"OutWidth",f->ow);
+        p_setu(p,"OutHeight",f->oh);
+        p_seti(p,"PerfQualityValue",NGX_PERFQ_DLAA);
+        p_seti(p,"DLSS.Feature.Create.Flags",NGX_FLAG_MV_LOWRES|NGX_FLAG_DEPTH_INVERTED|NGX_FLAG_IS_HDR|NGX_FLAG_AUTO_EXPOSURE);
+        p_seti(p,"DLSS.Enable.Output.Subrects",0);
+        p_seti(p,"DLSS.Denoise.Mode",1);
+        p_setu(p,"DLSS.Roughness.Mode",1);
+        p_setu(p,"DLSS.Use.HW.Depth",1);
+        r=N.create(cmd,13,p,&N.rr);
+        if (!NGX_OK(r) || !N.rr) return rr_fail("creation",r);
+        N.rw=f->w; N.rh=f->h;
+    }
+    NgxResourceVK in=res_image(f->color_view,f->color,f->color_format,f->w,f->h,VK_IMAGE_ASPECT_COLOR_BIT,false);
+    NgxResourceVK out=res_image(f->out_view,f->out,f->out_format,f->w,f->h,VK_IMAGE_ASPECT_COLOR_BIT,true);
+    NgxResourceVK depth=res_image(f->depth_view,f->depth,f->depth_format,f->w,f->h,VK_IMAGE_ASPECT_DEPTH_BIT,false);
+    NgxResourceVK mv=res_image(f->mv_view,f->mv,VK_FORMAT_R16G16_SFLOAT,f->w,f->h,VK_IMAGE_ASPECT_COLOR_BIT,false);
+    NgxResourceVK guide[3];
+    for (int i=0;i<3;i++)
+        guide[i]=res_image(g->view[i],g->image[i],VK_FORMAT_R16G16B16A16_SFLOAT,f->w,f->h,VK_IMAGE_ASPECT_COLOR_BIT,false);
+    p_setp(p,"Color",&in);
+    p_setp(p,"Output",&out);
+    p_setp(p,"Depth",&depth);
+    p_setp(p,"MotionVectors",&mv);
+    NgxResourceVK hit;
+    if (g->hit)
+        hit=res_image(g->hit_view,g->hit,VK_FORMAT_R16_SFLOAT,f->w,f->h,VK_IMAGE_ASPECT_COLOR_BIT,false);
+    p_setp(p,"DLSSD.SpecularHitDistance",g->hit?&hit:NULL);
+    p_setp(p,"GBuffer.Normals",guide);
+    p_setp(p,"DLSS.Input.DiffuseAlbedo",guide+1);
+    p_setp(p,"DLSS.Input.SpecularAlbedo",guide+2);
+    p_setp(p,"WorldToViewMatrix",g->world_to_view);
+    p_setp(p,"ViewToClipMatrix",g->view_to_clip);
+    p_setf(p,"Jitter.Offset.X",f->jx);
+    p_setf(p,"Jitter.Offset.Y",f->jy);
+    p_setf(p,"MV.Scale.X",1);
+    p_setf(p,"MV.Scale.Y",1);
+    p_seti(p,"Reset",fresh || f->reset);
+    p_setu(p,"DLSS.Render.Subrect.Dimensions.Width",f->w);
+    p_setu(p,"DLSS.Render.Subrect.Dimensions.Height",f->h);
+    p_setf(p,"DLSS.Pre.Exposure",1);
+    p_setf(p,"DLSS.Exposure.Scale",1);
+    p_setf(p,"FrameTimeDeltaInMsec",f->dt_ms);
+    r=N.evaluate(cmd,N.rr,p,NULL);
+    if (!NGX_OK(r)) return rr_fail("evaluation",r);
+    static unsigned count;
+    if (fresh || count==1 || (count%60)==0)
+        LOG("[rr] evaluated HDR %ux%u result=%08x count=%u reset=%d hit=%d\n",f->w,f->h,(unsigned)r,count+1,fresh||f->reset,g->hit!=VK_NULL_HANDLE);
+    ++count;
     return true;
 }
 
@@ -683,6 +852,13 @@ int vk_dlssg_record(VkCommandBuffer cmd, const VkDlssgFrame *f) {
 }
 
 #else  // NGX unsupported on this platform
+bool vk_rr_available(void) { return false; }
+bool vk_rr_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f, VkRrGuides *g) {
+    (void)dev; (void)cmd; (void)f; (void)g;
+    return false;
+}
+bool vk_nr_available(void) { return false; }
+bool vk_nr_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) { (void)dev; (void)cmd; (void)f; return false; }
 bool vk_dlaa_wanted(void) { return false; }
 void vk_dlaa_instance_exts(const char **ext, uint32_t *n, uint32_t max) { (void)ext, (void)n, (void)max; }
 void vk_dlaa_device_exts(VkInstance inst, VkPhysicalDevice phys, const VkExtensionProperties *have, uint32_t nhave, const char **ext, uint32_t *n, uint32_t max) {

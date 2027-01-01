@@ -1,0 +1,258 @@
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -2919,6 +2919,7 @@
+         char *cluster = NULL;
+         const char *clumps = ENV("LARECOMP_WORLD_GRASS_CLUSTERS");
+         int layers = clumps ? atoi(clumps) : 0;
++        if (!layers && ENV("SCARLET_MEADOW") && atoi(ENV("SCARLET_MEADOW"))==1) layers=2;
+         if (p->capture_slots == 9 && p->world_kind == 5 && p->vi->out_mask == 15 &&
+             (p->vi->cbuf_mask & 0x3f0u) == 0x3f0u && layers > 0)
+             cluster = grass_cluster_vertex(p->vi->msl, layers >= 2);
+@@ -10772,6 +10773,16 @@
+     if (cluster) {
+         for (int s=0; s<17; s++)
+             if ((vl.used_streams & (1u<<s)) && vl.divisor[s]) cluster = false;
++        // Preserve the named layers, and limit the alternate understory to
++        // live Starter grass roots. Unidentified wind draws never get copies.
++        if (cluster && meadow_enabled()) {
++            NvnTexture *tex=pr->fi->ntex ? shader_texture_object(1,&pr->fi->tex[0]) : NULL;
++            const TexBackend *b=tex?tex->backend:NULL;
++            uint64_t key=b?b->data_hash:0;
++            cluster=st.rt.ncolor==8 && g_cur_fs_hash==0x3f511ba3c85ab509ull &&
++                ((icount==42 && (key==0x5f6f8e7cfd5e06f3ull || key==0xf969ce440ab6ed1dull)) ||
++                 (icount==18 && key==0xe6503d4369b993afull));
++        }
+     }
+     if (nruns == 1 && !raster_discard) {  // (the characters' draws, kept to be drawn again into the motion vectors)
+         MvDrawCall dc = {.kind = g_ind_gpu && ind_ok ? 2 : use_index ? 1 : 0, .indexed = indexed, .cluster = cluster ? pr->grass_cluster : 0};
+@@ -14543,7 +14554,8 @@
+             float ti[32];
+             memcpy(ti,world_pc,sizeof ti);
+             ti[27]=fminf(1,transmission);
+-            ti[28]=0;
++            ti[29]=fminf(1.f,fmaxf(0.f,gtao_env("SCARLET_LEAF_LIGHT",0.f)));
++            ti[28]=gtao_env("SCARLET_BLADE_LIGHT",0.f)>0.f?2.f:0.f;
+             post_pc_big=ti;
+             VkImageView layers[]={gtao.depth,normal_view,base,world_stencil,atmosphere.params};
+             post_pass_ex(cb,"world_transmission.frag",layers,5,tb,NULL,false,NULL,4);
+@@ -14554,7 +14566,7 @@
+                     post_pass(cb,"bounce_view.frag",&lit,1,transmission_on,NULL,false);
+                 }
+                 transmission_dump=post_image(42,tb->width,tb->height);
+-                ti[28]=1;
++                ti[28]+=1.f;
+                 post_pass(cb,"world_transmission.frag",layers,5,transmission_dump,NULL,false);
+             }
+             post_pc_big=pc;
+--- a/runtime/nvn/vulkan/ray_capture.c
++++ b/runtime/nvn/vulkan/ray_capture.c
+@@ -371,6 +371,16 @@
+     char tail[sizeof prefix + sizeof inverse_camera + sizeof projection + sizeof columns + 64];
+     snprintf(tail,sizeof tail,"%s%s%s%s}\n",ridge ? projection : "",prefix,
+              terrain ? "world=vec4(v1.xyz,1.);\n" : inverse_camera,ridge ? columns : "");
++    if(strstr(source,"meadowFlex") && strstr(source,"float cover=")){
++        const char *key="objectKey=row.x>0.?";
++        const char *m=strstr(tail,key);
++        if(!m)return NULL;
++        const char *marker="(uint(gl_InstanceIndex)&65536u)==0u&&";
++        size_t pos=(size_t)(m-tail)+strlen("objectKey=");
++        if(strlen(tail)+strlen(marker)>=sizeof tail)return NULL;
++        memmove(tail+pos+strlen(marker),tail+pos,strlen(tail+pos)+1);
++        memcpy(tail+pos,marker,strlen(marker));
++    }
+     return shell_wrap(source,tail);
+ }
+ 
+--- a/runtime/nvn/vulkan/shaders.c
++++ b/runtime/nvn/vulkan/shaders.c
+@@ -455,15 +455,50 @@
+             "    vec3 outward=farN*sign(dot(farN,l));\n"
+             "    return smoothstep(-.25,.65,-dot(n,outward));\n"
+             "}\n"
++            "// Thin foliage only. Confirm a masked sheet in the actual depth\n"
++            "// footprint. Only category 5 can be a tagged full mask.\n"
++            "bool leafSheet(vec3 P, vec3 V, float radius, out vec3 face, out float tau,out bool blade){\n"
++            "    Mesh mesh=Mesh(WORLD_MESH);\n"
++            "    rayQueryEXT q;\n"
++            "    rayQueryInitializeEXT(q,accelerationStructureEXT(WORLD_SCENE),\n"
++            "        gl_RayFlagsNoOpaqueEXT,255,P+V*radius,.001,-V,2.*radius);\n"
++            "    while(rayQueryProceedEXT(q)){\n"
++            "        if(rayQueryGetIntersectionTypeEXT(q,false)!=gl_RayQueryCandidateIntersectionTriangleEXT)continue;\n"
++            "        uint i=3u*uint(rayQueryGetIntersectionPrimitiveIndexEXT(q,false));\n"
++            "        uint tag=mesh.v[i].w>>24;\n"
++            "        if(tag<128u || tag>250u)continue;\n"
++            "        uvec2 mask=uvec2(mesh.v[i+1].w,mesh.v[i+2].w);\n"
++            "        if(all(equal(mask,uvec2(~0u))) ? pc.opts.x<2. : pc.opts.y<=0.)continue;\n"
++            "        vec2 st=rayQueryGetIntersectionBarycentricsEXT(q,false)*8.;\n"
++            "        ivec2 uv=clamp(ivec2(st),ivec2(0),ivec2(7));\n"
++            "        if(fract(st.x)+fract(st.y)>1.)uv=7-uv;\n"
++            "        int j=uv.x+8*uv.y;\n"
++            "        if((mask[j>>5]&(1u<<(j&31)))==0u)continue;\n"
++            "        rayQueryConfirmIntersectionEXT(q);\n"
++            "    }\n"
++            "    if(rayQueryGetIntersectionTypeEXT(q,true)!=gl_RayQueryCommittedIntersectionTriangleEXT)return false;\n"
++            "    uint i=3u*uint(rayQueryGetIntersectionPrimitiveIndexEXT(q,true));\n"
++            "    vec3 a=uintBitsToFloat(mesh.v[i].xyz);\n"
++            "    vec3 c=cross(uintBitsToFloat(mesh.v[i+1].xyz)-a,uintBitsToFloat(mesh.v[i+2].xyz)-a);\n"
++            "    if(!(dot(c,c)>1.e-14))return false;\n"
++            "    blade=mesh.v[i+1].w==~0u&&mesh.v[i+2].w==~0u;\n"
++            "    face=normalize(c);\n"
++            "    if(dot(face,V)<0.)face=-face;\n"
++            "    float error=abs(rayQueryGetIntersectionTEXT(q,true)-radius);\n"
++            "    tau=(1.-unpackUnorm4x8(mesh.v[i].w).a)*(1.-smoothstep(.45,1.,error/radius));\n"
++            "    return tau>0.;\n"
++            "}\n"
+             "void main(){\n"
+             "    color=vec4(0);\n"
+             "    ivec2 size=textureSize(dep,0);\n"
+             "    ivec2 p=ivec2(gl_FragCoord.xy);\n"
+             "    uint tag=texelFetch(stencilTex,p,0).r;\n"
+-            "    if(tag!=21u&&tag!=22u)return;\n"
++            "    bool leaf=tag==1u && (pc.opts.y>0.||pc.opts.x>=2.);\n"
++            "    if(tag!=21u&&tag!=22u&&!leaf)return;\n"
+             "    vec3 rho=texelFetch(base,p,0).rgb;\n"
++            "    if(leaf && (rho.g<.012 || rho.g<=1.05*max(rho.r,rho.b)))return;\n"
+             "    if(tag==22u&&(rho.r<.035||rho.g>.18*rho.r||rho.b>.065*rho.r))return;\n"
+-            "    bool debug=pc.opts.x>0.;\n"
++            "    bool debug=mod(pc.opts.x,2.)>0.;\n"
+             "    if(debug)color.r=1.;\n"
+             "    vec2 uv=(vec2(p)+.5)/vec2(size);\n"
+             "    float z=texelFetch(dep,p,0).r;\n"
+@@ -478,9 +513,30 @@
+             "    if(dot(n,pc.eye.xyz-P)<0.)n=-n;\n"
+             "    vec3 L=normalize(pc.sun.xyz);\n"
+             "    float back=-dot(n,L);\n"
+-            "    if(back<=0.)return;\n"
++            "    if(!leaf && back<=0.)return;\n"
+             "    proxyVP=mat4(texelFetch(weather,ivec2(4,0),0),texelFetch(weather,ivec2(5,0),0),\n"
+             "                 texelFetch(weather,ivec2(6,0),0),texelFetch(weather,ivec2(7,0),0));\n"
++            "    if(leaf){\n"
++            "        vec3 V=pc.eye.xyz-P;\n"
++            "        float zLeaf=length(V);\n"
++            "        if(!(zLeaf>.08 && zLeaf<38.)) return;\n"
++            "        V/=zLeaf;\n"
++            "        vec3 face;float tau;bool blade;\n"
++            "        if(!leafSheet(P,V,.006+.00015*zLeaf,face,tau,blade))return;\n"
++            "        if(debug){color.g=1.;color.r=blade?1.:0.;}\n"
++            "        float incidence=-dot(face,L);\n"
++            "        if(incidence<=.045)return;\n"
++            "        float cover=smoothstep(.04,.31,dot(face,V))*(1.-smoothstep(20.,38.,zLeaf));\n"
++            "        if(blade)cover*=1.-smoothstep(8.,15.,zLeaf);\n"
++            "        float scatter=mix(.66,1.,smoothstep(.16,.88,dot(-V,L)));\n"
++            "        float response=smoothstep(.045,.65,incidence)*incidence*tau*scatter*cover;\n"
++            "        if(response<=.001)return;\n"
++            "        float reached=sunlit(P+.005*L-.002*face,L);\n"
++            "        float energy=reached*response*cloudShadow(P,L,texelFetch(weather,ivec2(0),0).yz);\n"
++            "        if(debug){ color.b=clamp(energy*4.,0.,1.);return; }\n"
++            "        color.rgb=pc.dims.rgb*(blade?pow(clamp(rho,vec3(0.),vec3(1.)),vec3(.59,.53,.70)):rho)*(energy*pc.dims.w*(blade?.95:pc.opts.y)/3.14159265);\n"
++            "        return;\n"
++            "    }\n"
+             "    uint i;float d,vis;\n"
+             "    if(!trace(P,L,.075,false,i,d,vis))return;\n"
+             "    Mesh mesh=Mesh(WORLD_MESH);\n"
+--- a/runtime/nvn/vulkan/grass.h
++++ b/runtime/nvn/vulkan/grass.h
+@@ -12,3 +12,9 @@
+                    char **out_vert, char **out_frag);
+ const char *grass_geometry(void);
+ char *shell_wrap(const char *source, const char *tail);
++
++#include <stdlib.h>
++static inline bool meadow_enabled(void) {
++    const char *v=getenv("SCARLET_MEADOW"), *legacy=getenv("LARECOMP_WORLD_GRASS_CLUSTERS");
++    return v && atoi(v)==1 && (!legacy || atoi(legacy)==0);
++}
+--- a/runtime/nvn/vulkan/grass.c
++++ b/runtime/nvn/vulkan/grass.c
+@@ -31,11 +31,34 @@
+     // Smooth two-metre patches vary the fill of neighbouring copies. Use the
+     // unshifted CB9 root for both layers, so neither the camera nor wind can
+     // swim through the pattern. Their offset radii stay inside the old bounds.
+-    char extra[2560];
++    char extra[4096];
++    // CB5[4:8] is the guest's rigid world-to-view transform. Recover
++    // eye XZ from its columns once per root. Every vertex of a culled
++    // copy collapses to the same point, including in the motion replay.
++    // The added rings are represented as clipped, degenerate primitives
++    // outside the near range. Negative w also rejects crossing frames in
++    // the motion pass. This leaves the original root completely unchanged.
++    const char *near_gate=meadow_enabled() ?
++        "        vec3 tr=uintBitsToFloat(cb5[7].xyz);\n"
++        "        vec2 eye=-vec2(dot(tr,uintBitsToFloat(cb5[4].xyz)),dot(tr,uintBitsToFloat(cb5[6].xyz)));\n"
++        "        float cover=1.-smoothstep(7.,14.,distance(root,eye));\n"
++        "        if(!(cover>0.)){\n"
++        "            gl_Position=vec4(0.,0.,0.,-1.);v0=v1=v2=v3=vec4(0.);return;\n"
++        "        }\n" : "";
++    const char *meadow=meadow_enabled() ?
++        "        float summer=(.69*growth+.31*float(key&65535u)/65535.);\n"
++        "        meadowFlex=.84+.35*float(key>>16)/65535.;\n"
++        "        meadowDye=mix(vec3(1.09,.98,.90),vec3(.92,1.04,1.02),summer);\n"
++        "        radius=(radius+.048)*cover;\n"
++        "        clusterBlade.xz*=1.02;\n"
++        "        clusterBlade.xz+=clusterBlade.y*(.085+.12*growth)*direction;\n"
++        "        clusterBlade.y*=1.075;clusterBlade.xyz*=cover;\n" : "";
+     int len = snprintf(extra, sizeof extra,
+         "\n    vec4 clusterBlade=a0;\n"
++        "    float meadowFlex=1.;vec3 meadowDye=vec3(1);\n"
+         "    if ((uint(gl_InstanceIndex)&65536u)!=0u) {\n"
+         "        vec2 root=vec2(as_f(r%u),as_f(r%u));\n"
++        "%s"
+         "        vec2 grid=root*.47;\n"
+         "        uvec2 cell=uvec2(ivec2(floor(grid)));\n"
+         "        uvec4 h=((cell.x+uvec4(0,1,0,1))*0x9e3779b9u)^((cell.y+uvec4(0,0,1,1))*0x85ebca6bu);\n"
+@@ -51,22 +74,23 @@
+         "        bool shortLayer=(uint(gl_InstanceIndex)&131072u)!=0u;\n"
+         "        if (shortLayer) key^=0x9e3779b9u;\n"
+         "        key^=key>>16; key*=0x846ca68bu; key^=key>>16;\n"
+-        "        clusterBlade.y*=.44+.24*growth+.26*float(key&65535u)/65535.;\n"
+-        "        clusterBlade.xz*=.60+.25*growth+.09*float(key>>16)/65535.;\n"
++        "        clusterBlade.y*=.61+.19*growth+.21*float(key&65535u)/65535.;\n"
++        "        clusterBlade.xz*=.73+.16*growth+.09*float(key>>16)/65535.;\n"
+         "        if (shortLayer) {\n"
+         "            angle+=2.05+.72*float((key>>8)&255u)/255.;\n"
+         "            radius=.25-radius;\n"
+-        "            clusterBlade.y*=.63;\n"
++        "            clusterBlade.y*=.81;\n"
+         "            clusterBlade.xz*=.92;\n"
+         "        }\n"
+         "        vec2 direction=vec2(cos(angle),sin(angle));\n"
+         "        if (%s) {\n"
+-        "            clusterBlade.xz*=.73;\n"
+-        "            clusterBlade.xz+=clusterBlade.y*(shortLayer?.40:.285)*direction;\n"
++        "            clusterBlade.xz*=.98;\n"
++        "            clusterBlade.xz+=clusterBlade.y*(shortLayer?.235:.125)*direction;\n"
+         "        }\n"
++        "%s"
+         "        r%u=as_u(root.x+direction.x*radius);\n"
+         "        r%u=as_u(root.y+direction.y*radius);\n"
+-        "    }\n#define a0 clusterBlade\n", x, z, x, z, dense ? "true" : "false", x, z);
++        "    }\n#define a0 clusterBlade\n", x, z, near_gate, x, z, dense ? "true" : "false", meadow, x, z);
+     if (len <= 0 || (size_t)len >= sizeof extra) return NULL;
+     static const char undo[] = "\n#undef a0\n";
+     char *result = malloc(strlen(source) + sizeof remap + sizeof extra + sizeof undo);
+@@ -81,6 +105,25 @@
+     memcpy(result + off, extra, (size_t)len);
+     memcpy(result + off + len, end, strlen(end));
+     memcpy(result + off + len + strlen(end), undo, sizeof undo);
++    if(meadow_enabled()){
++        // Adjust the native gust gain before the guest normalizes the
++        // complete bend. Preserve the movement of each parent and use the
++        // same coefficient in the previous-frame replay.
++        const char *gain="as_f(cb7[12][1])";
++        const char *insert="(as_f(cb7[12][1])*meadowFlex)";
++        const char *dye="    if((uint(gl_InstanceIndex)&65536u)!=0u)v1.xyz*=meadowDye;\n";
++        char *atGain=strstr(result,gain),*tail=strstr(result,"    break;\n  } while (false);");
++        if(!atGain || !tail || atGain>tail || strstr(atGain+strlen(gain),gain) ||
++           !strstr(result,"v1[2] = ") || !strstr(result,"v1[0] = ")){free(result);return NULL;}
++        size_t cap=strlen(result)+strlen(insert)+strlen(dye)+4;
++        char *s=malloc(cap);
++        if(!s){free(result);return NULL;}
++        const char *rest=atGain+strlen(gain);
++        int n=snprintf(s,cap,"%.*s%s%.*s%s%s",(int)(atGain-result),result,insert,(int)(tail-rest),rest,dye,tail);
++        free(result);
++        if(n<0 || (size_t)n>=cap){free(s);return NULL;}
++        return s;
++    }
+     return result;
+ }
+ 

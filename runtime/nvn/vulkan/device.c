@@ -1,5 +1,6 @@
 // Vulkan device, window, swapchain and presentation (counterpart of the window/present half of metal.m).
 #include <SDL3/SDL.h>
+#include "../../ui/window_mode.h"
 #include <SDL3/SDL_vulkan.h>
 #include <math.h>
 #include <stdatomic.h>
@@ -12,12 +13,14 @@
 #include "../../platform.h"
 #include "../../rt.h"  // (HEAP_MAX: lazy_heap_predicted)
 #include "../../settings.h"
+#include "../../pt_preset.h"
 #include "../../ui/menu.h"
 #include "framegen.h"
 #include "../rqueue.h"
 #include "gpu_trace.h"
 #include "../../session_log.h"
 #include "vk.h"
+#include "ray_scene.h"
 #include "record.h"
 #include "vk_dlaa.h"
 #include "../output_scale.h"
@@ -588,7 +591,7 @@ static void create_device(void) {
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, NULL);
     VkExtensionProperties *ep = calloc(ne, sizeof *ep);
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, ep);
-    const char *ext[48];  // (room for NGX's: vk_dlaa_device_exts)
+    const char *ext[56];  // (room for NGX's: vk_dlaa_device_exts)
     uint32_t n_ext = 0;
     // Vulkan 1.2: the 1.3 features the driver has as extensions. LARECOMP_VK_COMPAT=1 takes none of them (the compat.c
     // ways), =<names> only leaves out those: rendering, sync, eds, eds2 (e.g. =sync)
@@ -661,6 +664,11 @@ static void create_device(void) {
     // Whether the window really shows the frames presented (present_watch). LARECOMP_NO_PRESENT_WATCH=1: not checked
     bool x_pw = !ENV("LARECOMP_NO_PRESENT_WATCH") && has_ext(ep, ne, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
                 has_ext(ep, ne, VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
+    const char *ray_opt = ENV("LARECOMP_RAY_QUERY");
+    bool ray_requested = ray_opt && atoi(ray_opt);
+    bool ray_ext = has_ext(ep, ne, VK_KHR_RAY_QUERY_EXTENSION_NAME) &&
+                   has_ext(ep, ne, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
+                   has_ext(ep, ne, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
     vk_dlaa_device_exts(g_vk.inst, g_vk.phys, ep, ne, ext, &n_ext, 40);  // (DLAA: what NGX needs; room left for the ones added below)
     free(ep);
 
@@ -694,7 +702,16 @@ static void create_device(void) {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
     if (eds3_ext) have_eds3.pNext = have.pNext, have.pNext = &have_eds3;
 #endif
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR have_as = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR, .pNext = have.pNext};
+    VkPhysicalDeviceRayQueryFeaturesKHR have_rq = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR, .pNext = &have_as};
+    if (ray_ext) have.pNext = &have_rq;
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &have);
+    bool ray_capable = ray_ext && have_as.accelerationStructure && have_rq.rayQuery && have12.bufferDeviceAddress;
+    pt_device_capabilities(ray_capable && have.features.geometryShader);
+    g_vk.ray_query = ray_requested && ray_capable;
+    if (ray_requested && !g_vk.ray_query) LOG("[ray] unavailable on this device, keeping raster lighting\n");
     x_rb2 = x_rb2 && have.features.robustBufferAccess && have_rb2.robustBufferAccess2 && have_rb2.robustImageAccess2;
     if (x_rb2) ext[n_ext++] = VK_EXT_ROBUSTNESS_2_EXTENSION_NAME;
     x_pw = x_pw && have_pid.presentId && have_pw.presentWait;
@@ -873,6 +890,20 @@ static void create_device(void) {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT, .graphicsPipelineLibrary = VK_TRUE};
     if (g_vk.gpl_probe) en_gpl.pNext = f.pNext, f.pNext = &en_gpl;
 #endif
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR en_as = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
+        .pNext = f.pNext, .accelerationStructure = VK_TRUE};
+    VkPhysicalDeviceRayQueryFeaturesKHR en_rq = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR, .pNext = &en_as, .rayQuery = VK_TRUE};
+    const VkBool32 base_address = f12.bufferDeviceAddress;
+    const uint32_t base_ext_count = n_ext;
+    if (g_vk.ray_query) {
+        f.pNext = &en_rq;
+        f12.bufferDeviceAddress = VK_TRUE;
+        ext[n_ext++] = VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME;
+        ext[n_ext++] = VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME;
+        ext[n_ext++] = VK_KHR_RAY_QUERY_EXTENSION_NAME;
+    }
     VkPhysicalDeviceFeatures *b = &f.features, *h = &have.features;
     b->independentBlend = h->independentBlend;
     b->dualSrcBlend = h->dualSrcBlend;
@@ -899,7 +930,17 @@ static void create_device(void) {
     VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f, .queueCreateInfoCount = 1,
                              .pQueueCreateInfos = &qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
     if (ab_on) ab_feat.pNext = (void *)di.pNext, di.pNext = &ab_feat;
-    VK_CHECK(vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.dev));
+    VkResult create_result = vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.dev);
+    if (g_vk.ray_query && (create_result == VK_ERROR_FEATURE_NOT_PRESENT ||
+                           create_result == VK_ERROR_EXTENSION_NOT_PRESENT)) {
+        LOG("[ray] driver rejected optional features (%d), retrying without ray queries\n", create_result);
+        g_vk.ray_query = false;
+        di.enabledExtensionCount = base_ext_count;
+        f.pNext = en_as.pNext;
+        f12.bufferDeviceAddress = base_address;
+        create_result = vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.dev);
+    }
+    VK_CHECK(create_result);
     vkGetDeviceQueue(g_vk.dev, g_vk.qfam, 0, &g_vk.queue);
 #define VK_LOAD_COMMAND(f)                                                                                            \
     if (!(vkp_##f = (PFN_##f)vkGetDeviceProcAddr(g_vk.dev, #f)))                                                     \
@@ -950,6 +991,7 @@ static void create_device(void) {
     VmaAllocatorCreateInfo ai = {.physicalDevice = g_vk.phys, .device = g_vk.dev, .instance = g_vk.inst,
                                  .pVulkanFunctions = &vf, .vulkanApiVersion = g_vkc.api,
                                  .flags = budget ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT : 0};
+    if (g_vk.ray_query) ai.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
     VK_CHECK(vmaCreateAllocator(&ai, &g_vk.vma));
     vk_log_memory("start");
 
@@ -1981,7 +2023,9 @@ void vk_frame_end(const char *shot_path) {
         snprintf(j->path, sizeof j->path, "%s", shot_path);
         j->px = malloc((size_t)j->w * j->h * 4);
         memcpy(j->px, shot.ptr, (size_t)j->w * j->h * 4);
-        SDL_Thread *t = SDL_CreateThread(shot_thread, "png", j);
+        // A one-shot menu capture exits immediately after vk_frame_end.
+        // Finish the PNG before _exit can interrupt the encoder.
+        SDL_Thread *t = getenv("LARECOMP_EXIT_AFTER_SHOT") ? NULL : SDL_CreateThread(shot_thread, "png", j);
         if (t) SDL_DetachThread(t);
         else shot_thread(j);
     }
@@ -2227,6 +2271,7 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
     extern void vk_texdump_process(void);
     vk_texdump_process();
     black_probe(b, t, frame);
+    if (vk_ray_capture_frame) vk_ray_capture_present(frame);
     extern TexBackend *vk_fg_generate(TexBackend *, uint64_t, uint64_t *);
     uint64_t half_ns = 0;
     TexBackend *generated = vk_fg_generate(b, frame, &half_ns);
@@ -2355,6 +2400,8 @@ present_done:
     if (g_debug_frame) LOG("===== debug frame %llu =====\n", (unsigned long long)frame);
     extern void rt_sv_world_detail_at(uint64_t frame);  // (hle/npc_detail.c: LARECOMP_WORLD_DETAIL_AT, a test)
     rt_sv_world_detail_at(frame);
+    extern void vk_save_skin_pair(uint64_t frame);
+    vk_save_skin_pair(frame);
     {   // LARECOMP_SHOT_AT=<frame>,<frame>,... (ascending): the game image at those frames -> build/frames/frame_N.png
         static const char *next;
         static int init;
@@ -2671,7 +2718,7 @@ void ui_window_init(void) {
     // up); the Fullscreen setting applies when PLAY hands the window to the game (launcher.mm), or here when the game
     // starts without the start screen. Test windows stay windows.
     extern int g_start_screen;
-    if (!g_start_screen && g_settings.fullscreen && !ENV("LARECOMP_WINDOW") && !ENV("LARECOMP_HIDDEN")) SDL_SetWindowFullscreen(window, true);
+    if (!g_start_screen && g_settings.fullscreen && !ENV("LARECOMP_WINDOW") && !ENV("LARECOMP_HIDDEN")) game_window_fullscreen(window, true);
     create_instance();
     if (!SDL_Vulkan_CreateSurface(window, g_vk.inst, NULL, &g_vk.surface)) FATAL("SDL_Vulkan_CreateSurface: %s\n", SDL_GetError());
     pick_device();
@@ -2680,6 +2727,9 @@ void ui_window_init(void) {
     create_swapchain();
     vk_exec_init();
     vk_shaders_init();
+    if (g_vk.ray_query) g_vk.ray_query = vk_ray_probe();
+    if (g_vk.ray_query && g_vk.gs) vk_ray_capture_init();
+    pt_device_status(vk_ray_world, vk_rr_available());
 }
 
 SDL_Window *ui_window(void) { return window; }
@@ -2698,6 +2748,7 @@ void backend_reset(void) {
     vkDeviceWaitIdle(g_vk.dev);
     extern void vk_textures_reset(void);
     extern void vk_exec_reset(void);
+    if (vk_ray_capture_frame) vk_ray_scene_reset();
     vk_textures_reset();
     vk_exec_reset();
     g_last_presented = NULL;

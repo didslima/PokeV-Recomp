@@ -1,0 +1,129 @@
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -13079,19 +13079,25 @@
+     }
+     post_pc_big=pc;
+     bool contact=vk_ray_world && gtao_env("LARECOMP_WORLD_CONTACT",0);
++    // Reuse the vacant native mask slot only with a valid integer stencil.
++    // The full-scene contact experiment takes priority when requested.
++    bool groundBias=vk_ray_world && world_relight && world_full_sun && world_stencil &&
++                    !contact && gtao_env("LARECOMP_WORLD_GROUND_CONTACT",0)==1.f;
++    if(groundBias){contact=true;in[2]=world_stencil;}
+     bool denoise=world_relight && world_full_sun && gtao_env("LARECOMP_WORLD_DENOISE",0);
+     if (denoise) pc[29]=floorf(fminf(32,fmaxf(1,pc[29])))+((frame*2531u)&4095u)/4096.f;
+     bool depth24=vk_ray_world && world_relight && depth_format==VK_FORMAT_D24_UNORM_S8_UINT &&
+                  gtao_env("LARECOMP_WORLD_DEPTH_BIAS",0);
+     if (depth24) pc[29]+=128.f;
+     if (contact) pc[29]+=64.f;
+-    post_pass(vk_cmd(),vk_ray_world ? "world.frag" : "sun.frag",in,vk_ray_world ? 5 : 3,dst,NULL,false);
++    const char *raySun=groundBias?"world_ground.frag":"world.frag";
++    post_pass(vk_cmd(),vk_ray_world ? raySun : "sun.frag",in,vk_ray_world ? 5 : 3,dst,NULL,false);
+     if (vk_ray_world && frame == (uint64_t)gtao_env("LARECOMP_SUN_DUMP",0) &&
+         gtao_env("LARECOMP_HISTORY_COMPARE",0)) {
+         // Trace the same rays again with retained candidates excluded.
+         live_dump=post_image(27,mw,mh);
+         pc[29]=-pc[29];
+-        post_pass(vk_cmd(),"world.frag",in,5,live_dump,NULL,false);
++        post_pass(vk_cmd(),raySun,in,5,live_dump,NULL,false);
+         pc[29]=-pc[29];
+     }
+     if (vk_ray_world && frame==(uint64_t)gtao_env("LARECOMP_SUN_DUMP",0) &&
+@@ -13100,20 +13106,20 @@
+         // otherwise unused sign of the angular radius for the control.
+         blade_dump=post_image(53,mw,mh);
+         pc[28]=-pc[28];
+-        post_pass(vk_cmd(),"world.frag",in,5,blade_dump,NULL,false);
++        post_pass(vk_cmd(),raySun,in,5,blade_dump,NULL,false);
+         pc[28]=-pc[28];
+     } else if (depth24 && frame==(uint64_t)gtao_env("LARECOMP_SUN_DUMP",0) &&
+                gtao_env("LARECOMP_WORLD_DEPTH_COMPARE",0)) {
+         bias_dump=post_image(53,mw,mh);
+         pc[29]-=128.f;
+-        post_pass(vk_cmd(),"world.frag",in,5,bias_dump,NULL,false);
++        post_pass(vk_cmd(),raySun,in,5,bias_dump,NULL,false);
+         pc[29]+=128.f;
+     } else if (contact && frame==(uint64_t)gtao_env("LARECOMP_SUN_DUMP",0) &&
+                gtao_env("LARECOMP_WORLD_CONTACT_COMPARE",0)) {
+         // Reuse the optional grass control target. Only change the origin.
+         bias_dump=post_image(53,mw,mh);
+         pc[29]-=64.f;
+-        post_pass(vk_cmd(),"world.frag",in,5,bias_dump,NULL,false);
++        post_pass(vk_cmd(),raySun,in,5,bias_dump,NULL,false);
+         pc[29]+=64.f;
+     }
+     if (contact) pc[29]-=64.f;
+--- a/runtime/nvn/vulkan/shaders.c
++++ b/runtime/nvn/vulkan/shaders.c
+@@ -1404,9 +1404,9 @@
+             "    color=vec4(combined,1.);\n"
+             "}\n";
+     }
+-    if (!strcmp(name, "world.frag")) {
+-        *stage = STAGE_FRAGMENT;
+-        return
++    if (!strcmp(name,"world.frag") || !strcmp(name,"world_ground.frag")) {
++        *stage = STAGE_FRAGMENT;
++        static const char body[]=
+             "#version 460\n"
+             "#extension GL_EXT_ray_query : require\n"
+             "#extension GL_EXT_buffer_reference2 : require\n"
+@@ -1414,6 +1414,9 @@
+             WORLD_CLOUD_DENSITY
+             "layout(binding=0) uniform sampler2D dep;\n"
+             "layout(binding=1) uniform sampler2D norms;\n"
++            "#ifdef GROUND_CONTACT\n"
++            "layout(binding=2) uniform usampler2D groundTag;\n"
++            "#endif\n"
+             "\n"
+             "layout(push_constant) uniform Params {mat4 invVP;vec4 eye;vec4 sun;vec4 dims;vec4 opts;} pc;\n"
+             "layout(location=0) out vec4 color;\n"
+@@ -1473,11 +1476,28 @@
+             "    if(n.z<0.) n.xy=(1.-abs(e.yx))*sign(e.xy);\n"
+             "    n=normalize(n);\n"
+             "    vec3 L=normalize(pc.sun.xyz);\n"
++            "#ifdef GROUND_CONTACT\n"
++            "    float signedLight=dot(n,L);\n"
++            "#endif\n"
+             "    if(dot(n,L)<0.)n=-n;\n"
+             "    vec3 origin=P+n*(.008+.00035*dist)+L*.005;\n"
+             "    if(contact){\n"
+             "        // Use the geometric plane only for a continuous patch. The\n"
+             "        // shading normal can be tilted substantially by normal maps.\n"
++            "#ifdef GROUND_CONTACT\n"
++            "        float span=.006+.0025*dist;\n"
++            "        uint tag=texelFetch(groundTag,p,0).r;\n"
++            "        vec3 face=cross(dx,dy);\n"
++            "        if(dot(face,face)>1e-18&&max(dot(dx,dx),dot(dy,dy))<span*span){\n"
++            "            face=normalize(face);\n"
++            "            if(dot(face,L)<0.)face=-face;\n"
++            "            if(tag<=1u&&dist<16.&&signedLight>.16&&face.y>.78&&dot(face,n)>.80&&dot(face,L)>.16){\n"
++            "                float scale=max(max(abs(P.x),abs(P.y)),abs(P.z));\n"
++            "                float bias=max(.002+.00012*dist,scale*8.e-7);\n"
++            "                float support=(1.-smoothstep(9.,16.,dist))*smoothstep(.78,.93,face.y)\n"
++            "                             *smoothstep(.80,.94,dot(face,n))*smoothstep(.16,.38,min(signedLight,dot(face,L)));\n"
++            "                origin=mix(origin,P+face*bias+L*.0015,support);\n"
++            "#else\n"
+             "        float span=.02+.007*dist;\n"
+             "        vec3 face=cross(dx,dy);\n"
+             "        if(dot(face,face)>1e-18&&max(dot(dx,dx),dot(dy,dy))<span*span){\n"
+@@ -1487,6 +1507,7 @@
+             "                float scale=max(max(abs(P.x),abs(P.y)),abs(P.z));\n"
+             "                float bias=max(.0015+.000065*dist,scale*7.2e-7);\n"
+             "                origin=P+face*bias+L*.001;\n"
++            "#endif\n"
+             "            }\n"
+             "        }\n"
+             "    }\n"
+@@ -1517,6 +1538,12 @@
+             "    float visibility=(1.-hits/float(taps))*transmittance(P);\n"
+             "    color=vec4(vec3(visibility),1.);\n"
+             "}\n";
++        if(!strcmp(name,"world.frag"))return body;
++        static const char prefix[]="#version 460\n#define GROUND_CONTACT\n";
++        static __thread char text[sizeof prefix+sizeof body];
++        memcpy(text,prefix,sizeof prefix-1);
++        memcpy(text+sizeof prefix-1,strchr(body,'\n')+1,sizeof body-sizeof("#version 460\n")+1);
++        return text;
+     }
+     if (!strcmp(name, "bounce.frag")) {
+         *stage = STAGE_FRAGMENT;

@@ -6,6 +6,7 @@
 #import <Metal/Metal.h>
 #endif
 #include <SDL3/SDL.h>
+#include "window_mode.h"
 #include <math.h>
 #include <pthread.h>
 #include <atomic>
@@ -36,6 +37,7 @@ extern "C" int vk_hdr_state(void);  // device.c: 0 the display isn't in HDR mode
 extern "C" {
 #include "../hle.h"
 #include "../settings.h"
+#include "../pt_preset.h"
 #include "../perfmon.h"
 extern int g_game_is_la;  // runtime/kernel.c: Link's Awakening (its own tabs: randomizer, warp, cheats...)
 #include "menu.h"
@@ -330,7 +332,7 @@ void menu_apply_window_requests(void *win) {
     bool asked = g_want_fullscreen_apply.exchange(false);
     if (g_start_screen ? asked : (first_game || asked)) {
         if (!g_start_screen) first_game = false;
-        SDL_SetWindowFullscreen(w, g_settings.fullscreen);
+        game_window_fullscreen(w, g_settings.fullscreen);
     }
     if (uint32_t r = __atomic_exchange_n(&g_window_resize_request, 0u, __ATOMIC_RELAXED))
         SDL_SetWindowSize(w, (int)(r >> 16), (int)(r & 0xffff));
@@ -484,6 +486,139 @@ extern "C" bool menu_la_rows(void) { return menu_la_tabs; }  // (runtime/ui/cont
 extern "C" void renderer_get_scale(float *sx, float *sy);
 extern "C" int input_pad_family(void);  // runtime/hle/input.c
 extern "C" double output_scale_dynamic_factor(void);
+
+#ifndef RT_METAL
+extern "C" bool launcher_open_hd_folder(void);
+
+static void pt_rows() {
+    const PtStatus &s = *pt_status(false);
+    PtOptions &p = g_settings.pt;
+    const PtOptions previous = p;
+    const char *looks[] = {TR("Off", "Desligado"), "Realistic PT", "Painted PT"};
+    const bool unsupported = s.device_checked && !s.capable;
+    opt_section(TR("Path tracing", "Traçado de caminhos"));
+    const char *install = TR("1. Select Download pack to get the PBR textures from Nexus Mods.\n\n"
+                             "2. Select Open folder. Extract pack.txt and the texture files directly into textures/hd.\n\n"
+                             "3. Select PBR textures to check again. When it says Ready, choose a look.\n\n"
+                             "4. Close Settings, then quit and reopen the app.",
+                             "1. Selecione Baixar pacote para obter as texturas PBR no Nexus Mods.\n\n"
+                             "2. Selecione Abrir pasta. Extraia pack.txt e as texturas diretamente em textures/hd.\n\n"
+                             "3. Selecione Texturas PBR para verificar. Quando aparecer Pronto, escolha um estilo.\n\n"
+                             "4. Feche as configurações e reinicie o aplicativo.");
+    const char *label = TR("Missing", "Ausente");
+    const char *info = install;
+    switch (s.pack) {
+    case PT_PACK_READY:
+        label = TR("Ready", "Pronto");
+        info = TR("The pack passed a quick check. Select this row to check again after updating textures.\n\n"
+                  "Both looks use the same PBR pack. Painted PT can also load extra maps from textures/painted.",
+                  "O pacote passou na verificação rápida. Selecione esta linha para verificar após atualizar.\n\n"
+                  "Ambos os estilos usam o mesmo pacote PBR. Painted PT também pode usar mapas em textures/painted.");
+        break;
+    case PT_PACK_NESTED:
+        label = TR("Nested folder", "Subpasta");
+        info = TR("Move the files up until you have textures/hd/pack.txt. Select this row to check again.",
+                  "Mova os arquivos até obter textures/hd/pack.txt. Selecione esta linha para verificar novamente.");
+        break;
+    case PT_PACK_VERSION:
+        label = TR("Incompatible", "Incompatível");
+        info = TR("The pack format does not match this build. Install a compatible version and check again.",
+                  "O formato é incompatível com esta versão. Instale o pacote correto e verifique novamente.");
+        break;
+    case PT_PACK_INCOMPLETE:
+        label = TR("Incomplete", "Incompleto");
+        info = TR("Some PBR files are missing or unreadable. Extract the full pack into textures/hd and check again. "
+                  "The standard HD upscaler alone cannot create these maps.",
+                  "Faltam arquivos PBR ou há erros de leitura. Extraia o pacote completo em textures/hd e verifique de novo. "
+                  "A ampliação HD padrão não cria esses mapas.");
+        break;
+    }
+    if (s.pack != PT_PACK_READY) opt_warn_next();
+    if (opt_action(TR("PBR textures", "Texturas PBR"), label, info)) pt_status(true);
+    const bool ready = s.pack == PT_PACK_READY;
+    if (!ready) {
+        if (opt_action(TR("Download pack", "Baixar pacote"), "Nexus Mods", install) &&
+            !SDL_OpenURL("https://www.nexusmods.com/pokemonscarletandviolet/mods/85"))
+            menu_notice(TR("Could not open Nexus Mods.", "Não foi possível abrir o Nexus Mods."), 4);
+        if (opt_action(TR("Open folder", "Abrir pasta"), "textures/hd", install) && !launcher_open_hd_folder())
+            menu_notice(TR("Could not open textures/hd.", "Não foi possível abrir textures/hd."), 4);
+    }
+    if (s.external) {
+        opt_disable_next();
+        opt_action(TR("Look", "Estilo"), TR("External", "Externo"),
+                   TR("Renderer options came from a launch script. Start normally to use these settings.",
+                      "O script de inicialização controla a imagem. Inicie normalmente para usar estas opções."));
+        return;
+    }
+    const char *gpu = TR("This GPU or driver lacks the required Vulkan ray query or geometry shader support.",
+                         "A GPU ou o driver não oferece suporte a consultas de raios ou shaders de geometria no Vulkan.");
+    if (!ready || unsupported) {
+        opt_disable_next();
+        opt_action(TR("Look", "Estilo"), unsupported ? TR("Unavailable", "Indisponível") : TR("Locked", "Bloqueado"),
+                   unsupported ? gpu : install);
+        if (p.look && opt_action(TR("Clear saved look", "Remover estilo"), looks[p.look],
+                                 TR("Return to standard lighting on restart.", "Voltar à iluminação padrão ao reiniciar.")))
+            p.look = PT_OFF;
+    } else {
+        int next = p.look;
+        if (opt_choice(TR("Look", "Estilo"), &next, looks, 3, PT_OFF,
+                   TR("Realistic PT traces shadows, reflections and bounced light.\n\n"
+                      "Painted PT adds illustrated contours, softer shading and brushwork to the same lighting.\n\n"
+                      "Both use HD textures. Choose Off for standard lighting. Quit and reopen the app to apply.",
+                      "Realistic PT traça sombras, reflexos e luz indireta.\n\n"
+                      "Painted PT adiciona contornos, tons suaves e pinceladas à mesma iluminação.\n\n"
+                      "Ambos usam texturas HD. Desligue para usar a iluminação padrão. Feche e reabra para aplicar."))) {
+            if (next != PT_OFF && pt_status(true)->pack != PT_PACK_READY) return;
+            p.look = next;
+        }
+        if (p.look) {
+            if (p.look == PT_PAINTED) {
+                opt_int(TR("Paint strength", "Pintura"), &p.paint_percent, 10, 100, 10, 100, "%d%%",
+                        s.painted_maps ? TR("Extra painted maps detected. Lower the strength to keep more of the traced surface detail.",
+                                             "Mapas extras detectados. Diminua para preservar detalhes da superfície.")
+                                       : TR("Using the PBR pack. Lower the strength for more surface detail. Optional painted maps go in textures/painted.",
+                                            "Usando o pacote PBR. Diminua para preservar detalhes. Mapas opcionais em textures/painted."));
+            }
+            opt_int(TR("Light samples", "Amostras"), &p.paths, 1, 3, 1, 1, "%d",
+                    TR("Indirect light samples per pixel. Start with 1. More samples reduce noise and cost GPU time.",
+                       "Amostras de luz indireta por pixel. Comece com 1. Mais amostras reduzem o ruído e exigem mais da GPU."));
+#ifdef _WIN32
+            const char *filters[] = {TR("Built-in", "Interno"), "NVIDIA RR"};
+            int filter = p.rr;
+            if (opt_choice(TR("Denoiser", "Filtro"), &filter, filters, 2, 0,
+                           TR("NVIDIA Ray Reconstruction requires a compatible RTX GPU and DLSS libraries. "
+                              "The built-in filter is used if unavailable.",
+                              "A reconstrução de raios da NVIDIA exige GPU RTX e bibliotecas DLSS compatíveis. "
+                              "Se indisponível, o filtro interno será usado."))) p.rr = filter != 0;
+#endif
+            const char *depths[] = {"12 mm", "35 mm", "70 mm"};
+            int depth = p.relief_mm == 12 ? 0 : p.relief_mm == 70 ? 2 : 1;
+            if (opt_choice(TR("Path relief", "Relevo"), &depth, depths, 3, 1,
+                           TR("Stepping stone height. 35 mm balances depth and foot contact. At 70 mm small feet may clip. "
+                              "Paving stays at 7 mm.",
+                              "Altura das pedras. 35 mm equilibra relevo e contato. 70 mm pode esconder pés pequenos. "
+                              "O calçamento continua em 7 mm."))) p.relief_mm = depth == 0 ? 12 : depth == 1 ? 35 : 70;
+        }
+    }
+    const char *note = nullptr;
+    if (pt_restart_pending() && (ready || !p.look))
+        note = TR("Close Settings, then quit and reopen the app to apply.",
+                  "Feche as configurações e reinicie o aplicativo para aplicar.");
+    else if (s.running && s.startup.rr && !s.rr_active)
+        note = TR("NVIDIA RR unavailable. Using the built-in filter.", "NVIDIA RR indisponível. Usando o filtro interno.");
+    else if (s.startup.look && s.device_checked && !s.running && ready)
+        note = TR("PT unavailable. Standard lighting is active.", "PT indisponível. Iluminação padrão ativa.");
+    if (note) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(.95f, .71f, .27f, 1));
+        ImGui::TextWrapped("%s", note);
+        ImGui::PopStyleColor();
+    }
+    // Reveal the extra rows and restart message below the changed control.
+    if (previous.look != p.look || previous.paths != p.paths || previous.rr != p.rr ||
+        previous.paint_percent != p.paint_percent || previous.relief_mm != p.relief_mm)
+        ImGui::SetScrollHereY(1.0f);
+}
+#endif
 
 static void tab_display(bool in_game) {
     float scale = ImGui::GetFontSize() / 34;
@@ -691,6 +826,12 @@ static void tab_display(bool in_game) {
     }
     {   // HD texture pack (textures/hd: runtime/nvn/vulkan/textures.c hd_switch, tools/za/hd_pack.py): switches at once
         int tx = g_settings.tex_hd ? 1 : 0;
+#ifndef RT_METAL
+        if (!la && pt_status(false)->running && !pt_status(false)->external) {
+            tx = 1;
+            opt_disable_next();
+        }
+#endif
         const char *tex[] = {TR("Original", "Originais"), TR("HD", "HD")};
         if (opt_choice(TR("Textures", "Texturas"), &tx, tex, 2, 1,
                        TR("Original: the game's own. HD: the HD texture pack (textures/hd), where it has a texture - "
@@ -891,6 +1032,10 @@ static void tab_display(bool in_game) {
                       "nítida e estável, mostrando só o que está na tela. Cena espelhada: desenha a cena de novo por "
                       "baixo da água, mostrando também a parte de baixo das pontes e o lado de trás das coisas; é a "
                       "mais pesada, e os postes a iluminam menos. Muda na hora."));
+        if (g_settings.water_mode == 2)
+            opt_toggle(TR("Planar reflections only", "Apenas reflexos planares"), &g_settings.planar_only, false,
+                       TR("Keep the original water where the mirror misses. Skips screen-space reflection searches.",
+                          "Mantém a água original onde o espelho não cobre a cena. Desativa a busca de reflexos na tela."));
     }
     // (the same pass as the reflections: vulkan/exec.c water_apply_pending, shaders.c water_ssr.frag)
     opt_toggle(TR("Water depth", "Profundidade da água"), &g_settings.water_depth, false,
@@ -1157,6 +1302,9 @@ static void tab_display(bool in_game) {
         opt_toggle("Hide Hero Mode icon", &g_settings.hide_hero_icon, false,
                    "Hides the Hero Mode emblem in the corner of the screen while playing a Hero Mode file.");
     }
+#ifndef RT_METAL
+    if (!la) pt_rows();
+#endif
     opt_end();
 }
 

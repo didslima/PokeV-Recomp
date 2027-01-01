@@ -2860,7 +2860,7 @@ static bool launcher_pad_event(const SDL_Event &e) {
 }
 
 // Open a folder in Finder / Explorer (relative paths are in the data root, the working directory)
-static void reveal_folder(const std::string &dir) {
+static bool reveal_folder(const std::string &dir) {
     std::string path = dir;
     bool abs = !path.empty() && (path[0] == '/' || path[0] == '\\' || (path.size() > 1 && path[1] == ':'));
     if (!abs) path = std::string(rt_data_root()) + "/" + path;
@@ -2873,7 +2873,11 @@ static void reveal_folder(const std::string &dir) {
         else if (ch == '#') url += "%23";
         else url += ch;
     }
-    SDL_OpenURL(url.c_str());
+    return SDL_OpenURL(url.c_str());
+}
+
+extern "C" bool launcher_open_hd_folder(void) {
+    return SDL_CreateDirectory("textures/hd") && reveal_folder("textures/hd");
 }
 
 #ifdef _WIN32

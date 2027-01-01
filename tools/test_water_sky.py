@@ -9,8 +9,8 @@ water_ssr.frag, water_ssr2.frag and water_skyfill.frag (runtime/nvn/vulkan/shade
    1.2, entry point "main", no optimization - LARECOMP_VK_OPT=1: performance, tried too): CI compiles the C only, and
    a GLSL error is FATAL at the first water frame ("built-in shader ... failed to compile"). The text compiled is the
    real builtin_src function, cut out of shaders.c. Then, from the SPIR-V: spirv-val when it is installed, the
-   SPIR-V version the target should give, that every binding is set 0 and a combined image sampler within the 7 bindings
-   of exec.c's post_set_layout (the water's inputs 0-6; water_skyfill's 0-2) and the push constants within its 128 bytes.
+   SPIR-V version the target should give, that every binding is set 0 and a combined image sampler within the shared
+   post_set_layout (only 0-6 for water and 0-2 for sky fill) and the push constants within its 128 bytes.
 
 shaderc: build/linux/x86_64/deps (tools/za/build-linux.sh), build/deps-win, SHADERC_PREFIX=<prefix>, or the system's
 (pkg-config); without it step 2 is skipped and says so (REQUIRE_SHADERC=1: a failure instead). The shaders are not run
@@ -82,8 +82,8 @@ m = re.search(r'^static const char \*builtin_src\(const char \*name, int \*stage
 check(m is not None, 'builtin_src found in shaders.c')
 seg = re.search(r'if \(!post_layout\) \{\n(.*?)vkCreateDescriptorSetLayout', exec_src, re.S)
 layout = re.search(r'VkDescriptorSetLayoutBinding b\[(\d+)\];.*?i < (\d+);.*?\.bindingCount = (\d+)', seg.group(1), re.S) if seg else None
-check(layout is not None and layout.group(1) == layout.group(2) == layout.group(3) == '7',
-      'exec.c post_set_layout: 7 bindings (the water\'s inputs 0-6)')
+check(layout is not None and layout.group(1) == layout.group(2) == layout.group(3) == '10',
+      'exec.c shared post_set_layout: 10 bindings including the water inputs 0-6')
 
 SHADERS = ('water_ssr.frag', 'water_ssr2.frag', 'water_skyfill.frag')
 WANT_BINDINGS = {'water_ssr.frag': {0, 1, 2, 3, 4, 5, 6}, 'water_ssr2.frag': {0, 1, 2, 3, 4, 5, 6},
@@ -211,7 +211,10 @@ elif not sc:
 else:
     with tempfile.TemporaryDirectory() as d:
         d = Path(d)
-        (d / 'builtin_src.inc').write_text(m.group(0), encoding='utf-8')
+        # builtin_src also expands the renderer's world shader strings at C compile time.
+        headers = re.findall(r'^#include "(world_\w+\.h)"', src, re.M)
+        includes = ''.join(f'#include "vulkan/{name}"\n' for name in headers)
+        (d / 'builtin_src.inc').write_text(includes + m.group(0), encoding='utf-8')
         (d / 'harness.c').write_text(HARNESS, encoding='utf-8')
         exe = d / ('harness.exe' if sys.platform == 'win32' else 'harness')
         b = subprocess.run(cc + ['-std=gnu11', '-O0', f'-I{d}', f'-I{ROOT / "runtime/nvn"}', f'-I{ROOT / "runtime"}', *sc[0],

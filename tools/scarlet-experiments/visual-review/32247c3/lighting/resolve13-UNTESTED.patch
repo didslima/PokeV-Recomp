@@ -1,0 +1,117 @@
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -13769,7 +13769,7 @@
+ 
+ // SSGI, when the lighting pass has ended (its image tb is the bounce light's source and its target): the bounce light
+ // at half size from the depth and the lit image, a depth-aware filter, then x the albedo, added onto the lit image
+-static void world_rr(VkCommandBuffer cb, TexBackend *tb, VkImageView lit, uint64_t frame, bool pair, bool room, TexBackend *hit, VkImageView material, VkImageView base, VkImageView normal_view) {
++static void world_rr(VkCommandBuffer cb, TexBackend *tb, VkImageView lit, uint64_t frame, bool pair, bool room, TexBackend *hit, VkImageView material, VkImageView base, VkImageView normal_view, const float *skin_planes) {
+     if (!vk_rr_available() || !rr_depth || !material || !normal_view) return;
+     uint32_t w=tb->width,h=tb->height;
+     if (rr_depth->width!=w || rr_depth->height!=h) return;
+@@ -13839,7 +13839,17 @@
+         rr_sky_frame=vk_frame_counter()+1;
+         rr_sky_view=resolved[0];
+     }
+-    post_pass_ex(cb,"world_rr_copy.frag",resolved,2,tb,NULL,false,NULL,7);
++    if (skin_planes && skin_planes[3] > 0.f) {
++        // Replace the existing resolve copy. The unmodified reconstruction stays in history.
++        // Match kind 7 depth coverage and preserve foreground alpha behavior exactly.
++        int count=post_nearest_count;
++        VkImageView layers[]={resolved[0],gtao.depth,normal_view,world_stencil,base};
++        post_nearest_count=5;
++        post_pc_big=skin_planes;
++        post_pass_ex(cb,"world_skin_planes.frag",layers,5,tb,NULL,false,NULL,7);
++        post_pc_big=saved;
++        post_nearest_count=count;
++    } else post_pass_ex(cb,"world_rr_copy.frag",resolved,2,tb,NULL,false,NULL,7);
+     // The full-size opaque image was already resolved by RR. Leave the
+     // ordinary DLAA/FSR path available on unsupported or failed frames.
+     fsr2_ok_frame=vk_frame_counter();
+@@ -14716,7 +14726,15 @@
+                 post_pass(cb,"bounce_view.frag",&lit,1,palette_pair[1],NULL,false);
+             }
+         }
+-        if (world_relight && !pc[30]) world_rr(cb,tb,lit,frame,pair,room_active,rr_hit,material,base,normal_view);
++        if (world_relight && !pc[30]) {
++            float strength=fminf(2.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_SKIN_PLANES",0)));
++            // Keep the existing room, night, palette and reference paths unchanged.
++            if (pair || room_active || !world_stencil || !base || !normal_view || palette!=0 ||
++                w!=tb->width || h!=tb->height) strength=0.f;
++            const float dusk=fminf(1.f,fmaxf(0.f,(world_night_weight-.03f)/.22f));
++            float plane[32]={world_pc[20],world_pc[21],world_pc[22],strength*(1.f-dusk*dusk*(3.f-2.f*dusk))};
++            world_rr(cb,tb,lit,frame,pair,room_active,rr_hit,material,base,normal_view,plane);
++        }
+         if (pair) {
+             world_pair[1]=post_image(41,tb->width,tb->height);
+             post_pass(cb,"bounce_view.frag",&lit,1,world_pair[1],NULL,false);
+--- a/runtime/nvn/vulkan/shaders.c
++++ b/runtime/nvn/vulkan/shaders.c
+@@ -2481,6 +2481,67 @@
+             "        float m=clamp(texelFetch(materialTex,p,0).g,0.,1.);\n"
+             "        result=vec4(layer==1?base.rgb*(1.-m):mix(vec3(.04*normal.a),base.rgb,m),1.);\n"
+             "    }\n"
++            "}\n";
++    }
++    if (!strcmp(name, "world_skin_planes.frag")) {
++        *stage = STAGE_FRAGMENT;
++        return
++            "#version 460\n"
++            "layout(binding=0) uniform sampler2D hdr;\n"
++            "layout(binding=1) uniform sampler2D dep;\n"
++            "layout(binding=2) uniform sampler2D normals;\n"
++            "layout(binding=3) uniform usampler2D tags;\n"
++            "layout(binding=4) uniform sampler2D base;\n"
++            "layout(push_constant) uniform Params {vec4 key;} pc;\n"
++            "layout(location=0) out vec4 result;\n"
++            WORLD_NORMAL_GLSL
++            "vec3 N_at(ivec2 p){\n"
++            "    uvec3 b=uvec3(round(texelFetch(normals,p,0).rgb*255.));\n"
++            "    return normalOf(vec2(b.x*16u+(b.y>>4),(b.y&15u)*256u+b.z)*(2./4095.)-1.);\n"
++            "}\n"
++            "float lightness(ivec2 p){\n"
++            "    return max(0.,dot(texelFetch(hdr,p,0).rgb,vec3(.2126,.7152,.0722)));\n"
++            "}\n"
++            "float offset(vec3 n){\n"
++            "    float x=clamp(dot(n,pc.key.xyz)*.5+.5,0.,1.);\n"
++            "    return (smoothstep(.105,.225,x)+smoothstep(.44,.56,x)+smoothstep(.775,.895,x))/3.-x;\n"
++            "}\n"
++            "void main(){\n"
++            "    result=vec4(0.,0.,0.,1.);\n"
++            "    ivec2 p=ivec2(gl_FragCoord.xy),sz=textureSize(dep,0);\n"
++            "    if(!(texelFetch(dep,p,0).r>0.))return;\n"
++            "    result=vec4(texelFetch(hdr,p,0).rgb,0.);\n"
++            "    uint tag=texelFetch(tags,p,0).r;\n"
++            "    if(tag!=21u)return;\n"
++            "    float z=texelFetch(dep,p,0).r;\n"
++            "    float y=lightness(p);\n"
++            "    if(z<=0.||y<.0005)return;\n"
++            "    vec3 n=N_at(p);\n"
++            "    float r=offset(n);\n"
++            "    float a=smoothstep(.37,.69,texelFetch(base,p,0).a);\n"
++            "    if(a<=0.)return;\n"
++            "    const ivec2 d[4]=ivec2[4](ivec2(8,8),ivec2(-8,8),ivec2(15,0),ivec2(0,15));\n"
++            "    float diff=0.;\n"
++            "    for(int k=0;k<4;k++){\n"
++            "        // Even step lengths give both ends exactly the same midpoint.\n"
++            "        ivec2 step=ivec2(round(vec2(d[k])*float(sz.y)/2160.));\n"
++            "        for(int s=-1;s<=1;s+=2){\n"
++            "            ivec2 m=p+s*step,q=m+s*step;\n"
++            "            if(any(lessThan(q,ivec2(0)))||any(greaterThanEqual(q,sz)))continue;\n"
++            "            if(texelFetch(tags,m,0).r!=tag||texelFetch(tags,q,0).r!=tag)continue;\n"
++            "            float w=texelFetch(dep,q,0).r;\n"
++            "            if(w<=0.||abs(w-z)>.067*max(z,w))continue;\n"
++            "            vec3 normal=N_at(q);\n"
++            "            float support=smoothstep(.4,.8,dot(n,normal));\n"
++            "            float b=smoothstep(.37,.69,texelFetch(base,q,0).a);\n"
++            "            float other=lightness(q);\n"
++            "            if(other<.0005)continue;\n"
++            "            // Each accepted pair contributes the exact opposite term at q.\n"
++            "            // No surviving-neighbor renormalization at silhouettes.\n"
++            "            diff+=min(y,other)*min(a,b)*support*(r-offset(normal));\n"
++            "        }\n"
++            "    }\n"
++            "    result.rgb*=1.+(pc.key.w/8.)*(diff/y);\n"
+             "}\n";
+     }
+     if (!strcmp(name, "world_rr_copy.frag")) {
