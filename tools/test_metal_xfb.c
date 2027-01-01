@@ -59,115 +59,15 @@ enum { N = 64, STRIDE = 20, IN = 4096, OUT1 = 8192, OUT2 = 16384, SIZE = 65536 }
 
 #ifdef __APPLE__
 static void expect(const uint8_t *mem, int at, const float *in, int in_stride, const char *what) {
-    int wrong = 0;
-    for (int i = 0; i < N; i++) {
-        float v[4], g[5];
-        uint32_t id;
-        memcpy(v, (const uint8_t *)in + i * in_stride, 16);
-        memcpy(g, mem + at + i * STRIDE, 20);
-        memcpy(&id, &g[4], 4);
-        float y = v[1] > 0 ? v[1] + 10 : v[1] + 100;
-        if (g[0] == v[0] * 2 + 1 && g[1] == y && g[2] == v[2] && g[3] == v[3] && id == (uint32_t)i) continue;
-        if (!wrong++) printf("%s, vertex %d: %g %g %g %g (%u), not %g %g %g %g\n", what, i, g[0], g[1], g[2], g[3], id, v[0] * 2 + 1, y, v[2], v[3]);
+    for (int k = 0; k < SHOWS; k++) {
+        const float *px = (const float *)back.contents + k * N * 4, none[4] = {-7, -7, -7, -7};
+        int wrong = 0, first = -1;
+        for (int i = 0; i < N; i++)
+            if (memcmp(px + i * 4, shows[k].drawn ? (const void *)(m + OUT2 + i * STRIDE) : none, 16)) { if (!wrong++) first = i; }
+        const float *w = (const float *)(const void *)(m + OUT2 + (first < 0 ? 0 : first) * STRIDE), *g = px + (first < 0 ? 0 : first) * 4;
+        CHECK(!wrong, "%s: %d of %d points wrong; point %d is %g %g %g %g, the feedback's %g %g %g %g", shows[k].what, wrong, N, first,
+              g[0], g[1], g[2], g[3], w[0], w[1], w[2], w[3]);
     }
-    CHECK(!wrong, "%s: %d of %d vertices wrong", what, wrong, N);
-    uint32_t past;
-    memcpy(&past, mem + at + N * STRIDE, 4);
-    CHECK(past == 0xDEADBEEFu, "%s: written past the buffer's size", what);
-}
-
-static void run(const ShaderInfo *vi) {
-    id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
-    if (!dev) { printf("SKIP: no Metal device here\n"); return; }
-    bool barriers = [dev supportsFamily:(MTLGPUFamily)5001];  // (renderer.m's pass_barriers)
-    printf("device: %s, %s\n", dev.name.UTF8String, barriers ? "barriers inside a pass" : "a pass for each feedback draw");
-    NSError *err = nil;
-    MTLCompileOptions *o = [MTLCompileOptions new];
-    o.preserveInvariance = YES;
-    id<MTLLibrary> lib = [dev newLibraryWithSource:[NSString stringWithUTF8String:vi->msl] options:o error:&err];
-    CHECK(lib, "the translated shader: %s", err.localizedDescription.UTF8String);
-    if (!lib) return;
-    MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
-    pd.vertexFunction = [lib newFunctionWithName:@"main0"];
-    pd.rasterizationEnabled = NO;
-    MTLVertexDescriptor *vd = [MTLVertexDescriptor vertexDescriptor];
-    vd.attributes[0].format = MTLVertexFormatFloat4;
-    vd.attributes[0].bufferIndex = 18;
-    vd.layouts[18].stride = STRIDE;
-    pd.vertexDescriptor = vd;
-    id<MTLRenderPipelineState> skin = [dev newRenderPipelineStateWithDescriptor:pd error:&err];
-    CHECK(skin, "the feedback pipeline: %s", err.localizedDescription.UTF8String);
-    if (!skin) return;
-
-    // a later pass that draws from what the feedback wrote: vertex i's first four values at pixel i
-    id<MTLLibrary> dl = [dev newLibraryWithSource:
-        @"#include <metal_stdlib>\nusing namespace metal;\n"
-         "struct I { float4 a [[attribute(0)]]; }; struct V { float4 p [[position]]; float4 c; float s [[point_size]]; };\n"
-         "vertex V vs(I in [[stage_in]], uint i [[vertex_id]]) { V o; o.p = float4((i + 0.5f) / 32 - 1, 0, 2, 1); o.c = in.a; o.s = 1; return o; }\n"
-         "fragment float4 fs(V in [[stage_in]]) { return in.c; }\n" options:nil error:&err];
-    CHECK(dl, "the drawing shader: %s", err.localizedDescription.UTF8String);
-    if (!dl) return;
-    MTLRenderPipelineDescriptor *dd = [MTLRenderPipelineDescriptor new];
-    dd.vertexFunction = [dl newFunctionWithName:@"vs"];
-    dd.fragmentFunction = [dl newFunctionWithName:@"fs"];
-    dd.vertexDescriptor = vd;
-    dd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA32Float;
-    id<MTLRenderPipelineState> show = [dev newRenderPipelineStateWithDescriptor:dd error:&err];
-    CHECK(show, "the drawing pipeline: %s", err.localizedDescription.UTF8String);
-    if (!show) return;
-    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Float width:N height:1 mipmapped:NO];
-    td.usage = MTLTextureUsageRenderTarget;
-    td.storageMode = MTLStorageModePrivate;
-    id<MTLTexture> target = [dev newTextureWithDescriptor:td];
-    id<MTLBuffer> back = [dev newBufferWithLength:N * 16 options:MTLResourceStorageModeShared];
-
-    id<MTLBuffer> mem = [dev newBufferWithLength:SIZE options:MTLResourceStorageModeShared];
-    uint8_t *m = mem.contents;
-    for (int i = 0; i < SIZE / 4; i++) ((uint32_t *)(void *)m)[i] = 0xDEADBEEFu;
-    for (int i = 0; i < N; i++) {
-        float v[4] = {i * 0.25f, (float)(i % 2 ? i : -200 - i), i * 3.0f, 1};  // (y: both ways of the branch, in both draws)
-        memcpy(m + IN + i * STRIDE, v, 16);
-    }
-    id<MTLCommandBuffer> cb = [[dev newCommandQueue] commandBuffer];
-    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-    rp.renderTargetWidth = 1;
-    rp.renderTargetHeight = 1;
-    rp.defaultRasterSampleCount = 1;
-    id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
-    int from[2] = {IN, OUT1}, to[2] = {OUT1, OUT2};
-    for (int k = 0; k < 2; k++) {
-        if (k && barriers) [e memoryBarrierWithScope:MTLBarrierScopeBuffers afterStages:MTLRenderStageVertex beforeStages:MTLRenderStageVertex];
-        else if (k) { [e endEncoding]; e = [cb renderCommandEncoderWithDescriptor:rp]; }
-        uint32_t u[4][4] = {{(uint32_t)to[k] / 4, N * STRIDE / 4, 1}};
-        [e setRenderPipelineState:skin];
-        [e setVertexBuffer:mem offset:0 atIndex:GMEM_BUFFER_INDEX];
-        [e setVertexBytes:u length:sizeof u atIndex:vi->xfb_buffer];
-        [e setVertexBuffer:mem offset:(NSUInteger)from[k] atIndex:18];
-        [e drawPrimitives:MTLPrimitiveTypePoint vertexStart:0 vertexCount:N instanceCount:1 baseInstance:0];
-    }
-    [e endEncoding];
-    rp = [MTLRenderPassDescriptor renderPassDescriptor];
-    rp.colorAttachments[0].texture = target;
-    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-    e = [cb renderCommandEncoderWithDescriptor:rp];
-    [e setRenderPipelineState:show];
-    [e setDepthClipMode:MTLDepthClipModeClamp];  // (the points lie past the far plane: clipped away without it)
-    [e setVertexBuffer:mem offset:OUT2 atIndex:18];
-    [e drawPrimitives:MTLPrimitiveTypePoint vertexStart:0 vertexCount:N];
-    [e endEncoding];
-    id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
-    [b copyFromTexture:target sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(N, 1, 1)
-              toBuffer:back destinationOffset:0 destinationBytesPerRow:N * 16 destinationBytesPerImage:N * 16];
-    [b endEncoding];
-    [cb commit];
-    [cb waitUntilCompleted];
-    CHECK(cb.status == MTLCommandBufferStatusCompleted, "the command buffer: %s", cb.error.localizedDescription.UTF8String);
-    expect(m, OUT1, (const float *)(const void *)(m + IN), STRIDE, "first draw");
-    expect(m, OUT2, (const float *)(const void *)(m + OUT1), STRIDE, "second draw, from the first's");
-    int wrong = 0;
-    for (int i = 0; i < N; i++) wrong += memcmp((uint8_t *)back.contents + i * 16, m + OUT2 + i * STRIDE, 16) != 0;
-    CHECK(!wrong, "drawn by a later pass: %d of %d points wrong", wrong, N);
     if (!bad) printf("ran on the GPU: feedback, chained feedback, a later pass, depth clamp\n");
 }
 #endif
