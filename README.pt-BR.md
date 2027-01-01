@@ -72,6 +72,8 @@ Rode o jogo a 2x ou 3x. Segure **Tab** ou pressione os dois analógicos do contr
 - **Gráficos melhores:** resolução maior, DLAA, FSR, XeSS, reflexos na água, oclusão de ambiente, HDR e texturas HD.
 - **Editor de Pokémon:** mude golpes, IVs, EVs, natureza, Tera Type e mais, com checagem de legalidade e backups automáticos.
   A partir da v0.32.0, ele também adiciona Pokémon a partir de arquivos de wonder card (`.wc9`) e os remove.
+  A próxima versão também aceita arquivos de Pokémon (`.pk9`, e `.pk*` antigos convertidos pelo PKHeX.Core), nas boxes
+  ou no time.
 - **Cheats opcionais:** itens, chance de shiny de 1/2048 a 1/64, evoluções por troca ao subir de nível e IVs exatos nas
   Caixas desde o começo do jogo. A partir da v0.32.0, também roupas, por categoria e cor.
 - **Mods:** instale pela tela inicial e ligue ou desligue cada um por jogo. O [Pokémon Compass](#pokemon-compass) também

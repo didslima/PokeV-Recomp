@@ -3845,15 +3845,27 @@ static void SDLCALL picked_export_shell(void *userdata, const char *const *files
     pthread_mutex_unlock(&g_lock);
 }
 
-static std::vector<std::string> g_shell_card_picks;  // wonder cards for the Pokémon page (under g_lock)
-static bool is_wonder_card(const std::string &p) { return p.size() > 4 && pk::fold(p.substr(p.size() - 4)) == ".wc9"; }
+static std::vector<std::string> g_shell_card_picks;  // wonder cards and Pokémon files for the Pokémon page (under g_lock)
+static bool g_shell_cards_to_party;                  // (picked from the party's "+", under g_lock)
+// What the Pokémon page takes: .wc9 and the Pokémon files zaimport --gift reads (the dialog's filter is the same list)
+#define GIFT_EXTENSIONS "wc9;pk1;pk2;sk2;pk3;ck3;xk3;pk4;bk4;rk4;pk5;pk6;pk7;pb7;pk8;pa8;pb8;pk9;pa9"
+static bool is_gift_file(const std::string &p) {
+    const size_t dot = p.find_last_of('.');
+    if (dot == std::string::npos) return false;
+    return std::string(";" GIFT_EXTENSIONS ";").find(";" + pk::fold(p.substr(dot + 1)) + ";") != std::string::npos;
+}
 static void add_card_pick(const std::string &path) {
     pthread_mutex_lock(&g_lock);
     g_shell_card_picks.push_back(path);
     pthread_mutex_unlock(&g_lock);
 }
-static void SDLCALL picked_cards_shell(void *, const char *const *files, int) {
-    for (const std::string &p : launcher::dialog_paths(files)) add_card_pick(p);  // (closed: nothing)
+static void SDLCALL picked_cards_shell(void *to_party, const char *const *files, int) {
+    const std::vector<std::string> picks = launcher::dialog_paths(files);
+    if (picks.empty()) return;  // (closed: nothing)
+    pthread_mutex_lock(&g_lock);
+    g_shell_cards_to_party = to_party != nullptr;
+    pthread_mutex_unlock(&g_lock);
+    for (const std::string &p : picks) add_card_pick(p);
 }
 static void SDLCALL picked_fonts_shell(void *, const char *const *files, int) {
     const std::vector<std::string> picks = launcher::dialog_paths(files);
@@ -4749,8 +4761,10 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         std::vector<std::string> fresh_cards;
         pthread_mutex_lock(&g_lock);
         fresh_cards.swap(g_shell_card_picks);
+        const bool cards_to_party = g_shell_cards_to_party;
+        g_shell_cards_to_party = false;  // (dropped files go to the boxes)
         pthread_mutex_unlock(&g_lock);
-        if (pokemon_workflow && !fresh_cards.empty()) pokemon_workflow->check_gifts(fresh_cards);
+        if (pokemon_workflow && !fresh_cards.empty()) pokemon_workflow->check_gifts(fresh_cards, cards_to_party);
         if (!use_legacy_shell && !fresh_font_picks.empty()) {
             controller.request_import_fonts(fresh_font_picks);
         }
@@ -4808,7 +4822,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
             if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) {
                 std::string path = e.drop.data;
                 if (!use_legacy_shell) {
-                    if (controller.state().active_section == launcher::NavSection::Pokemon && is_wonder_card(path))
+                    if (controller.state().active_section == launcher::NavSection::Pokemon && is_gift_file(path))
                         add_card_pick(path);
                     else
                         controller.handle_file_drop(path, is_dir(path) || is_nup(path));
@@ -4970,9 +4984,9 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
 
                 // Stage 3C: Native Pokémon Manager callbacks (PKHeX.Core workflow + 6/frame throttled icons)
                 shell_cb.pokemon.workflow = pokemon_workflow.get();
-                shell_cb.pokemon.pick_cards = [win]() {
-                    static const SDL_DialogFileFilter card_f[] = {{"Wonder Card (.wc9)", "wc9"}};
-                    SDL_ShowOpenFileDialog(picked_cards_shell, NULL, win, card_f, 1, NULL, true);
+                shell_cb.pokemon.pick_cards = [win](bool to_party) {
+                    static const SDL_DialogFileFilter card_f[] = {{"Pokémon / Wonder Card", GIFT_EXTENSIONS}};
+                    SDL_ShowOpenFileDialog(picked_cards_shell, to_party ? (void *)1 : NULL, win, card_f, 1, NULL, true);
                 };
                 // M4-H1: Never call party_icons_clear() mid-frame; pre-frame drain at line 3636 handles finished procs.
                 // Shared cache/party_icons/: use the Pokémon view's selected slot when Ready, else any Ready slot.

@@ -526,6 +526,24 @@ void draw_mon_cell(PokemonWorkflow &wf, const PokemonViewCallbacks &cb, int box,
     if (!m) {
         dl->AddRectFilled(pos, b, ui_design::to_u32(t.bg_sidebar), ui_design::sc(ui_design::RAD_SM));
         dl->AddRect(pos, b, ui_design::to_u32(ui_design::with_alpha(t.border_subtle, t.border_subtle.w * 0.55f)), ui_design::sc(ui_design::RAD_SM), 0, 1.0f);
+        // The party's first free place takes a Pokémon file or a wonder card (the "Add Pokémon" button fills boxes)
+        const auto in_party = [](const pk::Mon &o) { return o.box < 0; };
+        if (box < 0 && cb.pick_cards && slot == std::count_if(st.save.mons.begin(), st.save.mons.end(), in_party)) {
+            const bool can = !st.busy && st.edits.empty() && !st.selecting;
+            ImGui::SetCursorScreenPos(pos);
+            if (ui_invisible_button("##pk_party_add", ImVec2(w, h), ImGuiButtonFlags_EnableNav) && can) cb.pick_cards(true);
+            const bool over = can && ImGui::IsItemHovered();
+            if (ImGui::IsItemFocused()) ui::draw_focus_ring(dl, pos, b, ui_design::sc(ui_design::RAD_SM));
+            const ImVec2 c(pos.x + w * 0.5f, pos.y + h * 0.5f);
+            const float r = ui_design::sc(7.0f);
+            const ImU32 col = ui_design::to_u32(over ? t.text_primary : t.text_muted);
+            dl->AddLine(ImVec2(c.x - r, c.y), ImVec2(c.x + r, c.y), col, ui_design::sc(1.6f));
+            dl->AddLine(ImVec2(c.x, c.y - r), ImVec2(c.x, c.y + r), col, ui_design::sc(1.6f));
+            if (over) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                ImGui::SetTooltip("%s", UI_TR("Add a Pokémon to the party", "Adicionar um Pokémon ao time"));
+            }
+        }
         return;
     }
 
@@ -1406,7 +1424,7 @@ bool pokemon_panes_fit(float avail_w) {
     return avail_w >= ui_design::sc(300.0f + ui_design::SP_4 + 320.0f);
 }
 
-// Wonder cards: what they add, asked before anything is written
+// Wonder cards and Pokémon files: what they add, asked before anything is written
 // Lines a confirmation lists before "+ N more" (the dialog doesn't scroll).
 constexpr size_t kListed = 8;
 
@@ -1425,9 +1443,20 @@ static void render_gift_question(PokemonWorkflow &wf) {
         if (g.pokemon) {
             body += g.name + " · " + UI_TR("Lv.", "Nv.") + " " + std::to_string(g.level);
             if (g.shiny) body += std::string(" · ") + UI_TR("Shiny", "Shiny");
-            body += " · " + pk_box_label(st.save, g.box) + "\n";
+            body += " · " + (g.box < 0 ? std::string(UI_TR("Party", "Time")) : pk_box_label(st.save, g.box)) + "\n";
+            if (!g.from.empty()) body += std::string("    ") + UI_TR("Converted from", "Convertido de") + " ." + g.from + "\n";
+            if (g.item_removed)
+                body += std::string("    ") + UI_TR("Its held item doesn't exist here and was removed",
+                                                    "O item que segurava não existe aqui e foi removido") + "\n";
             if (!g.caught_before && g.caught_after) body += std::string("    ") + UI_TR("New in the Pokédex", "Novo na Pokédex") + "\n";
-            if (!g.legal) body += std::string("    ") + UI_TR("Not legal", "Ilegal") + "\n";
+            if (!g.legal) {
+                body += std::string("    ") + UI_TR("Not legal", "Ilegal") + "\n";
+                // PKHeX's reasons: a few for one file, the first alone when several share the dialog
+                const size_t most = st.gifts.size() == 1 ? 4 : 1;
+                for (size_t k = 0; k < g.issues.size() && k < most; k++) body += "    " + g.issues[k] + "\n";
+                if (g.issues.size() > most)
+                    body += "    + " + std::to_string(g.issues.size() - most) + " " + UI_TR("more", "outros") + "\n";
+            }
         } else {
             for (const auto &item : g.items) {
                 cjk_want_name(item.name.c_str());
@@ -1672,10 +1701,10 @@ void render_pokemon_view(LauncherController &ctrl, const ui_design::FontSet &fon
                 }
                 if (ui::button("##pk_gift", gift_lbl, ui::ButtonVariant::Secondary, !st.busy && st.edits.empty(),
                                std::nullopt, gift_w, ui_design::sc(28.0f)))
-                    cb.pick_cards();
+                    cb.pick_cards(false);
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                    ImGui::SetTooltip("%s", UI_TR("Needs Scarlet / Violet wonder card files (.wc9): one or several.\nYou can also drag them onto this window. Item cards go to the Bag.",
-                                                  "Precisa de arquivos wonder card (.wc9) de Scarlet / Violet: um ou vários.\nVocê também pode arrastá-los para a janela. Cartões de item vão para a mochila."));
+                    ImGui::SetTooltip("%s", UI_TR("Needs Pokémon files (.pk9, or older .pk*) or wonder cards (.wc9): one or several.\nYou can also drag them onto this window. They go to the boxes (the party's + fills the party).",
+                                                  "Precisa de arquivos de Pokémon (.pk9, ou .pk* antigos) ou wonder cards (.wc9): um ou vários.\nVocê também pode arrastá-los para a janela. Vão para as boxes (o + do time preenche o time)."));
                 if (trash) {  // (last: the one that deletes stays at the edge)
                     ImGui::SameLine(0.0f, gap);
                     const bool can = !st.busy && st.edits.empty() &&

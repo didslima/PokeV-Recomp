@@ -27,7 +27,7 @@ enum class PokemonJobKind {
     List,
     Check,
     Apply,
-    GiftCheck,  // wonder cards (.wc9): what they'd add
+    GiftCheck,  // wonder cards (.wc9) and Pokémon files (.pk*): what they'd add
     GiftApply,  // added
     Remove,     // Pokémon taken out of the save
 };
@@ -82,7 +82,8 @@ struct PokemonEditorState {
     unsigned checked_rev = 0;
     uint64_t check_due_ms = 0;
 
-    std::vector<std::string> cards;  // wonder cards' paths, and what they'd add: waiting for the player's yes
+    std::vector<std::string> cards;  // wonder cards' / Pokémon files' paths, and what they'd add: waiting for a yes
+    bool cards_to_party = false;     // (picked from the party's "+")
     std::vector<pk::Gift> gifts;
     std::string gifts_key;           // the save they were checked against
     std::vector<PkSlot> removing;    // the Pokémon whose removal is being asked about
@@ -122,9 +123,10 @@ public:
     // Triggers async SaveEditGuard -> save-key verify -> backup -> zaimport --pokemon --apply.
     bool apply_edits();
 
-    // Wonder cards (issue 249): check_gifts() asks zaimport what they'd add (state().gifts); apply_gifts() adds them,
-    // locked and backed up as an edit is. Refused while there are unsaved edits.
-    bool check_gifts(const std::vector<std::string> &paths);
+    // Wonder cards (issue 249) and Pokémon files (issue 314): check_gifts() asks zaimport what they'd add (state().gifts); apply_gifts() adds them,
+    // locked and backed up as an edit is. Refused while there are unsaved edits. A Pokémon goes to the boxes, or with
+    // to_party to the party while it has room.
+    bool check_gifts(const std::vector<std::string> &paths, bool to_party = false);
     bool apply_gifts();
     void cancel_gifts();
 
