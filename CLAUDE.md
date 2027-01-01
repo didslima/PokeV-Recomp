@@ -44,6 +44,15 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
   (`LARECOMP_SV_EVENT_WAIT=<s>`, default 20, 0 off; `docs/CRASH-DIAGNOSTICS.md`).
 - `runtime/hle/sv_iv_judge.c`: the Boxes' Judge from the start of the game, with the IVs as numbers (F1 > Cheats, off by
   default; `LARECOMP_SV_IV_JUDGE=1/0`). The save's own flag for it is never changed.
+- `runtime/hle/sv_shiny_alert.c`: Shiny Alert (issue #205; F1 > Cheats, both off by default): a synthesized chime
+  (`sv_shiny_sound`, mixed by `services/audio.c`) and / or a notice (`sv_shiny_notice`), at most one in 4 s, when a wild
+  spawn is generated shiny (`LARECOMP_SV_SHINY_SOUND` / `_NOTICE=1/0`). Which spawn: `sv_shiny_rate.c`'s loop count; when: the script's generate function returning
+  (`sv_move_arrival.c`'s hook). Nothing recompiled. `[shiny]` log lines. `tools/test_sv_shiny_c.py`.
+- `runtime/hle/sv_shiny_sparkle.c`: Shiny sparkle (issue #205; F1 > Cheats, off by default; `LARECOMP_SV_SHINY_SPARKLE=1/0`):
+  an emote bubble of our own (number 737 in the scripts' list) over a wild shiny, played by the game's bubble function.
+  Its two templates are new files made from the player's (`tools/za/sv_shiny_sparkle.py`, by the start screen, into
+  `cache/shiny_sparkle/`), laid over the packs whenever made. The actor is read in the scripts' spawn method
+  (`sv_move_arrival.c`'s hook); nothing recompiled. `[sparkle]` log lines. `tools/test_sv_shiny_sparkle.py`.
 - `runtime/ui/launcher/domain/enhancements.cpp`: the gameplay enhancements of the start screen's Enhancements page (unified
   encounters, Paradox Pokémon, armor exchanges, starters, DLC Paradoxes, Walking Wake and Iron Leaves in Tera Raids, Snacksworth's legendaries, the other version's legendary) and the runtime switch(es) each one is.
   The choice is a profile in `gameplay_profiles.ini`, read at each boot (`rt_enhancements_load`, also without the start
@@ -164,6 +173,8 @@ One-time setup: `tools/setup_windows.ps1` (MSYS2 UCRT64 toolchain). Fast exe reb
   - `LARECOMP_RENDER_THREAD=0` (translate on the game thread), `LARECOMP_VK_RECORDER=0`, `LARECOMP_VK_NO_SET_REUSE=1`,
     `LARECOMP_VK_NO_KEY_MEMO=1`, `LARECOMP_VK_NO_CBUF_LEAN=1`
   - `LARECOMP_VK_PAGES_OUTSIDE=0`, `LARECOMP_VK_NO_SLOT_MEMO=1`
+  - `LARECOMP_VK_ADDR_REPORT=1`: the GPU address binding report on AMD's Windows driver, off there by default (issue
+    #286: the game got slower the longer it ran); `=0` off anywhere
   - `LARECOMP_ISSUE22_FIX=0`: issue #22's workaround off (draw E, the Terastallized Water moves' particle draw, with
     its own vertex shader again: it stops NVIDIA GPUs; `docs/issue-22-gpu-hang.md`)
   - `LARECOMP_LATE_DISCARD=0`: issue #191's workaround off (the local lights' discard at the end of their shader: RADV's

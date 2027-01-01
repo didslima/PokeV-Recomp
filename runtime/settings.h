@@ -163,6 +163,9 @@ typedef struct {
     bool sv_higher_shiny_rate_scarlet;  // Per-game Higher Shiny Rate for Pokémon Scarlet (off by default)
     bool sv_tera_raid_shiny;  // Scarlet/Violet Tera Raid Shiny Cheat (launcher: Cheats > Shiny): normal offline Paldea raids,
                               // a legal shiny seed in place of the den's at generation (runtime/hle/sv_tera_raid_shiny.c); off
+    bool sv_shiny_sound;    // Scarlet/Violet Shiny Alert: a chime when a wild shiny appears (runtime/hle/sv_shiny_alert.c); off
+    bool sv_shiny_notice;   // (the same, a line on screen); off
+    bool sv_shiny_sparkle;  // (a sparkle over the shiny: runtime/hle/sv_shiny_sparkle.c); off
     bool sv_trade_evo_level;  // Scarlet/Violet: trade evolutions by level (launcher: Cheats > Training, F1 > Cheats;
                               // runtime/hle/sv_cheats.c); off
     bool battle_tower;      // Scarlet/Violet Battle Tower (runtime/hle/sv_battle_tower.c): the academy's tournament, from the next start
@@ -191,6 +194,7 @@ typedef struct {
     bool online_presence;         // anonymous 1-per-machine online counter in the launcher (on by default; click pill to toggle)
     bool battle_poll;             // the start screen's "battle of the day" card (battle_poll.h; on by default)
     int battle_seen;              // the last day whose battle was looked at (a dot on its button until then)
+    bool shiny_intro_seen;        // the start screen's one-time popup on the shiny options was closed (app_shell.cpp)
 } Settings;
 
 

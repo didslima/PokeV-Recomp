@@ -49,6 +49,8 @@ ap.add_argument('--opposite-legendary', metavar=('DIR', 'GAME'), nargs=2, help="
                 '(tools/za/sv_opposite_legendary.py): its scene, of GAME (scarlet, violet), into DIR; then make nothing else')
 ap.add_argument('--hisui-forms', metavar='DIR', help="Hisuian Pokémon in Paldea (tools/za/sv_hisui_forms.py): the encounter "
                 'table with their rows into DIR; then make nothing else')
+ap.add_argument('--shiny-sparkle', metavar='DIR', help="the sparkle over a wild shiny Pokémon (tools/za/sv_shiny_sparkle.py): "
+                'its templates into DIR; then make nothing else')
 ap.add_argument('--tower-teams', metavar='FILE', help="its sets, instead of tools/tower/pool.txt's")
 ap.add_argument('--zukan-units', metavar='DIR', help="Scarlet / Violet's Pokédex heights / weights in the other unit "
                 'system into DIR/metric and DIR/imperial (settings units: tools/za/sv_zukan_units.py; then make nothing else)')
@@ -512,6 +514,17 @@ if args.hisui_forms:
     except (sv_hisui_forms.Error, ValueError, struct.error, IndexError, KeyError, OSError) as e:
         sys.exit(f'hisuian forms: {type(e).__name__}: {e}')
     print('hisuian forms: made', flush=True)
+    sys.exit(0)
+
+
+# ------------------------------------------------------------------ the sparkle over a wild shiny (--shiny-sparkle)
+if args.shiny_sparkle:
+    import sv_shiny_sparkle
+    try:
+        sv_shiny_sparkle.make(open_game(args.romfs[0])[0], unpack, args.shiny_sparkle)
+    except (sv_shiny_sparkle.Error, ValueError, struct.error, IndexError, KeyError, OSError) as e:
+        sys.exit(f'shiny sparkle: {type(e).__name__}: {e}')
+    print('shiny sparkle: made', flush=True)
     sys.exit(0)
 
 

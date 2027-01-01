@@ -114,11 +114,11 @@ bool render_battle_panel(const ui_design::FontSet &fonts, const BattleSnapshot &
     } else {
         int pa, pb;
         battle_percent(d, &pa, &pb);
-        const ImU32 lead = ui_design::to_u32(t.status_warning), text = ui_design::to_u32(t.text_secondary);
+        const ImU32 lead = ui_design::to_u32(t.scarlet_accent), text = ui_design::to_u32(t.text_secondary);
         ImDrawList *dl = ImGui::GetWindowDrawList();
         const float line = ImGui::GetTextLineHeight();
 
-        // Names (the leader's in gold), the bar, the percentages
+        // Names (the leader's in scarlet), the bar, the percentages
         ImVec2 p = ImGui::GetCursorScreenPos();
         add_text_slanted(dl, p, pa > pb ? lead : text, d.name_a, s.mine == 1);
         // (room for the slant at the right edge)
@@ -164,7 +164,7 @@ bool render_battle_panel(const ui_design::FontSet &fonts, const BattleSnapshot &
         std::snprintf(a, sizeof a, "%s %d%%", o.name_a, pa);
         std::snprintf(b, sizeof b, "%d%% %s", pb, o.name_b);
         const float star = ImGui::GetTextLineHeight();
-        const ImU32 win = ui_design::to_u32(t.status_warning);
+        const ImU32 win = ui_design::to_u32(t.scarlet_accent);
         auto side = [&](const char *txt, bool won) {
             if (won) {
                 const ImVec2 q = ImGui::GetCursorScreenPos();
@@ -224,7 +224,7 @@ float render_battle_status(const ui_design::FontSet &fonts, float right, float b
     if (foc) ui::draw_focus_ring(dl, a, b, ui_design::sc(ui_design::RAD_SM));
     if (fresh)
         dl->AddCircleFilled(ImVec2(a.x + ui_design::sc(11.0f), bar_y + bar_h * 0.5f), ui_design::scf(3.5f),
-                            ui_design::to_u32(t.status_warning), 12);
+                            ui_design::to_u32(t.scarlet_accent), 12);
     dl->AddText(cap, cap_sz, ImVec2(a.x + ui_design::sc(8.0f) + dot, bar_y + (bar_h - tsz.y) * 0.5f),
                 ui_design::to_u32(hov ? t.text_primary : t.text_secondary), label);
 
