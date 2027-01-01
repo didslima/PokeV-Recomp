@@ -1242,7 +1242,6 @@ static const struct { const char *en, *zh, *es; } T[] = {
     {"If this is the Pokémon you ride, removing it can break the game.", "如果这是你骑乘的宝可梦，移除它可能会导致游戏出错。", "Si este es el Pokémon que montas, quitarlo puede estropear el juego."},
     {"Remove this Pokémon?", "要移除这只宝可梦吗？", "¿Quitar este Pokémon?"},
     {"A backup is made first.", "会先创建备份。", "Antes se hace una copia de seguridad."},
-    {"Select", "选择", "Seleccionar"},
     {"Mark several of this box's Pokémon to remove them (or Ctrl+click them).", "标记此箱子中的多只宝可梦后移除（也可按住 Ctrl 点击）。", "Marca varios Pokémon de esta caja para quitarlos (o haz Ctrl+clic)."},
     {"Remove the marked Pokémon", "移除已标记的宝可梦", "Quitar los Pokémon marcados"},
     {"Remove the marked Pokémon?", "要移除已标记的宝可梦吗？", "¿Quitar los Pokémon marcados?"},
