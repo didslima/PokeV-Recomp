@@ -27,5 +27,5 @@ with tempfile.TemporaryDirectory() as directory:
     if MAC:  # (a report, not a check: what this GPU does with a depth test and no depth buffer, issue #313)
         env = {k: v for k, v in os.environ.items() if k != 'MTL_DEBUG_LAYER'}
         r = subprocess.run([str(exe)], capture_output=True, text=True, env=dict(env, GEQUAL='1'))
-        print('\n'.join(l for l in r.stdout.splitlines() if 'GEQUAL' in l) or f'GEQUAL: no answer (exit status {r.returncode})')
+        print('\n'.join(l for l in r.stdout.splitlines() if 'GEQUAL' in l or 'RASTERIZED' in l) or f'GEQUAL: no answer (exit status {r.returncode})')
     sys.exit(1 if failed else 0)

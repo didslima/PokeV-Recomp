@@ -76,6 +76,56 @@ static void expect(const uint8_t *mem, int at, const float *in, int in_stride, c
     CHECK(past == 0xDEADBEEFu, "%s: written past the buffer's size", what);
 }
 
+// (a report, not a check) The same program as renderer.m ran the faces' store-only draws before issue #270's last fix:
+// rasterized, in a pass with a colour target, no fragment function, the second draw reading the first's output with
+// no barrier. How many vertices each left right in memory
+static void report_rasterized(id<MTLDevice> dev, const ShaderInfo *vi, MTLVertexDescriptor *vd) {
+    NSError *err = nil;
+    id<MTLLibrary> lib = vi && vi->msl ? [dev newLibraryWithSource:[NSString stringWithUTF8String:vi->msl] options:nil error:&err] : nil;
+    MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+    pd.vertexFunction = [lib newFunctionWithName:@"main0"];
+    pd.vertexDescriptor = vd;
+    pd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+    pd.colorAttachments[0].writeMask = MTLColorWriteMaskNone;
+    id<MTLRenderPipelineState> p = lib ? [dev newRenderPipelineStateWithDescriptor:pd error:&err] : nil;
+    if (!p) { printf("RASTERIZED STORES: no pipeline: %s\n", err.localizedDescription.UTF8String); return; }
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:N height:N mipmapped:NO];
+    td.usage = MTLTextureUsageRenderTarget;
+    td.storageMode = MTLStorageModePrivate;
+    id<MTLBuffer> mem = [dev newBufferWithLength:SIZE options:MTLResourceStorageModeShared];
+    uint8_t *m = mem.contents;
+    for (int i = 0; i < N; i++) {
+        float v[4] = {i * 0.25f, (float)(i + 1), i * 3.0f, 1};
+        memcpy(m + IN + i * STRIDE, v, 16);
+    }
+    id<MTLCommandBuffer> cb = [[dev newCommandQueue] commandBuffer];
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.colorAttachments[0].texture = [dev newTextureWithDescriptor:td];
+    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
+    int from[2] = {IN, OUT1}, to[2] = {OUT1, OUT2};
+    for (int k = 0; k < 2; k++) {
+        uint32_t u[4][4] = {{(uint32_t)to[k] / 4, N * STRIDE / 4, 1}};
+        [e setRenderPipelineState:p];
+        [e setVertexBuffer:mem offset:0 atIndex:GMEM_BUFFER_INDEX];
+        [e setVertexBytes:u length:sizeof u atIndex:vi->xfb_buffer];
+        [e setVertexBuffer:mem offset:(NSUInteger)from[k] atIndex:18];
+        [e drawPrimitives:MTLPrimitiveTypePoint vertexStart:0 vertexCount:N instanceCount:1 baseInstance:0];
+    }
+    [e endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    int ok[2] = {0};
+    for (int i = 0; i < N; i++) {
+        float x1, x2, x = i * 0.25f;
+        memcpy(&x1, m + OUT1 + i * STRIDE, 4), memcpy(&x2, m + OUT2 + i * STRIDE, 4);
+        ok[0] += x1 == x * 2 + 1, ok[1] += x2 == (x * 2 + 1) * 2 + 1;
+    }
+    printf("RASTERIZED STORES: %d of %d vertices written, %d of %d by the draw after it\n", ok[0], N, ok[1], N);
+}
+
+static const ShaderInfo *raster_vi;
 static void run(const ShaderInfo *vi) {
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
     if (!dev) { printf("SKIP: no Metal device here\n"); return; }
@@ -98,6 +148,7 @@ static void run(const ShaderInfo *vi) {
     id<MTLRenderPipelineState> skin = [dev newRenderPipelineStateWithDescriptor:pd error:&err];
     CHECK(skin, "the feedback pipeline: %s", err.localizedDescription.UTF8String);
     if (!skin) return;
+    if (getenv("GEQUAL")) report_rasterized(dev, raster_vi, vd);
 
     // a later pass that draws from what the feedback wrote: vertex i's first four values at pixel i
     id<MTLLibrary> dl = [dev newLibraryWithSource:
@@ -232,6 +283,8 @@ int main(void) {
     CHECK(!!strstr(vi->msl, "switch (pc)") == (flat && !atoi(flat)), "not the branch form asked for");
     if (bad || getenv("SHOW")) puts(vi->msl);
 #ifdef __APPLE__
+    key.no_raster = 0;
+    raster_vi = maxwell_translate(blob, sizeof blob, STAGE_VERTEX, &key);
     if (!bad) @autoreleasepool { run(vi); }
 #endif
     printf("%s branches: %s\n", flat && !atoi(flat) ? "state machine" : "straight-line", bad ? "FAILED" : "passed");

@@ -3918,7 +3918,12 @@ static void draw_discard(CmdRec *r, bool indexed) {
     }
 
     if (td_pending) td_flush_shader_textures(0, pr->vi);
-    if (enc && xfb_pass && pass_barriers())
+    // (between the game's own stores and feedback a new pass, not a barrier: one a character at most, and the order is
+    // then Metal's own)
+    static bool was_store;
+    bool same = was_store == pr->vi->stores_gmem;
+    was_store = pr->vi->stores_gmem;
+    if (enc && xfb_pass && same && pass_barriers())
         [enc memoryBarrierWithScope:MTLBarrierScopeBuffers afterStages:MTLRenderStageVertex beforeStages:MTLRenderStageVertex];
     else {
         end_pass();
@@ -3943,7 +3948,12 @@ static void draw_discard(CmdRec *r, bool indexed) {
 
 static void draw(CmdRec *r, bool indexed) {
     if (!st.program) SKIP(SKIP_NO_TARGET);
-    if (raster_discard || (xfb_on && nothing_to_draw_into())) { draw_discard(r, indexed); return; }
+    // (no fragment stage and no depth target: nothing it rasterizes can be seen, only what its vertex shader stores.
+    // The characters' expressions are such point draws, with the scene's colour targets still bound: each writes the
+    // 48-byte records the skinning after it reads as vertices. In a pass of those targets, unordered among
+    // themselves, every face kept its neutral pose: eyes open behind closed eyelashes - issue #270)
+    bool stores_only = !(st.program->stage_mask & 2) && !st.rt.depth;
+    if (raster_discard || stores_only || (xfb_on && nothing_to_draw_into())) { draw_discard(r, indexed); return; }
     if (nothing_to_draw_into()) SKIP(SKIP_NO_TARGET);
     static bool logged_modes;
     if (!logged_modes) {
