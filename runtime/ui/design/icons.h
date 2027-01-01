@@ -33,6 +33,8 @@ enum class Icon {
     Globe,
     Lock,
     Layers,
+    Plus,
+    Select,  // a ticked box: picking several
 };
 
 // Draws the authentic split Scarlet/Violet "V" brand mark centered at `center` with outer side `size`.

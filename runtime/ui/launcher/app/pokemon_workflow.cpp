@@ -128,7 +128,7 @@ bool PokemonWorkflow::apply_edits() {
     return start_job(PokemonJobKind::Apply);
 }
 
-bool PokemonWorkflow::check_gifts(const std::vector<std::string> &paths) {
+bool PokemonWorkflow::check_gifts(const std::vector<std::string> &paths, bool to_party) {
     if (st_.busy || !st_.loaded || paths.empty()) return false;
     cancel_gifts();
     if (!st_.edits.empty()) {
@@ -137,6 +137,7 @@ bool PokemonWorkflow::check_gifts(const std::vector<std::string> &paths) {
         return false;
     }
     st_.cards = paths;
+    st_.cards_to_party = to_party;
     st_.status_msg.clear();
     st_.status_error = false;
     return start_job(PokemonJobKind::GiftCheck);
@@ -203,6 +204,7 @@ bool PokemonWorkflow::start_job(PokemonJobKind kind) {
                          kind == PokemonJobKind::Remove);
     const bool gift = (kind == PokemonJobKind::GiftCheck || kind == PokemonJobKind::GiftApply);
     const std::vector<std::string> cards = st_.cards;
+    const bool to_party = st_.cards_to_party;
     const std::string cur_key =
         (kind == PokemonJobKind::GiftApply) ? st_.gifts_key  // (the save the player was shown)
         : ((kind == PokemonJobKind::Apply || kind == PokemonJobKind::Remove) && !st_.key.empty())
@@ -238,7 +240,7 @@ bool PokemonWorkflow::start_job(PokemonJobKind kind) {
     st_.busy = true;
     st_.active_job = kind;
 
-    auto task = [this, kind, writes, gift, cards, target_slot, slot_str, sr, main_path, cur_key, lang, want_catalog,
+    auto task = [this, kind, writes, gift, cards, to_party, target_slot, slot_str, sr, main_path, cur_key, lang, want_catalog,
                  rev, edits_json](const JobContext &ctx) -> JobResult {
         PendingResult res;
         res.ready = true;
@@ -367,6 +369,7 @@ bool PokemonWorkflow::start_job(PokemonJobKind kind) {
                 if (gift) {
                     std::vector<std::string> args = {"--save", main_path, "--game", slot_str, "--lang", lang,
                                                      writes ? "--apply" : "--check"};
+                    if (to_party) args.push_back("--party");
                     args.insert(args.end(), cards.begin(), cards.end());
                     res.ok = run_pk(args, out, res.error_kind, res.error);
                     if (res.ok && !pk::read_gifts(out, res.gifts)) {
@@ -521,7 +524,7 @@ void PokemonWorkflow::poll() {
                     toasts_.push(ToastKind::Success, "Gift added to the save", st_.status_msg);
                     for (const auto &g : done.gifts) {  // (to the box it went to; an item card has none)
                         if (!g.pokemon) continue;
-                        st_.box = g.box;
+                        if (g.box >= 0) st_.box = g.box;
                         st_.sel = {g.box, g.slot};
                         st_.has_sel = true;
                         st_.jumps++;

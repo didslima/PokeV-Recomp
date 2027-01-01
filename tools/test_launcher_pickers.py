@@ -75,7 +75,7 @@ static Names g_font_picks, g_dlc_pick, g_mods_installed;
 static std::vector<std::pair<Names, std::string>> g_dlc_started;
 static void dlc_start(const Names &pkgs, const std::string &keys) { if (!pkgs.empty()) g_dlc_started.push_back({pkgs, keys}); }
 static void mod_install(const std::string &path) { g_mods_installed.push_back(path); }
-struct CardSink { void check_gifts(const Names &) {} };  // (the Pokemon page's workflow, for the frame's hand-over)
+struct CardSink { void check_gifts(const Names &, bool = false) {} };  // (the Pokemon page's workflow, for the frame's hand-over)
 static CardSink g_card_sink, *pokemon_workflow = &g_card_sink;
 '''
 
