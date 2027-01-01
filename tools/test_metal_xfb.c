@@ -124,7 +124,7 @@ static void run(const ShaderInfo *vi) {
     id<MTLTexture> target = [dev newTextureWithDescriptor:td];
     td.pixelFormat = MTLPixelFormatDepth32Float;
     id<MTLTexture> depth = [dev newTextureWithDescriptor:td];
-    id<MTLBuffer> back = [dev newBufferWithLength:5 * N * 16 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> back = [dev newBufferWithLength:6 * N * 16 options:MTLResourceStorageModeShared];
 
     id<MTLBuffer> mem = [dev newBufferWithLength:SIZE options:MTLResourceStorageModeShared];
     uint8_t *m = mem.contents;
@@ -152,12 +152,16 @@ static void run(const ShaderInfo *vi) {
     }
     [e endEncoding];
     // (past the far plane, the points are there only with the clamp)
-    static const struct { const char *what; float z; bool clamp, drawn, depth; } shows[] = {
+    static const struct { const char *what; float z; bool clamp, drawn, depth, gequal; } shows[] = {
         {"drawn by a later pass", 0.5f, false, true, false}, {"past the far plane, clipped", 2, false, false, false},
         {"past the far plane, clipped, with depth", 2, false, false, true}, {"past the far plane, clamped", 2, true, true, false},
-        {"past the far plane, clamped, with depth", 2, true, true, true}};
+        {"past the far plane, clamped, with depth", 2, true, true, true},
+        {"GEQUAL without a depth buffer", 0.5f, false, true, false, true}};
     enum { SHOWS = sizeof shows / sizeof *shows };
-    for (int k = 0; k < SHOWS; k++) {
+    // (the last one only when asked for, and without Metal's checks, which refuse it: what this GPU makes of a depth test
+    // in a pass with no depth buffer. renderer.m turns the test off there, issue #313)
+    int nshow = getenv("GEQUAL") ? SHOWS : SHOWS - 1;
+    for (int k = 0; k < nshow; k++) {
         rp = [MTLRenderPassDescriptor renderPassDescriptor];
         rp.colorAttachments[0].texture = target;
         rp.colorAttachments[0].loadAction = MTLLoadActionClear;
@@ -171,6 +175,12 @@ static void run(const ShaderInfo *vi) {
         e = [cb renderCommandEncoderWithDescriptor:rp];
         [e setRenderPipelineState:shows[k].depth ? show_depth : show];
         [e setDepthClipMode:shows[k].clamp ? MTLDepthClipModeClamp : MTLDepthClipModeClip];
+        if (shows[k].gequal) {
+            MTLDepthStencilDescriptor *sd = [MTLDepthStencilDescriptor new];
+            sd.depthCompareFunction = MTLCompareFunctionGreaterEqual;
+            sd.depthWriteEnabled = YES;
+            [e setDepthStencilState:[dev newDepthStencilStateWithDescriptor:sd]];
+        }
         [e setVertexBytes:&shows[k].z length:4 atIndex:0];
         [e setVertexBuffer:mem offset:OUT2 atIndex:18];
         [e drawPrimitives:MTLPrimitiveTypePoint vertexStart:0 vertexCount:N];
@@ -185,10 +195,11 @@ static void run(const ShaderInfo *vi) {
     CHECK(cb.status == MTLCommandBufferStatusCompleted, "the command buffer: %s", cb.error.localizedDescription.UTF8String);
     expect(m, OUT1, (const float *)(const void *)(m + IN), STRIDE, "first draw");
     expect(m, OUT2, (const float *)(const void *)(m + OUT1), STRIDE, "second draw, from the first's");
-    for (int k = 0; k < SHOWS; k++) {
+    for (int k = 0; k < nshow; k++) {
         const float *px = (const float *)back.contents + k * N * 4, none[4] = {-7, -7, -7, -7};
         int wrong = 0, first = 0, empty = 0;
         for (int i = 0; i < N; i++) empty += !memcmp(px + i * 4, none, 16);
+        if (shows[k].gequal) { printf("%s: %d of %d points drawn\n", shows[k].what, N - empty, N); continue; }
         // (CI's paravirtual GPU clips them all the same: said, not failed. A real one has to draw them)
         if (shows[k].clamp && empty == N && [dev.name containsString:@"Paravirtual"]) {
             printf("NOT CHECKED: %s: the points stay clipped on this GPU\n", shows[k].what);

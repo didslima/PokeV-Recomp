@@ -4074,15 +4074,21 @@ static void draw(CmdRec *r, bool indexed) {
     bool decal_le = (hw_scale > 1 || hw_eps > 0) && (st.poly[3] & 4) && !nobias &&
                     (st.poly_offset[0] < 0 || st.poly_offset[1] < 0) && st.ds[0] && !st.ds[1] && st.ds[2] == 3;
     decal_le |= g_probe_trace && probe_equal_le && st.ds[0] && st.ds[2] == 3;  // (one traced frame: issue #270)
-    // depth / stencil
+    // depth / stencil. Without a depth target nothing is tested or written, as in Vulkan: Metal compares with a depth all
+    // the same, and a full-screen pass drawn with GEQUAL left over from the scene came out empty (issue #313: the scene's
+    // half-size copy and the bloom's chain black, and the distance blur painted the sky with them)
+    uint8_t ds[8];
+    memcpy(ds, st.ds, 8);
+    if (!st.rt.depth || !renderer_format_is_depth(st.rt.depth->format) || st.rt.depth->format == 0x31) ds[0] = ds[1] = 0;
+    if (!st.rt.depth) ds[3] = 0;
     static uint64_t last_dsk;
     static id<MTLDepthStencilState> last_dss;
-    uint64_t dsk = hmix(hmix(hmix(0xcbf29ce484222325ull, st.ds, 8), st.stencil_mask, sizeof st.stencil_mask), st.stencil_vmask, sizeof st.stencil_vmask) ^ decal_le;
+    uint64_t dsk = hmix(hmix(hmix(0xcbf29ce484222325ull, ds, 8), st.stencil_mask, sizeof st.stencil_mask), st.stencil_vmask, sizeof st.stencil_vmask) ^ decal_le;
     id<MTLDepthStencilState> dss = dsk == last_dsk ? last_dss : nil;
     NSString *dk = nil;
     if (!dss) {
-        dk = [NSString stringWithFormat:@"ds %02x%02x%02x%02x%02x%02x%02x%02x %x %x %x %x%s", st.ds[0], st.ds[1], st.ds[2], st.ds[3],
-                    st.ds[4], st.ds[5], st.ds[6], st.ds[7], st.stencil_mask[0], st.stencil_vmask[0], st.stencil_mask[1], st.stencil_vmask[1],
+        dk = [NSString stringWithFormat:@"ds %02x%02x%02x%02x%02x%02x%02x%02x %x %x %x %x%s", ds[0], ds[1], ds[2], ds[3],
+                    ds[4], ds[5], ds[6], ds[7], st.stencil_mask[0], st.stencil_vmask[0], st.stencil_mask[1], st.stencil_vmask[1],
                     decal_le ? " le" : ""];
         dss = cache[dk];
     }
@@ -4090,16 +4096,16 @@ static void draw(CmdRec *r, bool indexed) {
         MTLDepthStencilDescriptor *dd = [MTLDepthStencilDescriptor new];
         static int nodt = -1;
         if (nodt < 0) nodt = getenv("LARECOMP_NO_DEPTH_TEST") != NULL;
-        if (st.ds[0] && !nodt) {
-            dd.depthCompareFunction = decal_le ? MTLCompareFunctionLessEqual : compare_fn(st.ds[2]);
-            dd.depthWriteEnabled = st.ds[1] != 0;
+        if (ds[0] && !nodt) {
+            dd.depthCompareFunction = decal_le ? MTLCompareFunctionLessEqual : compare_fn(ds[2]);
+            dd.depthWriteEnabled = ds[1] != 0;
         }
         else { dd.depthCompareFunction = MTLCompareFunctionAlways; dd.depthWriteEnabled = NO; }
-        if (st.ds[3]) {
-            uint32_t ops = st.ds[5] | st.ds[6] << 8 | st.ds[7] << 16;
+        if (ds[3]) {
+            uint32_t ops = ds[5] | ds[6] << 8 | ds[7] << 16;
             for (int f = 0; f < 2; f++) {
                 MTLStencilDescriptor *sd = [MTLStencilDescriptor new];
-                sd.stencilCompareFunction = compare_fn(f ? st.ds[4] >> 4 : st.ds[4] & 0xF);
+                sd.stencilCompareFunction = compare_fn(f ? ds[4] >> 4 : ds[4] & 0xF);
                 uint32_t o = f ? ops >> 12 : ops;
                 sd.stencilFailureOperation = stencil_op(o & 0xF);
                 sd.depthFailureOperation = stencil_op((o >> 4) & 0xF);
