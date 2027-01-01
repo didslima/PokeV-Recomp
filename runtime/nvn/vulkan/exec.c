@@ -6219,7 +6219,10 @@ static VkDescriptorBufferInfo gfast_info(void) {
 // to the heap (one small DMA transfer), for anything else that reads them there. Ranges outside the mirror's window
 // (xm_place) go to the heap as before. LARECOMP_VK_XFB_MIRROR=0: off, =1: on. Off by default on AMD GPUs (#22: an RX 9070 XT
 // lost the device on an invalid GPU read in exactly these skinning draws, with robust access on and submissions made
-// one at a time) - their transform feedback goes to the heap's import as before the mirror.
+// one at a time) - their transform feedback goes to the heap's import as before the mirror. With the motion vectors on
+// (objmv_on) the sessions' buffers are still noted in the table below (xm_track): that is how objmv_capture tells a
+// character's skinned stream in the heap, and without it AMD GPUs had the camera's motion alone for every character
+// (issue #299: frame generation showed a running character twice).
 #define XM_SIZE (512ull << 20)  // (xm_place: 64 MB until 2026-11, then 256; a town's arena can come in two parts 140 MB apart, and after a long
 // play over several areas the characters' sessions spread over ~340 MB: up to a third of a frame's ~450 sessions fell outside
 // 256 MB, wrote and read the heap in system memory, and each cost the GPU ~15x as much - 30-45 fps in towns on an RTX
@@ -6248,6 +6251,7 @@ static int xm_back_n;
 static uint64_t xm_back_lo, xm_back_hi;  // (their bounds, mirror offsets: xm_back_reads)
 static uint64_t xm_back_map[XM_SIZE / XM_CHUNK / 64];  // (their 256-byte chunks: xm_back_reads)
 static bool xm_draw;  // this draw's transform feedback goes to the mirror
+static bool objmv_on(void);
 
 static bool xm_on(void) {
     static int on = -1;
@@ -6303,7 +6307,7 @@ static uint64_t xm_in_n, xm_out_n, xm_frame, xm_moved_at;
 static void xm_place(void) {
     static int on = -1;
     if (on < 0) on = !ENV("LARECOMP_VK_XM_MOVE") || atoi(ENV("LARECOMP_VK_XM_MOVE")) != 0;
-    if (!on || !xm_on()) return;
+    if (!on || !(xm_on() || objmv_on())) return;
     uint64_t f = vk_frame_counter();
     if (f != xm_frame) {  // (the frame before)
         static int dlog = -1;
@@ -6330,8 +6334,9 @@ static void xm_place(void) {
                 if (lo < gwin_base) lo = gwin_base;
                 static int nlog;
                 if (nlog++ < 8)
-                    LOG("[vk] transform feedback mirror moved from %llx to %llx (%llu of the last frame's %llu sessions were "
-                        "outside it, %llu now in)\n", (unsigned long long)xm_lo, (unsigned long long)lo,
+                    LOG("[vk] transform feedback %s moved from %llx to %llx (%llu of the last frame's %llu sessions were "
+                        "outside it, %llu now in)\n", xm_on() ? "mirror" : "window (mirror off)",
+                        (unsigned long long)xm_lo, (unsigned long long)lo,
                         (unsigned long long)xm_out_n, (unsigned long long)(xm_out_n + xm_in_n), (unsigned long long)best_n);
                 xm_lo = lo;
                 memset(xm_written, 0, sizeof xm_written);
@@ -6358,11 +6363,45 @@ static void xm_place(void) {
     if (i < XM_PIECES) { xm_tab[i].piece = piece; xm_tab[i].n++; }
 }
 
+// the window placed around the first session's buffers, half of it each side (then xm_place)
+static void xm_first_place(uint64_t a) {
+    uint64_t lo = (a & ~0xFFFFFull) - XM_SIZE / 2;
+    xm_lo = lo < gwin_base ? gwin_base : lo;
+}
+
+// [o, o + n) of the window written by transform feedback this frame
+static void xm_mark(uint64_t o, uint64_t n) {
+    uint32_t now = (uint32_t)vk_frame_counter() + 1;
+    for (uint64_t c = o / XM_CHUNK; c <= (o + n - 1) / XM_CHUNK; c++) {
+        uint64_t clo = c * XM_CHUNK, l = o > clo ? o - clo : 0, h = o + n < clo + XM_CHUNK ? o + n - clo : XM_CHUNK;
+        if (xm_written[c] != now || (h - l > (uint64_t)(xm_whi[c] - xm_wlo[c]) && (l > xm_whi[c] || h < xm_wlo[c]))) {
+            xm_wlo[c] = (uint16_t)l, xm_whi[c] = (uint16_t)h;  // (the first this frame, or a larger one apart)
+        } else if (l <= xm_whi[c] && h >= xm_wlo[c]) {  // (touching or overlapping: one interval)
+            if (l < xm_wlo[c]) xm_wlo[c] = (uint16_t)l;
+            if (h > xm_whi[c]) xm_whi[c] = (uint16_t)h;
+        }
+        xm_written[c] = now;
+    }
+}
+
+// the mirror off: the session writes the heap; its buffers are only noted, for objmv_capture
+static void xm_track(void) {
+    for (int b = 0; b < 4; b++) {
+        if (!xfb_addr[b] || !xfb_size[b] || !xm_buffer_used(b)) continue;
+        if (!xm_lo) xm_first_place(xfb_addr[b]);
+        if (xm_inside(xfb_addr[b], xfb_size[b])) xm_mark(xfb_addr[b] - xm_lo, xfb_size[b]);
+    }
+}
+
 // before a transform feedback draw: can its buffers all go to the mirror? (then they're marked written, and queued
 // for the copy back)
 static bool xm_prepare_(void);
 static bool xm_prepare(void) {
     xm_place();
+    if (!xm_on()) {
+        if (objmv_on()) xm_track();
+        return false;
+    }
     if (xm_prepare_()) return true;
     // To the heap: the parts of the mirror its buffers cover no longer hold this frame's output (a later read of them
     // takes the heap, where this session writes)
@@ -6391,9 +6430,8 @@ static bool xm_prepare_(void) {
     }
     for (int b = 0; b < 4; b++) {
         if (!xfb_addr[b] || !xfb_size[b] || !xm_buffer_used(b)) continue;  // (a buffer the program doesn't write: left alone)
-        if (!xm_lo) {  // placed around the first session's buffers, half the window each side (then xm_place)
-            uint64_t lo = (xfb_addr[b] & ~0xFFFFFull) - XM_SIZE / 2;
-            xm_lo = lo < gwin_base ? gwin_base : lo;
+        if (!xm_lo) {
+            xm_first_place(xfb_addr[b]);
             LOG("[vk] transform feedback mirror at %llx (+%llu MB)\n", (unsigned long long)xm_lo, (unsigned long long)(XM_SIZE >> 20));
         }
         if ((xfb_addr[b] & 3) || !xm_inside(xfb_addr[b], xfb_size[b])) return false;
@@ -6406,17 +6444,7 @@ static bool xm_prepare_(void) {
     for (int b = 0; b < 4; b++) {
         if (!xfb_addr[b] || !xfb_size[b] || !xm_buffer_used(b)) continue;
         uint64_t o = xfb_addr[b] - xm_lo;
-        uint32_t now = (uint32_t)vk_frame_counter() + 1;
-        for (uint64_t c = o / XM_CHUNK; c <= (o + xfb_size[b] - 1) / XM_CHUNK; c++) {
-            uint64_t clo = c * XM_CHUNK, l = o > clo ? o - clo : 0, h = o + xfb_size[b] < clo + XM_CHUNK ? o + xfb_size[b] - clo : XM_CHUNK;
-            if (xm_written[c] != now || (h - l > (uint64_t)(xm_whi[c] - xm_wlo[c]) && (l > xm_whi[c] || h < xm_wlo[c]))) {
-                xm_wlo[c] = (uint16_t)l, xm_whi[c] = (uint16_t)h;  // (the first this frame, or a larger one apart)
-            } else if (l <= xm_whi[c] && h >= xm_wlo[c]) {  // (touching or overlapping: one interval)
-                if (l < xm_wlo[c]) xm_wlo[c] = (uint16_t)l;
-                if (h > xm_whi[c]) xm_whi[c] = (uint16_t)h;
-            }
-            xm_written[c] = now;
-        }
+        xm_mark(o, xfb_size[b]);
         int i = xm_back_n > 8 ? xm_back_n - 8 : 0;  // (the same range again: a session's draws repeat its buffers)
         while (i < xm_back_n && !(xm_back[i].srcOffset == o && xm_back[i].size == xfb_size[b])) i++;
         if (i == xm_back_n) {
@@ -14900,6 +14928,7 @@ void backend_texture_read(NvnTexture *t, const void *view, const int32_t region[
 // smeared with the history under DLAA (the grass a dark blur where the AO darkens it, 2026-12-05). They are drawn again
 // with this frame's vertices and last frame's constant buffers (time and camera), except the ones rebuilt each frame
 // in another order (the visible instances' list) or that place this frame's textures (the interaction maps)
+// The skinned streams are read in the mirror, or in the heap's import with the mirror off (AMD GPUs; xm_track).
 // With DLAA or frame generation (FSR 2 reads the same motion image); LARECOMP_OBJMV=0: off.
 // LARECOMP_OBJMV_EPS: the depth match (relative, default 1e-4).
 typedef struct {
@@ -14909,7 +14938,7 @@ typedef struct {
     SsState s;
     VkDescriptorSet sets[2];  // this frame's vertex set, last frame's
     uint32_t ndyn, dyn[4 * MAX_BIND];
-    uint64_t off, size;       // stream 0's range in the mirror, bytes
+    uint64_t off, size;       // stream 0's range: guest address, bytes
     MvDrawCall dc;
     bool wind;                // (mo_wind_keep: stream 0 isn't the mirror's, no last frame's positions)
     uint8_t pv;               // 1: into a menu's own character / Pokémon image (pv_*: objmv_replay_pv), 2: drawn there
@@ -14918,15 +14947,15 @@ static struct {
     MvDraw *d;
     int n, cap;
     uint64_t frame, seq;
-    uint64_t lo, hi;          // the mirror range this frame's captured draws read (copied for the next frame)
-    VkBuffer prev;            // last frame's range of the mirror, [prev_lo, prev_hi) at offset 0
+    uint64_t lo, hi;          // the guest range this frame's captured draws read (copied for the next frame)
+    VkBuffer prev;            // last frame's copy of the ranges piv, each at its base
     VmaAllocation prev_mem;
     uint64_t prev_cap, prev_lo, prev_hi;
     uint64_t prev_frame;      // the frame whose range is in prev
     uint32_t prev_moves;      // xm_moves when it was copied (the mirror's window moved since: its offsets are stale)
     int captured, no_prev, replayed, failed, outside, wind, noroom;  // (the frame's counts, logged)
     _Atomic int built;
-    // (the mirror ranges this frame's draws read - iv -, and last frame's, packed into prev - piv: each at base, sorted
+    // (the guest ranges this frame's draws read - iv -, and last frame's, packed into prev - piv: each at base, sorted
     // by lo. Only those are copied: the span from the lowest to the highest grew as the player went from area to area,
     // the characters' data spread over the whole 256 MB window, and copying all of it each frame took a 4060 from 45 to
     // 35 fps, DLAA's own cost included)
@@ -15017,8 +15046,11 @@ static void objmv_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescript
     uint32_t wkeep = mo_wind_keep(pr);
     bool wind = wkeep != 0;
     if (!wind) {
-        if (!xm_buf || !st.nstream || ss.vb[0] != xm_buf || !(ss.vb_known & 1) || st.stream[0][0] != 12 || st.stream[0][1]) return;
+        VkBuffer src = xm_on() ? xm_buf : gc_lazy ? VK_NULL_HANDLE : gmem_buf;
+        if (!src || !st.nstream || ss.vb[0] != src || !(ss.vb_known & 1) || st.stream[0][0] != 12 || st.stream[0][1]) return;
         if ((st.attrib[0] & 0xFF) != 0x22 || (st.attrib[0] >> 8 & 0x1F) != 0 || (st.attrib[0] >> 13) != 0) return;
+        // (in the heap, also the meshes nothing skinned: only a stream written this frame by transform feedback)
+        if (!xm_on() && !xm_all_written(st.vbuf[0].addr, st.vbuf[0].size)) return;
     }
     if (!pr->vi || !pr->vi->msl || !(pr->vi->attr_mask & 1) || pp->k.samples != 1) return;
     Range v0 = st.vbuf[0];
@@ -15034,7 +15066,7 @@ static void objmv_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescript
         mo.captured = mo.no_prev = mo.wind = mo.noroom = 0;
     }
     if (atomic_load_explicit(&mv_lost, memory_order_relaxed)) goto out;
-    uint64_t off = ss.vo[0];
+    uint64_t off = v0.addr;
     if (!wind) {
         if (off < mo.lo) mo.lo = off;
         if (off + v0.size > mo.hi) mo.hi = off + v0.size;
@@ -15418,7 +15450,7 @@ static void mo_draw(VkCommandBuffer cb, TexBackend *mvb, VkImageView zv, uint32_
 }
 
 // After the camera's motion pass (fsr2_copy, outside any pass): the kept draws into mvb (this frame's motion, render
-// size w x h) where the scene depth (zv) shows them; then this frame's mirror range copied for the next frame
+// size w x h) where the scene depth (zv) shows them; then this frame's skinned ranges copied for the next frame
 static void objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h) {
     extern uint64_t vk_frame_counter(void);
     uint64_t f = vk_frame_counter();
@@ -15432,7 +15464,7 @@ static void objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h
     // larger buffer made now (last frame's is lost then: no motion drawn)
     uint64_t need = 0;
     mo.ntiv = 0;
-    if (mo.frame == f && mo.niv && mo.hi <= XM_SIZE) {
+    if (mo.frame == f && mo.niv) {
         qsort(mo.iv, (size_t)mo.niv, sizeof *mo.iv, mo_iv_cmp);
         if (mo.tiv_cap < mo.niv) {
             MoIv *v = realloc(mo.tiv, (size_t)mo.niv * sizeof *v);
@@ -15451,23 +15483,25 @@ static void objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h
             need += (mo.tiv[i].hi - mo.tiv[i].lo + 255) & ~255ull;
         }
     }
-    if (need > mo.prev_cap) {
+    // (made even with no skinned range yet: the wind's draws need set 2's buffer bound)
+    if (need > mo.prev_cap || !mo.prev) {
         if (mo.prev) { vk_wait_seq(submit_seq); vmaDestroyBuffer(g_vk.vma, mo.prev, mo.prev_mem); }
         mo.prev = VK_NULL_HANDLE, mo.prev_cap = 0, mo.prev_frame = 0, n = 0;
-        uint64_t cap = (need + (16ull << 20) - 1) & ~((16ull << 20) - 1);
+        uint64_t cap = ((need ? need : 1) + (16ull << 20) - 1) & ~((16ull << 20) - 1);
         VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = cap,
                                  .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
         if (vmaCreateBuffer(g_vk.vma, &bi, &ai, &mo.prev, &mo.prev_mem, NULL) == VK_SUCCESS) mo.prev_cap = cap;
         else mo.prev = VK_NULL_HANDLE;
-        LOG("[objmv] last frame's copy of the mirror: %llu MB\n", (unsigned long long)(mo.prev_cap >> 20));
+        LOG("[objmv] last frame's copy of the skinned ranges: %llu MB\n", (unsigned long long)(mo.prev_cap >> 20));
     }
-    // (the wind's draws need no copy of last frame's positions; set 2's buffer is still bound: any storage buffer)
+    // (the wind's draws need no copy of last frame's positions)
     bool have_pos = mo.prev && mo.prev_frame + 1 == f;
-    VkBuffer pos_buf = mo.prev ? mo.prev : xm_buf;
-    mo_draw(cb, mvb, zv, w, h, n, 0, pos_buf, have_pos);
+    mo_draw(cb, mvb, zv, w, h, n, 0, mo.prev, have_pos);
     // this frame's range, for the next frame's motion (after the draws above read last frame's)
-    if (mo.prev && need && need <= mo.prev_cap) {
+    VkBuffer src = xm_on() ? xm_buf : gmem_buf;
+    uint64_t src_base = xm_on() ? xm_lo : gwin_base + gmem_lo;
+    if (mo.prev && src && need && need <= mo.prev_cap) {
         static VkBufferCopy *rg;
         static int rg_cap;
         if (rg_cap < mo.ntiv) {
@@ -15475,9 +15509,9 @@ static void objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h
             if (r) rg = r, rg_cap = mo.ntiv;
         }
         if (rg_cap >= mo.ntiv) {
-            for (int i = 0; i < mo.ntiv; i++) rg[i] = (VkBufferCopy){mo.tiv[i].lo, mo.tiv[i].base, mo.tiv[i].hi - mo.tiv[i].lo};
+            for (int i = 0; i < mo.ntiv; i++) rg[i] = (VkBufferCopy){mo.tiv[i].lo - src_base, mo.tiv[i].base, mo.tiv[i].hi - mo.tiv[i].lo};
             vk_full_barrier(cb);
-            rec_CmdCopyBuffer(cb, xm_buf, mo.prev, (uint32_t)mo.ntiv, rg);
+            rec_CmdCopyBuffer(cb, src, mo.prev, (uint32_t)mo.ntiv, rg);
             vk_full_barrier(cb);
             mo.prev_frame = f, mo.prev_moves = xm_moves, mo.prev_lo = mo.lo, mo.prev_hi = mo.hi;
             MoIv *t = mo.piv; int tc = mo.piv_cap;  // (this frame's pieces are last frame's for the next)
@@ -15505,9 +15539,9 @@ static void objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h
         }
         pthread_mutex_unlock(&mo_mu);
         LOG("[objmv] frame %llu: %d character draws kept (%d without last frame's; of them %d wind), %d drawn again, %d without "
-            "a variant, %d outside last frame's copy, %d no room (table %d of 2048); mirror %llx-%llx, %.1f MB of it copied in "
+            "a variant, %d outside last frame's copy, %d no room (table %d of 2048); %s %llx-%llx, %.1f MB of it copied in "
             "%d pieces; %d variants built\n", (unsigned long long)f, mo.captured, mo.no_prev, mo.wind, mo.replayed, mo.failed,
-            mo.outside, mo.noroom, live, (unsigned long long)mo.lo, (unsigned long long)mo.hi, mo.copied / 1048576.0, mo.npiv,
+            mo.outside, mo.noroom, live, xm_on() ? "mirror" : "heap", (unsigned long long)mo.lo, (unsigned long long)mo.hi, mo.copied / 1048576.0, mo.npiv,
             atomic_load(&mo.built));
     }
 }
@@ -15529,7 +15563,7 @@ static void objmv_replay_pv(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_
     for (int k = 0; k < n; k++) np += mo.d[k].pv == 1;
     bool have_pos = mo.prev && mo.prev_frame + 1 == f;
     int r0 = mo.replayed, f0 = mo.failed, o0 = mo.outside;
-    if (np) mo_draw(vk_cmd(), mvb, zv, w, h, n, 1, mo.prev ? mo.prev : xm_buf, have_pos);
+    if (np) mo_draw(vk_cmd(), mvb, zv, w, h, n, 1, mo.prev, have_pos);
     static int nlog;
     if (nlog < 3) {
         nlog++;
