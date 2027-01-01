@@ -1,0 +1,193 @@
+// Transform feedback on a real Metal device (issue #270; tools/test_metal_xfb.py). A made-up Maxwell vertex program goes
+// through the translator and runs as runtime/nvn/renderer.m draw_discard runs the game's skinning: point draws with the
+// rasterizer discarded, in a pass without attachments, each behind a barrier. Its outputs are checked in memory, as the
+// next draw's vertices (the barrier) and as a later pass's (the characters' draws). Elsewhere than on a Mac only the
+// translation is checked. Built as Objective-C on macOS, as C elsewhere.
+#ifdef __APPLE__
+#import <Metal/Metal.h>
+#endif
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "../runtime/nvn/maxwell/shader.h"
+
+static uint64_t code[64];
+static int nc;
+static int op(uint64_t w) {  // (every fourth word is scheduling); -> its address
+    if (nc % 4 == 0) code[nc++] = 0;
+    code[nc] = w;
+    return nc++ * 8;
+}
+#define PT7 (7ull << 16)
+static uint64_t imm32(uint64_t base, int d, int a, float f) {
+    uint32_t u;
+    memcpy(&u, &f, 4);
+    return base | (uint64_t)u << 20 | PT7 | (uint64_t)a << 8 | (uint64_t)d;
+}
+static uint64_t attr(uint64_t base, int d, int addr, int n) {
+    return base | (uint64_t)(n - 1) << 47 | (uint64_t)addr << 20 | PT7 | 255ull << 8 | (uint64_t)d;
+}
+static void jump(int at, uint64_t base, int to) { code[at / 8] = base | ((uint64_t)(to - at - 8) & 0xFFFFFF) << 20; }
+
+// v0 = (x * 2 + 1, y > 0 ? y + 10 : y + 100, z, w), v1.x = the vertex's number
+static void program(uint8_t *blob) {
+    op(attr(0xefd8000000000000ull, 0, 0x80, 4));   // ld r0..r3, a[0x80]
+    op(attr(0xefd8000000000000ull, 6, 0x2FC, 1));  // ld r6, a[vertex id]
+    op(imm32(0x1e00000000000000ull, 4, 0, 2.0f));  // fmul32i r4, r0, 2
+    op(imm32(0x0800000000000000ull, 4, 4, 1.0f));  // fadd32i r4, r4, 1
+    op(0x36b0000000000000ull | 4ull << 48 | 7ull << 39 | PT7 | 1ull << 8 | 7ull);  // fsetp.gt.and p0, pt, r1, 0, pt
+    int ssy = op(0), bra = op(0);
+    op(imm32(0x0800000000000000ull, 5, 1, 100.0f));
+    op(0xf0f8000000000000ull | PT7 | 15);  // sync
+    int then = op(imm32(0x0800000000000000ull, 5, 1, 10.0f));
+    op(0xf0f8000000000000ull | PT7 | 15);
+    int join = op(attr(0xeff0000000000000ull, 4, 0x80, 2));  // st a[0x80], r4..r5
+    op(attr(0xeff0000000000000ull, 2, 0x88, 2));             // st a[0x88], r2..r3
+    op(attr(0xeff0000000000000ull, 6, 0x90, 1));             // st a[0x90], r6
+    op(0xe300000000000000ull | PT7 | 15);                    // exit
+    jump(ssy, 0xe290000000000000ull, join);
+    jump(bra, 0xe240000000000000ull | 15, then);  // @p0 bra
+    memcpy(blob + 0x80, code, (size_t)nc * 8);
+}
+
+static int bad;
+#define CHECK(x, ...) do { if (!(x)) { bad++; printf("FAIL: " __VA_ARGS__); printf("\n"); } } while (0)
+
+enum { N = 64, STRIDE = 20, IN = 4096, OUT1 = 8192, OUT2 = 16384, SIZE = 65536 };
+
+#ifdef __APPLE__
+static void expect(const uint8_t *mem, int at, const float *in, int in_stride, const char *what) {
+    int wrong = 0;
+    for (int i = 0; i < N; i++) {
+        float v[4], g[5];
+        uint32_t id;
+        memcpy(v, (const uint8_t *)in + i * in_stride, 16);
+        memcpy(g, mem + at + i * STRIDE, 20);
+        memcpy(&id, &g[4], 4);
+        float y = v[1] > 0 ? v[1] + 10 : v[1] + 100;
+        if (g[0] == v[0] * 2 + 1 && g[1] == y && g[2] == v[2] && g[3] == v[3] && id == (uint32_t)i) continue;
+        if (!wrong++) printf("%s, vertex %d: %g %g %g %g (%u), not %g %g %g %g\n", what, i, g[0], g[1], g[2], g[3], id, v[0] * 2 + 1, y, v[2], v[3]);
+    }
+    CHECK(!wrong, "%s: %d of %d vertices wrong", what, wrong, N);
+    uint32_t past;
+    memcpy(&past, mem + at + N * STRIDE, 4);
+    CHECK(past == 0xDEADBEEFu, "%s: written past the buffer's size", what);
+}
+
+static void run(const ShaderInfo *vi) {
+    id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+    if (!dev) { printf("SKIP: no Metal device here\n"); return; }
+    printf("device: %s\n", dev.name.UTF8String);
+    NSError *err = nil;
+    MTLCompileOptions *o = [MTLCompileOptions new];
+    o.preserveInvariance = YES;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:[NSString stringWithUTF8String:vi->msl] options:o error:&err];
+    CHECK(lib, "the translated shader: %s", err.localizedDescription.UTF8String);
+    if (!lib) return;
+    MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+    pd.vertexFunction = [lib newFunctionWithName:@"main0"];
+    pd.rasterizationEnabled = NO;
+    MTLVertexDescriptor *vd = [MTLVertexDescriptor vertexDescriptor];
+    vd.attributes[0].format = MTLVertexFormatFloat4;
+    vd.attributes[0].bufferIndex = 18;
+    vd.layouts[18].stride = STRIDE;
+    pd.vertexDescriptor = vd;
+    id<MTLRenderPipelineState> skin = [dev newRenderPipelineStateWithDescriptor:pd error:&err];
+    CHECK(skin, "the feedback pipeline: %s", err.localizedDescription.UTF8String);
+    if (!skin) return;
+
+    // a later pass that draws from what the feedback wrote: vertex i's first four values at pixel i
+    id<MTLLibrary> dl = [dev newLibraryWithSource:
+        @"#include <metal_stdlib>\nusing namespace metal;\n"
+         "struct I { float4 a [[attribute(0)]]; }; struct V { float4 p [[position]]; float4 c; float s [[point_size]]; };\n"
+         "vertex V vs(I in [[stage_in]], uint i [[vertex_id]]) { V o; o.p = float4((i + 0.5f) / 32 - 1, 0, 2, 1); o.c = in.a; o.s = 1; return o; }\n"
+         "fragment float4 fs(V in [[stage_in]]) { return in.c; }\n" options:nil error:&err];
+    CHECK(dl, "the drawing shader: %s", err.localizedDescription.UTF8String);
+    if (!dl) return;
+    MTLRenderPipelineDescriptor *dd = [MTLRenderPipelineDescriptor new];
+    dd.vertexFunction = [dl newFunctionWithName:@"vs"];
+    dd.fragmentFunction = [dl newFunctionWithName:@"fs"];
+    dd.vertexDescriptor = vd;
+    dd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA32Float;
+    id<MTLRenderPipelineState> show = [dev newRenderPipelineStateWithDescriptor:dd error:&err];
+    CHECK(show, "the drawing pipeline: %s", err.localizedDescription.UTF8String);
+    if (!show) return;
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Float width:N height:1 mipmapped:NO];
+    td.usage = MTLTextureUsageRenderTarget;
+    td.storageMode = MTLStorageModePrivate;
+    id<MTLTexture> target = [dev newTextureWithDescriptor:td];
+    id<MTLBuffer> back = [dev newBufferWithLength:N * 16 options:MTLResourceStorageModeShared];
+
+    id<MTLBuffer> mem = [dev newBufferWithLength:SIZE options:MTLResourceStorageModeShared];
+    uint8_t *m = mem.contents;
+    for (int i = 0; i < SIZE / 4; i++) ((uint32_t *)(void *)m)[i] = 0xDEADBEEFu;
+    for (int i = 0; i < N; i++) {
+        float v[4] = {i * 0.25f, (float)(i % 2 ? i : -200 - i), i * 3.0f, 1};  // (y: both ways of the branch, in both draws)
+        memcpy(m + IN + i * STRIDE, v, 16);
+    }
+    id<MTLCommandBuffer> cb = [[dev newCommandQueue] commandBuffer];
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.renderTargetWidth = 1;
+    rp.renderTargetHeight = 1;
+    rp.defaultRasterSampleCount = 1;
+    id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
+    int from[2] = {IN, OUT1}, to[2] = {OUT1, OUT2};
+    for (int k = 0; k < 2; k++) {
+        if (k) [e memoryBarrierWithScope:MTLBarrierScopeBuffers afterStages:MTLRenderStageVertex beforeStages:MTLRenderStageVertex];
+        uint32_t u[4][4] = {{(uint32_t)to[k] / 4, N * STRIDE / 4, 1}};
+        [e setRenderPipelineState:skin];
+        [e setVertexBuffer:mem offset:0 atIndex:GMEM_BUFFER_INDEX];
+        [e setVertexBytes:u length:sizeof u atIndex:vi->xfb_buffer];
+        [e setVertexBuffer:mem offset:(NSUInteger)from[k] atIndex:18];
+        [e drawPrimitives:MTLPrimitiveTypePoint vertexStart:0 vertexCount:N instanceCount:1 baseInstance:0];
+    }
+    [e endEncoding];
+    rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.colorAttachments[0].texture = target;
+    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    e = [cb renderCommandEncoderWithDescriptor:rp];
+    [e setRenderPipelineState:show];
+    [e setDepthClipMode:MTLDepthClipModeClamp];  // (the points lie past the far plane: clipped away without it)
+    [e setVertexBuffer:mem offset:OUT2 atIndex:18];
+    [e drawPrimitives:MTLPrimitiveTypePoint vertexStart:0 vertexCount:N];
+    [e endEncoding];
+    id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+    [b copyFromTexture:target sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(N, 1, 1)
+              toBuffer:back destinationOffset:0 destinationBytesPerRow:N * 16 destinationBytesPerImage:N * 16];
+    [b endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    CHECK(cb.status == MTLCommandBufferStatusCompleted, "the command buffer: %s", cb.error.localizedDescription.UTF8String);
+    expect(m, OUT1, (const float *)(const void *)(m + IN), STRIDE, "first draw");
+    expect(m, OUT2, (const float *)(const void *)(m + OUT1), STRIDE, "second draw, from the first's");
+    int wrong = 0;
+    for (int i = 0; i < N; i++) wrong += memcmp((uint8_t *)back.contents + i * 16, m + OUT2 + i * STRIDE, 16) != 0;
+    CHECK(!wrong, "drawn by a later pass: %d of %d points wrong", wrong, N);
+    if (!bad) printf("ran on the GPU: feedback, chained feedback, a later pass, depth clamp\n");
+}
+#endif
+
+int main(void) {
+    static uint8_t blob[0x400];
+    program(blob);
+    ShaderKey key = {0};
+    key.xfb_count[0] = 5;
+    key.xfb_stride[0] = STRIDE;
+    key.no_raster = 1;
+    ShaderInfo *vi = maxwell_translate(blob, sizeof blob, STAGE_VERTEX, &key);
+    const char *flat = getenv("LARECOMP_SHADER_FLAT");
+    CHECK(vi && vi->msl, "not translated: %s", vi ? vi->error : "?");
+    if (bad) return 1;
+    CHECK(strstr(vi->msl, "vertex void main0"), "the vertex function returns something");
+    CHECK(vi->xfb_buffer && vi->uses_gmem_store, "no feedback buffer");
+    CHECK(!!strstr(vi->msl, "switch (pc)") == (flat && !atoi(flat)), "not the branch form asked for");
+    if (bad || getenv("SHOW")) puts(vi->msl);
+#ifdef __APPLE__
+    if (!bad) @autoreleasepool { run(vi); }
+#endif
+    printf("%s branches: %s\n", flat && !atoi(flat) ? "state machine" : "straight-line", bad ? "FAILED" : "passed");
+    return bad != 0;
+}

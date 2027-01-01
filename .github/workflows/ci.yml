@@ -317,6 +317,7 @@ jobs:
             tools/test_ngword2_romfs.py
             tools/test_objmv_cbuf.py
             tools/test_late_read.py
+            tools/test_metal_xfb.py
             tools/test_pace.py
             tools/test_panim.py
             tools/test_perfmon_threads.py
