@@ -401,6 +401,14 @@ static void style_init(void) {
 
 
 static int g_fonts_lang;  // the language they were loaded for
+static bool g_fonts_game;  // the menu's font is the game's own (cache/menu_font)
+static bool game_font_there(void) {
+    FILE *a = fopen("cache/menu_font/text.otf", "rb"), *b = fopen("cache/menu_font/title.otf", "rb");
+    const bool there = a && b;
+    if (a) fclose(a);
+    if (b) fclose(b);
+    return there;
+}
 static void fonts_load(void) {
     ImGuiIO &io = ImGui::GetIO();
     static std::vector<ImVector<ImWchar>> keep;  // (the Chinese glyph lists: until the atlas is built)
@@ -427,17 +435,36 @@ static void fonts_load(void) {
             if ((g_font_big = io.Fonts->AddFontFromFileTTF(p, 56, &b))) cjk_merge(io.Fonts, 56, CJK_SHORT, keep);
         }
     }
-    // the menu window itself: Baloo 2 SemiBold, as on the start screen (shipped, OFL), at its Settings window's sizes; the
-    // FPS counter, overlays and on-screen keyboard keep the fonts above
+    // the menu window itself: the game's own text font (FOT-RodinNTLG Pro, taken from the player's files by the start
+    // screen: launcher.mm menu_font_kick), else Baloo 2 SemiBold, as on the start screen (shipped, OFL), at its Settings
+    // window's sizes; the FPS counter, overlays and on-screen keyboard keep the fonts above
     char baloo[1024];
-    if (const char *f = getenv("LARECOMP_MENU_FONT")) strlcpy(baloo, f, sizeof baloo);  // (test) another weight / face
-    if (getenv("LARECOMP_MENU_FONT") || rt_resource("Baloo2-SemiBold.ttf", "third_party/fonts/Baloo2/Baloo2-SemiBold.ttf", baloo, sizeof baloo)) {
-        if ((g_menu_font = io.Fonts->AddFontFromFileTTF(baloo, 39, &cfg))) cjk_merge(io.Fonts, 39, CJK_ALL, keep);
-        if ((g_menu_font_big = io.Fonts->AddFontFromFileTTF(baloo, 72, &cfg))) cjk_merge(io.Fonts, 72, CJK_SHORT, keep);
+    g_fonts_game = !getenv("LARECOMP_MENU_FONT") && game_font_there();
+    if (g_fonts_game) {
+        // The layout is drawn around Baloo's line box, whose letters are half of it; Rodin's fill theirs. So: rasterized
+        // at the height that gives Baloo's letters, moved down to the middle of the box, and the box's size told after
+        // the atlas is built (FontSize).
+        ImFontConfig c = cfg;
+        c.GlyphOffset.y = 9;
+        if ((g_menu_font = io.Fonts->AddFontFromFileTTF("cache/menu_font/text.otf", 21, &c)))
+            cjk_merge(io.Fonts, 27, CJK_ALL, keep, "", 9.0f / 27);  // (Noto's letters are smaller for their size)
+        c.GlyphOffset.y = 17;
+        if ((g_menu_font_big = io.Fonts->AddFontFromFileTTF("cache/menu_font/title.otf", 39, &c)))
+            cjk_merge(io.Fonts, 50, CJK_SHORT, keep, "", 17.0f / 50);
+    } else {
+        if (const char *f = getenv("LARECOMP_MENU_FONT")) strlcpy(baloo, f, sizeof baloo);  // (test) another weight / face
+        if (getenv("LARECOMP_MENU_FONT") || rt_resource("Baloo2-SemiBold.ttf", "third_party/fonts/Baloo2/Baloo2-SemiBold.ttf", baloo, sizeof baloo)) {
+            if ((g_menu_font = io.Fonts->AddFontFromFileTTF(baloo, 39, &cfg))) cjk_merge(io.Fonts, 39, CJK_ALL, keep);
+            if ((g_menu_font_big = io.Fonts->AddFontFromFileTTF(baloo, 72, &cfg))) cjk_merge(io.Fonts, 72, CJK_SHORT, keep);
+        }
     }
     if (!g_font) g_font = io.Fonts->AddFontDefault();
     if (!g_font_big) g_font_big = g_font;
-    if (!g_menu_font || !g_menu_font_big) g_menu_font = g_font, g_menu_font_big = g_font_big;
+    if (!g_menu_font || !g_menu_font_big) g_menu_font = g_font, g_menu_font_big = g_font_big, g_fonts_game = false;
+    if (g_fonts_game) {  // (the size it is drawn at is the line box's, not the height it was rasterized at)
+        io.Fonts->Build();
+        g_menu_font->FontSize = 39, g_menu_font_big->FontSize = 72;
+    }
 }
 
 #ifdef RT_METAL
@@ -451,6 +478,7 @@ static void init(void) {
     ImGuiIO &io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+    io.BackendFlags |= ImGuiBackendFlags_HasMouseCursors;  // (the menu is sized by its edges too; the shape stays an arrow)
     io.IniFilename = NULL;
     fonts_load();
     style_init();
@@ -479,77 +507,44 @@ static void drain_events(ImGuiIO &io) {
     }
 }
 
+static bool g_tabs_one;  // the small window: only the tab that is shown is in the bar
 static bool menu_la_tabs = true;  // tabs_body: Link's Awakening's tabs and rows are shown (false: PokeV-Recomp's own set)
 extern "C" bool menu_la_rows(void) { return menu_la_tabs; }  // (runtime/ui/controls_ui.mm)
 extern "C" void renderer_get_scale(float *sx, float *sy);
 extern "C" int input_pad_family(void);  // runtime/hle/input.c
 extern "C" double output_scale_dynamic_factor(void);
 
-static void tab_display(bool in_game) {
-    float scale = ImGui::GetFontSize() / 34;
-    bool la = g_game_is_la && menu_la_tabs;  // (Link's Awakening's own rows)
-    opt_begin("##video", scale);
-    if (!la) {  // Quality preset (settings.c k_gpresets): always lists all 5; "Custom" appears only when none matches
-        const char *names[GPRESET_N + 1];
-        for (int i = 0; i < GPRESET_N; i++)
-            names[i] = ui_tr(graphics_preset_name(i, false), graphics_preset_name(i, true));
-        names[GPRESET_N] = TR("Custom", "Personalizado");
-        int cur = graphics_preset_current();
-        int idx = cur >= 0 ? cur : GPRESET_N;
-        int n = cur >= 0 ? GPRESET_N : GPRESET_N + 1;
-        static int s_boot_shadow = 0, s_boot_opmode = -1;
-        static bool s_restart_note = false;
-        if (in_game && s_boot_shadow == 0) {
-            s_boot_shadow = g_settings.shadow_res;
-            s_boot_opmode = g_settings.opmode;
-        }
-        if (opt_choice(TR("Quality preset", "Predefinição de qualidade"), &idx, names, n, GPRESET_MEDIUM,
-                       TR("Sets resolution, operation mode, frame rate, shadows, lighting, water and world detail at once. "
-                          "Custom appears when any of them differs from the presets.\n"
-                          "Low: weak PCs / integrated GPUs (50%, 30 fps, DRS).\n"
-                          "Medium: 1x, 30 fps with low-cost extras (shadows 2x, GTAO Low, SSGI Low, water depth/caustics, sharper distance).\n"
-                          "High: 1x, 60 fps balanced (SMAA, water reflections, world detail 2x / trees 3x).\n"
-                          "Ultra: 1.5x, 60 fps (shadows 4x, GTAO/SSGI High, world detail 3x / trees 4x).\n"
-                          "Steam Deck: 60 fps with dynamic resolution for handhelds and similar PCs.",
-                          "Ajusta resolução, modo de operação, taxa de quadros, sombras, iluminação, água e detalhe do mundo de uma vez. "
-                          "Personalizado aparece quando algum ajuste difere das predefinições.\n"
-                          "Baixo: PCs fracos / GPUs integradas (50%, 30 fps, DRS).\n"
-                          "Médio: 1x, 30 fps com extras leves (sombras 2x, GTAO baixo, SSGI baixo, profundidade/cáusticas na água, distância nítida).\n"
-                          "Alto: 1x, 60 fps equilibrado (SMAA, reflexos na água, detalhe do mundo 2x / árvores 3x).\n"
-                          "Ultra: 1,5x, 60 fps (sombras 4x, GTAO/SSGI altos, detalhe do mundo 3x / árvores 4x).\n"
-                          "Steam Deck: 60 fps com resolução dinâmica para portáteis e PCs similares."))) {
-            if (idx >= 0 && idx < GPRESET_N) {
-                graphics_preset_apply(idx);
-                if (in_game) {
-                    bool world_raised = false;
-                    for (int i = 0; i < 5; i++)
-                        if (g_settings.world_parts[i] > rt_sv_world_detail_boot()) world_raised = true;
-                    s_restart_note = g_settings.shadow_res != s_boot_shadow || g_settings.opmode != s_boot_opmode || world_raised;
-                }
-            }
-        }
-        if (in_game && s_restart_note) {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.71f, 0.27f, 1));
-            ImGui::TextWrapped("%s", TR("Restart the game to fully apply shadow resolution, operation mode, or higher world detail.",
-                                        "Reinicie o jogo para aplicar totalmente a resolução das sombras, o modo de operação ou o detalhe do mundo mais alto."));
-            ImGui::PopStyleColor();
-        }
-    }
-    opt_section(TR("Display", "Tela"));
+// The Display page's rows: the window, how smooth it runs, the mode the game is told it is in, HDR
+static void screen_rows(bool in_game) {
+    bool la = g_game_is_la && menu_la_tabs;
+    (void)la;
+    opt_section(TR("Window", "Janela"));
     const char *aspects[] = {TR("Unlocked", "Livre"), TR("Original 16:9", "16:9 original")};
+    opt_hint(TR("Fill a wide screen, or keep the game's 16:9.", "Ocupar a tela larga ou manter o 16:9 do jogo."));
+    opt_cost(2, 0, 0);
     opt_choice(TR("Aspect ratio", "Proporção"), &g_settings.aspect, aspects, 2, ASPECT_UNLOCKED,
                TR("Unlocked: the view fills the window, so wider (or taller) windows show more of the world - up to "
                   "ultrawide. Original 16:9: the game's own framing, with bars.",
                   "Livre: a imagem ocupa a janela toda, então janelas mais largas (ou mais altas) mostram mais do mundo "
                   "- até ultrawide. 16:9 original: o enquadramento do próprio jogo, com barras."));
     bool fs = g_settings.fullscreen;
+    opt_cost(0, 0, 0);
     if (opt_toggle(TR("Fullscreen", "Tela cheia"), &fs, false,
                    TR("Fills the screen. Also: F11, Alt+Enter or Cmd+Ctrl+F.", "Ocupa a tela toda. Também: F11, Alt+Enter ou Cmd+Ctrl+F."))) {
         g_settings.fullscreen = fs;
         g_want_fullscreen_apply.store(true);
     }
-    opt_toggle(TR("Show FPS", "Mostrar FPS"), &g_settings.show_fps, false,
-               TR("Shows the frame rate in the top right corner.", "Mostra a taxa de quadros no canto superior direito."));
+    {   // (the performance overlay's four modes: perfmon_draw follows the setting, F10 goes through them)
+        const char *shown[] = {TR("Off", "Desligado"), TR("On", "Ligado"), TR("Detailed", "Detalhado"), TR("Advanced", "Avançado")};
+        opt_hint(TR("F10 switches it while playing.", "F10 troca durante o jogo."));
+        opt_cost(0, 0, 0);
+        opt_choice(TR("Show FPS", "Mostrar FPS"), &g_settings.show_fps, shown, 4, 0,
+                   TR("On: the frame rate in the top right corner. Detailed: also frame times, GPU, CPU, memory and "
+                      "resolution. Advanced: the full monitor. F10 goes through them in this order, then off.",
+                      "Ligado: a taxa de quadros no canto superior direito. Detalhado: também tempos de quadro, GPU, CPU, "
+                      "memória e resolução. Avançado: o monitor completo. F10 passa por eles nesta ordem e desliga."));
+    }
+    opt_section(TR("Smoothness", "Fluidez"));
     {   // The game's frame mode (runtime/hle/framepace.c rt_za_frame_cfg): applies from the next frame. Two rows: the
         // rate, and whether 60 falls back to 30 by itself (fps60_lock off) - that fallback is the player's own choice,
         // the recommended settings (settings.c) set 60 without it. Shown on the start screen too (saved for the next
@@ -569,6 +564,8 @@ static void tab_display(bool in_game) {
                      "60 fps (so 45-50 fps still runs at normal speed, without slow motion).",
                      "30 fps: como no Switch. 60 fps: mais fluido, e Scarlet / Violet avançam pelo tempo real abaixo "
                      "de 60 fps (então 45-50 fps ainda rodam em velocidade normal, sem câmera lenta).");
+            opt_hint(TR("60 is smoother and needs a faster PC.", "60 é mais fluido e pede um PC mais forte."));
+            opt_cost(3, 3, 0);
             if (opt_choice(TR("Frame rate", "Taxa de quadros"), &fr, rates, 2, 0, fr_desc))
                 g_settings.fps60 = fr == 1;
             // In Z-A (g_fps60_uses_fallback), fps60_lock off falls back to 30 fps to prevent slow motion.
@@ -581,7 +578,6 @@ static void tab_display(bool in_game) {
 #endif
             if (show_fall) {
                 bool fall = !g_settings.fps60_lock;
-                ImGui::BeginDisabled(!g_settings.fps60);
                 const char *fall_desc = g_fps60_uses_fallback
                     ? TR("With 60 fps: when this PC doesn't keep 60 for a few seconds, the game goes back to 30 fps by "
                          "itself instead of running in slow motion (choose 60 fps again to retry). Off: it stays at "
@@ -593,28 +589,72 @@ static void tab_display(bool in_game) {
                          "refresh (e.g. 40 or 30 fps on 120 Hz, 30 fps on 60 Hz) to avoid micro-stutter.",
                          "Com 60 fps: quando este PC não segura 60, mantém um ritmo constante múltiplo da taxa da tela "
                          "(ex.: 40 ou 30 fps em 120 Hz, 30 fps em 60 Hz) para evitar micro-engasgos.");
+                opt_hint(TR("When this PC can't hold 60.", "Quando o PC não segura 60."));
+                if (!g_settings.fps60) opt_disable_next();
+                opt_cost(-1, 0, 0);
                 if (opt_toggle(TR("Drop to 30 fps when needed", "Cair para 30 fps quando preciso"), &fall, false, fall_desc))
                     g_settings.fps60_lock = !fall;
-                ImGui::EndDisabled();
                 if (in_game && g_settings.fps60 && g_fps60_fell_back)
-                    ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
-                                       TR("Running at 30 fps: this PC didn't keep 60 fps.", "Rodando a 30 fps: este PC não segurou 60 fps."));
+                    opt_note(TR("Running at 30 fps: this PC didn't keep 60 fps.", "Rodando a 30 fps: este PC não segurou 60 fps."), true);
             }
         }
     }
-    {   // (runtime/nvn/vulkan/textures.c vk_sampler_settings: every sampler made again, at once)
-        int tf = g_settings.aniso16 ? 1 : 0;
-        const char *tfs[] = {TR("Game's", "Do jogo"), TR("High", "Alta")};
-        if (opt_choice(TR("Texture filtering", "Filtragem de texturas"), &tf, tfs, 2, 0,
-                       TR("High: 16x anisotropic and trilinear filtering - the ground and walls stay sharp at a distance and "
-                          "at grazing angles, with no visible bands where their detail steps down. Game's: as on the Switch.",
-                          "Alta: filtragem anisotrópica 16x e trilinear - o chão e as paredes ficam nítidos de longe e em "
-                          "ângulos rasos, sem faixas visíveis onde o detalhe diminui. Do jogo: como no Switch.")))
-            g_settings.aniso16 = tf == 1;
+#ifndef RT_METAL
+    {   // Frame pacing (runtime/nvn/vulkan/device.c present_mode): a new swapchain at once
+        int fp = g_settings.present_fifo ? 1 : 0;
+        const char *fps_[] = {TR("Standard", "Padrão"), TR("Smooth", "Suave")};
+        opt_hint(TR("Try Smooth if the game stutters.", "Tente Suave se o jogo engasgar."));
+        opt_cost(0, 0, 0);
+        if (opt_choice(TR("Frame pacing", "Ritmo dos quadros"), &fp, fps_, 2, 0,
+                       TR("Smooth: every frame waits for its own refresh of the display (FIFO). Try it if the game "
+                          "sometimes stutters for a few seconds while the counter still shows 60 fps. Standard: the "
+                          "newest frame is shown at each refresh (mailbox) - keeps the game at full speed when Windows "
+                          "is slow to show the window (screen recording, a busy desktop).",
+                          "Suave: cada quadro espera a sua própria atualização da tela (FIFO). Experimente se o jogo às "
+                          "vezes engasga por alguns segundos enquanto o contador ainda mostra 60 fps. Padrão: o quadro mais "
+                          "novo aparece a cada atualização (mailbox) - mantém o jogo na velocidade total quando o Windows "
+                          "demora para mostrar a janela (gravação de tela, área de trabalho ocupada).")))
+            g_settings.present_fifo = fp == 1;
+    }
+#endif
+#ifndef RT_METAL
+    if (!la) {  // (runtime/nvn/vulkan/exec.c fsr2_copy: applies at once)
+        const char *fg[] = {TR("Off", "Desativado"), "AMD FSR 3 (2x)", "NVIDIA DLSS (2x)"};
+        opt_hint(TR("Extra frames in between. Experimental.", "Quadros extras entre os reais. Experimental."));
+        opt_cost(2, 0, 1);
+        opt_choice(TR("Frame Generation", "Geração de quadros"), &g_settings.frame_generation, fg, 3, FG_OFF,
+                   TR("Experimental. Inserts one frame between rendered frames. Adds latency and GPU work. Requires Vulkan 1.3, SDR and fixed resolution. Paused in this menu.",
+                      "Experimental. Insere um quadro entre dois quadros reais. Aumenta a latência e o uso da GPU. Exige Vulkan 1.3, SDR e resolução fixa. Pausa neste menu."));
+        if (g_settings.frame_generation == FG_DLSS && !vk_dlssg_available())
+            opt_note(TR("DLSS Frame Generation needs a compatible RTX GPU, the NVIDIA model library, and a restart after selecting it.",
+                        "A geração de quadros DLSS exige uma GPU RTX compatível, a biblioteca de modelo da NVIDIA e reinício após a seleção."), true);
+    }
+#endif
+    opt_section(TR("Console mode", "Modo do console"));
+    {   // the mode the game is told it runs in (runtime/services/am.c): read when the game starts
+        extern bool g_za_frame_hook;
+        if (!in_game || g_za_frame_hook) {
+            int hh = g_settings.opmode;
+            const char *modes[] = {TR("Auto (handheld on a Steam Deck)", "Auto (portátil no Steam Deck)"),
+                                   TR("Docked (1080p)", "Na base (1080p)"), TR("Handheld (720p)", "Portátil (720p)")};
+            opt_hint(TR("Handheld draws less: lighter for the GPU.", "Portátil desenha menos: mais leve para a GPU."));
+            opt_cost(2, 0, 0);
+            if (opt_choice(TR("Game mode", "Modo do jogo"), &hh, modes, 3, 0,
+                           TR("The mode the game believes it runs in, from the next start. Handheld: the game draws 720p and lighter "
+                              "effects, like on the Switch's own screen - far less for the GPU (a Steam Deck: ~25 fps instead of ~12). "
+                              "Docked: 1080p. Auto picks handheld on a Steam Deck.",
+                              "O modo em que o jogo acha que está, a partir do próximo início. Portátil: o jogo desenha em 720p "
+                              "com efeitos mais leves, como na tela do Switch - bem menos trabalho para a GPU (no Steam Deck: "
+                              "~25 fps em vez de ~12). Na base: 1080p. Auto escolhe portátil no Steam Deck.")))
+                g_settings.opmode = hh;
+        }
     }
 #ifndef RT_METAL
+    opt_section(TR("HDR", "HDR"));
     {   // HDR output (runtime/nvn/vulkan/device.c create_swapchain, exec.c vk_hdr_encode): applies at once
         bool avail = vk_hdr_state() > 0;
+        opt_hint(TR("Brighter highlights on an HDR display.", "Pontos de luz mais fortes numa tela HDR."));
+        opt_cost(1, 0, 0);
         opt_toggle(TR("HDR", "HDR"), &g_settings.hdr, false,
                    avail ? TR("For HDR displays: the game's bright highlights - sky, sun, lights, neon - get brighter than "
                               "white, up to the peak brightness below. The HUD and menus stay at the UI brightness.",
@@ -631,12 +671,14 @@ static void tab_display(bool in_game) {
                 if (abs(peaks[i] - g_settings.hdr_peak) < abs(peaks[pk] - g_settings.hdr_peak)) pk = i;
                 if (abs(papers[i] - g_settings.hdr_paper) < abs(papers[pw] - g_settings.hdr_paper)) pw = i;
             }
+            opt_cost(0, 0, 0);
             if (opt_choice(TR("HDR peak brightness", "Brilho máximo do HDR"), &pk, peak_names, 5, 1,
                            TR("The brightest highlights. Set it to your display's peak (its HDR rating: DisplayHDR 600 = 600 "
                               "nits) or a little below.",
                               "Os pontos mais claros. Use o pico da sua tela (a classificação HDR: DisplayHDR 600 = 600 nits) "
                               "ou um pouco menos.")))
                 g_settings.hdr_peak = peaks[pk];
+            opt_cost(0, 0, 0);
             if (opt_choice(TR("HDR UI brightness", "Brilho da interface no HDR"), &pw, paper_names, 5, 2,
                            TR("White in the HUD and menus, and the rest of the picture below its highlights (\"paper white\").",
                               "O branco do HUD e dos menus, e o resto da imagem abaixo dos pontos mais claros (\"branco de papel\").")))
@@ -644,63 +686,83 @@ static void tab_display(bool in_game) {
         }
     }
 #endif
-#ifndef RT_METAL
-    {   // Frame pacing (runtime/nvn/vulkan/device.c present_mode): a new swapchain at once
-        int fp = g_settings.present_fifo ? 1 : 0;
-        const char *fps_[] = {TR("Standard", "Padrão"), TR("Smooth", "Suave")};
-        if (opt_choice(TR("Frame pacing", "Ritmo dos quadros"), &fp, fps_, 2, 0,
-                       TR("Smooth: every frame waits for its own refresh of the display (FIFO). Try it if the game "
-                          "sometimes stutters for a few seconds while the counter still shows 60 fps. Standard: the "
-                          "newest frame is shown at each refresh (mailbox) - keeps the game at full speed when Windows "
-                          "is slow to show the window (screen recording, a busy desktop).",
-                          "Suave: cada quadro espera a sua própria atualização da tela (FIFO). Experimente se o jogo às "
-                          "vezes engasga por alguns segundos enquanto o contador ainda mostra 60 fps. Padrão: o quadro mais "
-                          "novo aparece a cada atualização (mailbox) - mantém o jogo na velocidade total quando o Windows "
-                          "demora para mostrar a janela (gravação de tela, área de trabalho ocupada).")))
-            g_settings.present_fifo = fp == 1;
-    }
-#endif
-    {   // The game's dynamic resolution (runtime/nvn/vulkan/exec.c vk_counter_mode)
-        extern bool g_za_frame_hook;
-        if (!in_game || g_za_frame_hook) {
-            int dr = g_settings.game_drs ? 1 : 0;
-            const char *drs[] = {TR("Off (full)", "Desligada (cheia)"), TR("Game's", "Do jogo")};
-            if (opt_choice(TR("Dynamic resolution", "Resolução dinâmica"), &dr, drs, 2, 0,
-                           TR("Off: the game always renders at its full resolution - sharp. Game's: as on the Switch, it "
-                              "lowers the resolution (to about 55%) whenever it thinks the GPU is busy.",
-                              "Desligada: o jogo sempre renderiza na resolução cheia - nítido. Do jogo: como no Switch, ele "
-                              "baixa a resolução (para uns 55%) quando acha que a GPU está ocupada.")))
-                g_settings.game_drs = dr == 1;
-        }
-    }
-    {   // the mode the game is told it runs in (runtime/services/am.c): read when the game starts
-        extern bool g_za_frame_hook;
-        if (!in_game || g_za_frame_hook) {
-            int hh = g_settings.opmode;
-            const char *modes[] = {TR("Auto (handheld on a Steam Deck)", "Auto (portátil no Steam Deck)"),
-                                   TR("Docked (1080p)", "Na base (1080p)"), TR("Handheld (720p)", "Portátil (720p)")};
-            if (opt_choice(TR("Game mode", "Modo do jogo"), &hh, modes, 3, 0,
-                           TR("The mode the game believes it runs in, from the next start. Handheld: the game draws 720p and lighter "
-                              "effects, like on the Switch's own screen - far less for the GPU (a Steam Deck: ~25 fps instead of ~12). "
-                              "Docked: 1080p. Auto picks handheld on a Steam Deck.",
-                              "O modo em que o jogo acha que está, a partir do próximo início. Portátil: o jogo desenha em 720p "
-                              "com efeitos mais leves, como na tela do Switch - bem menos trabalho para a GPU (no Steam Deck: "
-                              "~25 fps em vez de ~12). Na base: 1080p. Auto escolhe portátil no Steam Deck.")))
-                g_settings.opmode = hh;
-        }
-    }
-    {   // HD texture pack (textures/hd: runtime/nvn/vulkan/textures.c hd_switch, tools/za/hd_pack.py): switches at once
-        int tx = g_settings.tex_hd ? 1 : 0;
-        const char *tex[] = {TR("Original", "Originais"), TR("HD", "HD")};
-        if (opt_choice(TR("Textures", "Texturas"), &tx, tex, 2, 1,
-                       TR("Original: the game's own. HD: the HD texture pack (textures/hd), where it has a texture - "
-                          "sharper, more GPU memory. Create it on the start screen: Files > HD Textures.",
-                          "Originais: as do próprio jogo. HD: o pacote de texturas HD (textures/hd), onde ele tiver a "
-                          "textura - mais nítido, usa mais memória da GPU. Crie na tela inicial: Arquivos > Texturas HD.")))
-            g_settings.tex_hd = tx == 1;
-    }
+}
 
-    opt_section(TR("Rendering", "Renderização"));
+// The quality presets (settings.c k_gpresets) as five cards: none is lit when the settings match none
+static void preset_tiles(bool in_game) {
+    static int s_boot_shadow = 0, s_boot_opmode = -1;
+    static bool s_restart_note = false;
+    if (in_game && s_boot_shadow == 0) {
+        s_boot_shadow = g_settings.shadow_res;
+        s_boot_opmode = g_settings.opmode;
+    }
+    const char *names[GPRESET_N];
+    for (int i = 0; i < GPRESET_N; i++)
+        names[i] = ui_tr(graphics_preset_name(i, false), graphics_preset_name(i, true));
+    const char *lines[GPRESET_N] = {TR("Modest PCs and integrated graphics. 30 fps.", "PCs modestos e vídeo integrado. 30 fps."),
+                                    TR("Better picture, still light. 30 fps.", "Imagem melhor e ainda leve. 30 fps."),
+                                    TR("For a dedicated graphics card. 60 fps.", "Para placa de vídeo dedicada. 60 fps."),
+                                    TR("Everything up. A strong card. 60 fps.", "Tudo no alto. Placa forte. 60 fps."),
+                                    TR("Steam Deck and similar handhelds.", "Steam Deck e portáteis parecidos.")};
+    const char *tips[GPRESET_N] = {TR("50% resolution, dynamic resolution, handheld mode, extras off.", "Resolução 50%, resolução dinâmica, modo portátil, extras desligados."),
+                                    TR("1x, shadows 2x, ambient occlusion and indirect light low, water depth and caustics.", "1x, sombras 2x, oclusão ambiente e luz indireta baixas, profundidade e cáusticas na água."),
+                                    TR("1x, SMAA, water reflections, world detail 2x and trees 3x.", "1x, SMAA, reflexos na água, detalhe do mundo 2x e árvores 3x."),
+                                    TR("1.5x, shadows 4x, ambient occlusion and indirect light high, world detail 3x and trees 4x.", "1,5x, sombras 4x, oclusão ambiente e luz indireta altas, detalhe do mundo 3x e árvores 4x."),
+                                    TR("Dynamic resolution matched to the screen, handheld mode, light extras, up to 60 fps.", "Resolução ajustada à tela e dinâmica, modo portátil, extras leves, até 60 fps.")};
+    // (shown with Steam Deck second, beside the other modest one; the presets' own order is settings.c's)
+    static const int order[GPRESET_N] = {GPRESET_LOW, GPRESET_STEAMDECK, GPRESET_MEDIUM, GPRESET_HIGH, GPRESET_ULTRA};
+    const char *snames[GPRESET_N], *slines[GPRESET_N], *stips[GPRESET_N];
+    const int cur = graphics_preset_current();
+    int pick = -1;
+    for (int i = 0; i < GPRESET_N; i++) {
+        snames[i] = names[order[i]], slines[i] = lines[order[i]], stips[i] = tips[order[i]];
+        if (order[i] == cur) pick = i;
+    }
+    const char *title = TR("Graphics preset", "Predefinição de gráficos"), *none = TR("Custom", "Personalizado");
+    const char *desc = TR("Sets resolution, operation mode, frame rate, shadows, lighting, water and world detail at once. "
+                          "Custom appears when any of them differs from the presets.\n"
+                          "Performance: weak PCs / integrated GPUs (50%, 30 fps, DRS).\n"
+                          "Steam Deck: 60 fps with dynamic resolution for handhelds and similar PCs.\n"
+                          "Balanced: 1x, 30 fps with low-cost extras (shadows 2x, GTAO Low, SSGI Low, water depth/caustics, sharper distance).\n"
+                          "Quality: 1x, 60 fps (SMAA, water reflections, world detail 2x / trees 3x).\n"
+                          "Ultra: 1.5x, 60 fps (shadows 4x, GTAO/SSGI High, world detail 3x / trees 4x).",
+                          "Ajusta resolução, modo de operação, taxa de quadros, sombras, iluminação, água e detalhe do mundo de uma vez. "
+                          "Personalizado aparece quando algum ajuste difere das predefinições.\n"
+                          "Desempenho: PCs fracos / GPUs integradas (50%, 30 fps, DRS).\n"
+                          "Steam Deck: 60 fps com resolução dinâmica para portáteis e PCs similares.\n"
+                          "Equilibrado: 1x, 30 fps com extras leves (sombras 2x, GTAO baixo, SSGI baixo, profundidade/cáusticas na água, distância nítida).\n"
+                          "Qualidade: 1x, 60 fps (SMAA, reflexos na água, detalhe do mundo 2x / árvores 3x).\n"
+                          "Ultra: 1,5x, 60 fps (sombras 4x, GTAO/SSGI altos, detalhe do mundo 3x / árvores 4x).");
+    opt_section(title);
+    bool changed;
+    if (in_game) {  // (a list: five cards took too much of the screen over the game)
+        opt_hint(TR("Picking one replaces the settings below.", "Escolher uma substitui os ajustes abaixo."));
+        changed = opt_dropdown(title, &pick, snames, slines, GPRESET_N, none, desc);
+    } else {
+        changed = opt_tiles(title, &pick, snames, slines, stips, GPRESET_N, none, desc);
+    }
+    if (changed) {
+        graphics_preset_apply(order[pick]);
+        if (in_game) {
+            bool world_raised = false;
+            for (int i = 0; i < 5; i++)
+                if (g_settings.world_parts[i] > rt_sv_world_detail_boot()) world_raised = true;
+            s_restart_note = g_settings.shadow_res != s_boot_shadow || g_settings.opmode != s_boot_opmode || world_raised;
+        }
+    }
+    if (cur < 0 && !in_game)
+        opt_note(TR("Custom: your settings don't match any preset. Picking one replaces them.", "Personalizado: seus ajustes não batem com nenhuma predefinição. Escolher uma substitui tudo."), false);
+    if (in_game && s_restart_note)
+        opt_note(TR("Restart the game to fully apply shadow resolution, operation mode, or higher world detail.",
+                    "Reinicie o jogo para aplicar totalmente a resolução das sombras, o modo de operação ou o detalhe do mundo mais alto."), true);
+}
+
+// The Graphics page's rows: what the picture costs, by what it changes
+static void graphics_rows(bool in_game) {
+    bool la = g_game_is_la && menu_la_tabs;
+    (void)la;
+    (void)in_game;
+    opt_section(TR("Image", "Imagem"));
     // display order -> RES_* (the ini / enum order predates the menu order)
     // (up to 4x: 7680 x 4320, 8K - more only ran out of GPU memory, and sat next to 75% in the list)
     // (Match display in the middle: left from it 75% / 50% / 25%, right Dynamic then 1x-4x; user 2026-10-11)
@@ -738,6 +800,8 @@ static void tab_display(bool in_game) {
                                              "Use 50%%, 25%% or Dynamic instead.",
                                              "\n\nAviso: 2x-4x pode travar ou derrubar o driver de vídeo em GPUs integradas. "
                                              "Prefira 50%%, 25%% ou Dinâmica."));
+        opt_hint(TR("3D sharpness. The heaviest on the GPU.", "Nitidez do 3D. O que mais pesa na GPU."));
+        opt_cost(3, 0, 0);
         if (opt_choice(TR("Internal resolution", "Resolução interna"), &ri, res, NRES, rdef, d, false))
             g_settings.res_mode = res_mode[ri], g_settings.res_auto = false;
     }
@@ -757,6 +821,8 @@ static void tab_display(bool in_game) {
             ud = udm;
             opt_disable_next();
         }
+        opt_hint(TR("How a smaller picture is enlarged.", "Como a imagem menor é ampliada."));
+        opt_cost(1, 0, 0);
         if (opt_choice(TR("Upscaler", "Upscaler"), &ui, ups, 2, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud))
             g_settings.upscaler = ui ? UPSCALE_SHARP : UPSCALE_BILINEAR, g_settings.upscaler_auto = false;
 #else
@@ -776,6 +842,8 @@ static void tab_display(bool in_game) {
             ud = udm;
             opt_disable_next();
         }
+        opt_hint(TR("How a smaller picture is enlarged.", "Como a imagem menor é ampliada."));
+        opt_cost(1, 0, 0);
         if (opt_choice(TR("Upscaler", "Upscaler"), &ui, ups, 3, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud)) {
             g_settings.upscaler = ui == 0 ? UPSCALE_BILINEAR : ui == 2 ? UPSCALE_XESS : UPSCALE_FSR1;
             g_settings.upscaler_auto = false;
@@ -785,6 +853,7 @@ static void tab_display(bool in_game) {
                                 TR("Balanced", "Equilibrado"), TR("Quality", "Qualidade"),
                                 TR("Ultra Quality", "Ultra Qualidade"), TR("Native AA", "AA Nativo")};
             int qi = g_settings.xess_quality >= 0 && g_settings.xess_quality <= 5 ? g_settings.xess_quality : 3;
+            opt_cost(1, 0, 0);
             if (opt_choice(TR("XeSS quality", "Qualidade do XeSS"), &qi, xq, 6, 3,
                            TR("Intel XeSS 3.0.2 quality preset (XMX hardware accelerated on Intel Arc GPUs).",
                               "Perfil de qualidade do Intel XeSS 3.0.2 (acelerado via hardware XMX nas placas Intel Arc).")))
@@ -792,15 +861,97 @@ static void tab_display(bool in_game) {
         }
 #endif
     }
+#ifndef RT_METAL
+    {   // (runtime/nvn/vulkan/exec.c post_process)
+        const char *sh[] = {TR("Auto", "Auto"), TR("Off", "Desligada"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
+        opt_hint(TR("Makes the picture crisper.", "Deixa a imagem mais definida."));
+        opt_cost(1, 0, 0);
+        opt_choice(TR("Sharpening", "Nitidez"), &g_settings.sharpen, sh, SHARPEN_N, SHARPEN_AUTO,
+                   TR("Sharpens the image in the window (AMD FSR 1's contrast-adaptive sharpening), at any internal "
+                      "resolution. Auto: only after the upscaler's own upscale, as before. Off: never. Low / Medium / High: "
+                      "always, stronger each step.",
+                      "Deixa a imagem na janela mais nítida (a nitidez adaptativa do AMD FSR 1), em qualquer resolução "
+                      "interna. Auto: só depois da ampliação do upscaler, como antes. Desligada: nunca. Baixa / Média / "
+                      "Alta: sempre, mais forte a cada passo."));
+    }
+#endif
+    {   // The game's dynamic resolution (runtime/nvn/vulkan/exec.c vk_counter_mode)
+        extern bool g_za_frame_hook;
+        if (!in_game || g_za_frame_hook) {
+            int dr = g_settings.game_drs ? 1 : 0;
+            const char *drs[] = {TR("Off (full)", "Desligada (cheia)"), TR("Game's", "Do jogo")};
+            opt_hint(TR("The game lowers resolution when busy.", "O jogo baixa a resolução quando aperta."));
+            opt_cost(-1, 0, 0);
+            if (opt_choice(TR("Dynamic resolution", "Resolução dinâmica"), &dr, drs, 2, 0,
+                           TR("Off: the game always renders at its full resolution - sharp. Game's: as on the Switch, it "
+                              "lowers the resolution (to about 55%) whenever it thinks the GPU is busy.",
+                              "Desligada: o jogo sempre renderiza na resolução cheia - nítido. Do jogo: como no Switch, ele "
+                              "baixa a resolução (para uns 55%) quando acha que a GPU está ocupada.")))
+                g_settings.game_drs = dr == 1;
+        }
+    }
     const char *aa[] = {TR("Off", "Desligado"), "SMAA"};
+    opt_hint(TR("Smooths stair-step edges.", "Alisa as bordas em escadinha."));
+    opt_cost(1, 0, 0);
     opt_choice(TR("Anti-aliasing", "Anti-aliasing"), &g_settings.antialias, aa, 2, AA_OFF,
                TR("Smooths jagged edges of the game image before it is scaled to the window. SMAA: finds the edges and "
                   "blends only along them, so textures stay sharp. Most useful at a lower internal resolution.",
                   "Suaviza as bordas serrilhadas da imagem antes de ela ser ampliada para a janela. SMAA: acha as bordas "
                   "e mistura só ao longo delas, então as texturas continuam nítidas. Ajuda mais numa resolução interna menor."));
+#ifndef RT_METAL
+    if (!la) {
+        int t = g_settings.taa >= TAA_GAME && g_settings.taa <= TAA_DLAA ? g_settings.taa : TAA_GAME;
+        const char *taa[] = {TR("Game's", "Do jogo"), "AMD FSR 2", "NVIDIA DLAA"};
+        opt_hint(TR("Stops thin lines from flickering.", "Faz linhas finas pararem de tremer."));
+        opt_cost(2, 0, 0);
+        if (opt_choice(TR("Temporal anti-aliasing", "Anti-aliasing temporal"), &t, taa, 3, 0,
+                       TR("AMD FSR 2 or NVIDIA DLAA in place of the game's own edge smoothing: they combine several frames, "
+                          "so fences, railings, leaves and thin lines stay smooth and stop flickering as you move. Uses a "
+                          "little GPU time. With either on, Anti-aliasing (SMAA) above isn't needed. DLAA: NVIDIA RTX GPUs, "
+                          "with nvngx_dlss.dll next to PokeV-Recomp.exe; it applies from the next start.",
+                          "AMD FSR 2 ou NVIDIA DLAA no lugar da suavização de bordas do próprio jogo: eles combinam vários "
+                          "quadros, então grades, corrimões, folhas e linhas finas ficam lisos e param de tremular quando "
+                          "você anda. Usa um pouco da GPU. Com um deles ligado, o Anti-aliasing (SMAA) acima não é "
+                          "necessário. DLAA: GPUs NVIDIA RTX, com o nvngx_dlss.dll ao lado do PokeV-Recomp.exe; vale a "
+                          "partir do próximo início.")))
+            g_settings.taa = t;
+        if (g_settings.taa == TAA_DLAA && !vk_dlaa_available())
+            opt_note(vk_dlaa_wanted() ? TR("DLAA isn't available: an NVIDIA RTX GPU and nvngx_dlss.dll are needed.",
+                                           "O DLAA não está disponível: são necessários uma GPU NVIDIA RTX e o nvngx_dlss.dll.")
+                                      : TR("DLAA starts with the next start of the game.",
+                                           "O DLAA começa no próximo início do jogo."), true);
+    }
+#endif
+    {   // (runtime/nvn/vulkan/textures.c vk_sampler_settings: every sampler made again, at once)
+        int tf = g_settings.aniso16 ? 1 : 0;
+        const char *tfs[] = {TR("Game's", "Do jogo"), TR("High", "Alta")};
+        opt_hint(TR("Sharper ground and walls at a distance.", "Chão e paredes nítidos ao longe."));
+        opt_cost(1, 0, 0);
+        if (opt_choice(TR("Texture filtering", "Filtragem de texturas"), &tf, tfs, 2, 0,
+                       TR("High: 16x anisotropic and trilinear filtering - the ground and walls stay sharp at a distance and "
+                          "at grazing angles, with no visible bands where their detail steps down. Game's: as on the Switch.",
+                          "Alta: filtragem anisotrópica 16x e trilinear - o chão e as paredes ficam nítidos de longe e em "
+                          "ângulos rasos, sem faixas visíveis onde o detalhe diminui. Do jogo: como no Switch.")))
+            g_settings.aniso16 = tf == 1;
+    }
+    {   // HD texture pack (textures/hd: runtime/nvn/vulkan/textures.c hd_switch, tools/za/hd_pack.py): switches at once
+        int tx = g_settings.tex_hd ? 1 : 0;
+        const char *tex[] = {TR("Original", "Originais"), TR("HD", "HD")};
+        opt_hint(TR("The HD pack, if you made it.", "O pacote HD, se você o criou."));
+        opt_cost(0, 0, 3);
+        if (opt_choice(TR("Textures", "Texturas"), &tx, tex, 2, 1,
+                       TR("Original: the game's own. HD: the HD texture pack (textures/hd), where it has a texture - "
+                          "sharper, more GPU memory. Create it on the start screen: Files > HD Textures.",
+                          "Originais: as do próprio jogo. HD: o pacote de texturas HD (textures/hd), onde ele tiver a "
+                          "textura - mais nítido, usa mais memória da GPU. Crie na tela inicial: Arquivos > Texturas HD.")))
+            g_settings.tex_hd = tx == 1;
+    }
+    opt_section(TR("Light and shadow", "Luz e sombra"));
     {   // shadow map size (vulkan/textures.c tex_shadow_scale: taken at start) and filter width (vulkan/exec.c texture_info)
         const char *sz[] = {TR("Game's", "Do jogo"), "2x", "3x", "4x"};
         int si = g_settings.shadow_res - 1;
+        opt_hint(TR("Higher: smooth shadow edges. Next start.", "Maior: bordas lisas. No próximo início."));
+        opt_cost(2, 0, 2);
         if (opt_choice(TR("Shadow resolution", "Resolução das sombras"), &si, sz, 4, 0,
                        TR("The size of the map the sun's shadows are drawn from (the game's: 1024 x 1024). Higher: smoother "
                           "shadow edges, without the stair steps, at a little GPU time and more GPU memory (4x: about 240 MB, "
@@ -817,23 +968,15 @@ static void tab_display(bool in_game) {
                              "mais estreito - sombras mais nítidas. No máximo a resolução das sombras (o desfoque é medido "
                              "nos texels do mapa). Muda na hora.");
         if (g_settings.shadow_res == 1) opt_disable_next();  // (nothing to narrow at the game's size)
+        opt_hint(TR("Soft or crisp shadow edges.", "Bordas de sombra suaves ou definidas."));
+        opt_cost(0, 0, 0);
         if (opt_choice(TR("Shadow sharpness", "Nitidez das sombras"), &sh, sz, 4, 0, shd))
             g_settings.shadow_sharp = sh + 1;
     }
-#ifndef RT_METAL
-    {   // (runtime/nvn/vulkan/exec.c post_process)
-        const char *sh[] = {TR("Auto", "Auto"), TR("Off", "Desligada"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
-        opt_choice(TR("Sharpening", "Nitidez"), &g_settings.sharpen, sh, SHARPEN_N, SHARPEN_AUTO,
-                   TR("Sharpens the image in the window (AMD FSR 1's contrast-adaptive sharpening), at any internal "
-                      "resolution. Auto: only after the upscaler's own upscale, as before. Off: never. Low / Medium / High: "
-                      "always, stronger each step.",
-                      "Deixa a imagem na janela mais nítida (a nitidez adaptativa do AMD FSR 1), em qualquer resolução "
-                      "interna. Auto: só depois da ampliação do upscaler, como antes. Desligada: nunca. Baixa / Média / "
-                      "Alta: sempre, mais forte a cada passo."));
-    }
-#endif
     {   // GTAO (vulkan/exec.c gtao_*): The game has no ambient occlusion of its own
         const char *ao[] = {TR("Off", "Desligado"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
+        opt_hint(TR("Soft shadows in corners and under things.", "Sombra suave nos cantos e sob os objetos."));
+        opt_cost(2, 0, 0);
         opt_choice(TR("Ambient occlusion", "Oclusão ambiente"), &g_settings.gtao, ao, 4, 0,
                    TR("Soft shadows where things meet: the base of walls and lamp posts, under bushes and characters, in "
                       "corners (GTAO). Higher: smoother, at more GPU time (about 1-2 ms at 1.5x). Changes at once.",
@@ -844,6 +987,7 @@ static void tab_display(bool in_game) {
         int pi = 3;
         for (int i = 0; i < 4; i++) if (pct[i] == g_settings.gtao_strength) pi = i;
         if (g_settings.gtao == 0) opt_disable_next();
+        opt_cost(0, 0, 0);
         if (opt_choice(TR("Ambient occlusion strength", "Intensidade da oclusão ambiente"), &pi, ps, 4, 3,
                        TR("How dark those soft shadows get: 100% the default, lower for a subtler look. The same GPU time "
                           "at any strength. Changes at once.",
@@ -853,6 +997,8 @@ static void tab_display(bool in_game) {
     }
     {   // indirect light (vulkan/exec.c ssgi_apply): one bounce of the game's light from what is on screen
         const char *gi[] = {TR("Off", "Desligada"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
+        opt_hint(TR("Sunlit surfaces light up the shade.", "O que está ao sol ilumina a sombra."));
+        opt_cost(1, 0, 0);
         opt_choice(TR("Indirect light", "Luz indireta"), &g_settings.ssgi, gi, 4, 0,
                    TR("Light bouncing off what is on screen (screen-space global illumination): sunlit ground and walls "
                       "light up shaded corners, characters and walls nearby in their own colour. Strongest in shade and "
@@ -865,6 +1011,7 @@ static void tab_display(bool in_game) {
         int gpi = 1;
         for (int i = 0; i < 5; i++) if (gp[i] == g_settings.ssgi_strength) gpi = i;
         if (g_settings.ssgi == 0) opt_disable_next();
+        opt_cost(0, 0, 0);
         if (opt_choice(TR("Indirect light strength", "Intensidade da luz indireta"), &gpi, gps, 5, 1,
                        TR("How much light bounces: 100% one physical bounce, more for a brighter, more colourful look. "
                           "The same GPU time at any strength. Changes at once.",
@@ -872,6 +1019,45 @@ static void tab_display(bool in_game) {
                           "mesmo tempo da GPU em qualquer intensidade. Muda na hora.")))
             g_settings.ssgi_strength = gp[gpi];
     }
+    {   // the game's bloom strength (vulkan/exec.c bloom_patch / far_blur_copy: its glow, times the percent; -1 off)
+        static const int mv[] = {100, 75, 50, 25, -1};
+        const char *ms[] = {TR("Game's", "Do jogo"), "75%", "50%", "25%", TR("Off", "Desligado")};
+        int cur = g_settings.bloom == 0 ? 100 : g_settings.bloom, mi = 0;
+        for (int i = 0; i < 5; i++) if (mv[i] == cur) mi = i;
+        opt_hint(TR("The glow around bright things.", "O brilho em volta das coisas claras."));
+        opt_cost(0, 0, 0);
+        if (opt_choice(TR("Bloom", "Brilho (bloom)"), &mi, ms, 5, 0,
+                       TR("How strongly bright things glow over what is around them. The game's glow is strong on "
+                          "white floors and walls in the sun, washing out the picture around them. Lower: a clearer "
+                          "picture; Off: no glow at all. No cost. Changes at once.",
+                          "Com que força as coisas claras brilham sobre o que está ao redor. O brilho do jogo é forte em "
+                          "pisos e paredes brancos ao sol, deixando a imagem ao redor lavada. Mais baixo: uma imagem mais "
+                          "nítida; Desligado: sem brilho nenhum. Sem custo. Muda na hora.")))
+            g_settings.bloom = mv[mi];
+    }
+    {   // how far the field's distance blur reaches (vulkan/exec.c far_blur_copy: its ramp, 0 to 5 km, times n; -1 off).
+        // Battle and cutscene depth of field (a short ramp) are left as they are.
+        static const int bv[] = {1, 2, 4, 8, -1};
+        const char *bs[] = {TR("Game's (full at 5 km)", "Do jogo (total a 5 km)"), TR("Full at 10 km", "Total a 10 km"),
+                            TR("Full at 20 km", "Total a 20 km"), TR("Full at 40 km", "Total a 40 km"), TR("Off", "Desligado")};
+        int bi = 0;
+        for (int i = 0; i < 5; i++) if (bv[i] == (g_settings.far_blur < 0 ? -1 : g_settings.far_blur < 1 ? 1 : g_settings.far_blur)) bi = i;
+        opt_hint(TR("How blurry faraway hills look.", "O quanto o horizonte fica borrado."));
+        opt_cost(0, 0, 0);
+        if (opt_choice(TR("Distance blur", "Desfoque à distância"), &bi, bs, 5, 0,
+                       TR("How much the game blurs the far field. It blurs everything outdoors more the farther it is, "
+                          "fully at 5 km, so hills a few km away look soft and smeared. Farther: sharper far hills, trees "
+                          "and buildings; Off: as sharp as they are drawn (the fog stays). Battle and cutscene depth of "
+                          "field stay as they are. No cost. Changes at once.",
+                          "Quanto o jogo desfoca o campo distante. Ele desfoca tudo ao ar livre mais quanto mais longe, "
+                          "totalmente a 5 km, então colinas a alguns km parecem suaves e borradas. Mais longe: colinas, "
+                          "árvores e prédios distantes mais nítidos; Desligado: tão nítidos quanto são desenhados (a "
+                          "névoa continua). O desfoque das batalhas e cenas continua igual. Sem custo. Muda na hora.")))
+            g_settings.far_blur = bv[bi];
+    }
+    opt_section(TR("Water", "Água"));
+    opt_hint(TR("Lakes and sea mirror what is around.", "Lagos e mar refletem o que há em volta."));
+    opt_cost(2, 0, 0);
     opt_toggle(TR("Water reflections", "Reflexos na água"), &g_settings.water_ssr, false,  // (vulkan/exec.c water_apply)
                TR("Fountains, ponds and the sea mirror the buildings, characters and sky around them, with gentle "
                   "moving ripples; where the picture has nothing to mirror, the game's own sky reflection. Most visible "
@@ -882,6 +1068,8 @@ static void tab_display(bool in_game) {
     if (g_settings.water_ssr) {  // (vulkan/exec.c water_mode)
         const char *wms[3] = {TR("Screen search", "Busca na tela"), TR("Mirrored picture", "Imagem espelhada"),
                               TR("Mirrored scene", "Cena espelhada")};
+        opt_hint(TR("Mirrored scene is the heaviest.", "Cena espelhada é a mais pesada."));
+        opt_cost(2, 2, 0);
         opt_choice(TR("Reflection method", "Método de reflexo"), &g_settings.water_mode, wms, 3, 0,
                    TR("Screen search: follows each ray through the picture. Mirrored picture: flips the picture in the "
                       "water, sharper and steadier, showing only what is on screen. Mirrored scene: draws the scene "
@@ -893,26 +1081,35 @@ static void tab_display(bool in_game) {
                       "mais pesada, e os postes a iluminam menos. Muda na hora."));
     }
     // (the same pass as the reflections: vulkan/exec.c water_apply_pending, shaders.c water_ssr.frag)
+    opt_hint(TR("Deep water looks darker.", "Água funda fica mais escura."));
+    opt_cost(1, 0, 0);
     opt_toggle(TR("Water depth", "Profundidade da água"), &g_settings.water_depth, false,
                TR("Deeper water looks darker and bluer, from how deep it really is at each point: clear at the edges, "
                   "murkier in the middle of a pool or river. Changes at once.",
                   "Água mais funda fica mais escura e azulada, conforme a profundidade real em cada ponto: clara nas "
                   "bordas, mais turva no meio de uma fonte ou rio. Muda na hora."));
+    opt_hint(TR("Moving light on the bottom.", "Luz ondulando no fundo."));
+    opt_cost(1, 0, 0);
     opt_toggle(TR("Water caustics", "Cáusticas na água"), &g_settings.water_caustics, false,
                TR("Moving patterns of light on the floor under the water, as sunlight is bent by the ripples. Brightest "
                   "in shallow, well-lit water. Changes at once.",
                   "Padrões de luz em movimento no fundo, sob a água, como a luz do sol desviada pelas ondulações. Mais "
                   "fortes em água rasa e bem iluminada. Muda na hora."));
+    opt_hint(TR("A brighter, more turquoise water.", "Água mais turquesa e viva."));
+    opt_cost(0, 0, 0);
     opt_toggle(TR("Vivid water", "Água vívida"), &g_settings.water_vivid, false,
                TR("A stylized look: water a little more turquoise and slightly glowing, so it stays bright and easy to "
                   "read in dark places. Off: the game's own colours. Changes at once.",
                   "Um visual estilizado: a água um pouco mais turquesa e levemente brilhante, para continuar clara e "
                   "fácil de ver em lugares escuros. Desligado: as cores do próprio jogo. Muda na hora."));
+    opt_section(TR("World", "Mundo"));
     {   // town people with a model at once (hle/npc_shown.c: the character manager's limit, the game's 12)
         static const int nv[] = {4, 6, 0, 24, 48, 64};
         const char *ns[] = {"4", "6", TR("Game's (12)", "Do jogo (12)"), "24", "48", "64"};
         int ni = 2;
         for (int i = 0; i < 6; i++) if (nv[i] == g_settings.npc_shown) ni = i;
+        opt_hint(TR("Townspeople visible at once.", "Pessoas da cidade visíveis de uma vez."));
+        opt_cost(1, 1, 0);
         if (opt_choice(TR("People shown", "Pessoas visíveis"), &ni, ns, 6, 2,
                        TR("How many of a town's people are shown at once. The game shows the 12 nearest and hides the "
                           "rest, so a plaza's people pop in a few at a time as you walk up, and swap in and out in a "
@@ -929,6 +1126,8 @@ static void tab_display(bool in_game) {
         const char *ds[] = {TR("Game's (8 m)", "Do jogo (8 m)"), "16 m", "32 m", "48 m"};
         int di = 0;
         for (int i = 0; i < 4; i++) if (dv[i] == g_settings.npc_detail) di = i;
+        opt_hint(TR("How far people stay detailed.", "Até onde as pessoas têm detalhe."));
+        opt_cost(1, 0, 0);
         if (opt_choice(TR("People detail", "Detalhe das pessoas"), &di, ds, 4, 0,
                        TR("How far away people keep their full-detail model. The game swaps them to simpler models "
                           "past 8 m (and again past 15 and 30 m), so a person changes model twice as you walk up. "
@@ -945,6 +1144,8 @@ static void tab_display(bool in_game) {
         const char *ps[] = {TR("Game's (10 m)", "Do jogo (10 m)"), "20 m", "40 m", "60 m"};
         int pi = 0;
         for (int i = 0; i < 4; i++) if (pv[i] == g_settings.pokemon_detail) pi = i;
+        opt_hint(TR("How far Pokémon stay detailed.", "Até onde os Pokémon têm detalhe."));
+        opt_cost(1, 0, 0);
         if (opt_choice(TR("Pokémon detail", "Detalhe dos Pokémon"), &pi, ps, 4, 0,
                        TR("How far away Pokémon keep their full-detail model. The game swaps them to simpler models "
                           "past 10 m (and again past 20 and 30 m), so a Pokémon changes model as you walk up. Farther: "
@@ -960,6 +1161,8 @@ static void tab_display(bool in_game) {
         const char *as[] = {TR("Game's (50 m)", "Do jogo (50 m)"), "100 m", "200 m", "400 m", "800 m"};
         int ai = 0;
         for (int i = 0; i < 5; i++) if (av[i] == g_settings.anim_distance) ai = i;
+        opt_hint(TR("Windmills and flags move smoothly afar.", "Moinhos e bandeiras fluidos ao longe."));
+        opt_cost(0, 1, 0);
         if (opt_choice(TR("Far animation", "Animação distante"), &ai, as, 5, 0,
                        TR("How far away moving scenery (windmills, flags...) animates at full speed. The game updates "
                           "it less often every 50 m farther, so a windmill across a town turns in jumps. Farther: "
@@ -980,6 +1183,8 @@ static void tab_display(bool in_game) {
                             TR("384 m, 64 people", "384 m, 64 pessoas")};
         int pi = 0;
         for (int i = 0; i < 5; i++) if (pv[i] == g_settings.people_anim_distance) pi = i;
+        opt_hint(TR("Distant people move without jerks.", "Pessoas distantes sem movimento travado."));
+        opt_cost(0, 1, 0);
         if (opt_choice(TR("Far people animation", "Animação distante de pessoas"), &pi, ps, 5, 0,
                        TR("How far away people (and the Pokémon walking with them) animate at full speed, and how many at "
                           "once. The game updates them every 2nd to 6th frame from 24 m on, the farther the slower, and "
@@ -993,37 +1198,25 @@ static void tab_display(bool in_game) {
                           "lugares cheios (cerca de 1 ms por quadro numa praça cheia a 192 m). Muda na hora.")))
             g_settings.people_anim_distance = pv[pi];
     }
-    {   // how far the field's distance blur reaches (vulkan/exec.c far_blur_copy: its ramp, 0 to 5 km, times n; -1 off).
-        // Battle and cutscene depth of field (a short ramp) are left as they are.
-        static const int bv[] = {1, 2, 4, 8, -1};
-        const char *bs[] = {TR("Game's (full at 5 km)", "Do jogo (total a 5 km)"), TR("Full at 10 km", "Total a 10 km"),
-                            TR("Full at 20 km", "Total a 20 km"), TR("Full at 40 km", "Total a 40 km"), TR("Off", "Desligado")};
-        int bi = 0;
-        for (int i = 0; i < 5; i++) if (bv[i] == (g_settings.far_blur < 0 ? -1 : g_settings.far_blur < 1 ? 1 : g_settings.far_blur)) bi = i;
-        if (opt_choice(TR("Distance blur", "Desfoque à distância"), &bi, bs, 5, 0,
-                       TR("How much the game blurs the far field. It blurs everything outdoors more the farther it is, "
-                          "fully at 5 km, so hills a few km away look soft and smeared. Farther: sharper far hills, trees "
-                          "and buildings; Off: as sharp as they are drawn (the fog stays). Battle and cutscene depth of "
-                          "field stay as they are. No cost. Changes at once.",
-                          "Quanto o jogo desfoca o campo distante. Ele desfoca tudo ao ar livre mais quanto mais longe, "
-                          "totalmente a 5 km, então colinas a alguns km parecem suaves e borradas. Mais longe: colinas, "
-                          "árvores e prédios distantes mais nítidos; Desligado: tão nítidos quanto são desenhados (a "
-                          "névoa continua). O desfoque das batalhas e cenas continua igual. Sem custo. Muda na hora.")))
-            g_settings.far_blur = bv[bi];
-    }
-    {   // the game's bloom strength (vulkan/exec.c bloom_patch / far_blur_copy: its glow, times the percent; -1 off)
-        static const int mv[] = {100, 75, 50, 25, -1};
-        const char *ms[] = {TR("Game's", "Do jogo"), "75%", "50%", "25%", TR("Off", "Desligado")};
-        int cur = g_settings.bloom == 0 ? 100 : g_settings.bloom, mi = 0;
-        for (int i = 0; i < 5; i++) if (mv[i] == cur) mi = i;
-        if (opt_choice(TR("Bloom", "Brilho (bloom)"), &mi, ms, 5, 0,
-                       TR("How strongly bright things glow over what is around them. The game's glow is strong on "
-                          "white floors and walls in the sun, washing out the picture around them. Lower: a clearer "
-                          "picture; Off: no glow at all. No cost. Changes at once.",
-                          "Com que força as coisas claras brilham sobre o que está ao redor. O brilho do jogo é forte em "
-                          "pisos e paredes brancos ao sol, deixando a imagem ao redor lavada. Mais baixo: uma imagem mais "
-                          "nítida; Desligado: sem brilho nenhum. Sem custo. Muda na hora.")))
-            g_settings.bloom = mv[mi];
+    {   // how far wild Pokémon appear (hle/sv_spawn_distance.c): the game reads its table once, at boot
+        const char *ss[] = {TR("40 m (Game)", "40 m (do jogo)"), "60 m", "80 m"};
+        static const int sv[] = {0, 60, 80};
+        static int boot = -1;
+        if (boot < 0) boot = g_settings.spawn_distance;
+        int si = 0;
+        for (int i = 0; i < 3; i++) if (sv[i] == g_settings.spawn_distance) si = i;
+        opt_hint(TR("Wild Pokémon appear from farther away.", "Pokémon selvagens surgem de mais longe."));
+        opt_cost(2, 2, 0);
+        if (opt_choice(TR("Pokémon spawn distance", "Distância de surgimento dos Pokémon"), &si, ss, 3, 0,
+                       TR("How far away wild Pokémon appear. Farther also means more of them at once (the game's 15, then 30 "
+                          "or 48), so the field isn't left emptier. It costs GPU and CPU time where many are around. A change "
+                          "applies from the next start.",
+                          "A que distância os Pokémon selvagens surgem. Mais longe também significa mais deles ao mesmo tempo "
+                          "(15 no jogo, depois 30 ou 48), para o campo não ficar mais vazio. Custa tempo da GPU e da CPU onde "
+                          "há muitos. Uma mudança vale a partir do próximo início.")))
+            g_settings.spawn_distance = sv[si];
+        if (g_settings.spawn_distance != boot)
+            opt_note(TR("Restart the game to apply the spawn distance.", "Reinicie o jogo para aplicar a distância de surgimento."), true);
     }
     {   // World detail, as four settings (hle/npc_detail.c rt_sv_world_part; settings.c settings_world_sync): each part's
         // level. The game's memory is sized at start for the highest of them: one raised past that applies from the
@@ -1082,81 +1275,81 @@ static void tab_display(bool in_game) {
             for (int i = 0; i < 4; i++) if (pv[i] == *v) pi = i;
             char tip[1400];
             snprintf(tip, sizeof tip, "%s%s", rows[r].tip, rows[r].part != 3 ? note : "");
+            static const int cpu[5] = {3, 2, 1, 0, 3}, gpu[5] = {1, 1, 1, 1, 1};  // (by part, as their text says)
+            opt_cost(gpu[rows[r].part], cpu[rows[r].part], 0);
             if (opt_choice(rows[r].name, &pi, ps, 4, 0, tip)) {
                 *v = pv[pi];
                 settings_world_sync();
             }
             later |= *v > rt_sv_world_detail_boot();
         }
-        if (later) {  // (wrapped: one line ran past the menu's edge)
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.71f, 0.27f, 1));
-            ImGui::TextWrapped("%s", TR("A World detail level above the one the game started with applies from the next start.",
-                                        "Um nível de Detalhe do mundo acima do que o jogo usou ao iniciar vale a partir do próximo início."));
-            ImGui::PopStyleColor();
-        }
+        if (later)
+            opt_note(TR("A World detail level above the one the game started with applies from the next start.",
+                        "Um nível de Detalhe do mundo acima do que o jogo usou ao iniciar vale a partir do próximo início."), true);
     }
-#ifndef RT_METAL
-    if (!la) {  // (runtime/nvn/vulkan/exec.c fsr2_copy: applies at once)
-        const char *fg[] = {TR("Off", "Desativado"), "AMD FSR 3 (2x)", "NVIDIA DLSS (2x)"};
-        opt_choice(TR("Frame Generation", "Geração de quadros"), &g_settings.frame_generation, fg, 3, FG_OFF,
-                   TR("Experimental. Inserts one frame between rendered frames. Adds latency and GPU work. Requires Vulkan 1.3, SDR and fixed resolution. Paused in this menu.",
-                      "Experimental. Insere um quadro entre dois quadros reais. Aumenta a latência e o uso da GPU. Exige Vulkan 1.3, SDR e resolução fixa. Pausa neste menu."));
-        if (g_settings.frame_generation == FG_DLSS && !vk_dlssg_available())
-            ImGui::TextWrapped("%s", TR("DLSS Frame Generation needs a compatible RTX GPU, the NVIDIA model library, and a restart after selecting it.",
-                                       "A geração de quadros DLSS exige uma GPU RTX compatível, a biblioteca de modelo da NVIDIA e reinício após a seleção."));
-        int t = g_settings.taa >= TAA_GAME && g_settings.taa <= TAA_DLAA ? g_settings.taa : TAA_GAME;
-        const char *taa[] = {TR("Game's", "Do jogo"), "AMD FSR 2", "NVIDIA DLAA"};
-        if (opt_choice(TR("Temporal anti-aliasing", "Anti-aliasing temporal"), &t, taa, 3, 0,
-                       TR("AMD FSR 2 or NVIDIA DLAA in place of the game's own edge smoothing: they combine several frames, "
-                          "so fences, railings, leaves and thin lines stay smooth and stop flickering as you move. Uses a "
-                          "little GPU time. With either on, Anti-aliasing (SMAA) above isn't needed. DLAA: NVIDIA RTX GPUs, "
-                          "with nvngx_dlss.dll next to PokeV-Recomp.exe; it applies from the next start.",
-                          "AMD FSR 2 ou NVIDIA DLAA no lugar da suavização de bordas do próprio jogo: eles combinam vários "
-                          "quadros, então grades, corrimões, folhas e linhas finas ficam lisos e param de tremular quando "
-                          "você anda. Usa um pouco da GPU. Com um deles ligado, o Anti-aliasing (SMAA) acima não é "
-                          "necessário. DLAA: GPUs NVIDIA RTX, com o nvngx_dlss.dll ao lado do PokeV-Recomp.exe; vale a "
-                          "partir do próximo início.")))
-            g_settings.taa = t;
-        if (g_settings.taa == TAA_DLAA && !vk_dlaa_available()) {  // (wrapped, as World detail's note)
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.71f, 0.27f, 1));
-            ImGui::TextWrapped("%s", vk_dlaa_wanted() ? TR("DLAA isn't available: an NVIDIA RTX GPU and nvngx_dlss.dll are needed.",
-                                                           "O DLAA não está disponível: são necessários uma GPU NVIDIA RTX e o nvngx_dlss.dll.")
-                                                      : TR("DLAA starts with the next start of the game.",
-                                                           "O DLAA começa no próximo início do jogo."));
-            ImGui::PopStyleColor();
-        }
-    }
-#endif
-#ifndef RT_METAL
-    {   // F1 > Rendering > Compatibility (settings.h GPU_*): GPU features some drivers fail with; from the next start
-        opt_section(TR("Compatibility", "Compatibilidade"));
-        const char *aoo[] = {TR("Auto", "Auto"), TR("On", "Ligado"), TR("Off", "Desligado")};
-        static const char *const what[GPU_COMPAT_N][2] = {
-            {"Dynamic vertex input", "Vertex input dinâmico"},
-            {"CPU / GPU overlap", "Sobreposição CPU / GPU"},
-            {"Straight-line shaders", "Shaders em linha reta"},
-            {"Skinning mirror", "Espelho do skinning"},
-            {"Robust GPU access", "Acesso robusto da GPU"},
-            {"Early texture uploads", "Envio antecipado de texturas"},
-            {"Prepare shaders at start", "Preparar shaders no início"},
-            {"Page tracking outside the window", "Rastreio de páginas fora da janela"}};
-        for (int i = 0; i < GPU_COMPAT_N; i++)
-            opt_choice(TR(what[i][0], what[i][1]), &g_settings.gpu_compat[i], aoo, 3, GPU_AUTO,
-                       TR("For crashes with a graphics driver error (\"Your graphics driver crashed\", a GPU page fault): "
-                          "turn these off one at a time. Auto: what works on your GPU (some are off on AMD GPUs). Applies from the next start.",
-                          "Para travamentos com erro do driver de vídeo (\"Your graphics driver crashed\", falha de página "
-                          "da GPU): desligue um de cada vez. Auto: o que funciona na sua GPU (alguns ficam desligados em GPUs AMD). "
-                          "Vale a partir do próximo início."));
-    }
-#endif
+}
 
-    if (la) {
+// GPU features some drivers fail with (settings.h GPU_*), from the next start
+static void compat_rows(void) {
+#ifndef RT_METAL
+    const char *aoo[] = {TR("Auto", "Auto"), TR("On", "Ligado"), TR("Off", "Desligado")};
+    static const char *const what[GPU_COMPAT_N][2] = {
+        {"Dynamic vertex input", "Vertex input dinâmico"},
+        {"CPU / GPU overlap", "Sobreposição CPU / GPU"},
+        {"Straight-line shaders", "Shaders em linha reta"},
+        {"Skinning mirror", "Espelho do skinning"},
+        {"Robust GPU access", "Acesso robusto da GPU"},
+        {"Early texture uploads", "Envio antecipado de texturas"},
+        {"Prepare shaders at start", "Preparar shaders no início"},
+        {"Page tracking outside the window", "Rastreio de páginas fora da janela"}};
+    for (int i = 0; i < GPU_COMPAT_N; i++)
+        opt_choice(TR(what[i][0], what[i][1]), &g_settings.gpu_compat[i], aoo, 3, GPU_AUTO,
+                   TR("For crashes with a graphics driver error (\"Your graphics driver crashed\", a GPU page fault): "
+                      "turn these off one at a time. Auto: what works on your GPU (some are off on AMD GPUs). Applies from the next start.",
+                      "Para travamentos com erro do driver de vídeo (\"Your graphics driver crashed\", falha de página "
+                      "da GPU): desligue um de cada vez. Auto: o que funciona na sua GPU (alguns ficam desligados em GPUs AMD). "
+                      "Vale a partir do próximo início."));
+
+#endif
+}
+
+static void tab_screen(bool in_game) {
+    opt_cards_next();
+    opt_begin("##screen", ImGui::GetFontSize() / 34);
+    screen_rows(in_game);
+    opt_end();
+}
+
+static void tab_display(bool in_game) {
+    float scale = ImGui::GetFontSize() / 34;
+    if (g_game_is_la && menu_la_tabs) {  // (Link's Awakening: its one Video page, as it was: rows and a description pane)
+        opt_begin("##video", scale);
+        screen_rows(in_game);
+        graphics_rows(in_game);
         opt_section("Game");
         opt_toggle("Remove blur", &g_settings.blur_removal, false,
                    "Turns off the tilt-shift blur at the top and bottom of the screen.");
         opt_toggle("Hide Hero Mode icon", &g_settings.hide_hero_icon, false,
                    "Hides the Hero Mode emblem in the corner of the screen while playing a Hero Mode file.");
+        opt_end();
+        return;
     }
+    opt_cards_next();
+    {
+        char more[160];  // (the button as the device in hand calls it)
+        snprintf(more, sizeof more, TR("Press %s for more info", "Aperte %s para mais informações"), opt_tip_button());
+        opt_footnote(more);
+    }
+    opt_begin("##graphics", scale);
+    preset_tiles(in_game);
+    graphics_rows(in_game);
+#ifndef RT_METAL
+    opt_collapsed_next();
+    opt_section(TR("Advanced", "Avançado"));
+    opt_note(TR("For crashes with a graphics driver error. Leave them on Auto unless the game crashes.",
+                "Para travamentos com erro do driver de vídeo. Deixe em Auto, a não ser que o jogo trave."), false);
+    compat_rows();
+#endif
     opt_end();
 }
 
@@ -1220,13 +1413,15 @@ static void tab_cosmetics(void) {
 }
 
 static void tab_audio(void) {
+    opt_cards_next();
     opt_begin("##audio", ImGui::GetFontSize() / 34);
-    opt_section(TR("Sound", "Som"));
+    opt_card();
     float pct = roundf(g_settings.volume * 100);
     if (opt_slider(TR("Volume", "Volume"), &pct, 0, 200, 5, 100, "%g%%",
                    TR("The game's volume. 100% is the game's own level; above it, louder.",
                       "O volume do jogo. 100% é o nível do próprio jogo; acima disso, mais alto.")))
         g_settings.volume = pct / 100.0f;
+    opt_hint(TR("Echo in caves and big rooms.", "Eco em cavernas e salas grandes."));
     opt_toggle(TR("Room reverb", "Eco dos ambientes"), &g_settings.reverb, true,
                TR("The game's echo in caves, buildings and big rooms.", "O eco do jogo em cavernas, prédios e salas grandes."));
     opt_toggle(TR("Movie audio", "Som dos vídeos"), &g_settings.movie_audio, true,
@@ -1247,8 +1442,9 @@ static void tab_quit(float scale, bool in_game) {
     snprintf(d1, sizeof d1, "%s%s", TR("Leaves the game and goes back to the PokeL-ARecomp start screen.",
                                        "Sai do jogo e volta para a tela inicial do PokeL-ARecomp."), lost);
     snprintf(d2, sizeof d2, "%s%s", TR("Closes PokeL-ARecomp.", "Fecha o PokeL-ARecomp."), lost);
+    opt_cards_next();
     opt_begin("##quit", scale);
-    opt_section(TR("Quit", "Sair"));
+    opt_card();
     if (!ask) {
         if (!in_game) opt_disable_next();  // (already on it)
         if (opt_action(TR("Quit to Start Screen", "Sair para a tela inicial"), "",
@@ -1310,6 +1506,7 @@ static bool clip_get_take(char *out, size_t n) {  // true once the asked text is
 // starts, so a change in game waits for the next Play. No relay server: over the internet the host's router must let
 // friends in (UPnP opens the port while a room is open, or the player forwards it by hand).
 static void tab_link_play(bool in_game) {
+    opt_cards_next();
     opt_begin("##linkplay", ImGui::GetFontSize() / 34);
     static LinkplaySettings st;
     static bool loaded;
@@ -1473,6 +1670,7 @@ static void tab_link_play(bool in_game) {
 
 // The Game page: its text language, and how to reach this menu
 static void tab_game(bool in_game) {
+    opt_cards_next();
     opt_begin("##game", ImGui::GetFontSize() / 34);
     opt_section(TR("Game", "Jogo"));  // (its button icons: the Controls tab, with the rest of the controller)
     {   // what the game is told the console's language is: its text follows this (runtime/settings.c)
@@ -1539,55 +1737,55 @@ static void tab_game(bool in_game) {
                 g_settings.ff_toggle[d] = m != 0;
         }
     }
-    opt_section(TR("This menu", "Este menu"));
-    opt_button(TR("Shortcuts", "Atalhos"),
-               TR("Open / close: F1, Esc, the controller's Home / Xbox / PlayStation button, or Back + Start.\n"
-                  "Change tabs: L / R (Q / E). Back: B (Esc).\nFullscreen: F11 or Alt+Enter.",
-                  "Abrir / fechar: F1, Esc, o botão Home / Xbox / PlayStation do controle, ou Back + Start.\n"
-                  "Trocar de aba: L / R (Q / E). Voltar: B (Esc).\nTela cheia: F11 ou Alt+Enter."));
     opt_end();
 }
 
 // Scarlet / Violet: the cheats that work at once while playing, both kept in larecomp.ini (runtime/hle/sv_cheats.c,
 // runtime/hle/sv_iv_judge.c, runtime/sv_plugin.c).
 static void sv_cheats_draw(float scale) {
+    opt_cards_next();
     opt_begin("##sv_cheats", scale);
     opt_section(TR("Training", "Treino"));
     const bool nuz_on = rt_sv_nuzlocke_rule(NUZ_EXP);
+    opt_hint(TR("The whole party earns experience.", "O time inteiro ganha experiência."));
     if (nuz_on) {
         bool forced_off = false;
-        ImGui::BeginDisabled(true);
+        opt_disable_next();
         opt_toggle(TR("Exp. Share", "Exp. Share"), &forced_off, true,
                    TR("Forced off by the Nuzlocke run. Turn its rule off in the Nuzlocke tab to choose here.",
                       "Forçado desligado pela jornada Nuzlocke. Desligue a regra na aba Nuzlocke para escolher aqui."));
-        ImGui::EndDisabled();
     } else {
         opt_toggle(TR("Exp. Share", "Exp. Share"), &g_settings.exp_share, true,
                    TR("Share battle experience with the whole party (vanilla behavior). Turn off so only Pokémon that enter battle earn experience.",
                       "Divide a experiência da batalha com o time inteiro (comportamento original). Desligue para que só os Pokémon que entram em batalha ganhem experiência."));
     }
     opt_section(TR("Evolution", "Evolução"));
+    opt_hint(TR("No trade needed to evolve.", "Evoluem sem precisar de troca."));
     opt_toggle(TR("Trade evolutions by level", "Evoluções por troca por nível"), &g_settings.sv_trade_evo_level, false,
                TR("Pokémon that evolve by trade (Haunter, Scyther, Slowpoke, Porygon...) evolve on level up instead. "
                   "Those that need an item must still be holding it.",
                   "Pokémon que evoluem por troca (Haunter, Scyther, Slowpoke, Porygon...) passam a evoluir ao subir de nível. "
                   "Os que precisam de um item ainda têm que estar segurando ele."));
-    opt_section(TR("Shiny", "Shiny"));
-    opt_toggle(TR("Shiny sound", "Som de shiny"), &g_settings.sv_shiny_sound, false,  // (runtime/hle/sv_shiny_alert.c)
-               TR("A soft chime when a wild Pokémon appears shiny, at most one every 4 seconds. It may still be out of sight. Not raids, eggs or fixed encounters.",
-                  "Um som suave quando um Pokémon selvagem aparece shiny, no máximo um a cada 4 segundos. Ele ainda pode estar fora de vista. Não vale para raids, ovos nem encontros fixos."));
-    opt_toggle(TR("Shiny message", "Aviso de shiny na tela"), &g_settings.sv_shiny_notice, false,
-               TR("A notice in the top right corner when a wild Pokémon appears shiny, at most one every 4 seconds. Leave it off if you play with a high shiny rate.",
-                  "Um aviso no canto superior direito quando um Pokémon selvagem aparece shiny, no máximo um a cada 4 segundos. Deixe desligado se joga com a chance de shiny alta."));
-    opt_toggle(TR("Shiny sparkle", "Brilho no shiny"), &g_settings.sv_shiny_sparkle, false,  // (runtime/hle/sv_shiny_sparkle.c)
-               TR("A sparkle over a wild Pokémon that is shiny, for as long as it is there (in battle too). Pokémon that appear after this is turned on.",
-                  "Um brilho sobre o Pokémon selvagem que é shiny, enquanto ele estiver lá (na batalha também). Vale para os que aparecerem depois de ligar."));
     opt_section(TR("Boxes", "Caixas"));
+    opt_hint(TR("IVs as numbers in the Boxes.", "IVs em números nas Caixas."));
     opt_toggle(TR("Judge with numbers", "Avaliação com números"), &g_settings.sv_iv_judge, false,  // (runtime/hle/sv_iv_judge.c)
                TR("The Boxes' Judge from the start of the game, with each individual value (IV) as a number, 0 to 31, "
                   "instead of words; 31 and 0 stand out. Stats raised with a Bottle Cap still say so. Your save isn't changed.",
                   "A avaliação das Caixas desde o começo do jogo, com cada valor individual (IV) em número, de 0 a 31, em vez "
                   "de palavras; 31 e 0 ficam em destaque. Atributos treinados com Bottle Cap continuam indicados. O seu save não é alterado."));
+    opt_section(TR("Shiny", "Shiny"));
+    opt_hint(TR("A chime when a wild shiny appears.", "Um som quando surge um shiny selvagem."));
+    opt_toggle(TR("Shiny sound", "Som de shiny"), &g_settings.sv_shiny_sound, false,  // (runtime/hle/sv_shiny_alert.c)
+               TR("A soft chime when a wild Pokémon appears shiny, at most one every 4 seconds. It may still be out of sight. Not raids, eggs or fixed encounters.",
+                  "Um som suave quando um Pokémon selvagem aparece shiny, no máximo um a cada 4 segundos. Ele ainda pode estar fora de vista. Não vale para raids, ovos nem encontros fixos."));
+    opt_hint(TR("A notice on screen for a wild shiny.", "Um aviso na tela para um shiny selvagem."));
+    opt_toggle(TR("Shiny message", "Aviso de shiny na tela"), &g_settings.sv_shiny_notice, false,
+               TR("A notice in the top right corner when a wild Pokémon appears shiny, at most one every 4 seconds. Leave it off if you play with a high shiny rate.",
+                  "Um aviso no canto superior direito quando um Pokémon selvagem aparece shiny, no máximo um a cada 4 segundos. Deixe desligado se joga com a chance de shiny alta."));
+    opt_hint(TR("A sparkle over a wild shiny.", "Um brilho sobre o shiny selvagem."));
+    opt_toggle(TR("Shiny sparkle", "Brilho no shiny"), &g_settings.sv_shiny_sparkle, false,  // (runtime/hle/sv_shiny_sparkle.c)
+               TR("A sparkle over a wild Pokémon that is shiny, for as long as it is there (in battle too). Pokémon that appear after this is turned on.",
+                  "Um brilho sobre o Pokémon selvagem que é shiny, enquanto ele estiver lá (na batalha também). Vale para os que aparecerem depois de ligar."));
     opt_end();
 }
 
@@ -1633,11 +1831,10 @@ static void fps_pill_text(char *buf, size_t n) {
     PerfStats s;
     perfmon_snapshot(&s);
     float cur_fps = s.fps > 0 ? s.fps : ImGui::GetIO().Framerate;
-    float cur_ms = s.frame_ms_avg > 0 ? s.frame_ms_avg : (cur_fps > 0 ? 1000.0f / cur_fps : 16.6f);
     unsigned generated;
     unsigned presented = vk_present_fps(&generated);
-    if (generated) snprintf(shown, sizeof shown, "%u/%.0f FPS  %.1f ms", presented, cur_fps, cur_ms);
-    else snprintf(shown, sizeof shown, "%.0f FPS  %.1f ms", cur_fps, cur_ms);
+    if (generated) snprintf(shown, sizeof shown, "%u/%.0f FPS", presented, cur_fps);
+    else snprintf(shown, sizeof shown, "%.0f FPS", cur_fps);
     snprintf(buf, n, "%s", shown);
 }
 
@@ -1931,6 +2128,7 @@ static void tab_tower(bool in_game) {
     static double read_at = -10, reset_at = -10;
     double now = ImGui::GetTime();
     if (now - read_at > 0.5 || now < read_at) sv_tower_stats(&st), read_at = now;
+    opt_cards_next();
     opt_begin("##tower", ImGui::GetFontSize() / 34);
     opt_section(TR("Battle Tower", "Battle Tower"));
     if (opt_toggle(TR("Battle Tower", "Battle Tower"), &g_settings.battle_tower, false,
@@ -2023,6 +2221,7 @@ static void tab_nuzlocke(void) {
     double now = ImGui::GetTime();
     if (now - read_at > 0.5 || now < read_at) rt_sv_nuzlocke_status(&st), read_at = now;
     char b[96];
+    opt_cards_next();
     opt_begin("##nuzlocke_tab", ImGui::GetFontSize() / 34);
     opt_section(TR("Run", "Jornada"));
     if (st.over && !st.given_up) opt_warn_next();
@@ -2099,10 +2298,10 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     menu_la_tabs = in_game && g_game_is_la;
     if (prelaunch) tabs[ntabs++] = {TR("Files", "Arquivos"), -1, true};
     if (!menu_la_tabs) {
-        const char *names[] = {TR("Controls", "Controles"), TR("Video", "Vídeo"), TR("Audio", "Áudio"), TR("Game", "Jogo"),
-                               TR("Link Play", "Link Play"), TR("Battle Tower", "Battle Tower"), TR("Quit", "Sair")};
-        static const int ids[] = {8, 0, 1, 10, 12, 13, 9};
-        for (int i = 0; i < 7; i++)
+        const char *names[] = {TR("Graphics", "Gráficos"), TR("Display", "Tela"), TR("Audio", "Áudio"), TR("Controls", "Controles"),
+                               TR("Game", "Jogo"), TR("Link Play", "Link Play"), TR("Battle Tower", "Battle Tower"), TR("Quit", "Sair")};
+        static const int ids[] = {0, 15, 1, 8, 10, 12, 13, 9};
+        for (int i = 0; i < 8; i++)
             if (ids[i] != 9 || in_game) tabs[ntabs++] = {names[i], ids[i], true};
         NuzlockeStatus run = {};
         if (in_game) rt_sv_nuzlocke_status(&run);
@@ -2175,9 +2374,11 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     ImGuiWindow *root = ImGui::GetCurrentWindow()->RootWindow;
     static bool nav_in_page;  // (the frame before: the cursor on a control of the page - its child windows)
     if (nav_in_page && g.NavJustMovedToId && g.NavWindow == root && !any_popup) g_focus_tab = -100, g_focus_frames = 0;
-    if (ImGui::BeginTabBar("##tabs", ImGuiTabBarFlags_NoTabListScrollingButtons)) {
+    // (in game the window can be made narrow: the tabs then scroll instead of being cut short)
+    if (ImGui::BeginTabBar("##tabs", in_game ? ImGuiTabBarFlags_FittingPolicyScroll : ImGuiTabBarFlags_NoTabListScrollingButtons)) {
         for (int k = 0; k < ntabs; k++) {
             const Tab &t = tabs[k];
+            if (g_tabs_one && t.id != g_tab && t.id != g_tab_request) continue;  // (L / R still go through them all)
             ImGuiTabItemFlags f = g_tab_request == t.id && t.on ? ImGuiTabItemFlags_SetSelected : 0;
             char lbl[80];
             // (the tab's id after ###: its label changes with the language, its selection mustn't)
@@ -2192,7 +2393,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
                 ImGui::PushStyleColor(ImGuiCol_Tab, ImVec4(1, 1, 1, 0.14f));
                 ImGui::PushStyleColor(ImGuiCol_TabHovered, ImVec4(1, 1, 1, 0.14f));
             }
-            if (g_focus_tab == -1 && !prelaunch) g_focus_tab = 8;  // (no Prelaunch in game: Controls, the first tab)
+            if (g_focus_tab == -1 && !prelaunch) g_focus_tab = menu_la_tabs ? 8 : 0;  // (no Prelaunch in game: the first tab)
             bool focus_here = g_focus_tab == t.id || (g_focus_tab == -100 && t.id == g_tab);
             bool open = ImGui::BeginTabItem(lbl, NULL, f);
             ImGui::PopStyleColor(lit ? 3 : 1);
@@ -2243,6 +2444,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
                 case 12: tab_link_play(in_game); break;
                 case 13: tab_tower(in_game); break;
                 case 14: tab_nuzlocke(); break;
+                case 15: tab_screen(in_game); break;
                 }
                 static const char *scroll_test = getenv("LARECOMP_MENU_SCROLL");  // test hook: page scroll, 0..1
                 if (scroll_test) ImGui::SetScrollY(ImGui::GetScrollMaxY() * (float)atof(scroll_test));
@@ -2306,6 +2508,7 @@ void menu_draw_category_content(int tab_id, float scale, ImFont *font, ImFont *f
         case 10: tab_game(false); break;
         case 12: tab_link_play(false); break;
         case 13: tab_tower(false); break;
+        case 15: tab_screen(false); break;
         default: tab_display(false); break;
     }
     if (font) ImGui::PopFont();
@@ -2313,6 +2516,42 @@ void menu_draw_category_content(int tab_id, float scale, ImFont *font, ImFont *f
 
     opt_launcher_look(nullptr);
     g_font = f0, g_font_big = f1;
+}
+
+static float perf_gb(float mb) { return mb < 0 ? -1.0f : mb / 1024.0f; }
+
+// The counter is drawn straight on a draw list, in the menu's fonts (the game's own, once made): small, and out of the
+// way of the picture. size is the line's height; the capitals sit in its middle.
+static float perf_w(ImFont *f, float size, const char *s) { return f->CalcTextSizeA(size, FLT_MAX, 0.0f, s).x; }
+static void perf_text(ImDrawList *dl, ImFont *f, float size, float x, float y, ImU32 col, const char *s) {
+    dl->AddText(f, size, ImVec2(floorf(x), floorf(y)), col, s);
+}
+static void perf_value(char *b, size_t n, const char *fmt, float v) {
+    if (v < 0) snprintf(b, n, "-");
+    else snprintf(b, n, fmt, v);
+}
+
+// "65°C" ending at right. The degree sign is drawn: the game font's is as wide as a Japanese character
+static void perf_heat(ImDrawList *dl, float size, float right, float y, ImU32 col, float temp) {
+    if (temp < 0) return perf_text(dl, g_menu_font, size, right - perf_w(g_menu_font, size, "-"), y, col, "-");
+    char n[16];
+    snprintf(n, sizeof n, "%.0f", temp);
+    const float c = right - perf_w(g_menu_font, size, "C"), r = size * 0.065f, deg = r * 2 + size * 0.07f;
+    perf_text(dl, g_menu_font, size, c, y, col, "C");
+    dl->AddCircle(ImVec2(c - deg / 2, y + size * 0.3f + r), r, col, 0, fmaxf(1.0f, size * 0.055f));
+    perf_text(dl, g_menu_font, size, c - deg - perf_w(g_menu_font, size, n), y, col, n);
+}
+
+static float g_perf_bottom;  // the counter's lower edge on screen (0: not up), for what goes under it (shiny_draw)
+
+// Advanced: the full monitor (3 auto-sized tables, the frame times' graph, the hardware's names), in the menu's font
+static void perf_cell_heat(float temp) {
+    ImGui::TableNextColumn();
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float w = ImGui::GetContentRegionAvail().x, size = ImGui::GetFontSize();
+    perf_heat(ImGui::GetWindowDrawList(), size, p.x + w, p.y,
+              ImGui::GetColorU32(temp < 0 ? ImGuiCol_TextDisabled : ImGuiCol_Text), temp);
+    ImGui::Dummy(ImVec2(w, size));
 }
 
 static void perf_right_str(const char *s, bool dim) {
@@ -2335,167 +2574,286 @@ static void perf_label_str(const char *label, const ImVec4 &c) {
     ImGui::TextColored(c, "%s", label);
 }
 
-static float perf_gb(float mb) { return mb < 0 ? -1.0f : mb / 1024.0f; }
+static void perfmon_advanced(const ImVec2 &display, float scale) {
+    PerfStats s;
+    perfmon_snapshot(&s);
+    ImGui::SetNextWindowPos(ImVec2(display.x - 12.0f * scale, 12.0f * scale), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
+    ImGui::SetNextWindowBgAlpha(0.65f);
+    ImGui::PushFont(g_menu_font);
+    ImGui::Begin("##perf", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                                    ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
+                                    ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoSavedSettings);
+    if (g_open.load()) ImGui::BringWindowToDisplayBack(ImGui::GetCurrentWindow());
+    else ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
+    ImGui::SetWindowFontScale(0.8f);
+
+    const ImVec4 gpu_c(0.55f, 0.83f, 0.31f, 1.0f), cpu_c(0.18f, 0.59f, 0.80f, 1.0f),
+                 ram_c(0.80f, 0.45f, 0.70f, 1.0f), fps_c(0.95f, 0.95f, 0.95f, 1.0f),
+                 wait_c(0.93f, 0.76f, 0.33f, 1.0f), pic_c(0.62f, 0.70f, 0.95f, 1.0f);
+
+    ImGui::TextDisabled(TR("PokeV-Recomp %s, game 4.0.0", "PokeV-Recomp %s, jogo 4.0.0"), rt_version());
+
+    if (ImGui::BeginTable("##perft", 4, ImGuiTableFlags_SizingFixedFit)) {
+        unsigned generated;
+        unsigned presented = vk_present_fps(&generated);
+        float w0 = ImGui::CalcTextSize(TR("Frame", "Quadro")).x + 8.0f * scale;
+        const char *value_sample = generated ? "8888/8888" : "888.8 ms";
+        float w1 = ImGui::CalcTextSize(value_sample).x + 8.0f * scale;
+        float w2 = ImGui::CalcTextSize(TR("max 8888.8 ms", "máx. 8888.8 ms")).x + 8.0f * scale;
+        float w3 = ImGui::CalcTextSize(TR("0.1% low 888", "0.1% piores 888")).x + 8.0f * scale;
+        ImGui::TableSetupColumn("##c0", ImGuiTableColumnFlags_WidthFixed, w0);
+        ImGui::TableSetupColumn("##c1", ImGuiTableColumnFlags_WidthFixed, w1);
+        ImGui::TableSetupColumn("##c2", ImGuiTableColumnFlags_WidthFixed, w2);
+        ImGui::TableSetupColumn("##c3", ImGuiTableColumnFlags_WidthFixed, w3);
+
+        perf_label_str("GPU", gpu_c);
+        perf_cell_fmt("%.0f%%", s.gpu_pct);
+        perf_cell_heat(s.gpu_temp_c);
+        perf_cell_fmt("%.0f W", s.gpu_power_w);
+
+        perf_label_str("VRAM", gpu_c);
+        perf_cell_fmt("%.1f GB", perf_gb(s.vram_used_mb));
+        perf_cell_fmt("/ %.1f GB", perf_gb(s.vram_total_mb));
+        perf_cell_fmt("%.0f MHz", s.gpu_clock_mhz);
+
+        perf_label_str("CPU", cpu_c);
+        perf_cell_fmt("%.0f%%", s.cpu_total_pct);
+        perf_cell_heat(s.cpu_temp_c);
+        perf_cell_fmt(TR("game %.0f%%", "jogo %.0f%%"), s.cpu_game_pct);
+
+        perf_label_str("RAM", ram_c);
+        perf_cell_fmt("%.1f GB", perf_gb(s.ram_used_mb));
+        perf_cell_fmt("/ %.1f GB", perf_gb(s.ram_total_mb));
+        perf_cell_fmt(TR("game %.1f GB", "jogo %.1f GB"), perf_gb(s.ram_game_mb));
+
+        ImGui::TableNextRow(ImGuiTableRowFlags_None, 6.0f * scale);
+
+        float cur_fps = s.fps > 0 ? s.fps : ImGui::GetIO().Framerate;
+        float cur_ms = s.frame_ms_avg > 0 ? s.frame_ms_avg : (cur_fps > 0 ? 1000.0f / cur_fps : 16.6f);
+        perf_label_str("FPS", fps_c);
+        if (generated) {
+            char rate[32];
+            snprintf(rate, sizeof rate, "%u/%.0f", presented, cur_fps);
+            ImGui::TableNextColumn();
+            perf_right_str(rate, false);
+        } else {
+            perf_cell_fmt("%.0f", cur_fps);
+        }
+        perf_cell_fmt(TR("1%% low %.0f", "1%% piores %.0f"), s.low1_fps);
+        perf_cell_fmt(TR("0.1%% low %.0f", "0.1%% piores %.0f"), s.low01_fps);
+
+        perf_label_str(TR("Frame", "Quadro"), fps_c);
+        perf_cell_fmt("%.1f ms", cur_ms);
+        perf_cell_fmt(TR("max %.1f ms", "máx. %.1f ms"), s.frame_ms_max > 0 ? s.frame_ms_max : cur_ms);
+        ImGui::TableNextColumn();
+        ImGui::EndTable();
+    }
+
+    float top = s.frame_ms_max > 50.0f ? s.frame_ms_max : 50.0f;
+    ImGuiWindow *win = ImGui::GetCurrentWindow();
+    float max_x = win->DC.CursorMaxPos.x;
+    ImGui::PlotLines("##ft", s.frame_ms, PERF_HISTORY, 0, nullptr, 0.0f, top, ImVec2(-FLT_MIN, 48.0f * scale));
+    win->DC.CursorMaxPos.x = max_x;
+
+    if (ImGui::BeginTable("##perfw", 2, ImGuiTableFlags_SizingFixedFit)) {
+        float w1 = fmaxf(ImGui::CalcTextSize("888.88 ms").x, ImGui::CalcTextSize(TR("888.8 per frame", "888.8 por quadro")).x) + 8.0f * scale;
+        ImGui::TableSetupColumn("##w0", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("##w1", ImGuiTableColumnFlags_WidthFixed, w1);
+
+        perf_label_str(TR("GPU frame prep", "Preparo de quadro da GPU"), wait_c);
+        perf_cell_fmt("%.2f ms", s.replay_ms);
+        perf_label_str(TR("GPU busy per frame", "GPU ocupada por quadro"), wait_c);
+        perf_cell_fmt("%.2f ms", s.gpu_ms);
+        perf_label_str(TR("Pipeline waits", "Esperas de pipeline"), wait_c);
+        perf_cell_fmt("%.2f ms", s.pipe_wait_ms);
+        perf_label_str(TR("Shader waits", "Esperas de shader"), wait_c);
+        perf_cell_fmt("%.2f ms", s.xlate_ms);
+        perf_label_str(TR("Texture uploads", "Envios de textura"), wait_c);
+        perf_cell_fmt(TR("%.1f per frame", "%.1f por quadro"), s.tex_uploads);
+        ImGui::EndTable();
+    }
+
+    {
+        uint32_t ww = s.win_w ? s.win_w : (uint32_t)display.x, wh = s.win_h ? s.win_h : (uint32_t)display.y;
+        uint32_t iw = s.image_w ? s.image_w : ww, ih = s.image_h ? s.image_h : wh;
+        uint32_t sw = s.scene_w ? s.scene_w : iw, sh = s.scene_h ? s.scene_h : ih;
+        char v[6][64];
+        snprintf(v[0], sizeof v[0], "%ux%u", ww, wh);
+        snprintf(v[1], sizeof v[1], "%ux%u", iw, ih);
+        snprintf(v[2], sizeof v[2], "%ux%u, %.0f%%", sw, sh, ww ? (sw * 100.0 / ww) : 100.0);
+        snprintf(v[3], sizeof v[3], "%s",
+                 s.scaler == 3 ? "Intel XeSS" :
+                 s.scaler == 2 ? "AMD FSR 1" :
+                 s.scaler == 4 ? TR("downscale", "redução") :
+                 s.scaler == 1 ? TR("bilinear", "bilinear") : TR("none (1:1)", "nenhuma (1:1)"));
+        snprintf(v[4], sizeof v[4], "%s", g_settings.fps60 ? "60 FPS" : "30 FPS");
+        snprintf(v[5], sizeof v[5], "%s", g_settings.present_fifo ? "VSync" : TR("Low latency", "Baixa latência"));
+
+        const char *labels[6] = {
+            TR("Window", "Janela"),
+            TR("Game image", "Imagem do jogo"),
+            TR("3D scene", "Cena 3D"),
+            TR("Scaling", "Escala"),
+            TR("Frame limit", "Limite de quadros"),
+            TR("Presentation", "Apresentação")
+        };
+        if (ImGui::BeginTable("##perfp", 2, ImGuiTableFlags_SizingFixedFit)) {
+            float vw = 0;
+            for (int i = 0; i < 6; i++) vw = fmaxf(vw, ImGui::CalcTextSize(v[i]).x);
+            ImGui::TableSetupColumn("##p0", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn("##p1", ImGuiTableColumnFlags_WidthFixed, vw + 8.0f * scale);
+            for (int i = 0; i < 6; i++) {
+                perf_label_str(labels[i], pic_c);
+                ImGui::TableNextColumn();
+                perf_right_str(v[i], false);
+            }
+            ImGui::EndTable();
+        }
+    }
+
+    if (s.gpu_name[0]) ImGui::TextDisabled("%s", s.gpu_name);
+    if (s.cpu_name[0]) ImGui::TextDisabled("%s", s.cpu_name);
+    g_perf_bottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
+    ImGui::End();
+    ImGui::PopFont();
+}
 
 static void perfmon_draw(const ImVec2 &display, float scale) {
+    // (Show FPS is the overlay's mode, from the menus, the ini or F10; the full one starts its sampler here)
+    if (g_settings.show_fps != perfmon_get_mode()) perfmon_mode(g_settings.show_fps);
     int mode = perfmon_get_mode();
-    if (!mode && !g_settings.show_fps) return;
+    g_perf_bottom = 0;
+    if (!mode) return;
+    if (mode == 3) return perfmon_advanced(display, scale);
 
-    if (mode == 1 || (mode == 0 && g_settings.show_fps)) {
-        // Mode 1: Compact FPS pill in the top-right corner (TotK style)
+    const float k = fmaxf(scale, 0.65f);  // (smaller than this and the words can't be read)
+    const float margin = 12.0f * k;
+    const ImU32 white = IM_COL32(255, 255, 255, 240), dim = IM_COL32(170, 180, 200, 235), back = IM_COL32(10, 15, 27, 195);
+    ImDrawList *dl = g_open.load() ? ImGui::GetBackgroundDrawList() : ImGui::GetForegroundDrawList();
+
+    if (mode == 1) {  // just the frame rate, in a pill in the top right corner
         char buf[64];
         fps_pill_text(buf, sizeof buf);
-        ImDrawList *dl = g_open.load() ? ImGui::GetBackgroundDrawList() : ImGui::GetForegroundDrawList();
-        ImVec2 sz = ImGui::CalcTextSize(buf);
-        float pad = 6.0f * scale;
-        ImVec2 p(display.x - 12.0f * scale - sz.x - pad * 2, 12.0f * scale);
-        dl->AddRectFilled(p, ImVec2(p.x + sz.x + pad * 2, p.y + sz.y + pad * 2), IM_COL32(0, 0, 0, 150), 4.0f * scale);
-        dl->AddText(ImVec2(p.x + pad, p.y + pad), IM_COL32(255, 255, 255, 235), buf);
+        const float size = 30.0f * k, pad = 11.0f * k;
+        const float w = perf_w(g_menu_font_big, size, buf) + pad * 2;
+        const ImVec2 p(display.x - margin - w, margin);
+        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + size), back, size / 2);
+        perf_text(dl, g_menu_font_big, size, p.x + pad, p.y, white, buf);
+        g_perf_bottom = p.y + size;
         return;
     }
 
-    if (mode == 2) {
-        PerfStats s;
-        perfmon_snapshot(&s);
-        // Mode 2: Full TotK Recomp Performance Monitor (3 auto-sized tables + graph + hardware footer)
-        ImGui::SetNextWindowPos(ImVec2(display.x - 12.0f * scale, 12.0f * scale), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
-        ImGui::SetNextWindowBgAlpha(0.65f);
-        ImGui::Begin("##perf", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-                                        ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
-                                        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoSavedSettings);
-        if (g_open.load()) ImGui::BringWindowToDisplayBack(ImGui::GetCurrentWindow());
-        else ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
-        ImGui::SetWindowFontScale(0.72f);
+    // Detailed: the frame rate and its lows, the frame times' graph, GPU / CPU and memory, the resolution
+    PerfStats s;
+    perfmon_snapshot(&s);
+    const ImU32 gpu_c = IM_COL32(140, 212, 79, 255), cpu_c = IM_COL32(86, 180, 233, 255),
+                ram_c = IM_COL32(214, 138, 196, 255), line_c = IM_COL32(155, 123, 255, 255);
+    const float big = 46.0f * k, row = 28.0f * k, small = 26.0f * k, gap = 10.0f * k, pad = 11.0f * k,
+                graph_h = 30.0f * k;
 
-        const ImVec4 gpu_c(0.55f, 0.83f, 0.31f, 1.0f), cpu_c(0.18f, 0.59f, 0.80f, 1.0f),
-                     ram_c(0.80f, 0.45f, 0.70f, 1.0f), fps_c(0.95f, 0.95f, 0.95f, 1.0f),
-                     wait_c(0.93f, 0.76f, 0.33f, 1.0f), pic_c(0.62f, 0.70f, 0.95f, 1.0f);
+    float cur_fps = s.fps > 0 ? s.fps : ImGui::GetIO().Framerate;
+    float cur_ms = s.frame_ms_avg > 0 ? s.frame_ms_avg : (cur_fps > 0 ? 1000.0f / cur_fps : 16.6f);
+    float max_ms = s.frame_ms_max > 0 ? s.frame_ms_max : cur_ms;
+    unsigned generated;
+    unsigned presented = vk_present_fps(&generated);
+    char fps[32], ms[32];
+    if (generated) snprintf(fps, sizeof fps, "%u/%.0f", presented, cur_fps);  // (on screen / drawn by the game)
+    else snprintf(fps, sizeof fps, "%.0f", cur_fps);
+    snprintf(ms, sizeof ms, "%.1f ms", cur_ms);
 
-        ImGui::TextDisabled(TR("PokeV-Recomp %s, game 4.0.0", "PokeV-Recomp %s, jogo 4.0.0"), rt_version());
+    char low1[48], low01[48], worst[48], lows[160];
+    perf_value(low1, sizeof low1, TR("1%% low %.0f", "1%% piores %.0f"), s.low1_fps);
+    perf_value(low01, sizeof low01, TR("0.1%% low %.0f", "0.1%% piores %.0f"), s.low01_fps);
+    snprintf(worst, sizeof worst, TR("max %.1f ms", "máx. %.1f ms"), max_ms);
+    snprintf(lows, sizeof lows, "%s   %s   %s", low1, low01, worst);
 
-        if (ImGui::BeginTable("##perft", 4, ImGuiTableFlags_SizingFixedFit)) {
-            unsigned generated;
-            unsigned presented = vk_present_fps(&generated);
-            float w0 = ImGui::CalcTextSize(TR("Frame", "Quadro")).x + 8.0f * scale;
-            const char *value_sample = generated ? "8888/8888" : "888.8 ms";
-            float w1 = ImGui::CalcTextSize(value_sample).x + 8.0f * scale;
-            float w2 = ImGui::CalcTextSize(TR("max 8888.8 ms", "máx. 8888.8 ms")).x + 8.0f * scale;
-            float w3 = ImGui::CalcTextSize(TR("0.1% low 888", "0.1% piores 888")).x + 8.0f * scale;
-            ImGui::TableSetupColumn("##c0", ImGuiTableColumnFlags_WidthFixed, w0);
-            ImGui::TableSetupColumn("##c1", ImGuiTableColumnFlags_WidthFixed, w1);
-            ImGui::TableSetupColumn("##c2", ImGuiTableColumnFlags_WidthFixed, w2);
-            ImGui::TableSetupColumn("##c3", ImGuiTableColumnFlags_WidthFixed, w3);
-
-            perf_label_str("GPU", gpu_c);
-            perf_cell_fmt("%.0f%%", s.gpu_pct);
-            perf_cell_fmt("%.0f °C", s.gpu_temp_c);
-            perf_cell_fmt("%.0f W", s.gpu_power_w);
-
-            perf_label_str("VRAM", gpu_c);
-            perf_cell_fmt("%.1f GB", perf_gb(s.vram_used_mb));
-            perf_cell_fmt("/ %.1f GB", perf_gb(s.vram_total_mb));
-            perf_cell_fmt("%.0f MHz", s.gpu_clock_mhz);
-
-            perf_label_str("CPU", cpu_c);
-            perf_cell_fmt("%.0f%%", s.cpu_total_pct);
-            perf_cell_fmt("%.0f °C", s.cpu_temp_c);
-            perf_cell_fmt(TR("game %.0f%%", "jogo %.0f%%"), s.cpu_game_pct);
-
-            perf_label_str("RAM", ram_c);
-            perf_cell_fmt("%.1f GB", perf_gb(s.ram_used_mb));
-            perf_cell_fmt("/ %.1f GB", perf_gb(s.ram_total_mb));
-            perf_cell_fmt(TR("game %.1f GB", "jogo %.1f GB"), perf_gb(s.ram_game_mb));
-
-            ImGui::TableNextRow(ImGuiTableRowFlags_None, 6.0f * scale);
-
-            float cur_fps = s.fps > 0 ? s.fps : ImGui::GetIO().Framerate;
-            float cur_ms = s.frame_ms_avg > 0 ? s.frame_ms_avg : (cur_fps > 0 ? 1000.0f / cur_fps : 16.6f);
-            perf_label_str("FPS", fps_c);
-            if (generated) {
-                char rate[32];
-                snprintf(rate, sizeof rate, "%u/%.0f", presented, cur_fps);
-                ImGui::TableNextColumn();
-                perf_right_str(rate, false);
-            } else {
-                perf_cell_fmt("%.0f", cur_fps);
-            }
-            perf_cell_fmt(TR("1%% low %.0f", "1%% piores %.0f"), s.low1_fps);
-            perf_cell_fmt(TR("0.1%% low %.0f", "0.1%% piores %.0f"), s.low01_fps);
-
-            perf_label_str(TR("Frame", "Quadro"), fps_c);
-            perf_cell_fmt("%.1f ms", cur_ms);
-            perf_cell_fmt(TR("max %.1f ms", "máx. %.1f ms"), s.frame_ms_max > 0 ? s.frame_ms_max : cur_ms);
-            ImGui::TableNextColumn();
-            ImGui::EndTable();
-        }
-
-        float top = s.frame_ms_max > 50.0f ? s.frame_ms_max : 50.0f;
-        ImGuiWindow *win = ImGui::GetCurrentWindow();
-        float max_x = win->DC.CursorMaxPos.x;
-        ImGui::PlotLines("##ft", s.frame_ms, PERF_HISTORY, 0, nullptr, 0.0f, top, ImVec2(-FLT_MIN, 48.0f * scale));
-        win->DC.CursorMaxPos.x = max_x;
-
-        if (ImGui::BeginTable("##perfw", 2, ImGuiTableFlags_SizingFixedFit)) {
-            float w1 = fmaxf(ImGui::CalcTextSize("888.88 ms").x, ImGui::CalcTextSize(TR("888.8 per frame", "888.8 por quadro")).x) + 8.0f * scale;
-            ImGui::TableSetupColumn("##w0", ImGuiTableColumnFlags_WidthStretch);
-            ImGui::TableSetupColumn("##w1", ImGuiTableColumnFlags_WidthFixed, w1);
-
-            perf_label_str(TR("GPU frame prep", "Preparo de quadro da GPU"), wait_c);
-            perf_cell_fmt("%.2f ms", s.replay_ms);
-            perf_label_str(TR("GPU busy per frame", "GPU ocupada por quadro"), wait_c);
-            perf_cell_fmt("%.2f ms", s.gpu_ms);
-            perf_label_str(TR("Pipeline waits", "Esperas de pipeline"), wait_c);
-            perf_cell_fmt("%.2f ms", s.pipe_wait_ms);
-            perf_label_str(TR("Shader waits", "Esperas de shader"), wait_c);
-            perf_cell_fmt("%.2f ms", s.xlate_ms);
-            perf_label_str(TR("Texture uploads", "Envios de textura"), wait_c);
-            perf_cell_fmt(TR("%.1f per frame", "%.1f por quadro"), s.tex_uploads);
-            ImGui::EndTable();
-        }
-
-        {
-            uint32_t ww = s.win_w ? s.win_w : (uint32_t)display.x, wh = s.win_h ? s.win_h : (uint32_t)display.y;
-            uint32_t iw = s.image_w ? s.image_w : ww, ih = s.image_h ? s.image_h : wh;
-            uint32_t sw = s.scene_w ? s.scene_w : iw, sh = s.scene_h ? s.scene_h : ih;
-            char v[6][64];
-            snprintf(v[0], sizeof v[0], "%ux%u", ww, wh);
-            snprintf(v[1], sizeof v[1], "%ux%u", iw, ih);
-            snprintf(v[2], sizeof v[2], "%ux%u, %.0f%%", sw, sh, ww ? (sw * 100.0 / ww) : 100.0);
-            snprintf(v[3], sizeof v[3], "%s",
-                     s.scaler == 3 ? "Intel XeSS" :
-                     s.scaler == 2 ? "AMD FSR 1" :
-                     s.scaler == 4 ? TR("downscale", "redução") :
-                     s.scaler == 1 ? TR("bilinear", "bilinear") : TR("none (1:1)", "nenhuma (1:1)"));
-            snprintf(v[4], sizeof v[4], "%s", g_settings.fps60 ? "60 FPS" : "30 FPS");
-            snprintf(v[5], sizeof v[5], "%s", g_settings.present_fifo ? "VSync" : TR("Low latency", "Baixa latência"));
-
-            const char *labels[6] = {
-                TR("Window", "Janela"),
-                TR("Game image", "Imagem do jogo"),
-                TR("3D scene", "Cena 3D"),
-                TR("Scaling", "Escala"),
-                TR("Frame limit", "Limite de quadros"),
-                TR("Presentation", "Apresentação")
-            };
-            if (ImGui::BeginTable("##perfp", 2, ImGuiTableFlags_SizingFixedFit)) {
-                float vw = 0;
-                for (int i = 0; i < 6; i++) vw = fmaxf(vw, ImGui::CalcTextSize(v[i]).x);
-                ImGui::TableSetupColumn("##p0", ImGuiTableColumnFlags_WidthStretch);
-                ImGui::TableSetupColumn("##p1", ImGuiTableColumnFlags_WidthFixed, vw + 8.0f * scale);
-                for (int i = 0; i < 6; i++) {
-                    perf_label_str(labels[i], pic_c);
-                    ImGui::TableNextColumn();
-                    perf_right_str(v[i], false);
-                }
-                ImGui::EndTable();
-            }
-        }
-
-        if (s.gpu_name[0]) ImGui::TextDisabled("%s", s.gpu_name);
-        if (s.cpu_name[0]) ImGui::TextDisabled("%s", s.cpu_name);
-
-        ImGui::End();
+    // up to two rows: a processor with its load and heat, and the memory next to it. Only what was measured is shown:
+    // Windows and Linux sample them (perfmon.c; no load for an Intel GPU on Linux, nothing on macOS), and dashes only
+    // take room
+    const char *name[2] = {"GPU", "CPU"}, *mem_name[2] = {"VRAM", "RAM"};
+    const ImU32 name_c[2] = {gpu_c, cpu_c}, mem_c[2] = {gpu_c, ram_c};
+    char load[2][16], mem[2][32];
+    const float pct[2] = {s.gpu_pct, s.cpu_total_pct}, temp[2] = {s.gpu_temp_c, s.cpu_temp_c};
+    const float used[2] = {perf_gb(s.vram_used_mb), perf_gb(s.ram_used_mb)};
+    const float total[2] = {perf_gb(s.vram_total_mb), perf_gb(s.ram_total_mb)};
+    for (int i = 0; i < 2; i++) {
+        perf_value(load[i], sizeof load[i], "%.0f%%", pct[i]);
+        if (used[i] < 0) snprintf(mem[i], sizeof mem[i], "-");
+        else if (total[i] < 0) snprintf(mem[i], sizeof mem[i], "%.1f GB", used[i]);
+        else snprintf(mem[i], sizeof mem[i], "%.1f / %.0f GB", used[i], total[i]);
     }
+    const bool has_load = pct[0] >= 0 || pct[1] >= 0, has_heat = temp[0] >= 0 || temp[1] >= 0, proc = has_load || has_heat;
+    const bool shown[2] = {pct[0] >= 0 || temp[0] >= 0 || used[0] >= 0, pct[1] >= 0 || temp[1] >= 0 || used[1] >= 0};
+
+    char res[128];
+    {
+        uint32_t ww = s.win_w ? s.win_w : (uint32_t)display.x, wh = s.win_h ? s.win_h : (uint32_t)display.y;
+        uint32_t iw = s.image_w ? s.image_w : ww, ih = s.image_h ? s.image_h : wh;
+        uint32_t sw = s.scene_w ? s.scene_w : iw, sh = s.scene_h ? s.scene_h : ih;
+        const char *scaler = s.scaler == 3 ? "XeSS" : s.scaler == 2 ? "FSR 1" : NULL;
+        int n = sw == ww && sh == wh ? snprintf(res, sizeof res, "3D %u×%u", sw, sh)
+                                     : snprintf(res, sizeof res, "3D %u×%u » %u×%u", sw, sh, ww, wh);
+        if (scaler && n > 0 && n < (int)sizeof res) snprintf(res + n, sizeof res - n, "   %s", scaler);
+    }
+
+    // columns as wide as their longest likely text, so the panel doesn't twitch as the numbers change
+    const float c_name = fmaxf(perf_w(g_menu_font_big, row, "GPU"), perf_w(g_menu_font_big, row, "CPU")) + gap;
+    const float c_load = perf_w(g_menu_font, row, "100%");
+    const float c_heat = perf_w(g_menu_font, row, "100 C") + gap;
+    const float c_mname = perf_w(g_menu_font_big, row, "VRAM") + gap;
+    const float c_mem = perf_w(g_menu_font, row, "88.8 / 88 GB");
+    const float table = (proc ? c_name + (has_load ? c_load : 0) + (has_heat ? c_heat : 0) + gap : 0) + c_mname + c_mem;
+    float inner = fmaxf(table, perf_w(g_menu_font, small, lows));
+    inner = fmaxf(inner, perf_w(g_menu_font, small, res));
+
+    const float w = inner + pad * 2,
+                h = pad * 2 + big * 0.8f + small + 4 * k + graph_h + 4 * k + row * (shown[0] + shown[1]) + small;
+    const ImVec2 p(display.x - margin - w, margin);
+    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), back, 10.0f * k);
+    const float x = p.x + pad, right = p.x + w - pad;
+    float y = p.y + pad - big * 0.1f;  // (the big number's line has air above and below it)
+
+    perf_text(dl, g_menu_font_big, big, x, y, white, fps);
+    const float fps_w = perf_w(g_menu_font_big, big, fps);
+    const float low_y = y + (big - row) * 0.72f;  // (on the big number's baseline)
+    perf_text(dl, g_menu_font, row, x + fps_w + 6.0f * k, low_y, dim, "FPS");
+    perf_text(dl, g_menu_font, row, right - perf_w(g_menu_font, row, ms), low_y, white, ms);
+    y += big * 0.9f;
+    perf_text(dl, g_menu_font, small, x, y, dim, lows);
+    y += small + 4 * k;
+
+    {
+        const float top = max_ms > 50.0f ? max_ms : 50.0f;
+        ImVec2 pts[PERF_HISTORY];
+        for (int i = 0; i < PERF_HISTORY; i++) {
+            const float v = fminf(fmaxf(s.frame_ms[i], 0.0f), top);
+            pts[i] = ImVec2(x + inner * i / (PERF_HISTORY - 1), y + graph_h - graph_h * v / top);
+        }
+        dl->AddLine(ImVec2(x, y + graph_h), ImVec2(right, y + graph_h), IM_COL32(255, 255, 255, 30), 1.0f);
+        dl->AddPolyline(pts, PERF_HISTORY, line_c, 0, fmaxf(1.0f, 1.5f * k));
+    }
+    y += graph_h + 4 * k;
+
+    for (int i = 0; i < 2; i++) {
+        if (!shown[i]) continue;
+        if (proc) {
+            float cx = x;
+            perf_text(dl, g_menu_font_big, row, cx, y, name_c[i], name[i]);
+            cx += c_name;
+            if (has_load) {
+                cx += c_load;
+                perf_text(dl, g_menu_font, row, cx - perf_w(g_menu_font, row, load[i]), y, white, load[i]);
+            }
+            if (has_heat) perf_heat(dl, row, cx + c_heat, y, white, temp[i]);
+        }
+        if (used[i] >= 0) {
+            perf_text(dl, g_menu_font_big, row, proc ? right - c_mem - c_mname : x, y, mem_c[i], mem_name[i]);
+            perf_text(dl, g_menu_font, row, right - perf_w(g_menu_font, row, mem[i]), y, white, mem[i]);
+        }
+        y += row;
+    }
+    perf_text(dl, g_menu_font, small, x, y, dim, res);
+    g_perf_bottom = p.y + h;
 }
 
 // The Nuzlocke mode's mark (sv_nuzlocke_mark.h): white, its opacity from nuzlocke_mark_image.h (made from docs/nuzlocke/watermark.png).
@@ -2553,7 +2911,7 @@ static void shiny_draw(const ImVec2 &display, float scale) {
     const ImVec2 ts = font->CalcTextSizeA(size, FLT_MAX, display.x * 0.4f, text);
     const float w = pad * 3 + star * 2 + ts.x, h = pad * 2 + fmaxf(ts.y, star * 2);
     float y = 12 * scale;
-    if (g_settings.show_fps || perfmon_get_mode() == 1) y += size + 20 * scale;  // (under the FPS counter)
+    if (g_perf_bottom > 0) y = g_perf_bottom + 8 * scale;  // (under the FPS counter)
     const float x = display.x - (w + 12 * scale) * in;
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     const int alpha = (int)(255 * a);
@@ -2618,7 +2976,11 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     if (!g_inited) init();
 #endif
     ImGui::SetCurrentContext(g_ctx);
-    if (g_fonts_lang != settings_ui_language()) {  // (changed on the start screen, back there from a game: the menu outlives it)
+    static bool font_open_before;  // (the game's font may still be in the making at boot: looked for as the menu opens)
+    const bool font_made = g_open.load() && !font_open_before && !g_fonts_game && !getenv("LARECOMP_MENU_FONT") && game_font_there();
+    if (g_open.load() && !font_open_before) opt_input_device(g_last_pad.load());  // (what opened it)
+    font_open_before = g_open.load();
+    if (font_made || g_fonts_lang != settings_ui_language()) {  // (the language: changed on the start screen, back there from a game: the menu outlives it)
         fonts_load();
         g_ov_same = 0;
 #ifdef RT_METAL
@@ -2642,7 +3004,8 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         char rk[64];
         // (only the FPS counter, the run timer and the Nuzlocke mark; no line of text up - it isn't in the key, and one that came
         // with the counter on was never seen; input only reaches ImGui while the menu or the name entry is up)
-        if (!open && !kbd && !nuz && !pro && !notice && !shiny && !inv && !trk && !trkd && !chaos && !flyin && !perfmon_get_mode() && race_overlay_key(rk, sizeof rk)) {
+        // (the setting, not the overlay's mode: perfmon_draw is what follows F10, and a reused frame doesn't run it)
+        if (!open && !kbd && !nuz && !pro && !notice && !shiny && !inv && !trk && !trkd && !chaos && !flyin && g_settings.show_fps < 2 && race_overlay_key(rk, sizeof rk)) {
             pthread_mutex_lock(&q_lock);
             bool events = !q_events.empty();
             pthread_mutex_unlock(&q_lock);
@@ -2704,6 +3067,9 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     ImGui_ImplVulkan_NewFrame();
 #endif
     ImGui::NewFrame();
+    // (holding X - Nintendo's Y, Square - is ImGui's own window switcher, a list of "(Untitled)" over the page: the button
+    // is claimed every frame, ahead of the press. A row's "?" takes it from here, option_rows.mm tip_key)
+    ImGui::SetKeyOwner(ImGuiKey_GamepadFaceLeft, ImHashStr("##no-window-switcher"), ImGuiInputFlags_LockUntilRelease);
 
     if (mark) nuzlocke_mark_draw(io.DisplaySize);
     perfmon_draw(io.DisplaySize, scale);
@@ -2749,60 +3115,132 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     }
 
     if (open) {
-        // dim the game behind the menu (towards the start screen's night blue)
-        ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(4, 10, 19, 150));
-        float w = fminf(io.DisplaySize.x * 0.9f, 1500 * scale), h = io.DisplaySize.y - 2 * 18 * scale;  // (all the height: a slim margin)
-        ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-        ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
-        ImGui::Begin("##menu", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+        // Where the player left it (dragged by any empty part, sized by its edges or corner), kept as fractions of the
+        // screen so another resolution keeps it in place; by default centred with all the height. Minimized (the button by
+        // the X, or Y / V): a small one at the right with the current tab alone, to see the game; its place is kept
+        // while the app runs. The game behind is not dimmed: what an option changes shows as it is
+        static ImVec2 s_screen, s_pos, s_size;
+        static bool s_mini, s_shown_mini;
+        static float s_mini_rect[4];
+        const ImVec2 D = io.DisplaySize;
+        if (!ui_text_busy() && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false) || ImGui::IsKeyPressed(ImGuiKey_V, false)))
+            s_mini = !s_mini;
+        const ImVec2 least(fminf(D.x, (s_mini ? 460 : 620) * scale), fminf(D.y, (s_mini ? 300 : 420) * scale));
+        if (D.x != s_screen.x || D.y != s_screen.y || s_mini != s_shown_mini) {
+            const float *r = s_mini ? s_mini_rect : g_settings.menu_rect;
+            const bool kept = r[2] > 0 && r[3] > 0;
+            s_size.x = fminf(D.x, fmaxf(least.x, kept ? r[2] * D.x : fminf(D.x * 0.92f, (s_mini ? 640 : 1250) * scale)));
+            s_size.y = fminf(D.y, fmaxf(least.y, kept ? r[3] * D.y : s_mini ? D.y * 0.62f : D.y - 36 * scale));
+            const float free_x = s_mini ? D.x - s_size.x - 18 * scale : (D.x - s_size.x) * 0.5f;
+            const float free_y = s_mini ? 18 * scale : (D.y - s_size.y) * 0.5f;
+            s_pos.x = fmaxf(0, fminf(D.x - s_size.x, kept ? r[0] * D.x : free_x));
+            s_pos.y = fmaxf(0, fminf(D.y - s_size.y, kept ? r[1] * D.y : free_y));
+            // (whole points, as ImGui keeps them: a fraction would read as a move and save the default as the player's)
+            s_size = ImVec2(floorf(s_size.x), floorf(s_size.y)), s_pos = ImVec2(floorf(s_pos.x), floorf(s_pos.y));
+            ImGui::SetNextWindowPos(s_pos, ImGuiCond_Always);
+            ImGui::SetNextWindowSize(s_size, ImGuiCond_Always);
+            s_screen = D, s_shown_mini = s_mini;
+        }
+        ImGui::SetNextWindowSizeConstraints(least, D);
+        ImGui::Begin("##menu", NULL, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
+                                     ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings);
+        {
+            ImVec2 pos = ImGui::GetWindowPos(), size = ImGui::GetWindowSize();
+            const ImVec2 in(fmaxf(0, fminf(D.x - size.x, pos.x)), fmaxf(0, fminf(D.y - size.y, pos.y)));  // (never lost off screen)
+            if (in.x != pos.x || in.y != pos.y) ImGui::SetWindowPos(in), pos = in;
+            if (!ImGui::IsMouseDown(0) && (pos.x != s_pos.x || pos.y != s_pos.y || size.x != s_size.x || size.y != s_size.y)) {
+                float *r = s_mini ? s_mini_rect : g_settings.menu_rect;
+                r[0] = pos.x / D.x, r[1] = pos.y / D.y, r[2] = size.x / D.x, r[3] = size.y / D.y;
+                s_pos = pos, s_size = size;
+                if (!s_mini) settings_save();
+            }
+        }
         ImFont *keep_big = g_font_big;  // (the window in the menu's font; header() uses g_font_big)
         g_font_big = g_menu_font_big;
         ImGui::PushFont(g_menu_font);
-        // header as on the start screen's Settings: the title, and a close X in the corner (B / Esc too). ("Title
-        // screen" - rt_request_reboot(RT_REBOOT_TITLE) - is to find a new home; user 2026-10-11.)
-        {   // the project's mark (a golden ring with an A), then the title
-            float u = ImGui::GetFontSize() * 1.15f / 30;
-            ImVec2 o = ImGui::GetCursorScreenPos();
-            o.y += ImGui::GetFontSize() * 0.35f;
-            auto Q = [&](float x, float y) { return ImVec2(o.x + x * u, o.y + y * u); };
-            ImDrawList *dl = ImGui::GetWindowDrawList();
-            dl->AddCircle(Q(15, 15), 13 * u, IM_COL32(242, 181, 68, 255), 32, 2 * u);
-            dl->AddLine(Q(15, 2), Q(15, 28), IM_COL32(242, 181, 68, 255), 1.5f * u);
-            dl->AddLine(Q(2, 15), Q(28, 15), IM_COL32(242, 181, 68, 255), 1.5f * u);
-            ImVec2 a_pts[] = {Q(9.5f, 22), Q(15, 8), Q(20.5f, 22)};
-            dl->AddPolyline(a_pts, 3, IM_COL32(238, 243, 246, 255), 0, 2.2f * u);
-            dl->AddLine(Q(11.5f, 17), Q(18.5f, 17), IM_COL32(238, 243, 246, 255), 2.0f * u);
-            ImGui::Dummy(ImVec2(32 * u, 1));
-            ImGui::SameLine();
+        // header as on the start screen's Settings: the title, and in the corner minimize and a close X (B / Esc too);
+        // minimized, the two sit on the tab's line. ("Title screen" - rt_request_reboot(RT_REBOOT_TITLE) - is to find a
+        // new home; user 2026-10-11.)
+        const ImVec2 top = ImGui::GetCursorPos();
+        const float bx = 44 * scale;
+        if (!s_mini) {
+            {   // the project's mark (a golden ring with an A), then the title
+                float u = ImGui::GetFontSize() * 1.15f / 30;
+                ImVec2 o = ImGui::GetCursorScreenPos();
+                o.y += ImGui::GetFontSize() * 0.35f;
+                auto Q = [&](float x, float y) { return ImVec2(o.x + x * u, o.y + y * u); };
+                ImDrawList *dl = ImGui::GetWindowDrawList();
+                dl->AddCircle(Q(15, 15), 13 * u, IM_COL32(242, 181, 68, 255), 32, 2 * u);
+                dl->AddLine(Q(15, 2), Q(15, 28), IM_COL32(242, 181, 68, 255), 1.5f * u);
+                dl->AddLine(Q(2, 15), Q(28, 15), IM_COL32(242, 181, 68, 255), 1.5f * u);
+                ImVec2 a_pts[] = {Q(9.5f, 22), Q(15, 8), Q(20.5f, 22)};
+                dl->AddPolyline(a_pts, 3, IM_COL32(238, 243, 246, 255), 0, 2.2f * u);
+                dl->AddLine(Q(11.5f, 17), Q(18.5f, 17), IM_COL32(238, 243, 246, 255), 2.0f * u);
+                ImGui::Dummy(ImVec2(32 * u, 1));
+                ImGui::SameLine();
+            }
+            ImGui::PushFont(g_font_big);
+            ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s", TR("Settings", "Configurações"));
+            ImGui::PopFont();
         }
-        ImGui::PushFont(g_font_big);
-        ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s", TR("Settings", "Configurações"));
-        ImGui::PopFont();
+        const float below = ImGui::GetCursorPosY();  // (under the title)
         {
-            float bx = 44 * scale;
-            ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - bx);
-            ImVec2 p = ImGui::GetCursorScreenPos();
-            ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
-            bool close = ui_invisible_button("##close", ImVec2(bx, bx), ImGuiButtonFlags_EnableNav);
-            ImGui::PopStyleColor();
-            bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
-            ImU32 col = hot ? IM_COL32(242, 181, 68, 255) : IM_COL32(194, 209, 219, 255);
-            float m = bx * 0.3f, t = (hot ? 3.0f : 2.4f) * scale * 1.5f;
+            const float right = ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x;
+            const float row_y = top.y;
+            const ImU32 gold = IM_COL32(242, 181, 68, 255), grey = IM_COL32(194, 209, 219, 255);
+            const float m = bx * 0.3f;
+            // (one of the two: its button, lit under the mouse or the cursor)
+            auto corner = [&](const char *id, float x, float w) {
+                ImGui::SetCursorPos(ImVec2(x, row_y));
+                ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
+                bool hit = ui_invisible_button(id, ImVec2(w, bx), ImGuiButtonFlags_EnableNav);
+                ImGui::PopStyleColor();
+                if (ImGui::IsItemHovered() || ImGui::IsItemFocused())
+                    ImGui::GetWindowDrawList()->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
+                                                              IM_COL32(255, 255, 255, 20), 8 * scale);
+                return hit;
+            };
             ImDrawList *dl = ImGui::GetWindowDrawList();
-            if (hot) dl->AddRectFilled(p, ImVec2(p.x + bx, p.y + bx), IM_COL32(255, 255, 255, 20), 8 * scale);
-            dl->AddLine(ImVec2(p.x + m, p.y + m), ImVec2(p.x + bx - m, p.y + bx - m), col, t);
-            dl->AddLine(ImVec2(p.x + bx - m, p.y + m), ImVec2(p.x + m, p.y + bx - m), col, t);
-            if (close) set_open(false);
+            {   // close
+                if (corner("##close", right - bx, bx)) set_open(false);
+                const bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+                const ImVec2 p = ImGui::GetItemRectMin();
+                const ImU32 col = hot ? gold : grey;
+                const float t = (hot ? 3.0f : 2.4f) * scale * 1.5f;
+                dl->AddLine(ImVec2(p.x + m, p.y + m), ImVec2(p.x + bx - m, p.y + bx - m), col, t);
+                dl->AddLine(ImVec2(p.x + bx - m, p.y + m), ImVec2(p.x + m, p.y + bx - m), col, t);
+            }
+            {   // minimize / restore (also the controller's top face button, or V)
+                if (corner("##mini", right - 2 * bx - 8 * scale, bx)) s_mini = !s_mini;
+                const bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", s_mini ? TR("Restore", "Restaurar")
+                                                   : TR("Minimize to see the game", "Minimizar para ver o jogo"));
+                const ImVec2 p = ImGui::GetItemRectMin();
+                const float ix = p.x, t = (hot ? 3.0f : 2.4f) * scale * 1.5f;
+                const ImU32 col = hot ? gold : grey;
+                if (!s_mini)
+                    dl->AddLine(ImVec2(ix + m, p.y + bx - m), ImVec2(ix + bx - m, p.y + bx - m), col, t);
+                else
+                    dl->AddRect(ImVec2(ix + m, p.y + m), ImVec2(ix + bx - m, p.y + bx - m), col, 2 * scale, 0, t * 0.8f);
+            }
         }
+        ImGui::SetCursorPos(ImVec2(top.x, s_mini ? top.y : fmaxf(below, top.y + bx)));
 
         bool any_popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId), typing = ui_text_busy();  // (before the
-        tabs_body(scale, true, NULL);                                                                          //  pages run)
+        static bool popup_before;  // (pages run; B / Esc closes a list in ImGui's NewFrame, before any_popup is read)
+        opt_dense(true);
+        g_tabs_one = s_mini;
+        tabs_body(scale, true, NULL);
+        g_tabs_one = false;
+        opt_dense(false);
         // B with nothing focused-deeper closes the menu (not the Esc / B that ends typing: typing is from the frame
         // before, so it's still true the frame a field lets go)
-        if (!any_popup && !typing && !ui_text_busy() && !controls_ui_took_back() && !rando_tab_took_back() &&
+        if (!any_popup && !popup_before && !typing && !ui_text_busy() && !controls_ui_took_back() && !rando_tab_took_back() &&
             ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
             (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
             set_open(false);
+        popup_before = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
         ImGui::PopFont();
         g_font_big = keep_big;
         ImGui::End();

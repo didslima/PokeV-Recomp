@@ -3,12 +3,24 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <SDL3/SDL.h>
 #include "settings.h"
 
 bool bind_settings_load(const char *key, const char *val) { (void)key; (void)val; return false; }
 void bind_settings_save(FILE *file) { (void)file; }
 
 int main(int argc, char **argv) {
+    if (argc == 5 && !strcmp(argv[1], "video")) {  // the first start's preset by the GPU (vendor, name, preset after)
+        // (a small host or a Steam Deck lowers or replaces it whatever the GPU: nothing to check there)
+        if (SDL_GetNumLogicalCPUCores() < 8 || SDL_GetSystemRAM() < 15800 || settings_on_steam_deck()) return 0;
+        settings_video_recommend((unsigned)strtoul(argv[2], NULL, 0), false, 16ull << 30, argv[3]);
+        if (graphics_preset_current() != atoi(argv[4])) {
+            fprintf(stderr, "%s: preset %d, not %s\n", argv[3], graphics_preset_current(), argv[4]);
+            return 1;
+        }
+        assert(g_settings.video_rec == VREC_DONE);
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "install-dirs")) {
         settings_load();
         assert(!strcmp(g_settings.game_dir_violet, "/SSD A/Violet"));

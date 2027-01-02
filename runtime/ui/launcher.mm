@@ -78,6 +78,7 @@ extern "C" {
 #include "../hle/sv_battle_tower.h"
 #include "../hle/sv_hisui_forms.h"
 #include "../hle/sv_shiny_sparkle.h"
+#include "../hle/sv_spawn_distance.h"
 #include "../hle/sv_opposite_legendary.h"
 #include "input_bind.h"
 #include "xbox_attack_layout.h"
@@ -2180,6 +2181,7 @@ extern "C" uint32_t rt_sv_shiny_rate_effective(int enabled, long multiplier);  /
 extern "C" uint32_t rt_sv_shiny_tier_step(uint32_t rate, int dir);
 extern "C" int rt_sv_shiny_tier_label(char *out, size_t n, uint32_t rate);
 static void raid_tables_kick(void);
+static void menu_font_kick(void);
 static void zukan_units_kick(void);
 static void battle_tower_kick(void);
 static int g_cheat_cat = CHEAT_CAT_ALL;
@@ -2614,7 +2616,6 @@ static void draw_art(ImDrawList *dl, ImVec2 o, ImVec2 ds) {
 
 // ---- first PLAY ever: the aspect ratio question, then how to open the in-game menu
 static bool g_tip_test;  // (LARECOMP_LAUNCHER_SHOT=<frame>:tip / :aspect)
-static bool g_video_test;  // (LARECOMP_LAUNCHER_SHOT=<frame>:video - the recommended video settings question)
 static bool g_profile_test;  // (LARECOMP_LAUNCHER_SHOT=<frame>:profile - Vanilla or Complete Edition)
 static bool g_units_test;  // (LARECOMP_LAUNCHER_SHOT=<frame>:units - the Pokédex units question)
 static bool begin_question(const char *id, float s) {
@@ -2692,17 +2693,6 @@ static bool units_prompt(float s) {
     }
     return done;
 }
-// ---- first PLAY with a settings file from before the recommendation: offer this PC's video settings (settings.c
-// settings_video_recommend). Either answer is kept (video_recommended = done): asked once.
-static const char *res_label(int m) {
-    static char b[2][24];
-    static int k;
-    char *o = b[k ^= 1];
-    const char *n = settings_res_name(m);
-    if (!strcmp(n, "match")) snprintf(o, 24, "%s", TR("the window's", "a da janela"));
-    else snprintf(o, 24, "%s", n);
-    return o;
-}
 // ---- first PLAY since the Enhancements page does something (settings profile_asked; older settings files too): the original
 // game, or Complete Edition. Asked once; the page changes it afterwards, and a change there first is an answer too.
 static bool profile_prompt(float s, launcher::LauncherController &controller) {
@@ -2731,46 +2721,6 @@ static bool profile_prompt(float s, launcher::LauncherController &controller) {
             if (controller.select_gameplay_profile(pick ? launcher::GameplayProfileKind::CompleteEdition : launcher::GameplayProfileKind::Vanilla))
                 g_settings.profile_asked = true, settings_save();
             log_err("[launcher] gameplay profile: %s (asked)\n", pick ? "Complete Edition" : "Vanilla");
-            ImGui::CloseCurrentPopup();
-            done = true;
-        }
-        ImGui::EndPopup();
-    }
-    return done;
-}
-static bool video_prompt(float s) {
-    bool done = false;
-    if (begin_question("##videorec", s)) {
-        const VideoRec *r = &g_video_rec;
-        ImGui::PushTextWrapPos(0);
-        ImGui::TextUnformatted(TR("Recommended video settings for your PC", "Configurações de vídeo recomendadas para o seu PC"));
-        ImGui::Spacing();
-        ImGui::TextDisabled("%s (%s %s)", r->gpu, TR("profile", "perfil"), ui_tr(video_profile_name(r->profile, false), video_profile_name(r->profile, true)));
-        ImGui::Spacing();
-        auto fps_text = [](bool fps60, bool lock) {
-            return !fps60 ? "30 fps" : lock ? TR("60 fps (stays at 60)", "60 fps (sem cair para 30)")
-                                            : TR("60 fps (drops to 30 when needed)", "60 fps (cai para 30 quando preciso)");
-        };
-        ImGui::Text("%s  %s %s, %s", TR("Recommended:", "Recomendado:"), TR("resolution", "resolução"), res_label(r->res_mode),
-                    fps_text(r->fps60, r->fps60_lock));
-        ImGui::TextDisabled("%s  %s %s, %s", TR("Now:", "Agora:"), TR("resolution", "resolução"), res_label(g_settings.res_mode),
-                            fps_text(g_settings.fps60, g_settings.fps60_lock));
-        ImGui::Spacing();
-        ImGui::TextDisabled("%s", TR("You can change this any time in Settings.", "Dá para mudar quando quiser em Configurações."));
-        ImGui::PopTextWrapPos();
-        ImGui::Dummy(ImVec2(0, 14 * s));
-        float bw = 300 * s, gap = 20 * s;
-        ImGui::SetCursorPosX((ImGui::GetWindowWidth() - 2 * bw - gap) * 0.5f);
-        int pick = -1;
-        ImGui::SetItemDefaultFocus();
-        if (ImGui::Button(TR("Use the recommended", "Usar as recomendadas"), ImVec2(bw, 44 * s))) pick = 1;
-        ImGui::SameLine(0, gap);
-        if (ImGui::Button(TR("Keep mine", "Manter as minhas"), ImVec2(bw, 44 * s))) pick = 0;
-        if (pick >= 0) {
-            if (pick) settings_video_apply_recommended();
-            log_err("[launcher] recommended video settings %s\n", pick ? "applied" : "declined");
-            g_settings.video_rec = VREC_DONE;
-    settings_save();
             ImGui::CloseCurrentPopup();
             done = true;
         }
@@ -3303,6 +3253,31 @@ static void raid_tables_kick(void) {
     log_err("[launcher] raid tables: %s\n", g_raid_tables_proc ? "being made (" RAID_TABLES ".log)" : "zaprompts didn't start");
 }
 
+// The F1 menu's font: the game's own (FOT-RodinNTLG Pro), taken from the player's romfs.bin into cache/menu_font/ by
+// zaprompts --menu-font (~12 s, in the background; never shipped). Made when missing (3 tries); without it the menu keeps
+// Baloo 2 (ui/menu.mm fonts_load, which takes it up as soon as it is there).
+#define MENU_FONT "cache/menu_font"
+static PlatProc g_menu_font_proc;
+static void menu_font_kick(void) {
+    static std::string last_root;  // (once per game root)
+    char tool[1100];
+    if (last_root == g_root) return;
+    std::string romfs = file_exists(g_root + "/romfs.bin") ? g_root + "/romfs.bin" : g_root + "/romfs";
+    if (file_exists(MENU_FONT "/title.otf") && file_exists(MENU_FONT "/text.otf")) return;
+    if (!file_exists(romfs + (is_dir(romfs) ? "/arc/data.trpfs" : "")) ||
+        !rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool))
+        return;
+    last_root = g_root;
+    int tries = 0;
+    if (FILE *f = fopen(MENU_FONT ".tried", "rb")) tries = fscanf(f, "%d", &tries) == 1 ? tries : 0, fclose(f);
+    if (tries >= 3) return;
+    mkdir("cache", 0755);
+    if (FILE *f = fopen(MENU_FONT ".tried", "wb")) fprintf(f, "%d", tries + 1), fclose(f);
+    const char *argv[] = {tool, "--romfs", romfs.c_str(), "--menu-font", MENU_FONT, NULL};
+    g_menu_font_proc = plat_spawn(argv, MENU_FONT ".log", false);
+    log_err("[launcher] menu font: %s\n", g_menu_font_proc ? "being made (" MENU_FONT ".log)" : "zaprompts didn't start");
+}
+
 // The items' icons, for the cheats and what the Pokémon hold: all the bag's (item_<number>), the same way, into
 // cache/item_icons/<number>.png (~20 MB, about ten seconds). ITEM_ICONS_SET is what .made then says: an older version made
 // the cheats' alone.
@@ -3503,6 +3478,36 @@ static void shiny_sparkle_step(void) {
         const char *argv[] = {tool, "--romfs", romfs.c_str(), "--shiny-sparkle", SV_SPARKLE_DIR, NULL};
         proc = plat_spawn(argv, SV_SPARKLE_DIR ".log", false);
         log_err("[launcher] shiny sparkle: %s\n", proc ? "being made" : "zaprompts didn't start");
+    }
+}
+
+// Wild Pokémon from farther away (F1 > Graphics; runtime/hle/sv_spawn_distance.c): its tables, made from the player's
+// romfs.bin into cache/spawn_distance/ by zaprompts --spawn-distance, whatever the option (the menu sets it in game).
+// Once per game folder and run. Called every frame.
+static void spawn_distance_step(void) {
+    static PlatProc proc;
+    static std::string root;
+    if (proc) {
+        int r = plat_proc_wait(proc, false);
+        if (r >= 0) {
+            proc = NULL;
+            log_err("[launcher] spawn distance: %s (%d)\n", sv_spawn_made() ? "made" : "NOT made, see its .log", r);
+        }
+    } else if (root != g_root) {
+        const bool packed = file_exists(g_root + "/romfs.bin");
+        if (!packed && !file_exists(g_root + "/romfs/arc/data.trpfs")) return;  // (no game there yet)
+        root = g_root;
+        if (sv_spawn_made()) return;
+        char tool[1100];
+        std::string romfs = g_root + (packed ? "/romfs.bin" : "/romfs");
+        if (!rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool)) {
+            log_err("[launcher] spawn distance: no zaprompts here\n");
+            return;
+        }
+        mkdir("cache", 0755), mkdir(SV_SPAWN_DIR, 0755);
+        const char *argv[] = {tool, "--romfs", romfs.c_str(), "--spawn-distance", SV_SPAWN_DIR, NULL};
+        proc = plat_spawn(argv, SV_SPAWN_DIR ".log", false);
+        log_err("[launcher] spawn distance: %s\n", proc ? "being made" : "zaprompts didn't start");
     }
 }
 
@@ -4603,7 +4608,6 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
         if (pg && !strncmp(pg + 1, "fail", 4)) g_changing_folder = true, set_failure(atoi(pg + 5));  // (the failure messages)
         if (pg && !strncmp(pg + 1, "tip", 3)) g_settings.menu_tip_seen = false, g_tip_test = true;
         if (pg && !strncmp(pg + 1, "aspect", 6)) g_settings.aspect_asked = g_settings.menu_tip_seen = false, g_tip_test = true;
-        if (pg && !strncmp(pg + 1, "video", 5)) g_settings.video_rec = VREC_ASK, g_video_test = true;
         if (pg && !strncmp(pg + 1, "units", 5)) g_units_test = true;
         if (pg && !strncmp(pg + 1, "profile", 7)) g_profile_test = true;
     }
@@ -4941,11 +4945,13 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     launcher::GameReadiness::Ready) {
                     party_icons_kick();
                     raid_tables_kick();
+                    menu_font_kick();
                     zukan_units_kick();
                     battle_tower_kick();
                     opposite_scene_step(controller);
                     hisui_table_step(controller);
                     shiny_sparkle_step();
+                    spawn_distance_step();
                 }
 
                 launcher::views::AppShellCallbacks shell_cb;
@@ -5335,9 +5341,6 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 } else if (launch_blocked) {
                     shell_plugin_play = false;
                 }
-                if (g_settings.video_rec == VREC_ASK && g_video_rec.known && settings_video_matches_recommended())
-                    g_settings.video_rec = VREC_DONE, settings_save();
-                bool offer_video = g_settings.video_rec == VREC_ASK && g_video_rec.known;
                 {   // (chosen on the page before the first PLAY: answered)
                     static const launcher::GameplayProfileConfig before = controller.state().gameplay_profile;
                     const auto &now = controller.state().gameplay_profile;
@@ -5350,21 +5353,13 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 if (g_profile_test) ImGui::OpenPopup("##profile"), g_profile_test = false;
                 if (profile_prompt(s, controller)) shell_ready_to_launch = true;  // (then the others' turn)
                 if (shell_ready_to_launch && !launch_blocked) {
-                    if (offer_video) ImGui::OpenPopup("##videorec");
-                    else if (!g_settings.aspect_asked) ImGui::OpenPopup("##aspect");
+                    if (!g_settings.aspect_asked) ImGui::OpenPopup("##aspect");
                     else if (units_question_due()) ImGui::OpenPopup("##units");
                     else if (!g_settings.menu_tip_seen) ImGui::OpenPopup("##menutip");
                     else play = true;
                 }
                 if (g_tip_test) ImGui::OpenPopup(g_settings.aspect_asked ? "##menutip" : "##aspect"), g_tip_test = false;
-                if (g_video_test && g_video_rec.known) ImGui::OpenPopup("##videorec"), g_video_test = false;
                 if (g_units_test) ImGui::OpenPopup("##units"), g_units_test = false;
-                if (video_prompt(s)) {
-                    if (!g_settings.aspect_asked) ImGui::OpenPopup("##aspect");
-                    else if (units_question_due()) ImGui::OpenPopup("##units");
-                    else if (!g_settings.menu_tip_seen) ImGui::OpenPopup("##menutip");
-                    else if (!launch_blocked) play = true;
-                }
                 if (aspect_prompt(s)) {
                     if (units_question_due()) ImGui::OpenPopup("##units");
                     else if (g_settings.menu_tip_seen) { if (!launch_blocked) play = true; }
@@ -5738,6 +5733,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     }
                     party_icons_kick();
                     raid_tables_kick();
+                    menu_font_kick();
                     zukan_units_kick();
                     battle_tower_kick();
                     float py = ty + 68 + 34;
@@ -5786,26 +5782,14 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                         else if (!g_plugin_msg.empty())
                             bar = Status{C_RED, g_plugin_msg};
                     }
-                    // (a settings file from before the recommendation that already holds it: nothing to offer)
-                    if (g_settings.video_rec == VREC_ASK && g_video_rec.known && settings_video_matches_recommended())
-                        g_settings.video_rec = VREC_DONE, settings_save();
-                    bool offer_video = g_settings.video_rec == VREC_ASK && g_video_rec.known;
-                    if (pressed && !launch_blocked) {  // first PLAY ever: this PC's video settings, the aspect ratio question, how to reach our menu
-                        if (offer_video) ImGui::OpenPopup("##videorec");
-                        else if (!g_settings.aspect_asked) ImGui::OpenPopup("##aspect");
+                    if (pressed && !launch_blocked) {  // first PLAY ever: the aspect ratio question, how to reach our menu
+                        if (!g_settings.aspect_asked) ImGui::OpenPopup("##aspect");
                         else if (units_question_due()) ImGui::OpenPopup("##units");
                         else if (!g_settings.menu_tip_seen) ImGui::OpenPopup("##menutip");
                         else play = true;
                     }
                     if (g_tip_test) ImGui::OpenPopup(g_settings.aspect_asked ? "##menutip" : "##aspect"), g_tip_test = false;
-                    if (g_video_test && g_video_rec.known) ImGui::OpenPopup("##videorec"), g_video_test = false;
                     if (g_units_test) ImGui::OpenPopup("##units"), g_units_test = false;
-                    if (video_prompt(s)) {
-                        if (!g_settings.aspect_asked) ImGui::OpenPopup("##aspect");
-                        else if (units_question_due()) ImGui::OpenPopup("##units");
-                        else if (!g_settings.menu_tip_seen) ImGui::OpenPopup("##menutip");
-                        else if (!launch_blocked) play = true;
-                    }
                     if (aspect_prompt(s)) {
                         if (units_question_due()) ImGui::OpenPopup("##units");
                         else if (g_settings.menu_tip_seen) { if (!launch_blocked) play = true; }
