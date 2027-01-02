@@ -45,6 +45,9 @@ chose.
 **Don't miss a shiny:** from v0.34.0, wild shiny Pokémon can sparkle, sound a chime and show a message. All three are off
 until you turn them on, from the start screen's popup, **Tools > Cheats** or **F1**.
 
+**See wild Pokémon from farther away:** from v0.35.0, they can appear up to 80 m from you, and more of them at once.
+The settings screens and the **F1** menu are also new.
+
 Prefer the original game? Choose **Vanilla**. You can change the choice or select individual features in **Enhancements**
 on the start screen. Pokémon you catch stay in your save if you switch back to Vanilla.
 
@@ -71,7 +74,7 @@ Run the game at 2x or 3x. Hold **Tab**, or press both sticks together on a contr
 - **Better graphics:** higher resolution, DLAA, FSR, XeSS, water reflections, ambient occlusion, HDR and HD textures.
 - **Pokémon editor:** change moves, IVs, EVs, nature, Tera Type and more, with a legality check and automatic backups.
   From v0.32.0, it also adds Pokémon from wonder card files (`.wc9`) and removes them.
-  The next release also takes Pokémon files (`.pk9`, and older `.pk*` converted by PKHeX.Core), into the boxes or the
+  From v0.35.0, it also takes Pokémon files (`.pk9`, and older `.pk*` converted by PKHeX.Core), into the boxes or the
   party.
 - **Optional cheats:** items, shiny odds from 1/2048 to 1/64, trade evolutions by level-up, and exact IVs in the Boxes from
   the start of the game. From v0.32.0, clothing too, by category and colour.
