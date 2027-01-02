@@ -31,12 +31,12 @@ struct SettingsTabDef {
 };
 
 constexpr SettingsTabDef kSettingsTabs[] = {
-    {SettingsCategory::Controls, 8,  ui_design::Icon::Games,        "Controls",     "Controles"},
-    {SettingsCategory::Graphics, 0,  ui_design::Icon::Layers,       "Video",        "Vídeo"},
+    {SettingsCategory::Graphics, 0,  ui_design::Icon::Enhancements, "Graphics",     "Gráficos"},
+    {SettingsCategory::Screen,   15, ui_design::Icon::Layers,       "Display",      "Tela"},
     {SettingsCategory::Audio,    1,  ui_design::Icon::Info,         "Audio",        "Áudio"},
+    {SettingsCategory::Controls, 8,  ui_design::Icon::Games,        "Controls",     "Controles"},
     {SettingsCategory::General,  10, ui_design::Icon::Settings,     "Game",         "Jogo"},
     {SettingsCategory::LinkPlay, 12, ui_design::Icon::Globe,        "Link Play",    "Link Play"},
-    {SettingsCategory::Advanced, 13, ui_design::Icon::Enhancements, "Battle Tower", "Battle Tower"},
 };
 constexpr int kSettingsTabCount = static_cast<int>(sizeof(kSettingsTabs) / sizeof(kSettingsTabs[0]));
 
@@ -44,7 +44,7 @@ int category_to_index(SettingsCategory cat) {
     for (int i = 0; i < kSettingsTabCount; i++) {
         if (kSettingsTabs[i].cat == cat) return i;
     }
-    return 0;  // Controls default (matching F1 menu first tab)
+    return 0;  // Graphics: the presets, the first tab (F1 too)
 }
 
 }  // namespace
@@ -86,14 +86,10 @@ void render_settings_view(LauncherController &ctrl, const ui_design::FontSet &fo
         }
     }
 
-    // Header row with F1 menu sync pill & subtle auto-save hint
+    // Header row with a subtle auto-save hint
     if (fonts.h1) ImGui::PushFont(fonts.h1);
     ImGui::TextColored(t.text_primary, "%s", UI_TR("Settings", "Configurações"));
     if (fonts.h1) ImGui::PopFont();
-
-    ImGui::SameLine(0.0f, ui_design::sc(ui_design::SP_3));
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + ui_design::sc(3.0f));
-    ui::badge(UI_TR("F1 menu sync", "Sinc. menu F1"), ui::SemanticTone::Info);
 
     ImGui::SameLine();
     const char *hint = UI_TR("Shared with the in-game F1 menu · saved automatically",

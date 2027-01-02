@@ -30,6 +30,40 @@ static inline bool ui_invisible_button(const char *id, ImVec2 size, ImGuiButtonF
 #endif
 
 void opt_begin(const char *id, float scale);
+// The card layout (Display, Graphics, Audio, Game, Link Play), asked for before opt_begin: one column, each section a
+// card, and no right pane - a row's long description is a tooltip behind the "?" after its name (hover it; on the
+// selected row: the controller's X or the I key).
+void opt_cards_next(void);
+// smaller card rows and titles (the F1 menu: it sits over the game)
+void opt_dense(bool on);
+// the next card row's plain line under its name, and what turning it up costs (0: nothing, 1 low, 2 medium, 3 high;
+// -1: turning it on saves). All three 0 says "No cost": every Graphics / Display row says where it stands
+void opt_hint(const char *line);
+void opt_cost(int gpu, int cpu, int vram);
+// a card page's sections fold on their title (kept while the app runs); this: the next one starts folded
+void opt_collapsed_next(void);
+// (the F1 menu's sections start folded) this: the next one starts open. A section of one row has no title at all
+void opt_open_next(void);
+// a card without a title, for a page that is a single section
+void opt_card(void);
+// the button that opens a row's tooltip, as the device last used calls it ("I" for the keyboard); the second: which that is
+const char *opt_tip_button(void);
+void opt_input_device(bool pad);
+bool opt_pad_used(void);
+// a Back button with the sub-page's title beside it (before opt_begin: it stays put while the page scrolls); true: pressed
+bool opt_back(const char *label, const char *title);
+// a card row that opens a list under it (each a name and a line); *v may be -1 (none). True when *v changed
+bool opt_dropdown(const char *label, int *v, const char *const *names, const char *const *lines, int n,
+                  const char *none_name, const char *desc);
+// (before opt_begin, a card page's) a small line at the page's bottom right, outside what scrolls
+void opt_footnote(const char *text);
+// a wrapped note between rows (a warning, a legend)
+void opt_note(const char *text, bool warn);
+// one of a few big choices side by side (the graphics presets), each a name, a line and a "?" with its details (tips);
+// *v may be -1 (none chosen). One row to the controller: left / right step it, X / I
+// shows desc. Too narrow: an ordinary choice row. True when *v changed.
+bool opt_tiles(const char *label, int *v, const char *const *names, const char *const *lines, const char *const *tips,
+               int n, const char *none_name, const char *desc);
 #ifdef IMGUI_VERSION
 // The start screen's Settings: labels and section titles as written, the titles in `title` (its other pages' heading
 // font), and the description under its row's name at the text's own size. NULL: the F1 menu's look (capitals).
