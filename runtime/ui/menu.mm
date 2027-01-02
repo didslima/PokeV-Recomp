@@ -1773,9 +1773,9 @@ static void sv_cheats_draw(float scale) {
     opt_hint(TR("No trade needed to evolve.", "Evoluem sem precisar de troca."));
     opt_toggle(TR("Trade evolutions by level", "Evoluções por troca por nível"), &g_settings.sv_trade_evo_level, false,
                TR("Pokémon that evolve by trade (Haunter, Scyther, Slowpoke, Porygon...) evolve on level up instead. "
-                  "Those that need an item must still be holding it.",
+                  "Those that need an item must still be holding it. Inkay and Finizen evolve on level up too.",
                   "Pokémon que evoluem por troca (Haunter, Scyther, Slowpoke, Porygon...) passam a evoluir ao subir de nível. "
-                  "Os que precisam de um item ainda têm que estar segurando ele."));
+                  "Os que precisam de um item ainda têm que estar segurando ele. Inkay e Finizen também evoluem ao subir de nível."));
     opt_section(TR("Boxes", "Caixas"));
     opt_hint(TR("IVs as numbers in the Boxes.", "IVs em números nas Caixas."));
     opt_toggle(TR("Judge with numbers", "Avaliação com números"), &g_settings.sv_iv_judge, false,  // (runtime/hle/sv_iv_judge.c)

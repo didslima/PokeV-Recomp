@@ -2163,8 +2163,8 @@ static CheatEntry g_cheats[] = {
      false, 0, 0, true, 0, false, false, true},
     // Trade evolutions by level: g_settings.sv_trade_evo_level (runtime/hle/sv_cheats.c), also in F1 > Cheats.
     {"trade_evolution", CHEAT_CAT_TRAINING, "Trade evolutions by level", "Evoluções por troca por nível",
-     "Pokémon that evolve by trade evolve on level up instead; those that need an item must still be holding it.",
-     "Pokémon que evoluem por troca passam a evoluir ao subir de nível; os que precisam de um item ainda têm que segurá-lo.",
+     "Pokémon that evolve by trade evolve on level up instead; those that need an item must still be holding it. Inkay and Finizen evolve on level up too.",
+     "Pokémon que evoluem por troca passam a evoluir ao subir de nível; os que precisam de um item ainda têm que segurá-lo. Inkay e Finizen também evoluem ao subir de nível.",
      false, 0, 0, true, 0, false, false, true},
 };
 // a runtime entry's setting (larecomp.ini)

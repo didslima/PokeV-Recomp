@@ -101,8 +101,8 @@ std::vector<CheatEntry> default_cheat_catalog() {
          false, 0, 0, true, 0, false, false, true},
         // Trade evolutions by level: g_settings.sv_trade_evo_level (runtime/hle/sv_cheats.c), also in F1 > Cheats.
         {"trade_evolution", CHEAT_CAT_GAMEPLAY, "Trade evolutions by level", "Evoluções por troca por nível",
-         "Pokémon that evolve by trade evolve on level up instead; those that need an item must still be holding it.",
-         "Pokémon que evoluem por troca passam a evoluir ao subir de nível; os que precisam de um item ainda têm que segurá-lo.",
+         "Pokémon that evolve by trade evolve on level up instead; those that need an item must still be holding it. Inkay and Finizen evolve on level up too.",
+         "Pokémon que evoluem por troca passam a evoluir ao subir de nível; os que precisam de um item ainda têm que segurá-lo. Inkay e Finizen também evoluem ao subir de nível.",
          false, 0, 0, true, 0, false, false, true},
         // IV Judge with numbers: g_settings.sv_iv_judge (runtime/hle/sv_iv_judge.c), also in F1 > Cheats.
         {"iv_judge", CHEAT_CAT_GAMEPLAY, "Judge with numbers", "Avaliação com números",

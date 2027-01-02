@@ -155,12 +155,12 @@ static void hisui_guide(const ui_design::FontSet &fonts) {
                    0.0f, ui_design::sc(26.0f)))
         open = !open;
     if (!open) return;
-    const std::string bell = std::string(" + ") + "Soothe Bell";
+    const std::string bell = std::string(" + ") + UI_TR("Soothe Bell", "Soothe Bell");
     const std::string lv = UI_TR("Lv.", "Nv.");
-    const std::string use = UI_TR("Use", "Usar");
+    const std::string use = UI_TR("Use ", "Usar ");
     const struct { const char *dex, *evo; std::string how; } rows[] = {
-        {"#058", "Growlithe (Hisui) -> Arcanine", use + " Fire Stone"},
-        {"#100", "Voltorb (Hisui) -> Electrode", use + " Leaf Stone"},
+        {"#058", "Growlithe (Hisui) -> Arcanine", use + UI_TR("Fire Stone", "Fire Stone")},
+        {"#100", "Voltorb (Hisui) -> Electrode", use + UI_TR("Leaf Stone", "Leaf Stone")},
         {"#123", "Scyther -> Kleavor", lv + " 30" + bell},
         {"#156", "Quilava -> Typhlosion (Hisui)", lv + " 36" + bell},
         {"#211", "Qwilfish (Hisui) -> Overqwil", UI_TR("Level up knowing Barb Barrage", "Suba de nível sabendo Barb Barrage")},
@@ -168,7 +168,7 @@ static void hisui_guide(const ui_design::FontSet &fonts) {
         {"#217", "Ursaring -> Ursaluna", lv + " 30" + bell},
         {"#234", "Stantler -> Wyrdeer", lv + " 25" + bell},
         {"#502", "Dewott -> Samurott (Hisui)", lv + " 36" + bell},
-        {"#548", "Petilil -> Lilligant (Hisui)", use + " Shiny Stone"},
+        {"#548", "Petilil -> Lilligant (Hisui)", use + UI_TR("Shiny Stone", "Shiny Stone")},
         {"#550", "Basculin (White) -> Basculegion", UI_TR("Level up after 294 recoil damage", "Suba de nível após 294 de dano de recuo")},
         {"#570", "Zorua (Hisui) -> Zoroark", lv + " 30"},
         {"#627", "Rufflet -> Braviary (Hisui)", lv + " 54" + bell},
@@ -190,7 +190,7 @@ static void hisui_guide(const ui_design::FontSet &fonts) {
             ImGui::TableNextColumn();
             ImGui::TextColored(t.text_muted, "%s", r.dex);
             ImGui::TableNextColumn();
-            ImGui::TextWrapped("%s", r.evo);
+            ImGui::TextWrapped("%s", UI_TR(r.evo, r.evo));
             ImGui::TableNextColumn();
             ImGui::PushStyleColor(ImGuiCol_Text, t.status_success);
             ImGui::TextWrapped("%s", r.how.c_str());

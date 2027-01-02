@@ -102,6 +102,17 @@ int main(void) {
         assert(rt_sv_evo_level_override(PA, 5, pure_cases[i].tgt, pure_cases[i].lv) == 1);
     }
 
+    // Inkay (28, upside down) and Finizen (51, Union Circle): by level alone, by the game's own numbers
+    struct { uint16_t sp, method; uint8_t lv; uint16_t tgt; } alone[] = {{686, 28, 30, 687}, {933, 51, 38, 934}};
+    for (size_t i = 0; i < sizeof alone / sizeof alone[0]; i++) {
+        rt_sv_evo_capture_species(PA, alone[i].sp, 0);
+        assert(rt_sv_evo_level_override(PA, alone[i].method, alone[i].tgt, alone[i].lv - 1) == 0);
+        assert(rt_sv_evo_level_override(PA, alone[i].method, alone[i].tgt, alone[i].lv) == 1);
+        sv_cheat_trade_evo_set(false);
+        assert(rt_sv_evo_level_override(PA, alone[i].method, alone[i].tgt, alone[i].lv) == -1);
+        sv_cheat_trade_evo_set(true);
+    }
+
     // 3. All 11 item-required trade rules (correct/missing/wrong item, min_level, consume policy)
     struct { uint16_t sp; uint8_t fm; uint8_t lv; uint16_t tgt; uint16_t item; bool consume; } item_cases[] = {
         {123, 0, 35, 212, 233, false},  // Scyther -> Scizor (Metal Coat)
@@ -270,7 +281,7 @@ int main(void) {
     pthread_join(t1, NULL);
     pthread_join(t2, NULL);
 
-    printf("ok   sv_cheats C unit tests (EC table, FIFO, TradeCore, 16 rules, concurrency, lifecycle)\n");
+    printf("ok   sv_cheats C unit tests (EC table, FIFO, TradeCore, 18 rules, concurrency, lifecycle)\n");
     return 0;
 }
 '''

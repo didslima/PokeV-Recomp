@@ -12,13 +12,15 @@ enum {
     EVO_METHOD_LEVEL = 4,
     EVO_METHOD_TRADE = 5,
     EVO_METHOD_TRADE_ITEM = 6,
+    EVO_METHOD_UPSIDE_DOWN = 28,   // Inkay: the console held upside down (there is no motion sensor here)
+    EVO_METHOD_UNION_CIRCLE = 51,  // Finizen: a level gained in a Union Circle
     SPECIES_SLOWPOKE = 79,
     ITEM_KINGS_ROCK = 221,
     MAX_PENDING_EVOS = 6,
 };
 
 typedef struct {
-    uint16_t species;             // National Dex ID
+    uint16_t species;             // the game's own number (the National Dex's up to 900-odd: Finizen is 933, not 963)
     uint8_t form;                 // Current form (0 = base/Kantonian, 1 = Alolan/Galarian)
     uint8_t min_level;            // Minimum level required to evolve
     uint16_t target_species;      // Evolved National Dex ID
@@ -65,6 +67,9 @@ static const TradeEvoRule k_trade_evos[] = {
     {75,  1, 36, 76,  1, 0,   false},  // Graveler (Alolan) -> Golem (Alolan)
     {533, 0, 36, 534, 0, 0,   false},  // Gurdurr -> Conkeldurr
     {708, 0, 32, 709, 0, 0,   false},  // Phantump -> Trevenant
+    // Not trades, but what they ask for can't be done alone (or at all) on a PC
+    {686, 0, 30, 687, 0, 0,   false},  // Inkay -> Malamar
+    {933, 0, 38, 934, 0, 0,   false},  // Finizen -> Palafin
     // Trade with required held item
     {123, 0, 35, 212, 0, 233, false},  // Scyther -> Scizor (Metal Coat)
     {79,  0, 37, 199, 0, 221, true},   // Slowpoke (Kantonian) -> Slowking (King's Rock; consumed natively)
@@ -223,7 +228,9 @@ int rt_sv_evo_level_override(uint64_t param, uint16_t method, uint16_t next_spec
         return 0;
     }
 
-    if (method != EVO_METHOD_TRADE && method != EVO_METHOD_TRADE_ITEM) return -1;
+    if (method != EVO_METHOD_TRADE && method != EVO_METHOD_TRADE_ITEM && method != EVO_METHOD_UPSIDE_DOWN &&
+        method != EVO_METHOD_UNION_CIRCLE)
+        return -1;
 
     for (size_t i = 0; i < sizeof k_trade_evos / sizeof k_trade_evos[0]; i++) {
         const TradeEvoRule *r = &k_trade_evos[i];
