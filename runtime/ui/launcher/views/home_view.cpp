@@ -6,6 +6,7 @@
 #include "../../design/theme.h"
 #include "../../design/tokens.h"
 #include "../../option_rows.h"
+#include "../components/game_switcher.h"
 #include "../components/primitives.h"
 #include "../components/progress.h"
 
@@ -366,8 +367,9 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                 const char *play_lbl = st.plugin_preparing
                                            ? UI_TR("Preparing...", "Preparando...")
                                            : UI_TR("Play", "Jogar");
-                if (ui::button("##home_play", play_lbl, ui::ButtonVariant::HeroPlay,
-                               can_launch, ui_design::Icon::Play, play_w, btn_h)) {
+                const bool play_clicked = ui::button("##home_play", play_lbl, ui::ButtonVariant::HeroPlay,
+                                                     can_launch, ui_design::Icon::Play, play_w, btn_h);
+                if (ui::play_animation(play_clicked && ctrl.request_play(), slot)) {
                     if (ctrl.request_play() && cb.on_play_triggered) {
                         cb.on_play_triggered();
                     }

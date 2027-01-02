@@ -27,6 +27,10 @@ struct HoldPlay {
 };
 HoldPlay hold_to_play(ImDrawList *dl, ImVec2 a, ImVec2 b, float rounding, GameSlot slot);
 
+// The same animations on a Play button (the item just submitted): a click (`clicked`) runs them, and true comes back once,
+// when they are over and the game is to start. Leaving the page or another game shown before that drops it.
+bool play_animation(bool clicked, GameSlot slot);
+
 // Compact read-only banner making the currently targeted Scarlet/Violet save path unmistakable
 // on Pokémon, Cheats, and Saves screens.
 void game_target_banner(GameSlot slot, const char *save_path, const char *status_detail = nullptr);

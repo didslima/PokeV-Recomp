@@ -7,6 +7,7 @@
 #include "../../design/icons.h"
 #include "../../design/theme.h"
 #include "../../design/tokens.h"
+#include "../components/game_switcher.h"
 #include "../components/primitives.h"
 #include "../components/progress.h"
 
@@ -333,9 +334,10 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
             if (game.readiness == GameReadiness::Ready) {
                 const char *play_label = UI_TR("Play", "Jogar");
                 const float play_width = ui::button_width(play_label, true, ui::ButtonVariant::HeroPlay);
-                if (ui::button("##gc_play", play_label,
-                               is_active ? ui::ButtonVariant::HeroPlay : ui::ButtonVariant::Primary,
-                               ctrl.can_play(slot), ui_design::Icon::Play, play_width, btn_h)) {
+                const bool play_clicked = ui::button("##gc_play", play_label,
+                                                     is_active ? ui::ButtonVariant::HeroPlay : ui::ButtonVariant::Primary,
+                                                     ctrl.can_play(slot), ui_design::Icon::Play, play_width, btn_h);
+                if (ui::play_animation(play_clicked, slot)) {
                     if (ctrl.switch_active_game(slot) && !ctrl.state().restart_requested && cb.on_play_slot) {
                         cb.on_play_slot(slot);
                     }
