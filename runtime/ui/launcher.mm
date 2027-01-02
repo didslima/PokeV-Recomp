@@ -3233,13 +3233,13 @@ static void party_icons_kick(void) { party_icons_kick_for(g_root); }
 
 // The Tera Raid Shiny Cheat's encounter tables (runtime/hle/sv_tera_raid_shiny.c): drawn from the player's romfs.bin
 // into cache/sv_raid_tables.txt by zaprompts --raid-tables (tools/za/sv_raid_tables.py: a few seconds, in the
-// background; never shipped). Made when the option is on and the file is missing (3 tries).
+// background; never shipped). Made when missing (3 tries), the option on or off: F1 > Cheats turns it on while playing.
 #define RAID_TABLES "cache/sv_raid_tables.txt"
 static PlatProc g_raid_tables_proc;
 static void raid_tables_kick(void) {
     static std::string last_root;  // (once per game root)
     char tool[1100];
-    if (!g_settings.sv_tera_raid_shiny || last_root == g_root) return;
+    if (last_root == g_root) return;
     std::string romfs = file_exists(g_root + "/romfs.bin") ? g_root + "/romfs.bin" : g_root + "/romfs";
     if (file_exists(RAID_TABLES) || !file_exists(romfs + (is_dir(romfs) ? "/arc/data.trpfs" : "")) ||
         !rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool))

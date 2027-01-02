@@ -280,7 +280,7 @@ void rt_sv_tera_block_seen(uint64_t addr) { atomic_store(&g_block, addr); }
 
 static SvRaidTables g_tables;
 static int g_tables_ok;
-static pthread_once_t g_tables_once = PTHREAD_ONCE_INIT;
+// (at a raid, under the seed lock; a file not there yet - the start screen makes it in the background - is looked for again)
 static void tables_load(void) {
     char why[160] = "";
     FILE *f = fopen(SV_RAID_TABLES_FILE, "rb");
@@ -322,7 +322,7 @@ uint64_t rt_sv_tera_raid_seed(uint64_t seed, uint32_t species, uint32_t form, ui
         else if ((b = rt_sv_tera_block_lookup(blk, sizeof blk, (uint32_t)seed)) != SV_TERA_BLOCK_NORMAL)
             why = rt_sv_tera_block_name(b);
         else {
-            pthread_once(&g_tables_once, tables_load);
+            if (!g_tables_ok) tables_load();
             if (!g_tables_ok) why = "no-tables";
             else {
                 if (last.valid && last.seed == (uint32_t)seed && last.species == species && last.form == form &&

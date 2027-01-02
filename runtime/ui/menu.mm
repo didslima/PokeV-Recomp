@@ -55,8 +55,10 @@ bool controls_ui_took_back(void);
 bool rando_tab_took_back(void);  // rando_tab.mm: B went back from the Triforce hunt's count
 #include "../fast_forward.h"
 #include "../hle/sv_battle_tower.h"
+#include "../hle/sv_items.h"
 #include "../hle/sv_nuzlocke.h"
 #include "../hle/sv_nuzlocke_mark.h"
+#include "../hle/sv_tera_raid_shiny.h"
 #include "nuzlocke_mark_image.h"
 #include "nuzlocke_rules_text.h"
 #include "../input_bind.h"
@@ -1741,8 +1743,82 @@ static void tab_game(bool in_game) {
     opt_end();
 }
 
-// Scarlet / Violet: the cheats that work at once while playing, both kept in larecomp.ini (runtime/hle/sv_cheats.c,
-// runtime/hle/sv_iv_judge.c, runtime/sv_plugin.c).
+extern "C" const char *fs_game_slot(void);  // runtime/services/fs.c
+extern "C" uint32_t rt_sv_shiny_rate_effective(int enabled, long multiplier);  // runtime/hle/sv_shiny_rate.c
+extern "C" int rt_sv_shiny_tier_label(char *out, size_t n, uint32_t rate);
+
+// The two shiny odds cheats, as on the start screen (Cheats > Shiny): both read at each generation, so they apply from the
+// next spawn / raid. The base odds are kept per game (the running one's).
+static void sv_shiny_odds_rows(void) {
+    static const uint32_t tiers[] = {1, 2, 4, 8, 64};  // (sv_shiny_rate.c k_tiers: 1 is the game's own, off)
+    const char *slot = fs_game_slot();
+    uint32_t rate = rt_sv_shiny_rate_effective(settings_sv_higher_shiny_rate_for(&g_settings, slot),
+                                               settings_sv_shiny_rate_for(&g_settings, slot));
+    char labels[6][24];
+    const char *names[6];
+    int n = 0, cur = -1;
+    for (uint32_t t : tiers) {
+        if (t == rate) cur = n;
+        rt_sv_shiny_tier_label(labels[n], sizeof labels[n], t), names[n] = labels[n], n++;
+    }
+    if (cur < 0) rt_sv_shiny_tier_label(labels[n], sizeof labels[n], rate), names[n] = labels[n], cur = n++;  // (the ini's own)
+    opt_hint(TR("Wild Pokémon are shiny more often.", "Pokémon selvagens aparecem shiny com mais frequência."));
+    if (opt_choice(TR("Higher Shiny Rate", "Higher Shiny Rate"), &cur, names, n, 0,
+                   TR("Wild Pokémon only: the base shiny odds; the Shiny Charm still triples them. Not raids, eggs or fixed encounters.",
+                      "Só Pokémon selvagens: a chance base de shiny; o Shiny Charm ainda a triplica. Não vale para raids, ovos ou encontros fixos."))) {
+        settings_set_sv_shiny_rate_for(&g_settings, slot, (int)(cur < 5 ? tiers[cur] : rate));
+        settings_save();
+    }
+    opt_hint(TR("The Pokémon in Tera Raids are shiny.", "Os Pokémon das Tera Raids são shiny."));
+    const bool online = g_settings.net_enabled;  // (sv_tera_raid_shiny.c: never with the network on)
+    if (online) opt_disable_next();
+    if (opt_toggle(TR("Tera Raid Shiny Cheat", "Tera Raid Shiny Cheat"), &g_settings.sv_tera_raid_shiny, false,
+                   online ? TR("Only works offline. Turn Online off to use it.", "Só funciona offline. Desligue o Online para usar.")
+                          : TR("Normal Paldea Tera Raids, offline: the raid Pokémon is shiny. Same species, stars and Tera Type; its IVs, nature, ability and size are those of the shiny version. Not event or black raids, except the enhancement's Walking Wake and Iron Leaves (from the next start).",
+                               "Tera Raids normais de Paldea, offline: o Pokémon da raid é shiny. Mesma espécie, estrelas e Tera Type; IVs, natureza, habilidade e tamanho são os da versão shiny. Não vale para raids de evento ou pretas, exceto o Walking Wake e o Iron Leaves do aprimoramento (a partir da próxima abertura do jogo).")))
+        settings_save();
+    // (the raids' list is made by the start screen at Play, in the background: a game started without it may not have one)
+    static bool have_tables;
+    static double looked = -1;
+    if (g_settings.sv_tera_raid_shiny && !online && !have_tables && ImGui::GetTime() - looked >= 1) {
+        looked = ImGui::GetTime();
+        if (FILE *f = fopen(SV_RAID_TABLES_FILE, "rb")) have_tables = true, fclose(f);
+    }
+    if (g_settings.sv_tera_raid_shiny && !online && !have_tables)
+        opt_note(TR("The list of raids isn't ready yet. Raids stay as they are until it is: start the game from the start screen.",
+                    "A lista de raids ainda não está pronta. Até lá as raids ficam como são: abra o jogo pela tela inicial."), true);
+}
+
+// The start screen's item cheats, on the running game (hle/sv_items.c): they top the bag up, never take any away.
+static void sv_items_rows(void) {
+    static int qty = 99;  // (this run's only)
+    const char *names[SV_ITEMS] = {
+        TR("Master Balls", "Master Balls"),           TR("Rare Candies", "Rare Candies"),
+        TR("Exp. Candies XS", "Exp. Candies XS"),     TR("Exp. Candies S", "Exp. Candies S"),
+        TR("Exp. Candies M", "Exp. Candies M"),       TR("Exp. Candies L", "Exp. Candies L"),
+        TR("Exp. Candies XL", "Exp. Candies XL"),     TR("Golden Bottle Caps", "Tampas Douradas"),
+        TR("Ability Capsules", "C\xc3\xa1psulas de Habilidade"), TR("Ability Patches", "Patches de Habilidade"),
+    };
+    int counts[SV_ITEMS] = {};
+    const bool ready = rt_sv_items_counts(counts);
+    opt_hint(TR("How many each item below is topped up to.", "Até quanto cada item abaixo é completado."));
+    opt_int(TR("Quantity", "Quantidade"), &qty, 1, SV_ITEM_MAX, 1, 99, "%d",
+            TR("Choose an item below to have this many of it. None is ever taken away. It stays when you save the game.",
+               "Escolha um item abaixo para ficar com essa quantidade. Nada é retirado. Fica no save quando você salvar o jogo."));
+    for (int i = 0; i < SV_ITEMS; i++) {
+        char have[16] = "-";
+        if (ready) snprintf(have, sizeof have, "x%d", counts[i]);
+        else opt_disable_next();
+        if (opt_action(names[i], have,
+                       ready ? TR("Choose an item below to have this many of it. None is ever taken away. It stays when you save the game.",
+                                  "Escolha um item abaixo para ficar com essa quantidade. Nada é retirado. Fica no save quando você salvar o jogo.")
+                             : TR("Load your game first.", "Carregue o seu jogo primeiro.")))
+            rt_sv_items_give(i, qty);
+    }
+}
+
+// Scarlet / Violet: the cheats that work at once while playing, all kept in larecomp.ini (runtime/hle/sv_cheats.c,
+// runtime/hle/sv_iv_judge.c, runtime/sv_plugin.c...).
 static void sv_cheats_draw(float scale) {
     opt_cards_next();
     opt_begin("##sv_cheats", scale);
@@ -1783,7 +1859,10 @@ static void sv_cheats_draw(float scale) {
                   "instead of words; 31 and 0 stand out. Stats raised with a Bottle Cap still say so. Your save isn't changed.",
                   "A avaliação das Caixas desde o começo do jogo, com cada valor individual (IV) em número, de 0 a 31, em vez "
                   "de palavras; 31 e 0 ficam em destaque. Atributos treinados com Bottle Cap continuam indicados. O seu save não é alterado."));
+    opt_section(TR("Items", "Itens"));
+    sv_items_rows();
     opt_section(TR("Shiny", "Shiny"));
+    sv_shiny_odds_rows();
     opt_hint(TR("A chime when a wild shiny appears.", "Um som quando surge um shiny selvagem."));
     opt_toggle(TR("Shiny sound", "Som de shiny"), &g_settings.sv_shiny_sound, false,  // (runtime/hle/sv_shiny_alert.c)
                TR("A soft chime when a wild Pokémon appears shiny, at most one every 4 seconds. It may still be out of sight. Not raids, eggs or fixed encounters.",
