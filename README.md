@@ -48,6 +48,9 @@ until you turn them on, from the start screen's popup, **Tools > Cheats** or **F
 **See wild Pokémon from farther away:** from v0.35.0, they can appear up to 80 m from you, and more of them at once.
 The settings screens and the **F1** menu are also new.
 
+**Play it a new way:** from v0.36.0, **Tools > Randomizer** swaps every wild species for another of similar strength,
+with a seed you can share.
+
 Prefer the original game? Choose **Vanilla**. You can change the choice or select individual features in **Enhancements**
 on the start screen. Pokémon you catch stay in your save if you switch back to Vanilla.
 
