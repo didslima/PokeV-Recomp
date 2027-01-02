@@ -45,3 +45,9 @@ typedef struct {
 
 extern const EncGroup g_enc_groups[];  // at most 32
 extern const int g_enc_ngroups;
+
+// For sv_spawn_random.c. A table's rows (their addresses), where the table is and which version byte is this game's; -1:
+// the game hasn't read it yet, -2: not a table of 4.0.0 (or not the game).
+int sv_enc_table_rows(int t, uint64_t *rows, int max, uint64_t *table, int *own);
+bool sv_enc_table_at(int t, uint64_t *table);  // false: not there now
+bool sv_enc_settled(void);                     // every group wanted is on, or has failed for good

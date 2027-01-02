@@ -15,7 +15,7 @@ OOZ = os.path.join(ROOT, 'build', 'ooz', 'ooz.dll' if sys.platform == 'win32' el
 a = Analysis(
     [os.path.join(TOOLS, 'za', 'prompt_textures.py')],
     pathex=[os.path.join(TOOLS, 'za')],
-    hiddenimports=['xbox_attack_layout', 'sv_raid_tables', 'sv_zukan_units', 'sv_battle_tower', 'sv_opposite_legendary', 'sv_hisui_forms', 'sv_shiny_sparkle', 'sv_spawn_distance', 'font_find', 'sv_button_icons'],  # setup's private battle overlay (no source files needed on the player's PC); the Tera Raid tables reader; the Pokédex units files; the Battle Tower; the other game's legendary; Hisuian Pokémon; the sparkle over a wild shiny; Scarlet / Violet's button icons
+    hiddenimports=['xbox_attack_layout', 'sv_raid_tables', 'sv_zukan_units', 'sv_battle_tower', 'sv_opposite_legendary', 'sv_hisui_forms', 'sv_shiny_sparkle', 'sv_spawn_distance', 'sv_spawn_random', 'font_find', 'sv_button_icons'],  # setup's private battle overlay (no source files needed on the player's PC); the Tera Raid tables reader; the Pokédex units files; the Battle Tower; the other game's legendary; Hisuian Pokémon; the sparkle over a wild shiny; Scarlet / Violet's button icons; the spawn randomizer
     binaries=[(OOZ, '.')],  # (_internal/: prompt_textures.py looks there, sys._MEIPASS)
     datas=collect_data_files('cffsubr', include_py_files=False) +  # (its tx program, which subroutinizes the fonts)
           [(os.path.join(TOOLS, 'tower', 'pool.txt'), 'tower')],  # (the Battle Tower's sets: sv_battle_tower)

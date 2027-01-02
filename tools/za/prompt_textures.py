@@ -47,6 +47,8 @@ ap.add_argument('--battle-tower', metavar='DIR', help="Scarlet / Violet's Battle
                 'tools/za/sv_battle_tower.py) into DIR; then make nothing else')
 ap.add_argument('--opposite-legendary', metavar=('DIR', 'GAME'), nargs=2, help="Area Zero's second legendary, for the other game's "
                 '(tools/za/sv_opposite_legendary.py): its scene, of GAME (scarlet, violet), into DIR; then make nothing else')
+ap.add_argument('--spawn-random', metavar='DIR', help="the randomizer of wild Pokémon (tools/za/sv_spawn_random.py): each "
+                'species\' base stat total and the encounter tables\' companions, from the player\'s files')
 ap.add_argument('--hisui-forms', metavar='DIR', help="Hisuian Pokémon in Paldea (tools/za/sv_hisui_forms.py): the encounter "
                 'table with their rows into DIR; then make nothing else')
 ap.add_argument('--spawn-distance', metavar='DIR', help="wild Pokémon from farther away (tools/za/sv_spawn_distance.py): the "
@@ -526,6 +528,17 @@ if args.hisui_forms:
     except (sv_hisui_forms.Error, ValueError, struct.error, IndexError, KeyError, OSError) as e:
         sys.exit(f'hisuian forms: {type(e).__name__}: {e}')
     print('hisuian forms: made', flush=True)
+    sys.exit(0)
+
+
+# ------------------------------------------------------------------ the randomizer of wild Pokémon (--spawn-random)
+if args.spawn_random:
+    import sv_opposite_legendary, sv_spawn_random
+    try:
+        sv_spawn_random.make(open_game(args.romfs[0])[0], unpack, args.spawn_random)
+    except (sv_spawn_random.Error, sv_opposite_legendary.Error, ValueError, struct.error, IndexError, KeyError, OSError) as e:
+        sys.exit(f'spawn randomizer: {type(e).__name__}: {e}')
+    print('spawn randomizer: made', flush=True)
     sys.exit(0)
 
 

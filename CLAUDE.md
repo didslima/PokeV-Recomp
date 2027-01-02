@@ -63,6 +63,13 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
   the game's own encounter tables in memory (one byte a row, put back when off; `LARECOMP_SV_VERSION_EXCLUSIVES=1`,
   `LARECOMP_SV_PARADOX_PAST=1`, `LARECOMP_SV_PARADOX_FUTURE=1`, all off by default, on the Enhancements page). `[encounters]`
   log lines. A table or a row that isn't 4.0.0's (a mod's): refused, nothing written. `tools/test_sv_encounters.py`.
+- `runtime/hle/sv_spawn_random.c`: randomizer of the wild Pokémon (issue #250; `LARECOMP_SV_SPAWN_RANDOM=1`, off by
+  default, on the start screen's Tools > Randomizer, not a gameplay profile's). The three encounter tables' species shuffled among
+  themselves, near in base stat total and on the same things (land / water / air), companions too; only species and form
+  are written, in memory, after the unified encounters (which read their rows through
+  `rt_sv_spawn_random_original`). On / off and seed: `spawn_random.txt` in the data folder (`sv_spawn_settings.h`;
+  `LARECOMP_SV_SPAWN_SEED=<n>` first). Base stats and companions: `cache/spawn_random/data.txt` (`tools/za/sv_spawn_random.py`, by the start
+  screen). `[random]` log lines. `tools/test_sv_spawn_random.py`.
 - `runtime/hle/sv_cross_version.c`: the scripts' "is this Scarlet?" answered as the other game's for the functions listed
   there (ASKERS) and nobody else. `LARECOMP_SV_CROSS_VERSION_ARMOR=1` (off by default): both of Zapapico's armor
   exchanges in one game, by who is talked to. The other game's person is let in and placed on the free one of two spots
