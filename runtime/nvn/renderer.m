@@ -5368,12 +5368,13 @@ static void execute_one(uint64_t handle, bool submit) {
     }
 }
 void backend_execute(uint64_t handle) { execute_one(handle, true); }
-// The game hands its command lists over a frame at a time: they go to the GPU in a few command buffers instead of one
-// each (~95 a frame on an M1 in the open world, issue #313), as vulkan/exec.c. One still ends every 8 passes
-// (begin_pass), after a list with a fence in it (a waiter on another thread must not find it uncommitted) and with the
-// call. LARECOMP_SUBMIT_EACH=1: one per list, as before.
+// One command buffer per list, committed at once: the GPU starts on it while the next is still being translated.
+// LARECOMP_SUBMIT_BATCH=1: a call's lists share command buffers (macos.5 to macos.7: ~12 a frame instead of ~95),
+// one still ending every 8 passes (begin_pass), after a list with a fence in it and with the call. Off since an M1
+// got slower with it, trees blinking while moving (issue #313): there the frame's fence was waited ~3 times longer,
+// and the indirect draws' parameters, read by the CPU (draw_indirect), have less of the compute's work done.
 void backend_execute_batch(const uint64_t *handles, int n) {
-    static int each = -1;
-    if (each < 0) each = ENV("LARECOMP_SUBMIT_EACH") && atoi(ENV("LARECOMP_SUBMIT_EACH"));
-    for (int i = 0; i < n; i++) execute_one(handles[i], each || i == n - 1);
+    static int batch = -1;
+    if (batch < 0) batch = ENV("LARECOMP_SUBMIT_BATCH") && atoi(ENV("LARECOMP_SUBMIT_BATCH"));
+    for (int i = 0; i < n; i++) execute_one(handles[i], !batch || i == n - 1);
 }
