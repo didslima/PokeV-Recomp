@@ -65,7 +65,8 @@ typedef struct {
     float volume;        // master volume, 1 = 100%
     bool reverb;         // room reverb effect
     bool movie_audio;
-    bool show_fps;
+    int show_fps;        // 0 off, 1 the counter in the corner, 2 the detailed panel, 3 the advanced monitor
+    float menu_rect[4];  // the F1 menu's window as the player left it: x, y, w, h as parts of the screen (w 0: default)
     int frame_generation;  // FG_* 2x, independent of temporal AA
     bool fps60;  // The game: its frame clock at 1/60 s per frame (runtime/hle/framepace.c)
     bool aniso16;  // Texture filtering High: 16x anisotropic and trilinear on every mipmapped sampler (runtime/nvn/vulkan/textures.c)
@@ -124,7 +125,7 @@ typedef struct {
     int tracker_filters; // its filter bar (runtime/ui/tracker_overlay.mm bits), -1 = the defaults; no menu row
     int chaos_letters;   // CHAOS_LETTERS_*: room-shuffle doorway letters on the dungeon map
     bool aspect_asked;   // the start screen's one-time "authentic 16:9 or unlocked?" question was answered
-    int video_rec;       // VREC_*: the recommended video settings (settings_video_recommend) - applied, to apply, to offer
+    int video_rec;       // VREC_*: the first start's video settings (settings_video_recommend) - to apply, or done
     bool firmware_tip_seen;  // the start screen's one-time offer of the firmware's fonts (Chinese)
     bool menu_tip_seen;  // the start screen's one-time "how to open the menu" note was shown (first PLAY ever)
     bool onedrive_kept;  // the start screen's OneDrive warning (Windows) was answered with Keep here
@@ -255,26 +256,21 @@ int graphics_preset_current(void);
 void graphics_preset_apply(int preset);  // writes into g_settings (not saved)
 int settings_on_steam_deck(void);        // Steam Deck (DMI "Valve", SteamDeck=1, or LARECOMP_HANDHELD)
 
-// Recommended video settings for this PC (settings.c settings_video_recommend, from the GPU device setup): a profile
-// from the GPU (type, video memory, model), the CPU's threads and the RAM (or Steam Deck when detected), applied via
-// graphics_preset_apply(). larecomp.ini "video_recommended": auto (the release's file: applied at the first start),
-// done (applied or declined), none / the key missing (a settings file from before: the start screen offers it once).
-enum { VREC_AUTO = 0, VREC_ASK = 1, VREC_DONE = 2 };
+// The video settings a first start picks for this PC (settings.c settings_video_recommend, from the GPU device setup):
+// a profile from the GPU (type, video memory, model), the CPU's threads and the RAM (or Steam Deck when detected),
+// applied via graphics_preset_apply(). An estimate, nothing is measured: never shown to the player as a recommendation.
+// larecomp.ini "video_recommended": auto (the release's file: applied at the first start), done (applied, or the key
+// missing: a settings file from before, left as it is).
+enum { VREC_AUTO = 0, VREC_DONE = 1 };
 enum { VPROF_LIGHT = 0, VPROF_MEDIUM, VPROF_HIGH, VPROF_ULTRA, VPROF_STEAMDECK, VPROF_N };
 typedef struct {
     bool known;          // computed (the GPU device is set up)
     int profile;         // VPROF_*
     int preset;          // GPRESET_*
-    int res_mode;        // RES_*
-    bool fps60, fps60_lock, aniso16;
-    char gpu[96];        // the GPU's name, for the start screen's question
+    char gpu[96];        // the GPU's name (the start screen's diagnostics)
 } VideoRec;
 extern VideoRec g_video_rec;
-const char *video_profile_name(int profile, bool pt);
 void settings_video_recommend(unsigned vendor, bool integrated, uint64_t vram, const char *gpu_name);
-void settings_video_apply_recommended(void);  // the recommended values into g_settings (not saved)
-bool settings_video_matches_recommended(void);
-const char *settings_res_name(int res_mode);
 extern int g_default_upscaler;  // UPSCALE_*: what the menu shows as the default
 extern int g_default_res_mode;  // RES_*: likewise
 // An integrated GPU (as settings_resolve_defaults was told): the fixed 1x renders 1280x720 there, what the game itself

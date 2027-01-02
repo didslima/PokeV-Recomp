@@ -81,7 +81,7 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
   file. One event only, so what is on is made into one (an ID each in `EVENT_IDS`). The save's own event goes to
   `save_0/raid_event_before.bin` and comes back when off. Its tables changed: a new ID, the old one in `ours()`. Species are
   the game's internal numbers, not the Pokédex's. `[raids]` log lines. `tools/test_sv_starter_raids.py`.
-- `runtime/hle/sv_spawn_distance.c`: how far wild Pokémon appear (F1 > Video, `spawn_distance` 60 / 80 m with 30 / 48 at once;
+- `runtime/hle/sv_spawn_distance.c`: how far wild Pokémon appear (F1 > Graphics, `spawn_distance` 60 / 80 m with 30 / 48 at once;
   the game's 40 m / 15 by default; `LARECOMP_SV_SPAWN_DISTANCE=<m>`). A layer after the mods (`cache/spawn_distance/`, made
   by `tools/za/sv_spawn_distance.py` from the player's files), read once at boot. `[spawn]` log lines.
   `tools/test_sv_spawn_distance.py`.

@@ -47,7 +47,7 @@ Settings g_settings = {
     .rumble_strength = 100,
     .controller_light = true,
     .menu_confirm = MENU_CONFIRM_CONTROLLER,
-    .show_fps = false,
+    .show_fps = 0,
     .nuzlocke_watermark = true,
     .exp_share = true,
     .fps60_lock = true,  // ("Drop to 30 fps when needed" off unless the player turns it on)
@@ -156,8 +156,6 @@ static const char *res_name(int m) {
            m == RES_Q40 ? "40%" : m == RES_Q35 ? "35%" : m == RES_Q25 ? "25%" : "match";
 }
 
-const char *settings_res_name(int m) { return res_name(m); }  // ("1.5x", "75%", "match"...: the ini's words)
-
 void settings_resolve_defaults(bool integrated) {
     const char *e = getenv("LARECOMP_INTEGRATED");
     if (e && *e) integrated = atoi(e) != 0;
@@ -254,8 +252,8 @@ static const GPreset k_gpresets[GPRESET_N] = {
 };
 
 const char *graphics_preset_name(int preset, bool pt) {
-    static const char *const en[GPRESET_N] = {"Low", "Medium", "High", "Ultra", "Steam Deck"};
-    static const char *const ptn[GPRESET_N] = {"Baixo", "Médio", "Alto", "Ultra", "Steam Deck"};
+    static const char *const en[GPRESET_N] = {"Performance", "Balanced", "Quality", "Ultra", "Steam Deck"};
+    static const char *const ptn[GPRESET_N] = {"Desempenho", "Equilibrado", "Qualidade", "Ultra", "Steam Deck"};
     return preset >= 0 && preset < GPRESET_N ? (pt ? ptn : en)[preset] : "?";
 }
 
@@ -330,18 +328,17 @@ void graphics_preset_apply(int preset) {
     LOG("[settings] graphics preset applied: %s\n", graphics_preset_name(preset, false));
 }
 
-// ---- recommended video settings (settings.h VideoRec)
+// ---- the first start's video settings (settings.h VideoRec)
 // Players with a modest PC started at the release's 1.5x and 60 fps and got a slow 30 fps game. The profile comes from
 // Steam Deck detection first, else the GPU (integrated or dedicated, video memory, the model number in its name), then
 // the CPU's threads (the game code's speed is what 60 fps needs) and the RAM (the game takes 6-8 GB) can only lower it.
-// Applying a recommendation calls graphics_preset_apply() with the matching GPRESET_*.
+// Applying it calls graphics_preset_apply() with the matching GPRESET_*.
 // LARECOMP_VIDEO_PROFILE=light/low/medium/high/ultra/steamdeck/deck: that profile (tests).
 VideoRec g_video_rec;
 
-const char *video_profile_name(int profile, bool pt) {
-    static const char *const en[VPROF_N] = {"Light", "Medium", "High", "Ultra", "Steam Deck"};
-    static const char *const ptn[VPROF_N] = {"Leve", "Médio", "Alto", "Ultra", "Steam Deck"};
-    return profile >= 0 && profile < VPROF_N ? (pt ? ptn : en)[profile] : "?";
+static const char *video_profile_name(int profile) {
+    static const char *const n[VPROF_N] = {"Light", "Medium", "High", "Ultra", "Steam Deck"};
+    return profile >= 0 && profile < VPROF_N ? n[profile] : "?";
 }
 
 // The model number after a family name in the GPU's name ("GeForce RTX 3060 Ti" + "RTX " -> 3060), 0 if none
@@ -367,8 +364,10 @@ static int gpu_profile(unsigned vendor, bool integrated, uint64_t vram, const ch
         if (model_after(name, "GTX ")) return VPROF_MEDIUM;  // (GTX 10 / 16)
     } else if (vendor == 0x1002) {  // AMD
         if ((m = model_after(name, "RX "))) {
-            if (m >= 6000 && m % 1000 >= 700 && gb >= 10) return VPROF_ULTRA;  // (RX 6700+, 7700+, 9070+)
-            if (m >= 6000 && m % 1000 >= 600 && gb >= 8) return VPROF_HIGH;    // (RX 6600, 7600, 9060)
+            // (the class: the last three digits, 6700 / 7600; the 9000s write it in the last two, 9070 is a 700)
+            int cls = m >= 9000 ? m % 100 * 10 : m % 1000;
+            if (m >= 6000 && cls >= 700 && gb >= 10) return VPROF_ULTRA;  // (RX 6700+, 7700+, 9070+)
+            if (m >= 6000 && cls >= 600 && gb >= 8) return VPROF_HIGH;    // (RX 6600, 7600, 9060)
             return VPROF_MEDIUM;  // (RX 400 / 500 / Vega / 5000, 6500...)
         }
     }
@@ -406,39 +405,23 @@ void settings_video_recommend(unsigned vendor, bool integrated, uint64_t vram, c
         else if (!strcasecmp(e, "deck") || !strcasecmp(e, "steamdeck") || !strcasecmp(e, "steam_deck")) p = VPROF_STEAMDECK;
         else
             for (int i = 0; i < VPROF_N; i++)
-                if (!strcasecmp(e, video_profile_name(i, false))) p = i;
+                if (!strcasecmp(e, video_profile_name(i))) p = i;
     }
     int preset = profile_to_preset(p);
-    const GPreset *k = &k_gpresets[preset];
     VideoRec *r = &g_video_rec;
     r->profile = p;
     r->preset = preset;
-    r->res_mode = k->res_mode;
-    r->fps60 = k->fps60;
-    r->fps60_lock = k->fps60_lock;
-    r->aniso16 = k->aniso16;
     snprintf(r->gpu, sizeof r->gpu, "%s", gpu_name ? gpu_name : "");
     r->known = true;
-    LOG("[settings] recommended video: %s (%s, %llu GB video memory, %d threads, %d GB RAM): resolution %s, %s fps%s\n",
-        video_profile_name(p, false), r->gpu, (unsigned long long)((vram + (512ull << 20)) >> 30), threads, ram_gb,
-        res_name(r->res_mode), r->fps60 ? "60" : "30", g_settings.video_rec == VREC_AUTO ? " - applied (first start)" :
-        g_settings.video_rec == VREC_ASK ? " - offered on the start screen" : "");
+    const GPreset *k = &k_gpresets[preset];
+    LOG("[settings] video profile: %s (%s, %llu GB video memory, %d threads, %d GB RAM): resolution %s, %s fps%s\n",
+        video_profile_name(p), r->gpu, (unsigned long long)((vram + (512ull << 20)) >> 30), threads, ram_gb,
+        res_name(k->res_mode), k->fps60 ? "60" : "30", g_settings.video_rec == VREC_AUTO ? " - applied (first start)" : "");
     if (g_settings.video_rec == VREC_AUTO) {  // (the release's settings file: this PC's profile from the first start)
-        settings_video_apply_recommended();
+        graphics_preset_apply(preset);
         g_settings.video_rec = VREC_DONE;
         settings_save();
     }
-}
-
-void settings_video_apply_recommended(void) {
-    const VideoRec *r = &g_video_rec;
-    if (!r->known) return;
-    graphics_preset_apply(r->preset);
-}
-
-bool settings_video_matches_recommended(void) {
-    const VideoRec *r = &g_video_rec;
-    return r->known && preset_matches(&k_gpresets[r->preset]);
 }
 
 // World detail is five settings, its parts (world_detail_far_objects / _land / _models / _trees / _buildings; 2026-12-01 -
@@ -511,7 +494,13 @@ void settings_load(void) {
         else if (!strcmp(key, "volume")) g_settings.volume = (float)atof(val);
         else if (!strcmp(key, "reverb")) g_settings.reverb = atoi(val) != 0;
         else if (!strcmp(key, "movie_audio")) g_settings.movie_audio = atoi(val) != 0;
-        else if (!strcmp(key, "show_fps")) g_settings.show_fps = atoi(val) != 0;
+        else if (!strcmp(key, "show_fps")) { int v = atoi(val); g_settings.show_fps = v < 0 ? 0 : v > 3 ? 3 : v; }
+        else if (!strcmp(key, "menu_rect")) {
+            float r[4];
+            if (sscanf(val, "%f %f %f %f", &r[0], &r[1], &r[2], &r[3]) == 4 && r[0] >= 0 && r[0] <= 1 && r[1] >= 0 && r[1] <= 1 &&
+                r[2] > 0 && r[2] <= 1 && r[3] > 0 && r[3] <= 1)
+                memcpy(g_settings.menu_rect, r, sizeof r);
+        }
         else if (!strcmp(key, "fps60")) g_settings.fps60 = atoi(val) != 0;
         else if (!strcmp(key, "fps60_lock")) g_settings.fps60_lock = atoi(val) != 0;
         else if (!strcmp(key, "ff_speed")) { int v = atoi(val); g_settings.ff_speed = v < 2 ? 0 : v > 3 ? 3 : v; }
@@ -635,7 +624,7 @@ void settings_load(void) {
         else if (!strcmp(key, "menu_tip_seen")) g_settings.menu_tip_seen = atoi(val) != 0, tip_key = true;
         else if (!strcmp(key, "aspect_asked")) g_settings.aspect_asked = atoi(val) != 0, aspect_key = true;
         else if (!strcmp(key, "video_recommended"))
-            g_settings.video_rec = !strcmp(val, "auto") ? VREC_AUTO : !strcmp(val, "done") ? VREC_DONE : VREC_ASK, video_key = true;
+            g_settings.video_rec = !strcmp(val, "auto") ? VREC_AUTO : VREC_DONE, video_key = true;
         else if (!strcmp(key, "onedrive_kept")) g_settings.onedrive_kept = atoi(val) != 0;
         else if (!strcmp(key, "chaos_letters"))
             g_settings.chaos_letters = !strcmp(val, "off") ? CHAOS_LETTERS_OFF : !strcmp(val, "explored") ? CHAOS_LETTERS_EXPLORED : CHAOS_LETTERS_MAP;
@@ -679,7 +668,7 @@ void settings_load(void) {
     settings_world_sync();  // (a file from before the parts: world_detail is every part's level)
     if (!tip_key) g_settings.menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
     if (!aspect_key) g_settings.aspect_asked = true;  // (likewise: the aspect ratio was chosen already)
-    if (!video_key) g_settings.video_rec = VREC_ASK;  // (a file from before the recommendation: offered once, not imposed)
+    if (!video_key) g_settings.video_rec = VREC_DONE;  // (a file from before this: the player's own, not touched)
     if (g_settings.volume < 0) g_settings.volume = 0;
     if (g_settings.volume > 2) g_settings.volume = 2;
     if (!(g_settings.mouse_sens >= 0.1f && g_settings.mouse_sens <= 5)) g_settings.mouse_sens = 1.0f;
@@ -734,6 +723,9 @@ static bool write_settings(FILE *f) {
     fprintf(f, "reverb = %d\n", g_settings.reverb);
     fprintf(f, "movie_audio = %d\n", g_settings.movie_audio);
     fprintf(f, "show_fps = %d\n", g_settings.show_fps);
+    if (g_settings.menu_rect[2] > 0)
+        fprintf(f, "menu_rect = %.4f %.4f %.4f %.4f\n", g_settings.menu_rect[0], g_settings.menu_rect[1], g_settings.menu_rect[2],
+                g_settings.menu_rect[3]);
     fprintf(f, "fps60 = %d\n", g_settings.fps60);
     fprintf(f, "fps60_lock = %d\n", g_settings.fps60_lock);
     fprintf(f, "ff_speed = %d\n", g_settings.ff_speed);
@@ -833,7 +825,7 @@ static bool write_settings(FILE *f) {
     if (g_settings.tracker_filters >= 0) fprintf(f, "tracker_filters = %d\n", g_settings.tracker_filters);
     fprintf(f, "aspect_asked = %d\n", g_settings.aspect_asked);
     fprintf(f, "video_recommended = %s\n",
-            g_settings.video_rec == VREC_AUTO ? "auto" : g_settings.video_rec == VREC_DONE ? "done" : "none");
+            g_settings.video_rec == VREC_AUTO ? "auto" : "done");
     fprintf(f, "firmware_tip_seen = %d\n", g_settings.firmware_tip_seen);
     fprintf(f, "menu_tip_seen = %d\n", g_settings.menu_tip_seen);
     fprintf(f, "onedrive_kept = %d\n", g_settings.onedrive_kept);

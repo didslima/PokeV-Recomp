@@ -25,10 +25,10 @@ typedef struct {
     float gpu_pct, gpu_temp_c, gpu_power_w, gpu_clock_mhz, vram_used_mb, vram_total_mb;
 } PerfStats;
 
-void perfmon_mode(int mode);
+void perfmon_mode(int mode);  // 0 off, 1 the fps counter, 2 the detailed panel, 3 the advanced monitor
 int perfmon_get_mode(void);
-void perfmon_cycle_mode(void);
 void perfmon_set_gpu(const char *name, const uint8_t *luid, float vram_total_mb);
+void perfmon_set_gpu_ids(uint32_t vendor, uint32_t device);
 void perfmon_set_vram_used(float vram_used_mb);
 void perfmon_set_picture(uint32_t win_w, uint32_t win_h, uint32_t img_w, uint32_t img_h,
                          uint32_t scene_w, uint32_t scene_h, int scaler);

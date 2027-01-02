@@ -6,6 +6,7 @@
 #include "../../design/theme.h"
 #include "../../design/tokens.h"
 
+#include "imgui_internal.h"  // (SetKeyOwner)
 #include "imgui_impl_sdl3.h"
 #ifdef RT_METAL
 #import <ImageIO/ImageIO.h>
@@ -312,6 +313,9 @@ bool RenderHost::begin_frame(bool &out_minimized) {
         ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_HasGamepad;
     }
     ImGui::NewFrame();
+    // (holding X - Nintendo's Y, Square - is ImGui's own window switcher, a list of "(Untitled)" over the page: the button
+    // is claimed every frame, ahead of the press. A row's "?" takes it from here, option_rows.mm tip_key)
+    ImGui::SetKeyOwner(ImGuiKey_GamepadFaceLeft, ImHashStr("##no-window-switcher"), ImGuiInputFlags_LockUntilRelease);
     frame_active_ = true;
     return true;
 }

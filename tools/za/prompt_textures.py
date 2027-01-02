@@ -56,6 +56,8 @@ ap.add_argument('--shiny-sparkle', metavar='DIR', help="the sparkle over a wild 
 ap.add_argument('--tower-teams', metavar='FILE', help="its sets, instead of tools/tower/pool.txt's")
 ap.add_argument('--zukan-units', metavar='DIR', help="Scarlet / Violet's Pokédex heights / weights in the other unit "
                 'system into DIR/metric and DIR/imperial (settings units: tools/za/sv_zukan_units.py; then make nothing else)')
+ap.add_argument('--menu-font', metavar='DIR', help="the game's own text font (FOT-RodinNTLG Pro, demi-bold and bold) "
+                'into DIR as text.otf / title.otf, for the F1 menu; then make nothing else')
 ap.add_argument('--party-icons', metavar='DIR', help="the Pokémon box icons into DIR as PNG (then make nothing else)")
 ap.add_argument('--item-icons', metavar='DIR', help="the bag's icons of --items (or \"all\") into DIR as <number>.png (then make nothing else)")
 ap.add_argument('--items', default='', help='item numbers, comma separated')
@@ -91,6 +93,14 @@ def unpack(comp, size, raw):
     out = ctypes.create_string_buffer(size + 64)
     if ooz.ooz_decompress(bytes(raw), len(raw), out, size) != size: raise ValueError('ooz')
     return out.raw[:size]
+
+
+BKEY = bytes([0x49, 0x62, 0x18, 0x06])
+
+
+def bfttf_decode(d):
+    n = int.from_bytes(bytes(a ^ b for a, b in zip(d[4:8], BKEY)), 'big')
+    return bytes(d[8 + i] ^ BKEY[i % 4] for i in range(n))
 
 
 class FB:  # flatbuffers, just what the ONEPACK tables need
@@ -541,6 +551,29 @@ if args.shiny_sparkle:
     sys.exit(0)
 
 
+# ------------------------------------------------------------------ the game's text font (--menu-font)
+if args.menu_font:
+    import io
+    from fontTools.ttLib import TTFont
+    want = {'RodinNTLGPro-DB': 'text.otf', 'RodinNTLGPro-B': 'title.otf'}
+    os.makedirs(args.menu_font, exist_ok=True)
+    for ent in game_files(open_game(args.romfs[0])[0]):
+        if not 1 << 20 < ent.size < 8 << 20: continue  # (a whole text font: ~3.5 MB; ~12 s instead of every file)
+        try: d = unpack(ent.comp, ent.size, ent.raw)
+        except ValueError: continue
+        if d[:4] != b'6\xf8\x1a\x1e': continue  # (.bfttf)
+        ttf = bfttf_decode(d)
+        out = want.pop(TTFont(io.BytesIO(ttf))['name'].getDebugName(6), None)
+        if not out: continue
+        path = os.path.join(args.menu_font, out)
+        with open(path + '.new', 'wb') as f: f.write(ttf)
+        os.replace(path + '.new', path)
+        if not want: break
+    if want: sys.exit(f'menu font: not in the game files: {", ".join(want)}')
+    print('menu font: made', flush=True)
+    sys.exit(0)
+
+
 # ------------------------------------------------------------------ Tera Raid tables (--raid-tables)
 if args.raid_tables:
     import sv_raid_tables
@@ -842,14 +875,6 @@ FONT_GLYPHS = {0xE31D: 'a', 0xE31E: 'b', 0xE31F: 'x', 0xE320: 'y', 0xE321: 'l', 
                0xE324: 'zr', 0xE325: 'up', 0xE326: 'down', 0xE327: 'left', 0xE328: 'right', 0xE329: 'plus',
                0xE32A: 'minus', 0xE32E: 'up', 0xE32F: 'down', 0xE330: 'left', 0xE331: 'right', 0xE335: 'ls',
                0xE336: 'rs', 0xE338: 'lstick', 0xE339: 'rstick', 0xE33C: 'ls', 0xE33D: 'ls', 0xE33E: 'rs', 0xE33F: 'rs'}
-BKEY = bytes([0x49, 0x62, 0x18, 0x06])
-
-
-def bfttf_decode(d):
-    n = int.from_bytes(bytes(a ^ b for a, b in zip(d[4:8], BKEY)), 'big')
-    return bytes(d[8 + i] ^ BKEY[i % 4] for i in range(n))
-
-
 def bfttf_encode(magic, t):
     t = t + b'\0' * (-len(t) % 4)
     return magic + bytes(a ^ b for a, b in zip(len(t).to_bytes(4, 'big'), BKEY)) + \

@@ -1,4 +1,4 @@
-// Pokémon Scarlet & Violet: wild Pokémon appearing from farther away (F1 > Video, settings spawn_distance: 60 or 80 m; 0
+// Pokémon Scarlet & Violet: wild Pokémon appearing from farther away (F1 > Graphics, settings spawn_distance: 60 or 80 m; 0
 // the game's 40). world/data/system/object_generation_range has, for wild Pokémon, where they are created (25-40 m),
 // where they are taken away (45 m) and how many there are at once (15). The count goes up with the distance (30, 48): the
 // same 15 over a wider circle would leave the field emptier. The game reads the table once at boot, so a change applies

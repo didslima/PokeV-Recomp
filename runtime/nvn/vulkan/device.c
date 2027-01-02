@@ -304,6 +304,8 @@ static void pick_device(void) {
         }
         extern void perfmon_set_gpu(const char *name, const uint8_t *luid, float vram_total_mb);
         perfmon_set_gpu(g_vk.props.deviceName, id.deviceLUIDValid ? id.deviceLUID : NULL, (float)((double)vram / (1u << 20)));
+        extern void perfmon_set_gpu_ids(uint32_t vendor, uint32_t device);
+        perfmon_set_gpu_ids(g_vk.props.vendorID, g_vk.props.deviceID);
     }
     settings_resolve_defaults(g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
     {   // this PC's recommended video settings (settings.c): applied at the first start, offered to older settings files

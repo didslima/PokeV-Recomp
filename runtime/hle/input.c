@@ -597,7 +597,10 @@ void input_handle_event(const SDL_Event *e) {
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: {
         if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F9 && !e->key.repeat) g_debug_frame_request = 1;
-        if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F10 && !e->key.repeat) perfmon_cycle_mode();
+        // (F10 goes through Show FPS: off, on, detailed, advanced, off. The overlay follows the setting, ui/menu.mm
+        // perfmon_draw)
+        if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F10 && !e->key.repeat)
+            g_settings.show_fps = (g_settings.show_fps + 1) % 4;
         if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F12 && !e->key.repeat) g_shot_request = 1;
         if (e->key.scancode < SDL_SCANCODE_COUNT) keys_down[e->key.scancode] = e->type == SDL_EVENT_KEY_DOWN;
         uint64_t before = key_buttons;
@@ -712,6 +715,7 @@ static void record_input(uint64_t frame, uint64_t b, const int32_t st_[4]) {
 // LARECOMP_BIND_TEST="frame:pad|key:<input>:<host>,..." starts a rebind capture of <input> (bind_* name: a, zl,
 //   ls_up...) at that frame (the Controls tab shows it waiting) and presses <host> 90 frames later ("esc" cancels,
 //   "wait" lets it time out); "frame:reset:pad|key" resets to the defaults.
+// "frame:mouse:down" / "frame:mouse:up" hold and release the left button (a drag: move between the two).
 static void push_key(SDL_Scancode sc, SDL_Keymod mod, bool down) {
     SDL_Event e;
     memset(&e, 0, sizeof e);
@@ -741,7 +745,12 @@ static void test_push(uint64_t frame, unsigned long start, unsigned long len, co
         if (frame != start) return;
         float mx, my, dx = 0, dy = 0;
         SDL_GetMouseState(&mx, &my);
-        if (!strcmp(arg, "click")) {
+        if (!strcmp(arg, "down") || !strcmp(arg, "up")) {
+            const bool down = arg[0] == 'd';
+            e.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+            e.button.which = TEST_DEVICE, e.button.button = SDL_BUTTON_LEFT, e.button.down = down, e.button.clicks = 1;
+            e.button.x = mx, e.button.y = my;
+        } else if (!strcmp(arg, "click")) {
             e.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
             e.button.which = TEST_DEVICE, e.button.button = SDL_BUTTON_LEFT, e.button.down = true, e.button.clicks = 1;
             e.button.x = mx, e.button.y = my;

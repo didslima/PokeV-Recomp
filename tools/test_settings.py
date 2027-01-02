@@ -116,6 +116,17 @@ with tempfile.TemporaryDirectory() as directory:
         saved = ini.read_text()
         assert (f'rando_options = {value}\n' in saved) if value else 'rando_options' not in saved, saved
         count += 1
+    # The first start's preset ("video_recommended = auto"), by the GPU: 0 Performance, 1 Balanced, 2 Quality, 3 Ultra.
+    # The RX 9000s name their class in two digits (9070 XT was taken for a low card)
+    env = {k: v for k, v in os.environ.items() if k != 'LARECOMP_VIDEO_PROFILE'}
+    for vendor, gpu, preset in [('0x1002', 'AMD Radeon RX 9070 XT (RADV GFX1201)', 3), ('0x1002', 'AMD Radeon RX 9060 XT', 2),
+                                ('0x1002', 'AMD Radeon RX 7900 XTX', 3), ('0x1002', 'AMD Radeon RX 6600', 2),
+                                ('0x1002', 'AMD Radeon RX 6500 XT', 1), ('0x10DE', 'NVIDIA GeForce RTX 4070', 3),
+                                ('0x10DE', 'NVIDIA GeForce RTX 3060', 2)]:
+        ini = directory / 'test.ini'
+        ini.write_text('video_recommended = auto\n')
+        subprocess.run([str(exe), 'video', vendor, gpu, str(preset)], env=dict(env, LARECOMP_SETTINGS=str(ini)), check=True)
+        count += 1
     # World detail's five parts (settings.c settings_world_sync): an older file's world_detail is every part's level, the
     # buildings follow the far objects when not set, world_detail becomes the highest part; parts round-trip; values out
     # of range clamp (1-16; a part's 0 or below: not set)
