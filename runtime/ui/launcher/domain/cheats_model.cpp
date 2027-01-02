@@ -94,6 +94,11 @@ std::vector<CheatEntry> default_cheat_catalog() {
          "Share battle experience with the whole party (on by default). Turn off so only Pokémon that enter battle earn experience. Off in Nuzlocke mode unless that rule is turned off.",
          "Divide a experiência da batalha com o time inteiro (ligado por padrão). Desligue para que só os Pokémon que entram em batalha ganhem experiência. Desligado no modo Nuzlocke, a menos que essa regra seja desativada.",
          false, 0, 0, true, 0, false, false, true},
+        // XP and EV multiplier: g_settings.sv_exp_mult (runtime/hle/sv_exp_mult.c), also in F1 > Cheats. A slider, not a switch.
+        {"exp_multiplier", CHEAT_CAT_TRAINING, "XP and EV multiplier", "Multiplicador de XP e EVs",
+         "Experience and effort values (EVs) from battles, from 0.5x to 2x; 1x is the game's own. A fraction of an EV is a chance of one more, and EVs given never drop to 0. Candies and vitamins are unchanged; a Nuzlocke level cap still holds.",
+         "Experiência e effort values (EVs) das batalhas, de 0,5x a 2x; 1x é o do jogo. Uma fração de EV vira chance de ganhar mais um, e o EV que seria dado nunca cai para 0. Doces e vitaminas não mudam; o limite de nível do Nuzlocke continua valendo.",
+         false, 0, 0, true, 0, false, false, true},
         // Trade evolutions by level: g_settings.sv_trade_evo_level (runtime/hle/sv_cheats.c), also in F1 > Cheats.
         {"trade_evolution", CHEAT_CAT_GAMEPLAY, "Trade evolutions by level", "Evoluções por troca por nível",
          "Pokémon that evolve by trade evolve on level up instead; those that need an item must still be holding it.",
@@ -118,6 +123,7 @@ int cheat_icon_item(const std::string &id) {
         {"shiny_notice", 632},
         {"shiny_sparkle", 632},
         {"trade_evolution", 233},    // (Metal Coat, of Onix's and Scyther's trades: the game has no Linking Cord)
+        {"exp_multiplier", 231},     // (Lucky Egg)
         {"exp_share", 216},          // (Exp. Share: extracted from the player's own game files into cache/item_icons)
         {"iv_judge", 795},           // (Bottle Cap: IV training / judging)
     };

@@ -44,6 +44,10 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
   (`LARECOMP_SV_EVENT_WAIT=<s>`, default 20, 0 off; `docs/CRASH-DIAGNOSTICS.md`).
 - `runtime/hle/sv_iv_judge.c`: the Boxes' Judge from the start of the game, with the IVs as numbers (F1 > Cheats, off by
   default; `LARECOMP_SV_IV_JUDGE=1/0`). The save's own flag for it is never changed.
+- `runtime/hle/sv_exp_mult.c`: battle XP and EVs x0.5 to x2 (a slider; issue #320; F1 > Cheats and Cheats > Training, off by default;
+  `LARECOMP_SV_EXP_MULT=<0.5..2>`). XP: `CalcExp`'s result, through the mods' entry hook (`sv_plugin.c`). EVs: the
+  defeated Pokémon's yields as the EV function asks for them (`hle_override`; a fraction is a chance of one more, never 0 for a stat it gives); a Power item's 8 isn't multiplied.
+  Nothing recompiled. `[expmult]` log lines.
 - `runtime/hle/sv_shiny_alert.c`: Shiny Alert (issue #205; F1 > Cheats, both off by default): a synthesized chime
   (`sv_shiny_sound`, mixed by `services/audio.c`) and / or a notice (`sv_shiny_notice`), at most one in 4 s, when a wild
   spawn is generated shiny (`LARECOMP_SV_SHINY_SOUND` / `_NOTICE=1/0`). Which spawn: `sv_shiny_rate.c`'s loop count; when: the script's generate function returning
