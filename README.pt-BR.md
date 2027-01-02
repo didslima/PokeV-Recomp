@@ -45,6 +45,9 @@ escolheram.
 **Não perca um shiny:** a partir da v0.34.0, os Pokémon selvagens shiny podem brilhar, tocar um som e mostrar um aviso. As
 três opções ficam desligadas até você ligar, pelo popup da tela inicial, em **Ferramentas > Cheats** ou com **F1**.
 
+**Veja os Pokémon selvagens de mais longe:** a partir da v0.35.0, eles podem aparecer a até 80 m de você, e em maior
+número. As telas de configuração e o menu **F1** também são novos.
+
 Prefere o jogo original? Escolha **Vanilla**. Você pode mudar a opção ou selecionar recursos individuais em
 **Aprimoramentos**, na tela inicial. Os Pokémon capturados continuam no seu save se você voltar para Vanilla.
 
@@ -72,7 +75,7 @@ Rode o jogo a 2x ou 3x. Segure **Tab** ou pressione os dois analógicos do contr
 - **Gráficos melhores:** resolução maior, DLAA, FSR, XeSS, reflexos na água, oclusão de ambiente, HDR e texturas HD.
 - **Editor de Pokémon:** mude golpes, IVs, EVs, natureza, Tera Type e mais, com checagem de legalidade e backups automáticos.
   A partir da v0.32.0, ele também adiciona Pokémon a partir de arquivos de wonder card (`.wc9`) e os remove.
-  A próxima versão também aceita arquivos de Pokémon (`.pk9`, e `.pk*` antigos convertidos pelo PKHeX.Core), nas boxes
+  A partir da v0.35.0, também aceita arquivos de Pokémon (`.pk9`, e `.pk*` antigos convertidos pelo PKHeX.Core), nas boxes
   ou no time.
 - **Cheats opcionais:** itens, chance de shiny de 1/2048 a 1/64, evoluções por troca ao subir de nível e IVs exatos nas
   Caixas desde o começo do jogo. A partir da v0.32.0, também roupas, por categoria e cor.
