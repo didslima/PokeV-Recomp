@@ -280,7 +280,7 @@ static void rom_dir_path(const uint8_t *dmeta, uint32_t dsize, uint32_t dir, cha
 // only when the list doesn't have it: so the game's data.trpfd is served without the layered files' entries
 // (trpfd_unlist). A mod's own data.trpfd is never used (it's made for the mod's game version).
 // seed + optional Xbox presentation + 15 user mods + Pokédex units + Battle Tower + Area Zero's second legendary + Hisuian + shiny sparkle
-static char layer_root[22][1100];
+static char layer_root[23][1100];
 static int nlayers = -1;
 static bool trinity;  // the RomFS has arc/data.trpfd
 static uint8_t *xbox_arc;
@@ -399,6 +399,14 @@ static void sparkle_layer(void) {
     if (p) strlcpy(layer_root[nlayers++], p, sizeof *layer_root);
 }
 
+// Wild Pokémon from farther away (runtime/hle/sv_spawn_distance.c, the game's own distance by default): the object
+// generation table with their row raised. After the mods: one with a table of its own keeps it.
+static void spawn_layer(void) {
+    extern const char *sv_spawn_layer(void);
+    const char *p = sv_spawn_layer();
+    if (p) strlcpy(layer_root[nlayers++], p, sizeof *layer_root);
+}
+
 static void layer_init(void) {
     if (nlayers >= 0) return;
     nlayers = 0;
@@ -407,7 +415,7 @@ static void layer_init(void) {
     const char *seed = rando_seed_dir();
     if (seed) snprintf(layer_root[nlayers++], sizeof *layer_root, "%s/romfs", seed);
     DIR *d = opendir("mods");
-    if (!d) { units_layer(), tower_layer(), legendary_layer(), hisui_layer(), sparkle_layer(); return; }
+    if (!d) { units_layer(), tower_layer(), legendary_layer(), hisui_layer(), sparkle_layer(), spawn_layer(); return; }
     char names[15][256];
     int n = 0;
     settings_load();  // (the start screen's Mods page: mods_off, mods_order)
@@ -432,7 +440,7 @@ static void layer_init(void) {
         snprintf(layer_root[nlayers++], sizeof *layer_root, "mods/%s/romfs", names[i]);
         LOG("[fs] mod: %s\n", names[i]);
     }
-    units_layer(), tower_layer(), legendary_layer(), hisui_layer(), sparkle_layer();
+    units_layer(), tower_layer(), legendary_layer(), hisui_layer(), sparkle_layer(), spawn_layer();
 }
 
 static bool layer_file(const char *path, char *out, size_t cap) {

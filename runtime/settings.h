@@ -87,6 +87,7 @@ typedef struct {
     int world_detail;    // (not a setting of its own) the highest part's level: the game's memory is sized for it at start
     int npc_detail;      // Scarlet / Violet: town people's model detail distances times this; 0/1 the game's (hle/npc_detail.c)
     int pokemon_detail;  // Scarlet / Violet: Pokémon's model detail distances times this; 0/1 the game's (hle/npc_detail.c)
+    int spawn_distance;  // Scarlet / Violet: how far wild Pokémon appear, metres (60 / 80); 0 the game's 40 (hle/sv_spawn_distance.c)
     int anim_distance;   // Scarlet / Violet: how far moving scenery animates at full rate, times the game's 50 m; 0/1 the game's (hle/npc_detail.c)
     int people_anim_distance;  // Scarlet / Violet: how far people animate at full rate and how many at once, times the game's (24-60 m, 4 people); 0/1 the game's (hle/npc_detail.c)
     int far_blur;        // Scarlet / Violet: how far the field's distance blur reaches, times the game's (full at 5 km); 0/1 the game's, -1 off (vulkan/exec.c far_blur_copy)

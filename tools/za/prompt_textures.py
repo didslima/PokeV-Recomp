@@ -49,6 +49,8 @@ ap.add_argument('--opposite-legendary', metavar=('DIR', 'GAME'), nargs=2, help="
                 '(tools/za/sv_opposite_legendary.py): its scene, of GAME (scarlet, violet), into DIR; then make nothing else')
 ap.add_argument('--hisui-forms', metavar='DIR', help="Hisuian Pokémon in Paldea (tools/za/sv_hisui_forms.py): the encounter "
                 'table with their rows into DIR; then make nothing else')
+ap.add_argument('--spawn-distance', metavar='DIR', help="wild Pokémon from farther away (tools/za/sv_spawn_distance.py): the "
+                'game\'s generation table with their row raised, one per level, into this folder')
 ap.add_argument('--shiny-sparkle', metavar='DIR', help="the sparkle over a wild shiny Pokémon (tools/za/sv_shiny_sparkle.py): "
                 'its templates into DIR; then make nothing else')
 ap.add_argument('--tower-teams', metavar='FILE', help="its sets, instead of tools/tower/pool.txt's")
@@ -524,6 +526,17 @@ if args.hisui_forms:
     except (sv_hisui_forms.Error, ValueError, struct.error, IndexError, KeyError, OSError) as e:
         sys.exit(f'hisuian forms: {type(e).__name__}: {e}')
     print('hisuian forms: made', flush=True)
+    sys.exit(0)
+
+
+# ------------------------------------------------------------------ wild Pokémon from farther away (--spawn-distance)
+if args.spawn_distance:
+    import sv_spawn_distance
+    try:
+        sv_spawn_distance.make(open_game(args.romfs[0])[0], unpack, args.spawn_distance)
+    except (sv_spawn_distance.Error, ValueError, struct.error, IndexError, OSError) as e:
+        sys.exit(f'spawn distance: {type(e).__name__}: {e}')
+    print('spawn distance: made', flush=True)
     sys.exit(0)
 
 
