@@ -45,48 +45,55 @@ static void saved(char *out, size_t n) {
 
 int main(void) {
     // the step: 60 fps x 2 is the game's own 30 fps step; never over 50 ms, never under the frame's own time
-    assert(ff_step_ns(16666667, 1) == 16666667);
-    assert(ff_step_ns(16666667, 2) == 33333334);
-    assert(ff_step_ns(16666667, 3) == FF_STEP_MAX_NS);
-    assert(ff_step_ns(33333333, 2) == FF_STEP_MAX_NS);
-    assert(ff_step_ns(60000000, 2) == 60000000);
+    assert(ff_step_ns(16666667, 100) == 16666667);
+    assert(ff_step_ns(16666667, 200) == 33333334);
+    assert(ff_step_ns(16666667, 300) == FF_STEP_MAX_NS);
+    assert(ff_step_ns(33333333, 200) == FF_STEP_MAX_NS);
+    assert(ff_step_ns(60000000, 200) == 60000000);
+    assert(ff_step_ns(16000000, 125) == 20000000 && ff_step_ns(16000000, 275) == 44000000);
     // held / released / off
-    g_settings.ff_speed = 2;
-    ff_frame(); assert(ff_factor() == 1);
-    g_settings.ff_toggle[BIND_DEV_PAD] = true;
-    KEY(true); ff_frame(); assert(ff_factor() == 2);
-    g_settings.ff_speed = 3; ff_frame(); assert(ff_factor() == 3);
-    g_settings.ff_speed = 0; ff_frame(); assert(ff_factor() == 1);
-    g_settings.ff_speed = 2; ff_frame(); assert(ff_factor() == 2);
+    g_settings.ff_speed = 200;
+    ff_frame(); assert(ff_percent() == 100);
+    KEY(true); ff_frame(); assert(ff_percent() == 200);
+    g_settings.ff_speed = 300; ff_frame(); assert(ff_percent() == 300);
+    g_settings.ff_speed = 100; ff_frame(); assert(ff_percent() == 100);
+    g_settings.ff_speed = 200; ff_frame(); assert(ff_percent() == 200);
+    g_settings.ff_speed = 125; ff_frame(); assert(ff_percent() == 125);
+    g_settings.ff_speed = 200;
     // others in the game: stops while held, says so once per press, back 10 s after the last datagram
-    KEY(false); ff_frame(); assert(ff_factor() == 1);
-    room = true; KEY(true); ff_frame(); ff_frame(); assert(ff_factor() == 1 && notices == 1);
-    room = false; ff_frame(); assert(ff_factor() == 2);
-    ff_note_peer_data(); ff_frame(); assert(ff_factor() == 1);
-    now_ns += 9000000000ull; ff_frame(); assert(ff_factor() == 1);
-    now_ns += 2000000000ull; ff_frame(); assert(ff_factor() == 2);
-    menu = true; ff_frame(); assert(ff_factor() == 1);
-    menu = false; KEY(false); ff_frame(); assert(ff_factor() == 1);
+    KEY(false); ff_frame(); assert(ff_percent() == 100);
+    room = true; KEY(true); ff_frame(); ff_frame(); assert(ff_percent() == 100 && notices == 1);
+    room = false; ff_frame(); assert(ff_percent() == 200);
+    ff_note_peer_data(); ff_frame(); assert(ff_percent() == 100);
+    now_ns += 9000000000ull; ff_frame(); assert(ff_percent() == 100);
+    now_ns += 2000000000ull; ff_frame(); assert(ff_percent() == 200);
+    menu = true; ff_frame(); assert(ff_percent() == 100);
+    menu = false; KEY(false); ff_frame(); assert(ff_percent() == 100);
+    // the keyboard set to switch
+    g_settings.ff_key_toggle = true;
+    KEY(true); KEY(false); ff_frame(); assert(ff_percent() == 200);
+    KEY(true); KEY(false); ff_frame(); assert(ff_percent() == 100);
+    g_settings.ff_key_toggle = false;
     // the controller switches: on with a press, stays on, off with the next; not from the menu; others end it for good
-    PAD(true); ff_frame(); assert(ff_factor() == 2);
-    PAD(false); ff_frame(); assert(ff_factor() == 2);
-    menu = true; ff_frame(); assert(ff_factor() == 1); PAD(true); PAD(false);
-    menu = false; ff_frame(); assert(ff_factor() == 2);
-    PAD(true); PAD(false); ff_frame(); assert(ff_factor() == 1);
-    PAD(true); PAD(false); room = true; ff_frame(); room = false; ff_frame(); assert(ff_factor() == 1);
+    PAD(true); ff_frame(); assert(ff_percent() == 200);
+    PAD(false); ff_frame(); assert(ff_percent() == 200);
+    menu = true; ff_frame(); assert(ff_percent() == 100); PAD(true); PAD(false);
+    menu = false; ff_frame(); assert(ff_percent() == 200);
+    PAD(true); PAD(false); ff_frame(); assert(ff_percent() == 100);
+    PAD(true); PAD(false); room = true; ff_frame(); room = false; ff_frame(); assert(ff_percent() == 100);
     // both sticks, a little apart: the switch, and the game sees neither, until both are up
     assert(sticks(0, 10) == 0 && sticks(1, 10) == 0 && sticks(1, 40) == 0 && sticks(3, 10) == 0);
-    ff_frame(); assert(ff_factor() == 2);
+    ff_frame(); assert(ff_percent() == 200);
     assert(sticks(2, 500) == 0 && sticks(0, 10) == 0);
-    ff_frame(); assert(ff_factor() == 2);
+    ff_frame(); assert(ff_percent() == 200);
     assert(sticks(3, 10) == 0 && sticks(0, 200) == 0);
-    ff_frame(); assert(ff_factor() == 1);
+    ff_frame(); assert(ff_percent() == 100);
     // one alone: the game's, late by the wait when held, a press of its own when let go sooner
     assert(sticks(1, 10) == 0 && sticks(1, 100) == 1 && sticks(3, 10) == 3 && sticks(0, 10) == 0);
     assert(sticks(2, 10) == 0 && sticks(0, 30) == 2 && sticks(0, 20) == 2 && sticks(0, 40) == 0);
-    ff_frame(); assert(ff_factor() == 1);
+    ff_frame(); assert(ff_percent() == 100);
     // fast forward off, or on another button: at once
-    g_settings.ff_speed = 0; assert(sticks(1, 10) == 1 && sticks(3, 10) == 3 && sticks(0, 10) == 0); g_settings.ff_speed = 2;
+    g_settings.ff_speed = 100; assert(sticks(1, 10) == 1 && sticks(3, 10) == 3 && sticks(0, 10) == 0); g_settings.ff_speed = 200;
     // bindings: Tab, both sticks; a shared button stays the game's too; the same one again removes it
     char b[4096];
     assert(g_bind_ff[BIND_DEV_KEY] == SDL_SCANCODE_TAB && g_bind_ff[BIND_DEV_PAD] == BIND_FF_STICKS);

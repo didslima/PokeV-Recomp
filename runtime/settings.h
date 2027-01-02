@@ -158,8 +158,8 @@ typedef struct {
     char rando_seed[128];  // active randomizer seed (rando/<name>/), empty = vanilla
     char rando_options[48];  // the Randomizer tab's New seed options: a seed ID without its random part (empty = defaults)
     bool fps60_lock;  // with fps60: stays at 60 even when this PC can't hold it (slow motion below; runtime/hle/framepace.c)
-    int ff_speed;     // fast forward while its key / button is held: 0 off, 2, 3 times (runtime/hle/fast_forward.c)
-    bool ff_toggle[2];  // by BIND_DEV_* (controller, keyboard): pressed once on, again off, instead of held
+    int ff_speed;     // fast forward while its key / button is held, percent: 100 off, to 300 in steps of 25 (runtime/hle/fast_forward.c)
+    bool ff_key_toggle;  // the keyboard's key: pressed once on, again off, instead of held (a controller always is)
     bool sv_higher_shiny_rate;  // Scarlet/Violet Higher Shiny Rate legacy/global fallback (launcher: Cheats > Shiny): wild encounters only, off
     bool sv_higher_shiny_rate_violet;   // Per-game Higher Shiny Rate for Pokémon Violet (off by default)
     bool sv_higher_shiny_rate_scarlet;  // Per-game Higher Shiny Rate for Pokémon Scarlet (off by default)

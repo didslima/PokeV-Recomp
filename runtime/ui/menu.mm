@@ -1714,31 +1714,25 @@ static void tab_game(bool in_game) {
     extern bool g_za_frame_hook;
     if (!in_game || g_za_frame_hook) {  // (runtime/hle/fast_forward.c)
         opt_section(TR("Fast forward", "Avanço rápido"));
-        int ff = g_settings.ff_speed > 1 ? g_settings.ff_speed - 1 : 0;
-        const char *speeds[] = {TR("Off", "Desligado"), "2x", "3x"};
+        float ff = std::clamp(g_settings.ff_speed, 100, 300) / 100.0f;
         const bool pad = g_bind_ff[BIND_DEV_PAD] >= 0,
                    key = g_bind_ff[BIND_DEV_KEY] > 0;
         const char *kn = key ? bind_key_label(g_bind_ff[BIND_DEV_KEY]) : TR("(no key)", "(nenhuma tecla)"),
                    *pn = pad ? bind_pad_label(g_bind_ff[BIND_DEV_PAD], bind_label_family()) : TR("(no button)", "(nenhum botão)");
-        const char *how[2] = {TR("hold", "segure"), TR("press to turn on / off", "aperte para ligar / desligar")};
         static char desc[900];  // (what to press, as bound now)
         snprintf(desc, sizeof desc,
-                 TR("Controller: %s (%s)\nKeyboard: %s (%s)\n\nTo change the button: Controls > Configure inputs > "
-                    "PokeV-Recomp.\n\nIt needs a PC that reaches 60 fps: at 30 fps it gets to about 1.5x. Music and "
-                    "voices keep their speed. Off while playing with others.",
-                    "Controle: %s (%s)\nTeclado: %s (%s)\n\nPara mudar o botão: Controles > Configurar comandos > "
-                    "PokeV-Recomp.\n\nPrecisa de um PC que alcance 60 fps: a 30 fps chega a cerca de 1,5x. A música e as "
-                    "vozes mantêm a velocidade. Desligado ao jogar com outras pessoas."),
-                 pn, how[g_settings.ff_toggle[BIND_DEV_PAD]], kn, how[g_settings.ff_toggle[BIND_DEV_KEY]]);
+                 TR("Controller: %s (press to turn on / off)\nKeyboard: %s (%s)\n\nTo change the button: Controls > Configure "
+                    "inputs > PokeV-Recomp.\n\n1x is off. It needs a PC that reaches 60 fps: at 30 fps it gets to about 1.5x. "
+                    "Music and voices keep their speed. Off while playing with others.",
+                    "Controle: %s (aperte para ligar / desligar)\nTeclado: %s (%s)\n\nPara mudar o botão: Controles > "
+                    "Configurar comandos > PokeV-Recomp.\n\n1x é desligado. Precisa de um PC que alcance 60 fps: a 30 fps chega "
+                    "a cerca de 1,5x. A música e as vozes mantêm a velocidade. Desligado ao jogar com outras pessoas."),
+                 pn, kn, g_settings.ff_key_toggle ? TR("press to turn on / off", "aperte para ligar / desligar") : TR("hold", "segure"));
         const char *modes[] = {TR("Hold", "Segurar"), TR("On / off", "Ligar / desligar")};
-        if (opt_choice(TR("Speed", "Velocidade"), &ff, speeds, 3, 1, desc))
-            g_settings.ff_speed = ff ? ff + 1 : 0;
-        for (int d = 0; d < 2 && ff; d++) {
-            int m = g_settings.ff_toggle[d];
-            if (opt_choice(d == BIND_DEV_PAD ? TR("On the controller", "No controle") : TR("On the keyboard", "No teclado"), &m, modes,
-                           2, d == BIND_DEV_PAD, desc))
-                g_settings.ff_toggle[d] = m != 0;
-        }
+        if (opt_slider(TR("Speed", "Velocidade"), &ff, 1.0f, 3.0f, 0.25f, 2.0f, "%.2fx", desc))
+            g_settings.ff_speed = (int)(ff * 100 + 0.5f);
+        int m = g_settings.ff_key_toggle;  // (a controller has no choice: fast_forward.c)
+        if (opt_choice(TR("On the keyboard", "No teclado"), &m, modes, 2, 0, desc)) g_settings.ff_key_toggle = m != 0;
     }
     opt_end();
 }
@@ -3053,8 +3047,8 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     bool race = race_overlay_wanted();  // (run timer, race seed hash: race_overlay.mm)
     bool flyin = pickup_flyin_wanted() && !open;  // (a silent pickup's card)
     const bool mark = !open && !kbd && !nuz && !pro && rt_sv_nuzlocke_mark_wanted();  // (the Nuzlocke mode's, in the corner)
-    const int ff = open ? 1 : ff_factor();  // (fast forward held: its mark in the corner)
-    if (!render_needed(open, kbd, inv, trk, trkd, chaos, race, flyin) && !notice && !shiny && !nuz && !pro && !mark && ff <= 1) {
+    const int ff = open ? 100 : ff_percent();  // (fast forward held: its mark in the corner)
+    if (!render_needed(open, kbd, inv, trk, trkd, chaos, race, flyin) && !notice && !shiny && !nuz && !pro && !mark && ff <= 100) {
         if (g_inited) { pthread_mutex_lock(&q_lock); q_events.clear(); pthread_mutex_unlock(&q_lock); }
         g_ov_same = 0;  // (shown again: built afresh first)
         return;
@@ -3164,10 +3158,10 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     perfmon_draw(io.DisplaySize, scale);
     if (shiny) shiny_draw(io.DisplaySize, scale);
 
-    if (ff > 1) {  // fast forward: two triangles and the speed, top left (drawn: the font has no such sign)
+    if (ff > 100) {  // fast forward: two triangles and the speed, top left (drawn: the font has no such sign)
         ImDrawList *dl = ImGui::GetForegroundDrawList();
         char t[8];
-        snprintf(t, sizeof t, "%dx", ff);
+        snprintf(t, sizeof t, "%gx", ff / 100.0);
         ImVec2 ts = ImGui::CalcTextSize(t);
         float p = 6 * scale, h = ts.y * 0.6f, w = h * 0.85f, x = 12 * scale, y = 12 * scale, cy = y + p + ts.y / 2;
         dl->AddRectFilled(ImVec2(x, y), ImVec2(x + p * 4 + w * 2 + ts.x, y + p * 2 + ts.y), IM_COL32(0, 0, 0, 150), 6 * scale);

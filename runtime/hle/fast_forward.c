@@ -1,5 +1,5 @@
-// Fast forward: held (or switched on), the game's world runs 2x (or 3x) as fast.
-// The game steps by the frame time framepace.c hands it (rt_pla_frame_dt_ns), so it gets that time times the factor, in
+// Fast forward: held (or switched on), the game's world runs 1.25x to 3x as fast.
+// The game steps by the frame time framepace.c hands it (rt_pla_frame_dt_ns), so it gets that time times the speed, in
 // the 60 fps mode whatever the player's setting is: at 60 fps a 2x step is 33 ms, the step of the game's own 30 fps mode -
 // nothing is asked of its physics that the Switch didn't ask, and nothing needs fewer frames. A step never gets longer
 // than FF_STEP_MAX_NS (50 ms, the limit without fast forward too): a PC at 30 fps gets ~1.5x, not longer steps, which could
@@ -18,15 +18,15 @@
 
 #define FF_PEER_NS 10000000000ull
 
-static _Atomic int factor_now = 1;
+static _Atomic int percent_now = 100;
 static _Atomic uint64_t peer_at;
 
-int ff_factor(void) { return atomic_load_explicit(&factor_now, memory_order_relaxed); }
+int ff_percent(void) { return atomic_load_explicit(&percent_now, memory_order_relaxed); }
 void ff_note_peer_data(void) { atomic_store_explicit(&peer_at, plat_now_ns(), memory_order_relaxed); }
 
-uint64_t ff_step_ns(uint64_t real_ns, int factor) {
-    if (factor <= 1) return real_ns;
-    uint64_t ns = real_ns * (uint64_t)factor;
+uint64_t ff_step_ns(uint64_t real_ns, int percent) {
+    if (percent <= 100) return real_ns;
+    uint64_t ns = real_ns * (uint64_t)percent / 100;
     return ns <= FF_STEP_MAX_NS ? ns : real_ns > FF_STEP_MAX_NS ? real_ns : FF_STEP_MAX_NS;
 }
 
@@ -36,21 +36,22 @@ static bool with_others(uint64_t now) {
     return (at && (int64_t)(now - at) < (int64_t)FF_PEER_NS) || linkplay_in_room();
 }
 
-// Its key / button. A keyboard holds it (Tab, a finger to spare); on a controller both hands are busy, so by default it is
-// a switch there: once on, again off.
+// Its key / button. A keyboard holds it (Tab, a finger to spare) unless set to switch; on a controller it is always a
+// switch (once on, again off): the hands are busy, and holding both sticks down hurts.
 extern bool menu_input_captured(void);  // runtime/ui/menu.mm
 static _Atomic bool down_now[2], switched;
 void ff_input(int dev, bool down) {
     if (atomic_exchange(&down_now[dev], down) == down) return;
     LOG("[input] fast forward %s %s\n", dev == BIND_DEV_PAD ? "button" : "key", down ? "down" : "up");
-    if (down && g_settings.ff_toggle[dev] && g_settings.ff_speed > 1 && !menu_input_captured()) atomic_fetch_xor(&switched, true);
+    bool toggles = dev == BIND_DEV_PAD || g_settings.ff_key_toggle;
+    if (down && toggles && g_settings.ff_speed > 100 && !menu_input_captured()) atomic_fetch_xor(&switched, true);
 }
 void ff_switch_off(void) { switched = false; }
 RT_ON_RESET(ff_reset) { ff_switch_off(); }
 static bool ff_wanted(void) {
-    if (g_settings.ff_speed <= 1 || (!g_settings.ff_toggle[0] && !g_settings.ff_toggle[1])) switched = false;
-    if (g_settings.ff_speed <= 1 || menu_input_captured()) return false;
-    return switched || (down_now[0] && !g_settings.ff_toggle[0]) || (down_now[1] && !g_settings.ff_toggle[1]);
+    if (g_settings.ff_speed <= 100) switched = false;
+    if (g_settings.ff_speed <= 100 || menu_input_captured()) return false;
+    return switched || (down_now[BIND_DEV_KEY] && !g_settings.ff_key_toggle);
 }
 
 // Both sticks pressed at once: nobody presses them in the same instant, so the first one is kept from the game for up to
@@ -62,7 +63,7 @@ uint64_t ff_sticks(uint64_t held, uint64_t ls, uint64_t rs, uint64_t now) {
     static enum { NONE, WAIT, TAP, PASS, BOTH } st;  // (the game's polling thread only)
     static uint64_t since, first;
     held &= ls | rs;
-    if (g_bind_ff[BIND_DEV_PAD] != BIND_FF_STICKS || g_settings.ff_speed <= 1) {
+    if (g_bind_ff[BIND_DEV_PAD] != BIND_FF_STICKS || g_settings.ff_speed <= 100) {
         if (st == BOTH) ff_input(BIND_DEV_PAD, false);
         st = held ? PASS : NONE;
         return held;
@@ -95,10 +96,10 @@ uint64_t ff_sticks(uint64_t held, uint64_t ls, uint64_t rs, uint64_t now) {
 void ff_frame(void) {
     extern void menu_notice(const char *text, int seconds);  // runtime/ui/menu.mm
     static bool was_held;
-    int f = ff_wanted() ? g_settings.ff_speed : 1;
-    bool held = f > 1;
+    int f = ff_wanted() ? g_settings.ff_speed : 100;
+    bool held = f > 100;
     if (held && with_others(plat_now_ns())) {
-        f = 1;
+        f = 100;
         ff_switch_off();  // (or it would come back by itself once they left)
         if (!was_held) {
             LOG("[pace] fast forward: held, but others are playing along\n");
@@ -107,6 +108,6 @@ void ff_frame(void) {
         }
     }
     was_held = held;
-    if (f != ff_factor()) LOG("[pace] fast forward: %dx\n", f);
-    atomic_store_explicit(&factor_now, f, memory_order_relaxed);
+    if (f != ff_percent()) LOG("[pace] fast forward: %gx\n", f / 100.0);
+    atomic_store_explicit(&percent_now, f, memory_order_relaxed);
 }

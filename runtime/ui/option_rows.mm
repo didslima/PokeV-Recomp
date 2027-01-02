@@ -97,6 +97,8 @@ static int g_next_cost[3];
 static bool g_next_costed;  // (opt_cost was called: all zero is then "No cost", not silence)
 static bool g_next_switch;  // (opt_toggle: its value is drawn as a switch)
 static bool g_next_dropdown;  // (opt_dropdown: a downward mark beside the value)
+static float g_next_bar = -1;  // (opt_slider: how full its bar is, 0..1; -1: no bar)
+static float g_bar_pick = -1;  // (the mouse on the bar: where, 0..1)
 static bool g_collapsed_next, g_skip;  // (g_skip: under a folded title, rows are not drawn)
 static std::unordered_map<ImGuiID, bool> g_folded;  // (by page and title)
 static ImGuiID g_tip_id;    // the row whose tooltip X / I pinned open
@@ -239,6 +241,7 @@ void opt_section(const char *title) {
 struct RowState {
     bool clicked, hov, foc, off, mark, warn;
     int step;  // 2 (A / click), -1 / +1 (left / right) or 0
+    bool active;  // (the mouse or A held on it)
 };
 static RowState row_item(const char *label, int dup, float w, float h, const char *desc) {
     ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));  // (the row's own border shows the selection)
@@ -287,7 +290,27 @@ static RowState row_item(const char *label, int dup, float w, float h, const cha
     if (hov) g_desc_hover = desc ? desc : "", g_name_hover = label;
     if (g_desc_first.empty() && desc) g_desc_first = desc, g_name_first = label;
 
-    return RowState{clicked, hov, foc, off, mark, warn, step};
+    return RowState{clicked, hov, foc, off, mark, warn, step, ImGui::IsItemActive()};
+}
+
+// A slider's bar from x0 to x1, its knob at frac. A press of the mouse that started on it drags the knob, also past its
+// ends; that press isn't a click on the row (which would step, and wrap from the top to the bottom).
+static void slider_bar(float x0, float x1, float cy, float frac, RowState &st, bool hot, float fs) {
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const ImGuiIO &io = ImGui::GetIO();
+    const float slack = fs * 0.4f, thick = fs * 0.22f, knob = fs * 0.36f;
+    const float from = io.MouseClickedPos[0].x;
+    if (!st.off && (st.active || st.clicked) && (io.MouseDown[0] || io.MouseReleased[0]) && from >= x0 - slack && from <= x1 + slack) {
+        g_bar_pick = fminf(fmaxf((io.MousePos.x - x0) / (x1 - x0), 0), 1);
+        frac = g_bar_pick;
+        st.step = 0;
+    }
+    ImU32 full = st.off ? IM_COL32(104, 112, 132, 255) : hot ? sel_col() : IM_COL32(194, 209, 219, 255);
+    float kx = x0 + (x1 - x0) * frac;
+    dl->AddRectFilled(ImVec2(x0, cy - thick * 0.5f), ImVec2(x1, cy + thick * 0.5f), IM_COL32(255, 255, 255, st.off ? 22 : 40),
+                      thick * 0.5f);
+    dl->AddRectFilled(ImVec2(x0, cy - thick * 0.5f), ImVec2(kx, cy + thick * 0.5f), full, thick * 0.5f);
+    dl->AddCircleFilled(ImVec2(kx, cy), knob, st.off ? IM_COL32(150, 155, 170, 255) : IM_COL32(250, 250, 255, 255));
 }
 
 // A card page's section title: a row that folds its card (A / click; left folds, right opens), with a mark that
@@ -442,6 +465,8 @@ static int card_row(const char *label, int dup, const std::string &value, bool c
     const char *hint = g_next_hint;
     int cost[3] = {g_next_cost[0], g_next_cost[1], g_next_cost[2]};
     bool costed = g_next_costed, sw = g_next_switch, drop = g_next_dropdown;
+    const float bar = g_next_bar;
+    g_next_bar = -1;
     g_next_hint = NULL, g_next_switch = g_next_dropdown = g_next_costed = false;
     g_next_cost[0] = g_next_cost[1] = g_next_cost[2] = 0;
 
@@ -454,12 +479,13 @@ static int card_row(const char *label, int dup, const std::string &value, bool c
     // (the arrows line up down a card: one width for most values, more only for a long one)
     float valw = sw ? fs * 2.3f : arrows ? fmaxf(fs * 9.0f, tw + 2 * (aw + gap)) : tw;
     if (chevron || drop) valw += fs * 0.9f;
+    const float barw = bar < 0 ? 0 : fminf(fs * 8.0f, w * 0.22f), bar_room = bar < 0 ? 0 : barw + gap * 2;
     char chip[3][32];
     float chipw[3] = {}, chips = 0;
     const bool free_row = costed && !cost[0] && !cost[1] && !cost[2];
     for (int i = 0; i < 3; i++)
         if (cost[i] || (free_row && !i)) chipw[i] = chip_text(chip[i], sizeof chip[i], i, cost[i]), chips += chipw[i] + fs * 0.4f;
-    float text_max = w - indent - 2 * pad - valw - pad - chips;
+    float text_max = w - indent - 2 * pad - valw - bar_room - pad - chips;
     if (text_max < fs * 11) text_max += chips, chips = 0;  // (a narrow window: the labels go first)
     const char *name_end = ImGui::FindRenderedTextEnd(label);
     const float q_room = desc && *desc ? fs * 1.4f : 0;  // (the "?" after the name)
@@ -535,6 +561,7 @@ static int card_row(const char *label, int dup, const std::string &value, bool c
         dl->AddTriangleFilled(ImVec2(lx, cy), ImVec2(lx + aw, cy - aw * 0.75f), ImVec2(lx + aw, cy + aw * 0.75f), ac);
         dl->AddTriangleFilled(ImVec2(rx + aw, cy), ImVec2(rx, cy - aw * 0.75f), ImVec2(rx, cy + aw * 0.75f), ac);
         dl->AddText(ImVec2(lx + (valw - tw) * 0.5f, vy), val_col, value.c_str());
+        if (bar >= 0) slider_bar(lx - gap * 2 - barw, lx - gap * 2, cy, bar, st, hot, fs);
         if (st.clicked && !off && st.step) {
             float mx = ImGui::GetIO().MousePos.x;
             if (mx >= lx - gap && mx <= lx + aw + gap) st.step = -1;
@@ -543,7 +570,7 @@ static int card_row(const char *label, int dup, const std::string &value, bool c
     } else if (!value.empty()) {
         dl->AddText(ImVec2(right - tw, vy), val_col, value.c_str());
     }
-    float chx = right - valw - pad;
+    float chx = right - valw - bar_room - pad;
     for (int i = 2; i >= 0 && chips > 0; i--) {
         if (!cost[i] && !(free_row && !i)) continue;
         // (saves, no cost, low, medium, high)
@@ -581,6 +608,8 @@ static int row(const char *label, const std::string &value, bool changed, const 
         ImGui::PopID();
         return step;
     }
+    const float bar = g_next_bar;
+    g_next_bar = -1;
     g_next_hint = NULL, g_next_switch = g_next_dropdown = g_next_costed = false;
     g_next_cost[0] = g_next_cost[1] = g_next_cost[2] = 0;
     if (g_indent) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + g_indent * 28 * g_scale);  // (an option of the row above)
@@ -615,6 +644,13 @@ static int row(const char *label, const std::string &value, bool changed, const 
             else if (mx >= rx - hit && mx <= rx + aw + hit) step = 1;
         }
         right = rx - gap;
+        if (bar >= 0) {
+            float barw = fminf(fs * 8.0f, w * 0.22f), x1 = lx - gap * 1.5f;
+            RowState held = st;
+            held.step = step, held.clicked = clicked;
+            slider_bar(x1 - barw, x1, cy, bar, held, hov || foc, fs);
+            step = held.step, lx = x1 - barw - gap;
+        }
     }
     if (chevron) {  // ">", drawn (as the arrows above)
         float cw = fs * 0.2f, cy = ty + fs * 0.52f;
@@ -661,7 +697,17 @@ bool opt_choice(const char *label, int *v, const char *const *names, int n, int 
 bool opt_slider(const char *label, float *v, float lo, float hi, float step, float def, const char *fmt, const char *desc) {
     char buf[32];
     snprintf(buf, sizeof buf, fmt, *v);
+    g_next_bar = hi > lo ? fminf(fmaxf((*v - lo) / (hi - lo), 0), 1) : 0;
+    g_bar_pick = -1;
     int s = row(label, buf, fabsf(*v - def) > step * 0.01f, desc, true, true);
+    g_next_bar = -1;  // (a row that wasn't drawn)
+    if (g_bar_pick >= 0) {  // (the mouse on the bar: the nearest step)
+        float n = fminf(fmaxf(roundf((lo + g_bar_pick * (hi - lo)) / step) * step, lo), hi);
+        g_bar_pick = -1;
+        if (fabsf(n - *v) <= step * 0.01f) return false;
+        *v = n;
+        return true;
+    }
     if (!s) return false;
     float eps = step * 0.01f, n = roundf(*v / step) * step + (s == 2 ? step : s * step);
     if (s == 2 && n > hi + eps) n = lo;  // (A / click past the top wraps to the bottom; left / right stop at the ends)

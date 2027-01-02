@@ -70,7 +70,7 @@ See more of Paldea, not a stretched picture. The world fills the screen, while m
 Twice the original frame rate, with the camera, animations and menus adjusted to match.
 
 ### ⏩ Fast forward
-Run the game at 2x or 3x. Hold **Tab**, or press both sticks together on a controller.
+Run the game at 1.25x to 3x. Hold **Tab**, or press both sticks together on a controller to turn it on and off.
 
 ### And also
 

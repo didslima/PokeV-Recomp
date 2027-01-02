@@ -115,7 +115,7 @@ int32_t rt_za_frame_cfg(int32_t cfg) {
 bool rt_pla_is_60fps(void) {
     g_za_frame_hook = true;
     g_sv_frame_hook = true;
-    if (ff_factor() > 1) return true;  // (fast forward: more steps a second, not longer ones - fast_forward.c)
+    if (ff_percent() > 100) return true;  // (fast forward: more steps a second, not longer ones - fast_forward.c)
     const char *e = ENV("LARECOMP_FPS");
     if (e) return atoi(e) >= 60;
     return g_settings.fps60;
@@ -181,7 +181,7 @@ uint64_t rt_pla_frame_dt_ns(uint32_t slot, uint64_t default_ns) {
         }
     }
     g_real_dt_ns = cur_dt_ns;
-    return g_frame_dt_ns = ff_step_ns(cur_dt_ns, ff_factor());
+    return g_frame_dt_ns = ff_step_ns(cur_dt_ns, ff_percent());
 }
 
 // Scarlet / Violet's SetSlotMode (sv_patches.py _sv_slot_mode): the 60 fps mode's duration (16.67 ms, table entry 0)

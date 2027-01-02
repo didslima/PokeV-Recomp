@@ -1139,11 +1139,11 @@ static bool steady_pace(uint64_t *next, uint64_t now) {  // true: waited
     static Steady st;
     static uint32_t mhz;
     static int on = -1;
-    extern int ff_factor(void);
+    extern int ff_percent(void);
     if (on < 0) on = ENV("LARECOMP_STEADY") ? atoi(ENV("LARECOMP_STEADY")) != 0 : STEADY_DEFAULT;
     uint32_t hz = atomic_load_explicit(&g_display_mhz, memory_order_relaxed);
     if (hz != mhz) mhz = hz, st_init(&st, hz / 1000.0);
-    if (!on || !st.vsync || g_settings.fps60_lock || ff_factor() > 1) {
+    if (!on || !st.vsync || g_settings.fps60_lock || ff_percent() > 100) {
         steady_off();
         if (st.vsync) st_init(&st, hz / 1000.0);
         return false;
