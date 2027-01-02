@@ -5099,22 +5099,28 @@ static void gmem_window_init(void) {
 #ifdef __linux__
     small |= g_vk.props.vendorID == 0x1002;
 #endif
-    gmem_window = w ? strtoull(w, NULL, 10) << 20 : small ? 256ull << 20 : 0;
+    bool sim = w && !strcmp(w, "auto");  // (tests: the default of a GPU with a window, on any GPU)
+    gmem_window = w && !sim ? strtoull(w, NULL, 10) << 20 : small || sim ? 256ull << 20 : 0;
 }
+static pthread_once_t gmem_window_once = PTHREAD_ONCE_INIT;  // (the translator and the render thread - run_queued_now - both ask)
+static bool gmem_window_auto(void) { const char *w = ENV("LARECOMP_VK_GMEM_WINDOW"); return !w || !strcmp(w, "auto"); }
 // A game with a heap besides the physical window (seen in another game on this runtime) spreads its storage buffers lower: its glyph
 // instances 450 KB below the top 256 MB, its exposure's compute buffers ~790 MB below the top - read as zero outside
 // the window (no dialogue text, every character overexposed). It gets the top 1 GB (unless LARECOMP_VK_GMEM_WINDOW
 // says otherwise). Not the whole pool: the import makes the driver keep all of it resident, and the whole 3.2 GB on a
 // 7.4 GB machine pushed the rest into swap - vkQueueSubmit2 stalled 20-30 s, twice in half an hour of play.
 // Pokémon Scarlet / Violet, with no heap at all, needs the same: with 256, 512 and 768 MB its characters, trees and
-// text weren't drawn (Radeon 610M, the first field), with 1 GB everything is.
+// text weren't drawn (Radeon 610M, the first field), with 1 GB everything is. That is with the game's own memory: what
+// kernel.c extra_memory adds (People shown, World detail) goes on top of it, and its graphics data then lie up to ~1260
+// MB below the top - no text, people, Pokémon or trees again (issues #315, #321; hidden where the GPU overlap is on, as
+// its copies of the text's data lie in the ring at the top). So the window grows by the same amount.
 static bool pool_window(uint64_t *lo, uint64_t *len);  // (below: the game's pool as driver memory)
 static void gmem_window_get(uint64_t *lo, uint64_t *len) {
     if (pool_window(lo, len)) return;  // (nothing to check again there: all of it)
-    static pthread_once_t once = PTHREAD_ONCE_INIT;  // (the translator and the render thread - run_queued_now - both ask)
-    pthread_once(&once, gmem_window_init);
+    extern uint64_t kernel_extra_memory(void);
+    pthread_once(&gmem_window_once, gmem_window_init);
     uint64_t w = gmem_window;
-    if (w && w < (1ull << 30) && !ENV("LARECOMP_VK_GMEM_WINDOW")) w = 1ull << 30;
+    if (w && w < (1ull << 30) && gmem_window_auto()) w = (1ull << 30) + kernel_extra_memory();
     if (!w || !gwin()->phys || gwin_max <= w) { *lo = 0; *len = gwin_max; return; }
     *lo = (gwin_max - w) & ~0xFFFFFull;
     *len = gwin_max - *lo;
@@ -5460,10 +5466,13 @@ mapped:;
 // by the kernel (svcMapPhysicalMemory) before the game gets the range, so nothing is in it yet; true: [addr, addr +
 // *mapped) is the driver's mapping, zeroed, with room behind the game's part for the storage copies' ring (gwin_pick).
 // Where it can't be, the import as before (gmem_window_get: 1 GB on AMD).
-// By default on dedicated GPUs with RADV, where the driver's system memory heap is at least twice the pool (it is half
-// the RAM or so, and all of the pool is held in memory once the GPU uses it); LARECOMP_VK_HEAP_DMABUF=0 off, =1 on
-// integrated GPUs and other drivers with placed maps too, and wherever that heap just holds the pool.
+// By default on dedicated GPUs with RADV, where the driver's system memory heap holds the pool and 3 GB more (it is half
+// the RAM or so, and all of the pool is held in memory once the GPU uses it. Twice the pool, as this asked before, is
+// the same at the game's own 3.2 GB, but with kernel.c extra_memory's 4 GB a PC with 16 GB fell just short of it: back
+// on the import, issue #315); LARECOMP_VK_HEAP_DMABUF=0 off, =1 on integrated GPUs and other drivers with placed maps
+// too, and wherever that heap just holds the pool.
 static VkBuffer pool_buf;
+#define POOL_SPARE (3ull << 30)
 static VkDeviceMemory pool_mem;
 static uint64_t pool_base, pool_size;
 bool backend_guest_pool(uint64_t addr, uint64_t size, uint64_t *mapped) {
@@ -5491,9 +5500,9 @@ bool backend_guest_pool(uint64_t addr, uint64_t size, uint64_t *mapped) {
     int type = -1;
     for (uint32_t i = 0; i < mp.memoryTypeCount && type < 0; i++)
         if ((req.memoryTypeBits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & want) == want &&
-            mp.memoryHeaps[mp.memoryTypes[i].heapIndex].size >= (e ? 1 : 2) * want_size) type = (int)i;
+            mp.memoryHeaps[mp.memoryTypes[i].heapIndex].size >= want_size + (e ? 0 : POOL_SPARE)) type = (int)i;
     const char *why = NULL;
-    if (type < 0) why = e ? "no cached system memory heap that holds it" : "no cached system memory heap of twice its size";
+    if (type < 0) why = e ? "no cached system memory heap that holds it" : "no cached system memory heap with 3 GB more than that";
     else if (req.size != want_size) why = "the allocation would have another size";
     else {
         VkMemoryDedicatedAllocateInfo ded = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .buffer = buf};
@@ -5604,6 +5613,39 @@ void backend_guest_heap_prepare(void) {
     gmem_userptr = true;
     plat_write_tracking_off(gc_lazy ? "the guest heap is imported in userptr chunks" : "the guest heap is a userptr import");
 #endif
+}
+
+// Whether the game can have `extra` more memory than its own (kernel.c extra_memory, asked before the game starts) and
+// the GPU still see all of its graphics data. Yes where the whole window is imported. With a window of it
+// (gmem_window_get): on Linux the import's cost goes with its size (~20 ms a frame for each GB on an RX 9070 XT), so
+// only where the pool will be the driver's memory (backend_guest_pool) and there is no import; on Windows where the
+// system memory the driver may take holds the larger window.
+bool backend_extra_memory_fits(uint64_t extra) {
+    if (!g_vk.phys) return true;
+    pthread_once(&gmem_window_once, gmem_window_init);
+    if (!gmem_window || !gmem_window_auto()) return true;
+    VkPhysicalDeviceMemoryProperties mp;
+    vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &mp);
+    uint64_t room = 0;
+#ifdef __linux__
+    const char *e = ENV("LARECOMP_VK_HEAP_DMABUF");
+    bool pool = e ? atoi(e) != 0 : strstr(g_vk.props.deviceName, "RADV") && g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    if (!pool || !g_vk.map_placed) return false;
+    const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+    const uint64_t need = (3221ull << 20) + extra + (e ? 0 : POOL_SPARE);  // (the game's pool and the copies' ring)
+#else
+    const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+    const uint64_t need = (1ull << 30) + extra + (512ull << 20);
+#endif
+    for (uint32_t i = 0; i < mp.memoryTypeCount; i++) {
+        const VkMemoryHeap *h = &mp.memoryHeaps[mp.memoryTypes[i].heapIndex];
+        if ((mp.memoryTypes[i].propertyFlags & want) != want) continue;
+#ifndef __linux__
+        if (h->flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) continue;  // (an import is system memory)
+#endif
+        if (h->size > room) room = h->size;
+    }
+    return room >= need;
 }
 
 static uint64_t gmem_tried;  // heap size the import was last attempted for (gmem_info imports / re-imports)
