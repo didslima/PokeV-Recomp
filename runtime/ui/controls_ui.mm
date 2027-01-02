@@ -1,8 +1,8 @@
 // The settings' Controls tab (in game: menu.mm; start screen: launcher.mm, both through menu_tabs_draw), in option rows
-// (runtime/ui/option_rows.h), and its Configure inputs page for the bindings (runtime/input_bind.h): DEVICE and the
-// categories on the left, the chosen category's bindings on the right. A on a category moves the cursor to its
-// bindings; A on a binding waits for the new button / key (Esc or 5 s without a press cancels; a button already in
-// use swaps over); B goes back a step (bindings -> categories -> the tab). Drawn in whichever ImGui context is current.
+// (runtime/ui/option_rows.h), and its Configure inputs page for the bindings (runtime/input_bind.h): Back, the device,
+// and every category's bindings in one column, each under a title that folds it. A on a binding waits for the new
+// button / key (Esc or 5 s without a press cancels; a button already in use swaps over); Back, B or Esc return to the
+// tab. Drawn in whichever ImGui context is current.
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -73,6 +73,7 @@ static int slot_cat(int slot) {
 static void stick_mouse_rows() {
     bool changed = false;
     opt_section(TR("Sticks", "Analógicos"));
+    opt_hint(TR("How far a stick moves before it counts.", "Quanto o analógico se move até contar."));
     changed |= opt_slider(TR("Dead zone", "Zona morta"), &g_settings.stick_deadzone, 0.0f, 40.0f, 1.0f, 15.0f, "%.0f%%",
                           TR("A stick nearer the centre than this counts as released. Raise it if something moves on "
                              "its own with the controller untouched (the map's magnifier, the camera); lower it if small "
@@ -87,6 +88,7 @@ static void stick_mouse_rows() {
                                      TR("20 degrees", "20 graus"), TR("25 degrees", "25 graus")};
         int cur = 0;
         for (int i = 0; i < 5; i++) if (g_settings.rstick_snap == deg[i]) cur = i;
+        opt_hint(TR("Keeps the camera from tilting sideways.", "Evita a câmera inclinar ao girar."));
         if (opt_choice(TR("Snap to axis", "Encaixar no eixo"), &cur, names, 5, 0,
                        TR("Turning the camera sideways with the stick tilts it a little up or down when the stick isn't "
                           "pushed exactly sideways. Within this angle of an axis the stick counts as on it (15-20 degrees "
@@ -102,6 +104,7 @@ static void stick_mouse_rows() {
     {
         const char *const modes[] = {TR("Off", "Desligado"), TR("Hold the right button", "Segurando o botão direito"),
                                      TR("Always", "Sempre")};
+        opt_hint(TR("Turn the camera with the mouse.", "Gire a câmera com o mouse."));
         changed |= opt_choice(TR("Camera", "Câmera"), &g_settings.mouse_camera, modes, 3, MOUSE_CAM_CAPTURED,
                               TR("Always: while you play, the cursor is hidden and moving the mouse turns the camera; F1 or "
                                  "Esc (the menu) or switching windows gives the cursor back. The mouse buttons below work "
@@ -169,13 +172,12 @@ static int list_devices(Device *d, int cap) {
 
 // ------------------------------------------------------------------ state
 static bool g_sub;                 // on the Configure inputs page
-static int g_cat = CAT_BUTTONS;    // the category shown on the right
+static int g_cat = CAT_BUTTONS;    // the category the test hook (or a capture started elsewhere) goes to
 static bool g_dev_pad = true;      // the device chosen: a controller (g_dev_id) or the keyboard
 static SDL_JoystickID g_dev_id;
-static bool g_in_right;            // the cursor is on a binding (last frame)
 static int g_last_frame = -10;     // (a frame without this tab: the page starts over)
 static int g_back_frame = -10;     // the frame B / Esc went back a step here (the menu mustn't close on it)
-enum { FOCUS_NONE, FOCUS_CONFIGURE, FOCUS_DEVICE, FOCUS_CAT, FOCUS_RIGHT };
+enum { FOCUS_NONE, FOCUS_CONFIGURE, FOCUS_DEVICE, FOCUS_CAT, FOCUS_RIGHT };  // (FOCUS_CAT / _RIGHT: a category's first binding)
 static int g_focus;                // put the cursor on this row when it's drawn
 
 // B / Esc this frame went back a step on the Configure inputs page (menu.mm / launcher.mm: don't close too)
@@ -184,6 +186,7 @@ extern "C" bool controls_ui_took_back(void) { return g_back_frame == ImGui::GetF
 static void take_focus(int want) {  // (right after the row: it's the last item)
     if (g_focus != want) return;
     g_focus = FOCUS_NONE;
+    if (!ImGui::GetItemID()) return;  // (a folded group drew no row: SetFocusID asserts on that)
     ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
     ImGui::SetNavCursorVisible(true);
     ImGui::SetScrollHereY(0.3f);
@@ -221,7 +224,11 @@ static void watch_results(int fam, char *msg, size_t cap) {
     }
 }
 
-static bool nav_on_item(void) { return ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible; }
+static void leave_configure(char *msg) {
+    g_back_frame = ImGui::GetFrameCount();
+    bind_capture_cancel();
+    g_sub = false, g_focus = FOCUS_CONFIGURE, msg[0] = 0;
+}
 
 static void configure_inputs(float scale) {
     Device devs[9] = {};
@@ -235,37 +242,33 @@ static void configure_inputs(float scale) {
     int cd, cs, ms;
     bind_capture_active(&cd, &cs, &ms);
     static char msg[160];
+    static int msg_cat;  // (a swap is said under the group of the binding that was set)
     watch_results(fam, msg, sizeof msg);
+    if (cd >= 0) msg_cat = slot_cat(cs);
 
-    // B / Esc: from the bindings back to their category, from the categories back to the tab (a capture takes Esc and
-    // every controller button itself: runtime/hle/bindings.c)
+    // B / Esc: back to the tab (a capture takes Esc and every controller button itself: runtime/hle/bindings.c)
     if (cd < 0 && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))) {
-        g_back_frame = ImGui::GetFrameCount();
-        if (g_in_right) g_focus = FOCUS_CAT;
-        else { g_sub = false, g_focus = FOCUS_CONFIGURE, msg[0] = 0; return; }  // (the tab is drawn instead)
+        leave_configure(msg);
+        return;  // (the tab is drawn instead)
     }
-    // Left on a binding: back to its category too
-    if (g_in_right && cd < 0 && (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft) || ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ||
-                                 ImGui::IsKeyPressed(ImGuiKey_GamepadLStickLeft)))
-        g_focus = FOCUS_CAT;
 
+    if (opt_back(TR("Back", "Voltar"), TR("Configure inputs", "Configurar comandos"))) {  // (above the list: stays put)
+        leave_configure(msg);
+        return;
+    }
+    opt_cards_next();
     opt_begin("##configure", scale);
-    opt_section(TR("Configure inputs", "Configurar comandos"));
+    opt_open_next();  // (the cursor starts on it)
+    opt_section(TR("Device", "Dispositivo"));
     const char *names[9];
     for (int i = 0; i < nd; i++) names[i] = devs[i].name;
     int ndi = di;
+    opt_hint(TR("Whose buttons you are setting.", "De quem são os botões que você está definindo."));
     if (opt_choice(TR("Device", "Dispositivo"), &ndi, names, nd, di, NULL)) {
         bind_capture_cancel();
         g_dev_pad = devs[ndi].pad, g_dev_id = devs[ndi].id, msg[0] = 0;
     }
     take_focus(FOCUS_DEVICE);
-    for (int c = 0; c < N_CAT; c++) {
-        if (g_in_right && c == g_cat) opt_mark_next();
-        bool open = opt_link(cat_name(c), NULL);
-        if (c == g_cat) take_focus(FOCUS_CAT);
-        if (nav_on_item() && g_cat != c) g_cat = c, msg[0] = 0;  // (moving down the list shows each)
-        if (open) { if (g_cat != c) msg[0] = 0; g_cat = c, g_focus = FOCUS_RIGHT; bind_capture_cancel(); }
-    }
     if (bind_is_default(dev)) opt_disable_next();
     if (opt_action(TR("Restore default controls", "Voltar os comandos ao padrão"), "",
                    g_dev_pad ? TR("Puts every controller button back to its default.", "Volta cada botão do controle ao padrão.")
@@ -273,20 +276,13 @@ static void configure_inputs(float scale) {
         bind_capture_cancel();
         bind_reset(dev);
     }
-    // (the cursor or the mouse on a row with a description: it shows on the right instead of the bindings)
-    bool desc_right = (ImGui::IsItemHovered() || nav_on_item()) && g_focus != FOCUS_RIGHT;
-    opt_split();
-    if (desc_right) {
-        opt_desc_text();
-        g_in_right = false;
-    } else {
+    for (int c = 0; c < N_CAT; c++) {
         Bind rows[16];
-        int n = cat_rows(g_cat, g_dev_pad, rows);
-        opt_section(cat_name(g_cat));
-        bool in_right = false;
+        int n = cat_rows(c, g_dev_pad, rows);
+        opt_section(cat_name(c));
         for (int i = 0; i < n; i++) {
             const Bind &b = rows[i];
-            if (b.section) opt_section(b.section);
+            if (b.section) opt_note(b.section, false);
             bool waiting = cd == dev && cs == b.slot;
             char val[64];
             if (waiting) snprintf(val, sizeof val, "%s...  %d", g_dev_pad ? TR("Press a button", "Aperte um botão")
@@ -303,44 +299,35 @@ static void configure_inputs(float scale) {
             ImGui::PushID(b.slot);
             bool hit = opt_action(b.label, val, NULL, true, waiting || !bind_is_default_slot(dev, b.slot));
             ImGui::PopID();
-            if (i == 0) take_focus(FOCUS_RIGHT);
-            if (ImGui::IsItemFocused()) in_right = true;
+            if (i == 0 && c == g_cat) take_focus(FOCUS_CAT), take_focus(FOCUS_RIGHT);
             if (waiting && !ImGui::IsItemVisible()) ImGui::SetScrollHereY(0.5f);  // (a capture started by a test hook)
             if (hit) {
                 if (waiting) bind_capture_cancel();
                 else { msg[0] = 0; bind_capture_begin(dev, b.slot); }
             }
         }
-        g_in_right = in_right;
-        if (cd == dev) ImGui::TextDisabled("%s", TR("Esc cancels.", "Esc cancela."));
-        else if (msg[0]) ImGui::TextDisabled("%s", msg);
-        if (g_cat == CAT_EXTRA) {
-            ImGui::PushTextWrapPos(0);
-            ImGui::TextDisabled("%s", TR("Hold or switch: Game tab. Choose its current button again to remove it. In red: a game input uses it too, and "
-                                         "both happen.",
-                                         "Segurar ou alternar: aba Jogo. Escolha o botão atual de novo para remover. Em vermelho: um comando do jogo também "
-                                         "usa o botão, e os dois acontecem."));
-            ImGui::PopTextWrapPos();
-        }
-        if (devs[di].hides) {  // (a press of L4 does nothing at all there: nothing else would tell the player why)
-            ImGui::Spacing();
-            ImGui::PushTextWrapPos(0);
-            ImGui::TextUnformatted(TR("L4 and R4: this 8BitDo controller is in Xbox mode, which doesn't send them. To use them, hold "
-                                      "Home + B until it turns off, then hold Home + B again to turn it on (with a cable: hold B "
-                                      "while plugging it in). Home + X goes back to Xbox mode.",
-                                      "L4 e R4: este controle 8BitDo está no modo Xbox, que não envia esses botões. Para usá-los, "
-                                      "segure Home + B até ele desligar e segure Home + B de novo para ligar (com cabo: segure B ao "
-                                      "conectar). Home + X volta ao modo Xbox."));
-            ImGui::PopTextWrapPos();
-        }
+        if (cd == dev && slot_cat(cs) == c) opt_note(TR("Esc cancels.", "Esc cancela."), false);
+        else if (msg[0] && msg_cat == c) opt_note(msg, false);
+        if (c == CAT_EXTRA)
+            opt_note(TR("Hold or switch: Game tab. Choose its current button again to remove it. In red: a game input uses it too, and "
+                        "both happen.",
+                        "Segurar ou alternar: aba Jogo. Escolha o botão atual de novo para remover. Em vermelho: um comando do jogo também "
+                        "usa o botão, e os dois acontecem."), false);
     }
-    opt_split_end();
+    if (devs[di].hides)  // (a press of L4 does nothing at all there: nothing else would tell the player why)
+        opt_note(TR("L4 and R4: this 8BitDo controller is in Xbox mode, which doesn't send them. To use them, hold "
+                    "Home + B until it turns off, then hold Home + B again to turn it on (with a cable: hold B "
+                    "while plugging it in). Home + X goes back to Xbox mode.",
+                    "L4 e R4: este controle 8BitDo está no modo Xbox, que não envia esses botões. Para usá-los, "
+                    "segure Home + B até ele desligar e segure Home + B de novo para ligar (com cabo: segure B ao "
+                    "conectar). Home + X volta ao modo Xbox."), true);
+    opt_end();
 }
 
 // ------------------------------------------------------------------ the tab
 extern "C" void controls_tab_draw(float scale) {
     int frame = ImGui::GetFrameCount();
-    if (frame - g_last_frame > 1) g_sub = false, g_focus = FOCUS_NONE, g_in_right = false;  // (back on the tab)
+    if (frame - g_last_frame > 1) g_sub = false, g_focus = FOCUS_NONE;  // (back on the tab)
     g_last_frame = frame;
     // (test) LARECOMP_CONTROLS_SUB=<buttons|triggers|sticks|dpad|extra>[:right][:key]: on that page, the cursor on the category
     // (right: on its first binding; key: the keyboard's) - for a few frames, past the menu putting it on the tab bar
@@ -367,17 +354,20 @@ extern "C" void controls_tab_draw(float scale) {
         if (g_sub) return;
     }
 
+    opt_cards_next();
     opt_begin("##controls", scale);
     opt_section(TR("Inputs", "Comandos"));
+    opt_hint(TR("Change which button or key does what.", "Mude o que cada botão ou tecla faz."));
     if (opt_link(TR("Configure inputs", "Configurar comandos"),
                  TR("Choose the buttons and keys for the game. The menu always opens with F1, Esc, Home or Back + Start, "
                     "so no binding can lock you out.",
                     "Escolha os botões e as teclas do jogo. O menu sempre abre com F1, Esc, Home ou Back + Start, então "
                     "nenhum comando deixa você preso fora dele."))) {
         pick_device(keyboard_pressed());
-        g_sub = true, g_focus = FOCUS_DEVICE, g_in_right = false;
+        g_sub = true, g_focus = FOCUS_DEVICE;
     }
     take_focus(FOCUS_CONFIGURE);
+    opt_hint(TR("Controllers work with another window in front.", "O controle funciona com outra janela na frente."));
     if (opt_toggle(TR("Allow background inputs", "Comandos em segundo plano"), &g_settings.bg_input, false,
                    TR("Controllers keep working while another window is in front. macOS may ask for Input Monitoring "
                       "permission.", "Os controles continuam funcionando com outra janela na frente. O macOS pode pedir a "
@@ -392,6 +382,7 @@ extern "C" void controls_tab_draw(float scale) {
     }
 
     opt_section(TR("Controller", "Controle"));
+    opt_hint(TR("The controller shakes with the game.", "O controle vibra com o jogo."));
     opt_toggle(TR("Rumble", "Vibração"), &g_settings.rumble, true, TR("Controller vibration.", "A vibração do controle."));
     if (g_settings.rumble) {
         static const char *const pct[] = {"25%", "50%", "75%", "100%"};
@@ -409,6 +400,7 @@ extern "C" void controls_tab_draw(float scale) {
         char autol[64];  // (what Auto stands for now: bind_prompts_auto, the same rule as runtime/hle/pl.c)
         const char *names[] = {autol, "Nintendo", "Xbox", "PlayStation", TR("Keyboard", "Teclado"), "Steam Deck"};
         snprintf(autol, sizeof autol, TR("Auto (%s)", "Auto (%s)"), names[bind_prompts_auto()]);
+        opt_hint(TR("Which buttons the game draws.", "Quais botões o jogo desenha."));
         opt_choice(TR("Button icons", "Ícones dos botões"), &g_settings.prompts, names, 6, PROMPTS_AUTO,
                    TR("The button icons the game shows. Auto: the connected controller's (the keyboard's with none). "
                       "Applies from the next start.",
@@ -419,6 +411,7 @@ extern "C" void controls_tab_draw(float scale) {
         const char *const names[] = {TR("Nintendo (A on the right)", "Nintendo (A à direita)"),
                                      TR("Xbox (A at the bottom)", "Xbox (A embaixo)"), TR("Custom", "Personalizado")};
         int v = bind_face_layout();
+        opt_hint(TR("Where A, B, X and Y sit on your controller.", "Onde ficam A, B, X e Y no seu controle."));
         if (opt_choice(TR("A / B / X / Y layout", "Layout de A / B / X / Y"), &v, names, v == FACE_CUSTOM ? 3 : 2, FACE_SWITCH,
                        TR("Where the controller's A, B, X and Y are, all four at once. Nintendo: also for a controller with "
                           "Nintendo's letters that the system takes for an Xbox one (8BitDo). Button icons only chooses the "
@@ -431,11 +424,13 @@ extern "C" void controls_tab_draw(float scale) {
             launcher_prompts_refresh();  // (the icons name what the bindings press: as after a capture)
         }
     }
+    opt_hint(TR("While ZL is held, moves go by position.", "Com ZL segurado, os golpes seguem a posição."));
     opt_toggle(TR("Battle moves by position", "Golpes por posição"), &g_settings.battle_abxy_position, false,
                TR("While ZL is held, the controller's A / B / X / Y go by position (the Switch's A on the right), so each "
                   "move is on the button where the game draws it. The rest of the game keeps your bindings.",
                   "Com ZL segurado, o A / B / X / Y do controle valem pela posição (o A do Switch fica à direita), então cada "
                   "golpe fica no botão onde o jogo desenha ele. O resto do jogo mantém os seus comandos."));
+    opt_hint(TR("Moves drawn on your own buttons.", "Golpes desenhados nos seus botões."));
     opt_toggle(TR("Xbox attack layout", "Layout de golpes Xbox"), &g_settings.xbox_attack_layout, false,
                TR("Place battle moves at their bound controller buttons without changing controls. Prepared automatically. "
                   "Leave Battle moves by position off. Restart after changing this option or bindings.",
@@ -443,6 +438,7 @@ extern "C" void controls_tab_draw(float scale) {
                   "Deixe Golpes por posição desligado. Reinicie após mudar esta opção ou os comandos."));
     {
         const char *const names[] = {TR("Game layout", "Layout do jogo"), TR("Controller convention", "Padrão do controle")};
+        opt_hint(TR("Which button confirms in this menu.", "Qual botão confirma neste menu."));
         opt_choice(TR("Confirm button", "Botão de confirmar"), &g_settings.menu_confirm, names, 2, MENU_CONFIRM_CONTROLLER,
                    TR("Which button confirms in PokeV-Recomp's menus.", "Qual botão confirma nos menus do PokeV-Recomp."));
     }

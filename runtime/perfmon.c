@@ -16,6 +16,12 @@
 #include <cpuid.h>
 #endif
 
+#ifdef __linux__
+#include <dirent.h>
+#include <dlfcn.h>
+#include <unistd.h>
+#endif
+
 #include "perfmon.h"
 #include "settings.h"
 #include "rt.h"
@@ -25,7 +31,7 @@
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
 static PerfStats g_stats;
-static int g_mode = 0;   // 0 off, 1 fps, 2 full
+static int g_mode = 0;   // 0 off, 1 fps, 2 detailed, 3 advanced (ui/menu.mm perfmon_draw)
 
 // ---- Frametime history & lows
 static float g_ring[PERF_HISTORY];
@@ -48,6 +54,7 @@ static char g_gpu_name_cfg[96];
 static uint8_t g_gpu_luid_cfg[8];
 static int g_gpu_luid_ok;
 static float g_vram_total_cfg = -1;
+static unsigned g_gpu_pci_vendor, g_gpu_pci_device;  // (the PCI IDs: which sensor is the game's GPU, on Linux)
 static float g_vram_used_vk = -1;
 
 static uint64_t now_ns(void) {
@@ -70,6 +77,12 @@ void perfmon_set_gpu(const char *name, const uint8_t *luid, float vram_total_mb)
     g_gpu_luid_ok = (luid != NULL);
     if (luid) memcpy(g_gpu_luid_cfg, luid, 8);
     g_vram_total_cfg = vram_total_mb > 0 ? vram_total_mb : -1;
+    pthread_mutex_unlock(&g_lock);
+}
+
+void perfmon_set_gpu_ids(uint32_t vendor, uint32_t device) {
+    pthread_mutex_lock(&g_lock);
+    g_gpu_pci_vendor = vendor, g_gpu_pci_device = device;
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -179,10 +192,11 @@ static void counters_summary(PerfStats *s, uint64_t now) {
     g_win.replay = g_win.gpu = g_win.pipe = g_win.xlate = g_win.tex_up = 0;
 }
 
-#ifdef _WIN32
-// ---- NVML (NVIDIA Dynamic Loader)
 typedef struct { unsigned gpu, memory; } NvmlUtil;
 typedef struct { unsigned long long total, free, used; } NvmlMem;
+
+#ifdef _WIN32
+// ---- NVML (NVIDIA Dynamic Loader)
 static struct {
     int tried, ok;
     HMODULE lib;
@@ -380,6 +394,202 @@ static void machine_clear(PerfStats *s) {
     s->gpu_pct = s->gpu_temp_c = s->gpu_power_w = s->gpu_clock_mhz = s->vram_used_mb = s->vram_total_mb = -1;
 }
 
+#ifdef __linux__
+// ---- The machine's readings on Linux (Windows' are above). The processor and the memory from /proc, the CPU's heat from
+// the kernel's hwmon files. The GPU is the one the game renders on (a desktop processor's own graphics would answer for
+// the card otherwise): NVIDIA's driver has no files and is asked through NVML, AMD's are sysfs files. An Intel GPU gives
+// its heat alone (its driver counts the load in perf events only).
+static struct {
+    int cpu_tried, gpu_tried;
+    char cpu_temp[600];                                    // temp1_input: thousandths of a degree
+    char gpu_temp[600], gpu_power[600], gpu_clock[600];    // (hwmon: power in microwatts, clock in Hz)
+    char gpu_load[600], vram_used[600], vram_total[600];   // (amdgpu: percent, bytes)
+    void *nv_dev;
+    int (*nv_temp)(void *, int, unsigned *);
+    int (*nv_util)(void *, NvmlUtil *);
+    int (*nv_mem)(void *, NvmlMem *);
+    int (*nv_power)(void *, unsigned *);
+    int (*nv_clock)(void *, int, unsigned *);
+    unsigned long long total, idle, game;                  // (CPU ticks at the last sample)
+} lx;
+
+static int lx_line(const char *path, char *out, size_t n) {
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    int ok = fgets(out, (int)n, f) != NULL;
+    fclose(f);
+    if (ok) out[strcspn(out, "\n")] = 0;
+    return ok;
+}
+
+// the number a file holds; -1: no file, or it can't be read now (a card asleep)
+static double lx_number(const char *path) {
+    char text[32];
+    return path[0] && lx_line(path, text, sizeof text) ? atof(text) : -1;
+}
+
+// the "<key>: <n> kB" line of a /proc file, in MB
+static float lx_kb_as_mb(const char *path, const char *key) {
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    char line[160];
+    float mb = -1;
+    const size_t len = strlen(key);
+    while (mb < 0 && fgets(line, sizeof line, f))
+        if (!strncmp(line, key, len)) mb = (float)(strtoull(line + len, NULL, 10) / 1024.0);
+    fclose(f);
+    return mb;
+}
+
+static void lx_file(char *out, size_t n, const char *dir, const char *name) {
+    char path[600];
+    snprintf(path, sizeof path, "%s/%s", dir, name);
+    if (!access(path, R_OK)) snprintf(out, n, "%s", path);
+}
+
+// The first hwmonN folder under dir with a temperature and called one of names (NULL: any)
+static void lx_find_hwmon(const char *dir, const char *const *names, char *out, size_t n) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+    for (struct dirent *e; !out[0] && (e = readdir(d));) {
+        if (strncmp(e->d_name, "hwmon", 5)) continue;
+        char path[600], name[64] = "";
+        snprintf(path, sizeof path, "%s/%s/name", dir, e->d_name);
+        lx_line(path, name, sizeof name);
+        int wanted = !names;
+        for (int i = 0; names && names[i]; i++) wanted |= !strcmp(name, names[i]);
+        snprintf(path, sizeof path, "%s/%s/temp1_input", dir, e->d_name);
+        if (wanted && !access(path, R_OK)) snprintf(out, n, "%s/%s", dir, e->d_name);
+    }
+    closedir(d);
+}
+
+static void lx_find_gpu(unsigned vendor, unsigned device) {
+    DIR *d = opendir("/sys/class/drm");
+    if (!d) return;
+    for (struct dirent *e; (e = readdir(d));) {
+        if (strncmp(e->d_name, "card", 4) || strchr(e->d_name, '-')) continue;  // (card0-DP-1: a screen)
+        char dev[300], path[600], v[32] = "", id[32] = "";
+        snprintf(dev, sizeof dev, "/sys/class/drm/%s/device", e->d_name);
+        snprintf(path, sizeof path, "%s/vendor", dev);
+        lx_line(path, v, sizeof v);
+        snprintf(path, sizeof path, "%s/device", dev);
+        lx_line(path, id, sizeof id);
+        if (strtoul(v, NULL, 16) != vendor || strtoul(id, NULL, 16) != device) continue;
+        lx_file(lx.gpu_load, sizeof lx.gpu_load, dev, "gpu_busy_percent");
+        lx_file(lx.vram_used, sizeof lx.vram_used, dev, "mem_info_vram_used");
+        lx_file(lx.vram_total, sizeof lx.vram_total, dev, "mem_info_vram_total");
+        char dir[600], hwmon[600] = "";
+        snprintf(dir, sizeof dir, "%s/hwmon", dev);
+        lx_find_hwmon(dir, NULL, hwmon, sizeof hwmon);
+        if (hwmon[0]) {
+            lx_file(lx.gpu_temp, sizeof lx.gpu_temp, hwmon, "temp1_input");
+            lx_file(lx.gpu_power, sizeof lx.gpu_power, hwmon, "power1_average");
+            if (!lx.gpu_power[0]) lx_file(lx.gpu_power, sizeof lx.gpu_power, hwmon, "power1_input");
+            lx_file(lx.gpu_clock, sizeof lx.gpu_clock, hwmon, "freq1_input");
+        }
+        break;
+    }
+    closedir(d);
+}
+
+static void lx_open_nvml(const char *hint) {
+    void *lib = dlopen("libnvidia-ml.so.1", RTLD_NOW);
+    if (!lib) return;
+    int (*init)(void) = (int (*)(void))dlsym(lib, "nvmlInit_v2");
+    int (*count)(unsigned *) = (int (*)(unsigned *))dlsym(lib, "nvmlDeviceGetCount_v2");
+    int (*handle)(unsigned, void **) = (int (*)(unsigned, void **))dlsym(lib, "nvmlDeviceGetHandleByIndex_v2");
+    int (*name)(void *, char *, unsigned) = (int (*)(void *, char *, unsigned))dlsym(lib, "nvmlDeviceGetName");
+    lx.nv_temp = (int (*)(void *, int, unsigned *))dlsym(lib, "nvmlDeviceGetTemperature");
+    lx.nv_util = (int (*)(void *, NvmlUtil *))dlsym(lib, "nvmlDeviceGetUtilizationRates");
+    lx.nv_mem = (int (*)(void *, NvmlMem *))dlsym(lib, "nvmlDeviceGetMemoryInfo");
+    lx.nv_power = (int (*)(void *, unsigned *))dlsym(lib, "nvmlDeviceGetPowerUsage");
+    lx.nv_clock = (int (*)(void *, int, unsigned *))dlsym(lib, "nvmlDeviceGetClockInfo");
+    unsigned n = 0;
+    if (!init || !count || !handle || !name || init() != 0 || count(&n) != 0) return;
+    for (unsigned i = 0; i < n && !lx.nv_dev; i++) {
+        void *d = NULL;
+        char nm[96] = "";
+        if (handle(i, &d) == 0 && name(d, nm, sizeof nm) == 0 && nm[0] && (n == 1 || strstr(hint, nm) || strstr(nm, hint)))
+            lx.nv_dev = d;
+    }
+}
+
+// the processor's load (the machine's and the game's share of it) since the last sample, and the memory
+static void lx_sample_cpu(PerfStats *s) {
+    unsigned long long v[8] = {0}, total = 0, idle = 0, game = 0;
+    FILE *f = fopen("/proc/stat", "r");
+    if (f) {
+        if (fscanf(f, "cpu %llu %llu %llu %llu %llu %llu %llu %llu", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]) >= 4) {
+            for (int i = 0; i < 8; i++) total += v[i];
+            idle = v[3] + v[4];  // (idle and waiting for the disk)
+        }
+        fclose(f);
+    }
+    char line[1024];
+    if (lx_line("/proc/self/stat", line, sizeof line)) {
+        const char *p = strrchr(line, ')');  // (the name before it may hold spaces)
+        unsigned long long user = 0, sys = 0;
+        if (p && sscanf(p + 1, " %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %llu %llu", &user, &sys) == 2) game = user + sys;
+    }
+    if (lx.total && total > lx.total) {
+        const double span = (double)(total - lx.total);
+        const double busy = span - ((double)idle - (double)lx.idle), ours = (double)game - (double)lx.game;
+        s->cpu_total_pct = (float)fmin(fmax(100.0 * busy / span, 0), 100);
+        s->cpu_game_pct = (float)fmin(fmax(100.0 * ours / span, 0), 100);
+    }
+    lx.total = total, lx.idle = idle, lx.game = game;
+
+    const float all = lx_kb_as_mb("/proc/meminfo", "MemTotal:"), avail = lx_kb_as_mb("/proc/meminfo", "MemAvailable:");
+    if (all > 0 && avail >= 0) s->ram_total_mb = all, s->ram_used_mb = all - avail;
+    s->ram_game_mb = lx_kb_as_mb("/proc/self/status", "VmRSS:");
+}
+
+// what has no sensor to ask stays -1
+static void lx_sample(PerfStats *s) {
+    if (!lx.cpu_tried) {
+        static const char *const cpu_names[] = {"k10temp", "zenpower", "coretemp", "cpu_thermal", NULL};
+        char hwmon[600] = "";
+        lx.cpu_tried = 1;
+        lx_find_hwmon("/sys/class/hwmon", cpu_names, hwmon, sizeof hwmon);
+        if (hwmon[0]) lx_file(lx.cpu_temp, sizeof lx.cpu_temp, hwmon, "temp1_input");
+    }
+    pthread_mutex_lock(&g_lock);
+    const unsigned vendor = g_gpu_pci_vendor, device = g_gpu_pci_device;
+    char gpu_name[96];
+    snprintf(gpu_name, sizeof gpu_name, "%s", g_gpu_name_cfg);
+    pthread_mutex_unlock(&g_lock);
+    if (!lx.gpu_tried && vendor) {  // (0 until the GPU is set up)
+        lx.gpu_tried = 1;
+        if (vendor == 0x10DE) lx_open_nvml(gpu_name);
+        if (!lx.nv_dev) lx_find_gpu(vendor, device);  // (nouveau has hwmon files)
+    }
+    lx_sample_cpu(s);
+
+    const double cpu = lx_number(lx.cpu_temp) / 1000, heat = lx_number(lx.gpu_temp) / 1000;
+    if (cpu > 0 && cpu < 150) s->cpu_temp_c = (float)cpu;
+    if (heat > 0 && heat < 150) s->gpu_temp_c = (float)heat;
+
+    const double load = lx_number(lx.gpu_load), used = lx_number(lx.vram_used), total = lx_number(lx.vram_total),
+                 power = lx_number(lx.gpu_power), clock = lx_number(lx.gpu_clock);
+    if (load >= 0) s->gpu_pct = (float)load;
+    if (used >= 0 && total > 0) s->vram_used_mb = (float)(used / 1048576), s->vram_total_mb = (float)(total / 1048576);
+    if (power > 0) s->gpu_power_w = (float)(power / 1e6);
+    if (clock > 0) s->gpu_clock_mhz = (float)(clock / 1e6);
+
+    if (!lx.nv_dev) return;
+    NvmlUtil u;
+    NvmlMem m;
+    unsigned n;
+    if (lx.nv_temp && lx.nv_temp(lx.nv_dev, 0, &n) == 0) s->gpu_temp_c = (float)n;
+    if (lx.nv_util && lx.nv_util(lx.nv_dev, &u) == 0) s->gpu_pct = (float)u.gpu;
+    if (lx.nv_mem && lx.nv_mem(lx.nv_dev, &m) == 0)
+        s->vram_used_mb = (float)(m.used >> 20), s->vram_total_mb = (float)(m.total >> 20);
+    if (lx.nv_power && lx.nv_power(lx.nv_dev, &n) == 0) s->gpu_power_w = n / 1000.0f;
+    if (lx.nv_clock && lx.nv_clock(lx.nv_dev, 0, &n) == 0) s->gpu_clock_mhz = (float)n;
+}
+#endif
+
 static void *sampler_thread(void *arg) {
     { extern void plat_thread_name(const char *); plat_thread_name("perf sampler"); }  // (the "[pc]" log line's busiest threads)
     (void)arg;
@@ -417,10 +627,14 @@ static void *sampler_thread(void *arg) {
         }
         pthread_mutex_unlock(&g_lock);
 
-#ifdef _WIN32
         PerfStats cur;
         memset(&cur, 0, sizeof cur);
         machine_clear(&cur);
+        pthread_mutex_lock(&g_lock);
+        snprintf(cur.gpu_name, sizeof cur.gpu_name, "%s", g_gpu_name_cfg);
+        cur.vram_total_mb = g_vram_total_cfg;
+        pthread_mutex_unlock(&g_lock);
+#ifdef _WIN32
         snprintf(cur.cpu_name, sizeof cur.cpu_name, "%s", cpu_brand);
 
         FILETIME idle, kern, user, cr, ex, pk, pu;
@@ -448,9 +662,10 @@ static void *sampler_thread(void *arg) {
         }
 
         pdh_sample_gpu(&cur.gpu_pct, &cur.vram_used_mb);
-        cur.vram_total_mb = g_vram_total_cfg;
-        snprintf(cur.gpu_name, sizeof cur.gpu_name, "%s", g_gpu_name_cfg);
         nvml_sample(&cur);
+#elif defined(__linux__)
+        lx_sample(&cur);
+#endif
 
         pthread_mutex_lock(&g_lock);
         if (cur.vram_used_mb <= 0 && g_vram_used_vk > 0)
@@ -470,12 +685,11 @@ static void *sampler_thread(void *arg) {
         g_stats.vram_used_mb = cur.vram_used_mb;
         g_stats.vram_total_mb = cur.vram_total_mb;
         pthread_mutex_unlock(&g_lock);
-#endif
 
         struct timespec ts;
         clock_gettime(CLOCK_REALTIME, &ts);
         // 500ms with the full overlay on; 5 s when only the "[pc]" log line reads it (its averages are over the 5 s)
-        long wait_ms = g_mode == 2 ? 500 : 5000;
+        long wait_ms = g_mode >= 2 ? 500 : 5000;
         ts.tv_sec += wait_ms / 1000;
         ts.tv_nsec += (wait_ms % 1000) * 1000000L;
         if (ts.tv_nsec >= 1000000000L) {
@@ -492,7 +706,7 @@ static void *sampler_thread(void *arg) {
 void perfmon_mode(int mode) {
     pthread_mutex_lock(&g_lock);
     g_mode = mode;
-    if (mode == 2) {
+    if (mode >= 2) {
         g_smp.want = 1;
         if (!g_smp.alive) {
             machine_clear(&g_stats);
@@ -514,11 +728,6 @@ void perfmon_mode(int mode) {
 
 int perfmon_get_mode(void) {
     return g_mode;
-}
-
-void perfmon_cycle_mode(void) {
-    int next = (g_mode + 1) % 3;
-    perfmon_mode(next);
 }
 
 void perfmon_snapshot(PerfStats *out) {
@@ -796,6 +1005,8 @@ static void pc_line(PcJob *J) {
     pthread_mutex_lock(&g_lock);
     PerfStats s = g_stats;
     pthread_mutex_unlock(&g_lock);
+    if (!cpu[0] && s.cpu_total_pct >= 0)  // (Linux: the overlay sampler's)
+        snprintf(cpu, sizeof cpu, "CPU %.0f%% (game %.0f%%)", s.cpu_total_pct, s.cpu_game_pct);
     char mach[256], *w = mach;
     size_t left = sizeof mach;
 #define PUT(...) do { int n_ = snprintf(w, left, __VA_ARGS__); if (n_ > 0 && (size_t)n_ < left) w += n_, left -= (size_t)n_; } while (0)
