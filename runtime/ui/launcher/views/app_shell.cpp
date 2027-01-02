@@ -594,7 +594,11 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
                 ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_3)));
             }
 
-            // Persistent Scarlet/Violet Game Context Switcher
+            // Persistent Scarlet/Violet Game Context Switcher (click: switch; held: play)
+            unsigned hold_mask = 0;
+            for (GameSlot g : {GameSlot::Violet, GameSlot::Scarlet})
+                if (ctrl.can_play(g)) hold_mask |= 1u << slot_index(g);
+            std::optional<GameSlot> held_slot;
             if (collapsed) {
                 const float aw = ImGui::GetContentRegionAvail().x;
                 const float sw_h = ui_design::sc(32.0f);
@@ -615,20 +619,41 @@ void render_app_shell(LauncherController &ctrl, const ui_design::FontSet &fonts,
                 sdl->AddRect(sp, ImVec2(sp.x + aw, sp.y + sw_h),
                              ui_design::game_accent_u32(is_scarlet), rad_md, 0, 1.0f);
                 if (foc && !shell_busy) {
-                    ui::draw_focus_ring(sdl, sp, ImVec2(sp.x + aw, sp.y + sw_h), rad_md);
+                    ui::draw_focus_ring(sdl, sp, ImVec2(sp.x + aw, sp.y + sw_h), rad_md, ui_design::game_accent(is_scarlet));
+                }
+                ui::HoldPlay hold;
+                if (!shell_busy && (hold_mask & (1u << slot_index(st.active_game)))) {
+                    hold = ui::hold_to_play(sdl, sp, ImVec2(sp.x + aw, sp.y + sw_h), rad_md, st.active_game);
+                    if (hold.fired) held_slot = st.active_game;
                 }
                 const char *ch = is_scarlet ? "S" : "V";
                 ImVec2 csz = ImGui::CalcTextSize(ch);
                 sdl->AddText(ImVec2(sp.x + (aw - csz.x) * 0.5f, sp.y + (sw_h - csz.y) * 0.5f),
                              ui_design::to_u32(t.text_primary), ch);
-                if (hov) ImGui::SetTooltip("%s", slot_display_name(st.active_game));
-                if (tog && !shell_busy) {
+                if (hov && !hold.drawing && hold_mask)
+                    ImGui::SetTooltip("%s - %s", slot_display_name(st.active_game), UI_TR("hold to play", "segure para jogar"));
+                else if (hov && !hold.drawing)
+                    ImGui::SetTooltip("%s", slot_display_name(st.active_game));
+                if (tog && !shell_busy && !hold.consumed) {
                     ctrl.switch_active_game(is_scarlet ? GameSlot::Violet : GameSlot::Scarlet);
                 }
             } else {
                 GameSlot cur_slot = st.active_game;
-                if (ui::game_switcher("##rail_switcher", &cur_slot, !shell_busy, true)) {
+                std::optional<GameSlot> held;
+                if (ui::game_switcher("##rail_switcher", &cur_slot, !shell_busy, true, 0.0f, hold_mask, &held)) {
                     ctrl.switch_active_game(cur_slot);
+                }
+                if (held) held_slot = held;
+            }
+            if (held_slot) {
+                // (playing closes the launcher: edits not applied yet would be lost without a word)
+                if (cb.pokemon.workflow && cb.pokemon.workflow->has_unsaved_edits()) {
+                    ctrl.notifications().push(ToastKind::Warning,
+                                              UI_TR("Unsaved Pokémon changes", "Alterações de Pokémon não salvas"),
+                                              UI_TR("Apply or undo them before playing.",
+                                                    "Aplique ou desfaça antes de jogar."));
+                } else if (ctrl.switch_active_game(*held_slot) && !ctrl.state().restart_requested && cb.games.on_play_slot) {
+                    cb.games.on_play_slot(*held_slot);
                 }
             }
 

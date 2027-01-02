@@ -674,6 +674,7 @@ void renderer_texture_fraction(NvnTexture *t, float *fx, float *fy) {
 bool renderer_is_gpu_owned(NvnTexture *t) { return tex_backend(t)->gpu_owned; }
 
 void backend_pool_written(uint64_t addr, uint64_t size) { (void)addr; (void)size; }
+bool backend_extra_memory_fits(uint64_t extra) { (void)extra; return true; }  // (kernel.c: the GPU sees the whole window here)
 
 // Host-produced texel data (decoded video): upload straight into the Metal texture.
 static void upload_rgba_now(NvnTexture *t, const void *rgba, uint32_t w, uint32_t h, uint32_t stride) {

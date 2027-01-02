@@ -90,7 +90,11 @@ int rt_sv_world_detail(void) {  // (the highest part's level: settings_world_syn
 // fast travel at 4x on the game's sizes crashed - so a higher level chosen in game applies from the next start.
 int rt_sv_world_detail_boot(void) {
     static int boot;
-    if (!boot) boot = rt_sv_world_detail();
+    extern bool kernel_extra_memory_fits(void);  // (no: a GPU that sees only the game's own memory size, issue #315)
+    if (!boot) {
+        int n = rt_sv_world_detail();
+        boot = n > 1 && !kernel_extra_memory_fits() ? 1 : n;
+    }
     return boot;
 }
 // A World detail part's level, at most the boot level (the memory the game got): LOD (models' LOD distances),
@@ -856,6 +860,7 @@ void rt_sv_anim_boot(void) {
     scene_scale_boot(m);
     trees_boot(m);
     { extern void rt_sv_iv_judge_boot(const Module *m); rt_sv_iv_judge_boot(m); }  // (sv_iv_judge.c)
+    { extern void rt_sv_exp_mult_boot(const Module *m); rt_sv_exp_mult_boot(m); }  // (sv_exp_mult.c)
     anim_ok = false;
     if (!registered && getenv("LARECOMP_PEOPLE_ANIM_LOG")) hle_override(PANIM_JOB, panim_job, "people_anim_job");
     if (!m->base || ANIM_PICK - 0x7000000000ull + 0xa4 > m->text_off + m->text_size) return;

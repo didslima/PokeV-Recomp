@@ -5192,6 +5192,12 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                 shell_cb.tools.has_save_for_slot = [](launcher::GameSlot s) {
                     return file_exists(save_root_for_slot(launcher::slot_key(s)) + "/save_0/main");
                 };
+                shell_cb.tools.get_exp_mult = []() { return g_settings.sv_exp_mult; };
+                shell_cb.tools.set_exp_mult = [](int percent) {
+                    g_settings.sv_exp_mult = percent;
+                    settings_save();  // (on every step of a drag: a small file)
+                    log_err("[launcher] XP and EV multiplier: %d%%\n", percent);
+                };
                 shell_cb.tools.get_runtime_cheat = [](launcher::GameSlot slot, const std::string &id) {
                     if (id == "higher_shiny_rate")
                         return settings_sv_higher_shiny_rate_for(&g_settings, launcher::slot_key(slot));

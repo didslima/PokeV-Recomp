@@ -32,16 +32,17 @@ void tone_colors(SemanticTone tone, ImVec4 &fg, ImVec4 &tint) {
 
 }  // namespace
 
-void draw_focus_ring(ImDrawList *dl, ImVec2 a, ImVec2 b, float radius) {
+void draw_focus_ring(ImDrawList *dl, ImVec2 a, ImVec2 b, float radius, std::optional<ImVec4> color) {
     if (!dl) return;
     const auto &t = ui_design::tokens();
     const float o1 = ui_design::scf(3.0f);
     const float o2 = ui_design::scf(1.5f);
     const float th = ui_design::scf(2.0f);
+    const ImVec4 ring = color.value_or(t.focus_ring);
     dl->AddRect(ImVec2(a.x - o1, a.y - o1), ImVec2(b.x + o1, b.y + o1),
-                ui_design::to_u32(ui_design::with_alpha(t.focus_ring, 0.18f)), radius + o1, 0, th);
+                ui_design::to_u32(ui_design::with_alpha(ring, 0.18f)), radius + o1, 0, th);
     dl->AddRect(ImVec2(a.x - o2, a.y - o2), ImVec2(b.x + o2, b.y + o2),
-                ui_design::to_u32(t.focus_ring), radius + o2, 0, th);
+                ui_design::to_u32(ring), radius + o2, 0, th);
 }
 
 void draw_subtle_glow(ImDrawList *dl, ImVec2 a, ImVec2 b, ImVec4 color, float radius, float strength) {
@@ -164,7 +165,10 @@ bool button(const char *id, const char *label, ButtonVariant variant, bool enabl
                     ui_design::to_u32(t.surface_sheen), 1.0f);
     }
     if (has_border && border.w > 0.0f) dl->AddRect(pos, b, ui_design::to_u32(border), rad, 0, 1.0f);
-    if (focused && enabled) draw_focus_ring(dl, pos, b, rad);
+    if (focused && enabled) {  // (Scarlet's Play: its own colour, not the theme's violet)
+        const bool red = s_cta_scarlet && (variant == ButtonVariant::HeroPlay || variant == ButtonVariant::Primary);
+        draw_focus_ring(dl, pos, b, rad, red ? std::optional<ImVec4>(t.scarlet_accent) : std::nullopt);
+    }
 
     const bool has_text = (label_end > label_begin);
     const float content_w = (has_text ? text_sz.x : 0.0f) + (icon.has_value() ? icon_sz + (has_text ? icon_gap : 0.0f) : 0.0f);

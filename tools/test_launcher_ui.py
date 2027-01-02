@@ -988,7 +988,7 @@ static void test_uat_navigation_and_isolation(const fs::path &tmp) {
     const float more_x = cheats_list->Pos.x + cheats_list->Size.x - 20.0f - 16.0f - 16.0f;
     const float less_x = cheats_list->Pos.x + cheats_list->Size.x - 20.0f - 16.0f - 160.0f + 16.0f;
     float higher_row_y = -1.0f;
-    for (float dy = 120.0f; dy <= 780.0f; dy += 20.0f) {  // (the three shiny options are under it)
+    for (float dy = 120.0f; dy <= 860.0f; dy += 20.0f) {  // (the three shiny options and the XP multiplier are under it)
         const float cand_y = cheats_list->Pos.y + cheats_list->Size.y - dy;
         click_at(more_x, cand_y, 1600.0f, 900.0f);
         if (rt_rate[0] == 2u) {

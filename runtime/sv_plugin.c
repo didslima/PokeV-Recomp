@@ -7,6 +7,7 @@
 //   - exlaunch's own set-up functions are replaced in the generated plugin (tools/sv_patches.py sv_plugin_patches) with the
 //     rt_sv_plugin_* functions below: a "hook" is an entry in a table, a "trampoline" a host function.
 #include "sv_plugin.h"
+#include "hle/sv_exp_mult.h"
 #include "hle/sv_nuzlocke.h"
 
 #include <dirent.h>
@@ -183,6 +184,20 @@ bool rt_sv_exp_share_enabled(void) {
     return g_settings.exp_share;
 }
 
+// The XP multiplier (hle/sv_exp_mult.c): CalcExp run whole from here, mods' hooks and all, and its result multiplied
+static __thread bool t_scaling_exp;
+static bool calc_exp_scaled(Cpu *c, uint32_t percent) {
+    const uint64_t out = c->x[1];  // (not the callee's to keep)
+    t_scaling_exp = true;
+    c->pc = CALC_EXP_SITE;
+    rt_dispatch(c);
+    t_scaling_exp = false;
+    const uint32_t exp = LD32(out), scaled = rt_sv_exp_scaled(exp, percent);
+    ST32(out, scaled);
+    if (exp) LOG("[expmult] experience %u -> %u\n", exp, scaled);
+    return true;
+}
+
 // A function's first instruction. true: the plugin's function ran in its place (and maybe the original through its
 // trampoline): return to the caller.
 bool rt_sv_plugin_entry(Cpu *c, uint64_t site) {
@@ -191,6 +206,7 @@ bool rt_sv_plugin_entry(Cpu *c, uint64_t site) {
         ST16(c->x[1] + 4ull, 0u);
         return true;
     }
+    if (site == CALC_EXP_SITE && !t_scaling_exp && rt_sv_exp_mult() != 100) return calc_exp_scaled(c, rt_sv_exp_mult());
     if (__builtin_expect(!__atomic_load_n(&g_nhooks, __ATOMIC_RELAXED), 1)) return false;
     if (t_skip == site) { t_skip = 0; return false; }
     uint64_t cb = hook_at(site);

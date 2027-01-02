@@ -50,6 +50,7 @@ Settings g_settings = {
     .show_fps = 0,
     .nuzlocke_watermark = true,
     .exp_share = true,
+    .sv_exp_mult = 100,
     .fps60_lock = true,  // ("Drop to 30 fps when needed" off unless the player turns it on)
     .ff_speed = 2,
     .ff_toggle = {true, false},  // (a controller switches it, the keyboard holds it)
@@ -516,6 +517,7 @@ void settings_load(void) {
         else if (!strcmp(key, "nuzlocke_watermark")) g_settings.nuzlocke_watermark = atoi(val) != 0;
         else if (!strcmp(key, "exp_share")) g_settings.exp_share = atoi(val) != 0;
         else if (!strcmp(key, "sv_iv_judge")) g_settings.sv_iv_judge = atoi(val) != 0;
+        else if (!strcmp(key, "sv_exp_mult")) g_settings.sv_exp_mult = atoi(val);
         else if (!strcmp(key, "sv_shiny_sound")) g_settings.sv_shiny_sound = atoi(val) != 0;
         else if (!strcmp(key, "sv_shiny_notice")) g_settings.sv_shiny_notice = atoi(val) != 0;
         else if (!strcmp(key, "sv_shiny_sparkle")) g_settings.sv_shiny_sparkle = atoi(val) != 0;
@@ -742,6 +744,7 @@ static bool write_settings(FILE *f) {
     fprintf(f, "nuzlocke_watermark = %d\n", g_settings.nuzlocke_watermark);
     fprintf(f, "exp_share = %d\n", g_settings.exp_share);
     fprintf(f, "sv_iv_judge = %d\n", g_settings.sv_iv_judge);
+    fprintf(f, "sv_exp_mult = %d\n", g_settings.sv_exp_mult);
     fprintf(f, "sv_shiny_sound = %d\n", g_settings.sv_shiny_sound);
     fprintf(f, "sv_shiny_notice = %d\n", g_settings.sv_shiny_notice);
     fprintf(f, "sv_shiny_sparkle = %d\n", g_settings.sv_shiny_sparkle);

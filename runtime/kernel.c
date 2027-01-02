@@ -207,19 +207,37 @@ static void region_remove(uint64_t addr) {
 // small-object allocator up to 360 MB more out of it): the free memory the game maps as one pool - the guest memory
 // window shaders see as one storage buffer (3733 MB with 512) - then comes to 4085 MB, just under the 4 GB a storage
 // buffer can span. LARECOMP_EXTRA_MEMORY_MB=<n> overrides (0: none, at most 864). HEAP_MAX (rt.h) leaves room for it.
+// Not on a GPU that sees only a part of that window and has no room for a larger one (exec.c
+// backend_extra_memory_fits): text, people and trees would be outside it (issues #315, #321). None then, and World
+// detail stays at 1x (rt_sv_world_detail_boot), as it needs the memory; People shown works without it, with fewer
+// people loaded from afar in a big city. Asked for the whole amount, so that the answer doesn't depend on settings
+// that the start screen still changes.
+#define EXTRA_MAX (864ull << 20)
+bool kernel_extra_memory_fits(void) {
+    static int fits = -1;
+    int f = __atomic_load_n(&fits, __ATOMIC_ACQUIRE);
+    if (f < 0) {
+        extern bool backend_extra_memory_fits(uint64_t extra);
+        f = getenv("LARECOMP_EXTRA_MEMORY_MB") || backend_extra_memory_fits(EXTRA_MAX);
+        if (__atomic_exchange_n(&fits, f, __ATOMIC_ACQ_REL) < 0 && !f)
+            LOG("[kernel] no more memory for the game than its own: this GPU sees a part of it (World detail 1x)\n");
+    }
+    return f;
+}
 static uint64_t extra_memory(void) {
     static int64_t v = -1;
     if (v < 0) {
         extern int rt_sv_world_detail_boot(void);
         const char *e = getenv("LARECOMP_EXTRA_MEMORY_MB");
         bool people = g_settings.npc_shown > 12, world = rt_sv_world_detail_boot() > 1;
-        v = e ? (int64_t)atoll(e) << 20 : ((people ? 512ll : 0) + (world ? 352ll : 0)) << 20;
-        if (v < 0 || v > (864ll << 20)) v = v < 0 ? 0 : 864ll << 20;
+        v = e ? (int64_t)atoll(e) << 20 : (!kernel_extra_memory_fits() ? 0 : (people ? 512ll : 0) + (world ? 352ll : 0)) << 20;
+        if (v < 0 || v > (int64_t)EXTRA_MAX) v = v < 0 ? 0 : (int64_t)EXTRA_MAX;
         if (v) LOG("[kernel] %lld MB more memory for the game (%s)\n", (long long)(v >> 20),
                    e ? "LARECOMP_EXTRA_MEMORY_MB" : people && world ? "people shown, World detail" : people ? "people shown" : "World detail");
     }
     return (uint64_t)v;
 }
+uint64_t kernel_extra_memory(void) { return extra_memory(); }  // (exec.c: the guest memory window's size)
 // The Vulkan backend's storage copies (exec.c snap_storage) need 16 MB the GPU sees inside the guest memory window,
 // right past the game's pool; Scarlet / Violet's pool already fills the window up to the 4 GB a storage buffer can
 // span, so the game is told of 16 MB less (its pool shrinks by that; the copies' ring takes the place). Without the
