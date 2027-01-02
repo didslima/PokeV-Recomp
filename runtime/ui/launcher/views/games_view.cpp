@@ -334,14 +334,14 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
             if (game.readiness == GameReadiness::Ready) {
                 const char *play_label = UI_TR("Play", "Jogar");
                 const float play_width = ui::button_width(play_label, true, ui::ButtonVariant::HeroPlay);
-                const bool play_clicked = ui::button("##gc_play", play_label,
-                                                     is_active ? ui::ButtonVariant::HeroPlay : ui::ButtonVariant::Primary,
-                                                     ctrl.can_play(slot), ui_design::Icon::Play, play_width, btn_h);
-                if (ui::play_animation(play_clicked, slot)) {
+                if (ui::button("##gc_play", play_label,
+                               is_active ? ui::ButtonVariant::HeroPlay : ui::ButtonVariant::Primary,
+                               ctrl.can_play(slot), ui_design::Icon::Play, play_width, btn_h)) {
                     if (ctrl.switch_active_game(slot) && !ctrl.state().restart_requested && cb.on_play_slot) {
                         cb.on_play_slot(slot);
                     }
                 }
+                ui::play_animation(slot);
                 ui::same_row(recompile_width + action_gap + files_width, action_gap);
                 if (ui::button("##gc_recompile", recompile_label, ui::ButtonVariant::Secondary,
                                !any_busy, ui_design::Icon::Refresh, recompile_width, btn_h)) {

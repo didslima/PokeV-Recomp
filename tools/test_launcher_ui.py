@@ -885,8 +885,6 @@ static void test_uat_navigation_and_isolation(const fs::path &tmp) {
     const float cta_cy = hero_win->Pos.y + (play_rel.Min.y + play_rel.Max.y) * 0.5f;
     const float play_cx = hero_win->Pos.x + (play_rel.Min.x + play_rel.Max.x) * 0.5f;
     click_at(play_cx, cta_cy, 1600.0f, 900.0f);
-    assert(!play_clicked);  // (the animation first, then the game)
-    for (int i = 0; i < 90 && !play_clicked; i++) render_shell_frame(1600.0f, 900.0f);
     assert(play_clicked);
     // Game Folder button must sit on the exact same horizontal baseline (cta_cy) as Play & Recompile
     const float rec_est_w = ImGui::CalcTextSize("Recompile", nullptr, true).x + 51.0f;
