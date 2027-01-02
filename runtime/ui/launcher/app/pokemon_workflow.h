@@ -146,6 +146,8 @@ public:
     void set_show_illegal_moves(bool show);
 
     const PokemonEditorState &state() const { return st_; }
+    // Staged edits not applied yet, this game's or the other's.
+    bool has_unsaved_edits() const { return !st_.edits.empty() || !kept_[0].edits.empty() || !kept_[1].edits.empty(); }
 
 private:
     struct PendingResult {

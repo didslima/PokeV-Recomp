@@ -32,16 +32,17 @@ void tone_colors(SemanticTone tone, ImVec4 &fg, ImVec4 &tint) {
 
 }  // namespace
 
-void draw_focus_ring(ImDrawList *dl, ImVec2 a, ImVec2 b, float radius) {
+void draw_focus_ring(ImDrawList *dl, ImVec2 a, ImVec2 b, float radius, std::optional<ImVec4> color) {
     if (!dl) return;
     const auto &t = ui_design::tokens();
     const float o1 = ui_design::scf(3.0f);
     const float o2 = ui_design::scf(1.5f);
     const float th = ui_design::scf(2.0f);
+    const ImVec4 ring = color.value_or(t.focus_ring);
     dl->AddRect(ImVec2(a.x - o1, a.y - o1), ImVec2(b.x + o1, b.y + o1),
-                ui_design::to_u32(ui_design::with_alpha(t.focus_ring, 0.18f)), radius + o1, 0, th);
+                ui_design::to_u32(ui_design::with_alpha(ring, 0.18f)), radius + o1, 0, th);
     dl->AddRect(ImVec2(a.x - o2, a.y - o2), ImVec2(b.x + o2, b.y + o2),
-                ui_design::to_u32(t.focus_ring), radius + o2, 0, th);
+                ui_design::to_u32(ring), radius + o2, 0, th);
 }
 
 void draw_subtle_glow(ImDrawList *dl, ImVec2 a, ImVec2 b, ImVec4 color, float radius, float strength) {
