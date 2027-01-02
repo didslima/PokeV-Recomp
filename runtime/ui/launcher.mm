@@ -6650,8 +6650,13 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     else if (prog && t0 == 0 && done != dfirst) t0 = SDL_GetTicks() / 1000.0, d0 = done;
                     char st[200];
                     ImU32 sc_col = C_SOFT;
-                    if (!have_tool)
+                    if (!have_tool)  // (only the Windows release ships zahd)
+#ifdef _WIN32
                         snprintf(st, sizeof st, "%s", TR("Not in this build (zahd missing)", "Não incluído nesta versão (falta o zahd)"));
+#else
+                        snprintf(st, sizeof st, "%s", TR("Creating HD textures is only available in the Windows version",
+                                                         "Criar texturas HD só está disponível na versão para Windows"));
+#endif
                     else if (run && !prog)
                         snprintf(st, sizeof st, "%s", TR("Starting: counting the game's textures...",
                                                          "Começando: contando as texturas do jogo..."));
