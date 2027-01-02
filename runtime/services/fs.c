@@ -392,7 +392,7 @@ static void hisui_layer(void) {
     if (p) strlcpy(layer_root[nlayers++], p, sizeof *layer_root);
 }
 
-// The sparkle over a wild shiny Pokémon (runtime/hle/sv_shiny_sparkle.c): the templates of its own emote bubble, two new
+// The sparkle over a wild shiny Pokémon (runtime/hle/sv_shiny_sparkle.c): the templates of its own emote bubbles, new
 // files.
 static void sparkle_layer(void) {
     const char *p = sv_sparkle_layer();

@@ -2,10 +2,12 @@
 // LARECOMP_SV_SHINY_SPARKLE=1/0 goes first; F1 > Cheats, off by default).
 //
 // The game's emote bubbles (the "!" and "?" over a character) are effect objects that follow their actor, made by name
-// from a small template (world/obj_template/parts/event/hukidashi_icon/<name>_/) that names a particle file. Ours is a
-// bubble of its own, BUBBLE, whose template (made from the player's files, tools/za/sv_shiny_sparkle.py, laid over the
-// packs) names the Tera crystals' sparkle: no game emote is changed, and no mod's effect is used (the idea of a bubble
-// for it is Pokémon Compass's).
+// from a small template (world/obj_template/parts/event/hukidashi_icon/<name>_/) that names a particle file. Ours are two
+// bubbles of its own, whose templates (made from the player's files, tools/za/sv_shiny_sparkle.py, laid over the packs)
+// name two Tera sparkles of the game's: the Fire type's (red) above the Water type's (blue), so that no background hides
+// both (one golden sparkle was hard to find from far, on sand or at sunset). No game emote is changed, and no mod's
+// effect is used (the idea of a bubble for it is Pokémon Compass's). LARECOMP_SV_SPARKLE_HEIGHT=<h> moves both up or
+// down (the red one's height, the blue one's is a third of it).
 //
 // The scripts make a wild Pokémon in C4EE52E49562F8277.F1F898BC7EF999A29(self, data): its actor in register 2, the
 // Pokémon built over it in register 4. Both are read there, after any C function called under that method
@@ -27,9 +29,14 @@
 #define QUEUE 32
 #define TRIES 4           // frames an actor is looked at before its component is given up on
 #define LOADING 150       // and tried before its bubble is (ours is loaded on the first shiny of the game)
-#define BUBBLE 737        // our place in the scripts' list of bubble names (the game's own end below 40)
-#define NAME "pokevs"     // our bubble's name (short: its bytes are string.char's arguments)
-#define SIZE 0.44         // of the effect's own size (chosen in game)
+#define BUBBLE 737        // our first place in the scripts' list of bubble names (the game's own end below 40)
+#define BUBBLES 2
+#define SIZE 0.8          // of the effect's own size (chosen in game, as the height)
+#define HEIGHT 1.7        // the upper bubble, above where the game puts one
+
+// our bubbles' names (at most 8: their bytes are string.char's arguments), and each one's share of the height
+static const char *const NAMES[BUBBLES] = {"pokevsf", "pokevsw"};
+static const double UP[BUBBLES] = {1.0, 1.0 / 3};
 
 typedef struct { uint64_t v, tag; } LuaValue;
 const uint8_t *rt_lua_find(uint64_t t, const char *name);    // framepace.c
@@ -38,15 +45,15 @@ bool rt_sv_lua_run(uint64_t L, const uint8_t *f, const LuaValue *args, int n, Lu
 
 // ---- the templates
 
-#define TEMPLATE SV_SPARKLE_DIR "/romfs/world/obj_template/parts/event/hukidashi_icon/" NAME "_/" NAME "_%d.trsot"
+#define TEMPLATE SV_SPARKLE_DIR "/romfs/world/obj_template/parts/event/hukidashi_icon/%s_/%s_%d.trsot"
 
 bool sv_sparkle_made(void) {
     FILE *f = fopen(SV_SPARKLE_DIR "/.made", "r");
     bool made = f && fgetc(f) == '1';
     if (f) fclose(f);
-    for (int i = 0; made && i < 2; i++) {
+    for (int i = 0; made && i < 2 * BUBBLES; i++) {
         char p[256];
-        snprintf(p, sizeof p, TEMPLATE, i);
+        snprintf(p, sizeof p, TEMPLATE, NAMES[i / 2], NAMES[i / 2], i % 2);
         f = fopen(p, "rb");
         made = f != NULL;
         if (f) fclose(f);
@@ -54,13 +61,13 @@ bool sv_sparkle_made(void) {
     return made;
 }
 
-// Laid over the packs whenever made, with the option on or off (two new files nothing else reads), so that the menu's
+// Laid over the packs whenever made, with the option on or off (new files nothing else reads), so that the menu's
 // toggle works at once.
 const char *sv_sparkle_layer(void) { return sv_sparkle_made() ? SV_SPARKLE_DIR "/romfs" : NULL; }
 
 // ---- the actors
 
-static struct { LuaValue actor, pokemon; int tries; } g_queue[QUEUE];  // (the scripts' thread's alone, all of it)
+static struct { LuaValue actor, pokemon; int tries, shown; } g_queue[QUEUE];  // (the scripts' thread's alone, all of it)
 static int g_queued;
 static uint64_t g_last;  // the last actor done with
 
@@ -92,7 +99,7 @@ void sv_shiny_sparkle_call(uint64_t L, uint64_t ci) {
         memcpy(&pokemon, made, 9);
         if (v.v == g_last) return;
         for (int i = 0; i < g_queued; i++) if (g_queue[i].actor.v == v.v) return;
-        if (g_queued < QUEUE) g_queue[g_queued].actor = v, g_queue[g_queued].pokemon = pokemon, g_queue[g_queued++].tries = 0;
+        if (g_queued < QUEUE) g_queue[g_queued].actor = v, g_queue[g_queued].pokemon = pokemon, g_queue[g_queued].shown = 0, g_queue[g_queued++].tries = 0;
         return;
     }
 }
@@ -142,27 +149,28 @@ static LuaValue joined(uint64_t L, const uint8_t *gsub, LuaValue end, LuaValue a
     return out;
 }
 
-// Our bubble in the scripts' list of them. The list holds the templates loaded, not their names: ours is loaded as the
+// Our bubble n in the scripts' list of them. The list holds the templates loaded, not their names: ours is loaded as the
 // scripts load theirs, c451059A3.f5776B6C6(prefix .. name .. "_/" .. name .. ".trsot"). Once; again if the scripts
 // were started anew (the list is then without it).
-static bool load_bubble(uint64_t L, LuaValue globals) {
+static bool load_bubble(uint64_t L, LuaValue globals, int n) {
+    const uint64_t at_list = BUBBLE + n;
     LuaValue module = value(rt_lua_find(globals.v, "C2327240ACCAC0F06"));
     LuaValue list = value(member(module, "S25C125B12E82CF35"));
     const uint8_t *rawget = rt_lua_find(globals.v, "rawget"), *rawset = rt_lua_find(globals.v, "rawset");
     if ((list.tag & 0x0f) != 5 || !rawget || !rawset) return false;
-    LuaValue at[2] = {list, {BUBBLE, 0x03}}, have = {0, 0};
+    LuaValue at[2] = {list, {at_list, 0x03}}, have = {0, 0};
     if (rt_sv_lua_run(L, rawget, at, 2, &have) && (have.tag & 0x0f) == 7) return true;
     LuaValue string = value(rt_lua_find(globals.v, "string"));
     const uint8_t *chars = member(string, "char"), *gsub = member(string, "gsub");
     const uint8_t *load = member(value(rt_lua_find(globals.v, "c451059A3")), "f5776B6C6");
     if (!chars || !gsub || !load) return false;
-    static const char *const PIECE[3] = {"$", NAME, "_/"};
+    const char *const PIECE[3] = {"$", NAMES[n], "_/"};
     LuaValue piece[3];
     for (int k = 0; k < 3; k++) {
         LuaValue c[8] = {{0, 0}};
-        int n = (int)strlen(PIECE[k]);
-        for (int i = 0; i < n; i++) c[i] = (LuaValue){(uint64_t)PIECE[k][i], 0x03};
-        if (!rt_sv_lua_run(L, chars, c, n, &piece[k]) || (piece[k].tag & 0x0f) != 4) return false;
+        int len = (int)strlen(PIECE[k]);
+        for (int i = 0; i < len; i++) c[i] = (LuaValue){(uint64_t)PIECE[k][i], 0x03};
+        if (!rt_sv_lua_run(L, chars, c, len, &piece[k]) || (piece[k].tag & 0x0f) != 4) return false;
     }
     // (each result is on the scripts' stack no longer than until the next call reads it as an argument)
     LuaValue path = value(member(module, "S0F359F54E8031C0A"));
@@ -172,9 +180,9 @@ static bool load_bubble(uint64_t L, LuaValue globals) {
     path = joined(L, gsub, piece[0], path, value(member(module, "SE3C804F28690E25A")));
     LuaValue bubble = {0, 0};
     if ((path.tag & 0x0f) != 4 || !rt_sv_lua_run(L, load, &path, 1, &bubble) || (bubble.tag & 0x0f) != 7) return false;
-    LuaValue set[3] = {list, {BUBBLE, 0x03}, bubble};
+    LuaValue set[3] = {list, {at_list, 0x03}, bubble};
     bool ok = rt_sv_lua_run(L, rawset, set, 3, NULL);
-    LOG("[sparkle] our bubble: %s\n", ok ? "loaded" : "not put in the list");
+    LOG("[sparkle] bubble %s: %s\n", NAMES[n], ok ? "loaded" : "not put in the list");
     return ok;
 }
 
@@ -198,19 +206,29 @@ void rt_sv_shiny_sparkle_script(uint64_t L, uint64_t globals) {
         static int asked, rare;
         if (is >= 0 && !g_queue[i].tries && (rare += is, ++asked % 16 == 0))
             LOG("[sparkle] %d wild Pokemon asked, %d shiny\n", asked, rare);
-        if (is != 1 || !load_bubble(L, g)) continue;
-        // (bubble, actor, follow, size, x, y, z, loop)
-        LuaValue a[8] = {{BUBBLE, 0x03}, actor, {0, 0x11}, {0, 0x13}, {0, 0x13}, {0, 0x13}, {0, 0x13}, {0, 0x11}}, r = {0, 0};
-        double size = SIZE;
-        memcpy(&a[3].v, &size, 8);
-        bool ok = rt_sv_lua_run(L, bubble, a, 8, &r) && (r.tag & 0x0f) == 7;
-        if (!ok && ++g_queue[i].tries < LOADING) {  // (still loading)
+        if (is != 1) continue;
+        const char *e = getenv("LARECOMP_SV_SPARKLE_HEIGHT");
+        double height = e && *e ? atof(e) : HEIGHT, size = SIZE;
+        int loading = 0;
+        for (int n = 0; n < BUBBLES; n++) {
+            if (g_queue[i].shown & 1 << n) continue;
+            if (!load_bubble(L, g, n)) { loading++; continue; }
+            // (bubble, actor, follow, size, x, y, z, loop)
+            LuaValue a[8] = {{BUBBLE + n, 0x03}, actor, {0, 0x11}, {0, 0x13}, {0, 0x13}, {0, 0x13}, {0, 0x13}, {0, 0x11}};
+            LuaValue r = {0, 0};
+            double y = height * UP[n];
+            memcpy(&a[3].v, &size, 8);
+            memcpy(&a[5].v, &y, 8);
+            if (rt_sv_lua_run(L, bubble, a, 8, &r) && (r.tag & 0x0f) == 7) g_queue[i].shown |= 1 << n;
+            else loading++;
+        }
+        if (loading && ++g_queue[i].tries < LOADING) {  // (still loading)
             g_queue[left++] = g_queue[i];
             continue;
         }
         static int told;
         if (told++ < 16)
-            LOG("[sparkle] over a wild shiny Pokemon: %s (%d tries)\n", ok ? "ok" : "the game made none", g_queue[i].tries + 1);
+            LOG("[sparkle] over a wild shiny Pokemon: bubbles %#x (%d tries)\n", g_queue[i].shown, g_queue[i].tries + 1);
     }
     g_queued = left;
 }

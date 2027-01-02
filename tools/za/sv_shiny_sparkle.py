@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""The sparkle over a wild shiny Pokémon (runtime/hle/sv_shiny_sparkle.c): the templates of a new emote bubble, made from
-the player's own data.trpfs: the game's "?" bubble's, under our name, naming the Tera crystals' sparkle instead of the
-"?". No mod's data. Never shipped. The start screen makes them, by zaprompts --shiny-sparkle (prompt_textures.py).
+"""The sparkle over a wild shiny Pokémon (runtime/hle/sv_shiny_sparkle.c): the templates of two new emote bubbles, made
+from the player's own data.trpfs: the game's "?" bubble's, under our names, each naming a Tera sparkle of the game's
+instead of the "?", the Fire type's (red) and the Water type's (blue). No mod's data. Never shipped. The start screen makes them, by zaprompts --shiny-sparkle (prompt_textures.py).
 
 usage: python tools/za/sv_shiny_sparkle.py --ooz <libooz.so> --romfs <extracted/romfs.bin> <data folder>
 """
@@ -13,8 +13,9 @@ import trinity
 
 DIR = 'world/obj_template/parts/event/hukidashi_icon'
 FROM = 'ef_icon_question'  # the game's bubble copied
-NAME = 'pokevs'            # ours (sv_shiny_sparkle.c NAME)
-PARTICLES = 'effect/field/jewel/ef_jewel/ef_jewel04.ptcl'
+# ours (sv_shiny_sparkle.c NAMES): the bubble's name and its particles (ef_jewelNN: the Tera types' in their order)
+BUBBLES = (('pokevsf', 'effect/field/jewel/ef_jewel/ef_jewel09.ptcl'),   # Fire
+           ('pokevsw', 'effect/field/jewel/ef_jewel/ef_jewel10.ptcl'))   # Water
 
 
 class Error(Exception):
@@ -32,12 +33,12 @@ def set_string(d, old, new):
     d += struct.pack('<I', len(new)) + new + bytes(4 - len(new) % 4)
 
 
-def retarget(data):
-    """the "?" bubble's template as ours"""
+def retarget(data, name, particles):
+    """the "?" bubble's template as ours, `name`, with those particles"""
     d = bytearray(data)
     start = f'effect/field/icon/ef_icon/{FROM}.ptcl'.encode()
-    set_string(d, start, PARTICLES.encode())
-    old, new = FROM.encode(), NAME.encode()
+    set_string(d, start, particles.encode())
+    old, new = FROM.encode(), name.encode()
     for s in (old + b'_ParticleComponentT', old):
         set_string(d, s, s.replace(old, new))
     return bytes(d)
@@ -47,10 +48,12 @@ def make(m, unpack, out):
     """the packs (data.trpfs), (compression, size, raw) -> bytes -> out/romfs/..., out/.made"""
     files = []
     try:
-        sv_opposite_legendary.find(m, unpack, PARTICLES)  # (there, or nothing is made)
-        for i in (0, 1):
-            data = sv_opposite_legendary.find(m, unpack, f'{DIR}/{FROM}_/{FROM}_{i}.trsot')
-            files.append((os.path.join(out, 'romfs', DIR, f'{NAME}_', f'{NAME}_{i}.trsot'), retarget(data)))
+        templates = [sv_opposite_legendary.find(m, unpack, f'{DIR}/{FROM}_/{FROM}_{i}.trsot') for i in (0, 1)]
+        for name, particles in BUBBLES:
+            sv_opposite_legendary.find(m, unpack, particles)  # (there, or nothing is made)
+            for i, data in enumerate(templates):
+                files.append((os.path.join(out, 'romfs', DIR, f'{name}_', f'{name}_{i}.trsot'),
+                              retarget(data, name, particles)))
     except sv_opposite_legendary.Error as e:
         raise Error(str(e))
     os.makedirs(out, exist_ok=True)
