@@ -30,8 +30,9 @@ enum class SemanticTone {
     Scarlet,
 };
 
-// Shared keyboard/gamepad focus ring (2 px luminous focus border + soft outer halo).
-void draw_focus_ring(ImDrawList *dl, ImVec2 a, ImVec2 b, float radius);
+// Shared keyboard/gamepad focus ring (2 px luminous focus border + soft outer halo). `color`: instead of the theme's
+// violet (the game switcher's Scarlet).
+void draw_focus_ring(ImDrawList *dl, ImVec2 a, ImVec2 b, float radius, std::optional<ImVec4> color = std::nullopt);
 
 // Subtle 2-layer neon edge glow for primary CTAs, active switcher pills, and active indicators.
 void draw_subtle_glow(ImDrawList *dl, ImVec2 a, ImVec2 b, ImVec4 color, float radius,
