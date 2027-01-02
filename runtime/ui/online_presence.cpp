@@ -24,8 +24,10 @@
 #include <windows.h>
 #else
 #include <fcntl.h>
+#include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+extern char **environ;
 #endif
 
 // Deployed Cloudflare Worker URL (tools/presence-worker). Leave empty until deployed, or
@@ -243,35 +245,37 @@ static bool curl_post_json(const std::string &curl, const std::string &url,
 #else
     int pfd[2];
     if (pipe(pfd) != 0) return false;
-    pid_t pid = fork();
-    if (pid < 0) {
+    // posix_spawn, never fork: this runs every 50 s while the game plays, and fork() copies the page tables of the
+    // whole process (~9 GB resident), freezing the game for ~1 s each time. (glibc spawns with CLONE_VFORK.)
+    const char *argv[] = {
+        curl.c_str(),
+        "-s", "-f",
+        "--max-time", timeout_str.c_str(),
+        "--connect-timeout", timeout_str.c_str(),
+        "-H", "Content-Type: application/json",
+        "-A", "PokeV-Recomp-Presence/1",
+        "-X", "POST",
+        "-d", body.c_str(),
+        url.c_str(),
+        nullptr
+    };
+    posix_spawn_file_actions_t fa;
+    if (posix_spawn_file_actions_init(&fa) != 0) {
         close(pfd[0]);
         close(pfd[1]);
         return false;
     }
-    if (pid == 0) {
+    posix_spawn_file_actions_addclose(&fa, pfd[0]);
+    posix_spawn_file_actions_adddup2(&fa, pfd[1], STDOUT_FILENO);
+    posix_spawn_file_actions_addclose(&fa, pfd[1]);
+    posix_spawn_file_actions_addopen(&fa, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+    pid_t pid = -1;
+    const int err = posix_spawn(&pid, curl.c_str(), &fa, nullptr, const_cast<char *const *>(argv), environ);
+    posix_spawn_file_actions_destroy(&fa);
+    if (err != 0) {
         close(pfd[0]);
-        dup2(pfd[1], STDOUT_FILENO);
         close(pfd[1]);
-        int devnull = open("/dev/null", O_WRONLY);
-        if (devnull >= 0) {
-            dup2(devnull, STDERR_FILENO);
-            close(devnull);
-        }
-        const char *argv[] = {
-            curl.c_str(),
-            "-s", "-f",
-            "--max-time", timeout_str.c_str(),
-            "--connect-timeout", timeout_str.c_str(),
-            "-H", "Content-Type: application/json",
-            "-A", "PokeV-Recomp-Presence/1",
-            "-X", "POST",
-            "-d", body.c_str(),
-            url.c_str(),
-            nullptr
-        };
-        execv(curl.c_str(), const_cast<char *const *>(argv));
-        _exit(127);
+        return false;
     }
     close(pfd[1]);
     char buf[1024];
