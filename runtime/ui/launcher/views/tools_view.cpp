@@ -788,8 +788,11 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
                                      ? cb.get_shiny_rate(cheat_slot)
                                      : (cb.get_runtime_cheat && cb.get_runtime_cheat(cheat_slot, c.id) ? 64u : 1u))
                               : 1u;
+            const bool is_exp_mult = std::strcmp(c.id, "exp_multiplier") == 0;
+            const int exp_mult = is_exp_mult && cb.get_exp_mult ? cb.get_exp_mult() : 100;
             const bool rt_on =
                 is_shiny_odds ? (shiny_rate > 1u)
+                : is_exp_mult ? (exp_mult != 100)
                               : (c.runtime && cb.get_runtime_cheat && cb.get_runtime_cheat(cheat_slot, c.id));
             const bool sc_on = c.toggle && wf_snap.shiny_charm_for(cheat_slot).valid &&
                                wf_snap.shiny_charm_for(cheat_slot).owned;
@@ -823,7 +826,7 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
             const float applied_badge_w = was_applied ? (calc_badge_w(applied_lbl) + ctrl_gap) : 0.0f;
 
             float right_w = pad_r * 2.0f;
-            if (is_shiny_odds) {
+            if (is_shiny_odds || is_exp_mult) {
                 right_w += odds_ctrl_w + ctrl_gap + rt_badge_w;
             } else if (c.runtime) {
                 right_w += tog_w + ctrl_gap + rt_badge_w;
@@ -964,6 +967,17 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
                         cb.set_runtime_cheat(cheat_slot, c.id, want > 1u);
                     }
                 }
+            } else if (is_exp_mult) {  // 0.50x to 2.00x in steps of 0.05, as wide as the stepper
+                const float sx = b.x - pad_r - odds_ctrl_w;
+                ImGui::SetCursorScreenPos(ImVec2(sx - ctrl_gap - rt_badge_w, badge_y));
+                ui::badge(rt_lbl, ui::SemanticTone::Info);
+                ImGui::SetCursorScreenPos(ImVec2(sx, ctrl_cy - ImGui::GetFrameHeight() * 0.5f));
+                int step = std::clamp(exp_mult, 50, 200) / 5;
+                char mult_lbl[16];  // (no conversion in it: ImGui shows it as it is)
+                std::snprintf(mult_lbl, sizeof mult_lbl, "%.2fx", step * 0.05);
+                ImGui::SetNextItemWidth(odds_ctrl_w);
+                if (ImGui::SliderInt("##exp_mult", &step, 10, 40, mult_lbl, ImGuiSliderFlags_NoInput) && cb.set_exp_mult)
+                    cb.set_exp_mult(step * 5);
             } else if (c.runtime) {
                 const float tx = b.x - pad_r - tog_w;
                 ImGui::SetCursorScreenPos(ImVec2(tx - ctrl_gap - rt_badge_w, badge_y));

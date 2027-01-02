@@ -54,6 +54,8 @@ struct ToolsViewCallbacks {
     std::function<void(GameSlot slot, const std::string &id, bool enabled)> set_runtime_cheat;
     std::function<uint32_t(GameSlot slot)> get_shiny_rate;
     std::function<void(GameSlot slot, uint32_t rate)> set_shiny_rate;
+    std::function<int()> get_exp_mult;  // XP and EVs in percent, 50..200 (both games)
+    std::function<void(int percent)> set_exp_mult;
     std::function<void()> kick_item_icons;           // once a frame while the cheats show: makes them when missing
     std::function<uint64_t(int item)> lookup_item_icon;  // the item's icon as a texture; 0: none (yet)
 

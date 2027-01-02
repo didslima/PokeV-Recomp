@@ -140,9 +140,9 @@ static void test_domain_game_slot() {
 
 static void test_domain_cheats() {
     auto cat = default_cheat_catalog();
-    assert(cat.size() == 20);
+    assert(cat.size() == 21);
     auto batch_all = cheat_batch_indices(cat, CHEAT_CAT_ALL, "");
-    // 20 total - 1 shiny_charm toggle - 8 runtime cheats = 11 quantity cheats
+    // 21 total - 1 shiny_charm toggle - 9 runtime cheats = 11 quantity cheats
     assert(batch_all.size() == 11);
     for (int idx : batch_all) {
         assert(!cat[(size_t)idx].toggle && !cat[(size_t)idx].runtime);

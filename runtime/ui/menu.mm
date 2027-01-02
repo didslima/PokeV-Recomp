@@ -5,6 +5,7 @@
 #ifdef RT_METAL
 #import <Metal/Metal.h>
 #endif
+#include <algorithm>
 #include <SDL3/SDL.h>
 #include <math.h>
 #include <pthread.h>
@@ -1745,6 +1746,7 @@ static void tab_game(bool in_game) {
 static void sv_cheats_draw(float scale) {
     opt_cards_next();
     opt_begin("##sv_cheats", scale);
+    opt_open_next();  // (two rows: folded by default otherwise, and neither is seen)
     opt_section(TR("Training", "Treino"));
     const bool nuz_on = rt_sv_nuzlocke_rule(NUZ_EXP);
     opt_hint(TR("The whole party earns experience.", "O time inteiro ganha experiência."));
@@ -1758,6 +1760,14 @@ static void sv_cheats_draw(float scale) {
         opt_toggle(TR("Exp. Share", "Exp. Share"), &g_settings.exp_share, true,
                    TR("Share battle experience with the whole party (vanilla behavior). Turn off so only Pokémon that enter battle earn experience.",
                       "Divide a experiência da batalha com o time inteiro (comportamento original). Desligue para que só os Pokémon que entram em batalha ganhem experiência."));
+    }
+    {
+        float mult = std::clamp(g_settings.sv_exp_mult, 50, 200) / 100.0f;
+        opt_hint(TR("More or less XP and EVs.", "Mais ou menos XP e EVs."));
+        if (opt_slider(TR("XP and EV multiplier", "Multiplicador de XP e EVs"), &mult, 0.5f, 2.0f, 0.05f, 1.0f, "%.2fx",  // (runtime/hle/sv_exp_mult.c)
+                       TR("Experience and effort values (EVs) from battles, from 0.5x to 2x; 1x is the game's own. A fraction of an EV is a chance of one more, and EVs given never drop to 0. Candies and vitamins are unchanged; a Nuzlocke level cap still holds.",
+                          "Experiência e effort values (EVs) das batalhas, de 0,5x a 2x; 1x é o do jogo. Uma fração de EV vira chance de ganhar mais um, e o EV que seria dado nunca cai para 0. Doces e vitaminas não mudam; o limite de nível do Nuzlocke continua valendo.")))
+            g_settings.sv_exp_mult = (int)(mult * 100 + 0.5f);
     }
     opt_section(TR("Evolution", "Evolução"));
     opt_hint(TR("No trade needed to evolve.", "Evoluem sem precisar de troca."));
