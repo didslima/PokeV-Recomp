@@ -31,6 +31,7 @@
 extern "C" {
 #include "settings.h"
 #include "../../nuzlocke_rules_text.h"
+#include "../../../hle/sv_spawn_settings.h"
 uint32_t rt_sv_shiny_tier_step(uint32_t rate, int dir);
 int rt_sv_shiny_tier_label(char *out, size_t n, uint32_t rate);
 }
@@ -1185,6 +1186,68 @@ void render_link_play_subtab(const ui_design::FontSet &fonts, bool is_scarlet) {
     ui::card_end();
 }
 
+// ========================================================================= 3c. Randomizer (runtime/hle/sv_spawn_random.c)
+void render_randomizer_subtab(LauncherController &ctrl, const ui_design::FontSet &fonts, bool is_scarlet) {
+    const auto &t = ui_design::tokens();
+    const auto prep = ctrl.state().spawn_data[slot_index(ctrl.state().active_game)];
+    static SvSpawnSettings s;
+    static char text[10];
+    static int shown = -1;  // (the last frame this was drawn: the file is read again on coming back)
+    if (ImGui::GetFrameCount() != shown + 1) {
+        s = sv_spawn_saved();
+        std::snprintf(text, sizeof text, s.seed ? "%u" : "", s.seed);
+    }
+    shown = ImGui::GetFrameCount();
+
+    if (ui::card_begin("##tools_random_card", ImVec2(0.0f, 0.0f), ui_design::game_accent(is_scarlet), ImGuiWindowFlags_NoScrollbar)) {
+        if (fonts.h2) ImGui::PushFont(fonts.h2);
+        ImGui::TextColored(t.text_primary, "%s", UI_TR("Wild Pokémon randomizer", "Randomizer de Pokémon selvagens"));
+        if (fonts.h2) ImGui::PopFont();
+        ui::align_right(ui_design::sc(44.0f));
+        bool on = s.on;
+        if (ui::toggle_switch("##random_on", &on, true)) {
+            s.on = on;
+            if (on && !s.seed) s.seed = sv_spawn_seed_new(), std::snprintf(text, sizeof text, "%u", s.seed);
+            sv_spawn_save(s);
+        }
+        ImGui::PushStyleColor(ImGuiCol_Text, t.text_secondary);
+        ImGui::TextWrapped("%s", UI_TR("Each wild species becomes another one of similar strength that lives on the same things (land, water or air), in Paldea, Kitakami and the Blueberry Academy. All of them can still be caught, and no story legendary appears. Nothing is written to your save: turn it off and the wild is the original again.",
+                                       "Cada espécie selvagem vira outra de força parecida que vive no mesmo ambiente (terra, água ou ar), em Paldea, Kitakami e na Blueberry Academy. Todas continuam capturáveis, e nenhum lendário da história aparece. Nada é gravado no seu save: desligando, o mundo volta ao original."));
+        ImGui::PopStyleColor();
+        ui::divider(ui_design::SP_3);
+
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(UI_TR("Seed", "Seed"));
+        ImGui::SameLine();
+        if (ui::text_field("##random_seed", text, sizeof text, "", ui_design::sc(140.0f), ImGuiInputTextFlags_CharsDecimal)) {
+            const unsigned long v = std::strtoul(text, nullptr, 10);
+            if (v >= 1 && v <= SV_SPAWN_SEED_MAX) s.seed = static_cast<uint32_t>(v), sv_spawn_save(s);
+        }
+        ImGui::SameLine();
+        if (ui::button("##random_seed_new", UI_TR("New seed", "Nova seed"), ui::ButtonVariant::Secondary, true,
+                       ui_design::Icon::Updates, 0.0f, ui_design::sc(28.0f))) {
+            s.seed = sv_spawn_seed_new();
+            std::snprintf(text, sizeof text, "%u", s.seed);
+            sv_spawn_save(s);
+        }
+        ImGui::PushStyleColor(ImGuiCol_Text, t.text_muted);
+        ImGui::TextWrapped("%s", UI_TR("The same seed, with the same encounter options, makes the same world. It applies to both games, from the next time you press Play.",
+                                       "A mesma seed, com as mesmas opções de encontros, gera o mesmo mundo. Vale para os dois jogos, a partir da próxima vez que você apertar Play."));
+        ImGui::PopStyleColor();
+        using Prep = LauncherAppState::ScenePrep;
+        if (s.on && (prep == Prep::Making || prep == Prep::Failed)) {
+            ImGui::PushStyleColor(ImGuiCol_Text, prep == Prep::Making ? t.status_info : t.status_warning);
+            ImGui::TextWrapped("%s", prep == Prep::Making
+                ? UI_TR("Preparing it from your game files… this takes a few seconds.",
+                        "Preparando a partir dos seus arquivos do jogo… leva alguns segundos.")
+                : UI_TR("It couldn't be prepared from your game files, so it stays off. It is tried again the next time you open this program.",
+                        "Não foi possível preparar a partir dos seus arquivos do jogo, então fica desativado. Uma nova tentativa é feita na próxima vez que você abrir este programa."));
+            ImGui::PopStyleColor();
+        }
+    }
+    ui::card_end();
+}
+
 // ========================================================================= 4. HD Textures
 void render_hd_textures_subtab(LauncherController &ctrl, const ui_design::FontSet &fonts,
                                const ToolsViewCallbacks &cb) {
@@ -1678,25 +1741,27 @@ void render_tools_view(LauncherController &ctrl, const ui_design::FontSet &fonts
     if (fonts.h1) ImGui::PopFont();
     ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_2)));
 
-    const char *subtabs[6] = {
+    const char *subtabs[7] = {
         UI_TR("Mods", "Mods"),
         UI_TR("Cheats", "Cheats"),
         UI_TR("Battle Tower", "Torre de Batalha"),
         UI_TR("HD Textures", "Texturas HD"),
         UI_TR("Nuzlocke", "Nuzlocke"),
         UI_TR("Link Play", "Link Play"),
+        UI_TR("Randomizer", "Randomizer"),
     };
-    const ui_design::Icon subtab_icons[6] = {
+    const ui_design::Icon subtab_icons[7] = {
         ui_design::Icon::Layers,
         ui_design::Icon::Enhancements,
         ui_design::Icon::Games,
         ui_design::Icon::Folder,
         ui_design::Icon::Warning,
         ui_design::Icon::Globe,
+        ui_design::Icon::Updates,
     };
     int cur_tab = static_cast<int>(st.tools_tab);
-    if (cur_tab < 0 || cur_tab > 5) cur_tab = 0;
-    if (ui::subtab_bar("##tools_native_subtabs", subtabs, 6, &cur_tab, is_scarlet, subtab_icons)) {
+    if (cur_tab < 0 || cur_tab > 6) cur_tab = 0;
+    if (ui::subtab_bar("##tools_native_subtabs", subtabs, 7, &cur_tab, is_scarlet, subtab_icons)) {
         ctrl.set_tools_subtab(static_cast<ToolsSubTab>(cur_tab));
     }
     ImGui::Dummy(ImVec2(0.0f, ui_design::sc(ui_design::SP_4)));
@@ -1719,6 +1784,9 @@ void render_tools_view(LauncherController &ctrl, const ui_design::FontSet &fonts
             break;
         case ToolsSubTab::LinkPlay:
             render_link_play_subtab(fonts, is_scarlet);
+            break;
+        case ToolsSubTab::Randomizer:
+            render_randomizer_subtab(ctrl, fonts, is_scarlet);
             break;
     }
 }

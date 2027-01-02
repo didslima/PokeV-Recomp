@@ -33,6 +33,7 @@
 #include "enhancements.h"
 #include "sv_encounters.h"
 #include "sv_hisui_forms.h"
+#include "sv_spawn_random.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -140,8 +141,11 @@ static EncFind enc_place(int t, EncPlace *p) {
 static bool enc_still_ours(const EncHeld *h, int own) {
     EncPlace p;
     uint8_t r[ENC_ROW_SIZE];
-    return own >= 0 && enc_place(h->row->table, &p) == ENC_OK && p.table == h->place.table && p.lists == h->place.lists &&
-           peek(h->at, r, sizeof r) && enc_is_row(r, h->row) && r[ENC_FLAGS + own] == 1 && r[ENC_FLAGS + !own] == 1;
+    if (own < 0 || enc_place(h->row->table, &p) != ENC_OK || p.table != h->place.table || p.lists != h->place.lists ||
+        !peek(h->at, r, sizeof r))
+        return false;
+    rt_sv_spawn_random_original(h->at, r);  // (sv_spawn_random.c may have another species there)
+    return enc_is_row(r, h->row) && r[ENC_FLAGS + own] == 1 && r[ENC_FLAGS + !own] == 1;
 }
 
 static void enc_write(uint64_t row, int own, uint8_t v) {
@@ -195,6 +199,7 @@ static EncFind enc_read(int t, int own, EncTable *T, const char **why) {
         uint8_t *r = T->row[T->n];
         *why = "a row can't be read as one";
         if (!peek(rows[i], r, ENC_ROW_SIZE) || r[ENC_FLAGS] > 1 || r[ENC_FLAGS + 1] > 1) return ENC_BAD;
+        rt_sv_spawn_random_original(rows[i], r);
         // (the Hisuian rows, sv_hisui_forms.c: not the game's, none of them in a group, so not counted)
         if (t == ENC_PALDEA && sv_hisui_row(u16(r + 0x2c), r[0x2e])) continue;
         for (int k = 0; k < enc.n; k++)
@@ -264,6 +269,31 @@ static void enc_turn_on(int g) {
     for (int i = 0; i < n; i++) enc_write(add[i].at, own, 1), enc.held[enc.n++] = add[i];
     enc.on |= 1u << g;
     LOG("[encounters] on: %s: %d row(s) 0 -> 1 (%s's byte), nothing else\n", G->name, n, own == ENC_SCARLET ? "Scarlet" : "Violet");
+}
+
+int sv_enc_table_rows(int t, uint64_t *rows, int max, uint64_t *table, int *own) {
+    static EncTable T;
+    const char *why;
+    if ((*own = enc_own()) < 0) return -2;
+    EncFind f = enc_read(t, *own, &T, &why);
+    if (f != ENC_OK) return f == ENC_WAIT ? -1 : -2;
+    int n = T.n < max ? T.n : max;
+    memcpy(rows, T.at, (size_t)n * sizeof *rows);
+    *table = T.place.table;
+    return n;
+}
+bool sv_enc_table_at(int t, uint64_t *table) {
+    EncPlace p;
+    if (enc_place(t, &p) != ENC_OK) return false;
+    *table = p.table;
+    return true;
+}
+bool sv_enc_settled(void) {
+    for (int g = 0; g < g_enc_ngroups; g++) {
+        int t = g_enc_groups[g].rows[0].table;
+        if (!enc.bad_game && !enc.bad_table[t] && !((enc.on | enc.failed) >> g & 1) && enc_wanted(g)) return false;
+    }
+    return true;
 }
 
 // Once a game frame, on the scripts' thread (framepace.c)

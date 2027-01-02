@@ -165,7 +165,10 @@ bool button(const char *id, const char *label, ButtonVariant variant, bool enabl
                     ui_design::to_u32(t.surface_sheen), 1.0f);
     }
     if (has_border && border.w > 0.0f) dl->AddRect(pos, b, ui_design::to_u32(border), rad, 0, 1.0f);
-    if (focused && enabled) draw_focus_ring(dl, pos, b, rad);
+    if (focused && enabled) {  // (Scarlet's Play: its own colour, not the theme's violet)
+        const bool red = s_cta_scarlet && (variant == ButtonVariant::HeroPlay || variant == ButtonVariant::Primary);
+        draw_focus_ring(dl, pos, b, rad, red ? std::optional<ImVec4>(t.scarlet_accent) : std::nullopt);
+    }
 
     const bool has_text = (label_end > label_begin);
     const float content_w = (has_text ? text_sz.x : 0.0f) + (icon.has_value() ? icon_sz + (has_text ? icon_gap : 0.0f) : 0.0f);

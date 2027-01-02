@@ -27,6 +27,10 @@ struct HoldPlay {
 };
 HoldPlay hold_to_play(ImDrawList *dl, ImVec2 a, ImVec2 b, float rounding, GameSlot slot);
 
+// The same animations on a Play button (the item just submitted) while it is hovered, or selected with the pad or the
+// keyboard. Only looks: the click starts the game at once.
+void play_animation(GameSlot slot);
+
 // Compact read-only banner making the currently targeted Scarlet/Violet save path unmistakable
 // on Pokémon, Cheats, and Saves screens.
 void game_target_banner(GameSlot slot, const char *save_path, const char *status_detail = nullptr);

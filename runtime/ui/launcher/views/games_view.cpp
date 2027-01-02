@@ -7,6 +7,7 @@
 #include "../../design/icons.h"
 #include "../../design/theme.h"
 #include "../../design/tokens.h"
+#include "../components/game_switcher.h"
 #include "../components/primitives.h"
 #include "../components/progress.h"
 
@@ -340,6 +341,7 @@ void render_game_card(LauncherController &ctrl, const ui_design::FontSet &fonts,
                         cb.on_play_slot(slot);
                     }
                 }
+                ui::play_animation(slot);
                 ui::same_row(recompile_width + action_gap + files_width, action_gap);
                 if (ui::button("##gc_recompile", recompile_label, ui::ButtonVariant::Secondary,
                                !any_busy, ui_design::Icon::Refresh, recompile_width, btn_h)) {

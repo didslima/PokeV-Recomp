@@ -97,7 +97,7 @@ void fx_retro(ImDrawList *dl, ImVec2 a, ImVec2 b, float p, float burst, float ti
     dl->PopClipRect();
 
     // a stepped pixel frame (no corners), blinking when nearly there
-    const bool blink = p > 0.75f && std::fmod(time * 10.0f, 1.0f) < 0.5f;
+    const bool blink = p > 0.75f && p < 1.0f && std::fmod(time * 10.0f, 1.0f) < 0.5f;
     const ImU32 fr = blink ? IM_COL32(255, 255, 255, 255) : IM_COL32(255, 213, 128, 255);
     dl->AddRectFilled(ImVec2(a.x + px, a.y - px), ImVec2(b.x - px, a.y), fr);
     dl->AddRectFilled(ImVec2(a.x + px, b.y), ImVec2(b.x - px, b.y + px), fr);
@@ -164,6 +164,40 @@ HoldPlay hold_to_play(ImDrawList *dl, ImVec2 a, ImVec2 b, float rounding, GameSl
         s_fired = true;
     }
     return r;
+}
+
+void play_animation(GameSlot slot) {
+    constexpr float FILL = 0.55f;
+    static ImGuiID s_id = 0;
+    static double s_start = 0.0;
+    static int s_frame = 0;
+
+    // (a mouse over it, or the pad / keyboard on it: a focus nobody is steering doesn't count)
+    if (!ImGui::IsItemHovered() && !(ImGui::IsItemFocused() && ImGui::GetIO().NavVisible)) return;
+    const ImGuiID id = ImGui::GetItemID();
+    const double now = ImGui::GetTime();
+    const int frame = ImGui::GetFrameCount();
+    if (s_id != id || frame - s_frame > 1) {  // (from the start each time it is come to)
+        s_id = id;
+        s_start = now;
+    }
+    s_frame = frame;
+
+    const float p = std::min(1.0f, (float)(now - s_start) / FILL);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    if (slot == GameSlot::Scarlet) fx_retro(dl, a, b, p, 0.0f, (float)now);
+    else fx_future(dl, a, b, ui_design::sc(ui_design::RAD_MD), p, 0.0f, (float)now);
+
+    // the button's own icon and label again, over the effect
+    const char *label = UI_TR("Play", "Jogar");
+    const ImVec2 sz = ImGui::CalcTextSize(label);
+    const float icon = ui_design::sc(16.0f), gap = ui_design::sc(8.0f);
+    const float x = (a.x + b.x - icon - gap - sz.x) * 0.5f, cy = (a.y + b.y) * 0.5f;
+    ui_design::draw_icon(dl, ui_design::Icon::Play, ImVec2(x + icon * 0.5f, cy), icon, IM_COL32_WHITE);
+    const ImVec2 at(x + icon + gap, cy - sz.y * 0.5f);
+    dl->AddText(ImVec2(at.x + 1.0f, at.y + 1.0f), IM_COL32(0, 0, 0, 220), label);
+    dl->AddText(at, IM_COL32_WHITE, label);
 }
 
 bool game_switcher(const char *id, GameSlot *slot, bool enabled, bool full_width, float width,

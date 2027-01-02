@@ -45,6 +45,7 @@ enum class ToolsSubTab {
     HdTextures,
     Nuzlocke,
     LinkPlay,
+    Randomizer,
 };
 
 enum class SettingsCategory {
@@ -143,6 +144,7 @@ struct LauncherAppState {
     // The other version's legendary (kOppositeLegendaryId) needs a file made from the player's game files first
     enum class ScenePrep { None, Making, Ready, Failed } opposite_scene[kGameSlotCount] = {};
     ScenePrep hisui_table[kGameSlotCount] = {};  // (kHisuiFormsId: the same, for its encounter table)
+    ScenePrep spawn_data[kGameSlotCount] = {};   // (Tools > Randomizer: the same, for its data)
 
     BuildStateSnapshot build;
     DlcSnapshot dlc;                                         // "Add DLC": the running import, how each game's last one went
