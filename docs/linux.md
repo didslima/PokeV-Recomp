@@ -151,7 +151,9 @@ Switches: `LARECOMP_VK_CS_SUBGROUP=0` leaves compute to the driver's 64-lane wav
 `LARECOMP_VK_GMEM_WINDOW=0` imports the whole 3.2 GB heap again (87 % of the render thread then goes into
 `vkQueueSubmit2`). By default only its top 1 GB is imported, on dedicated AMD GPUs too (issue #182). Dedicated AMD GPUs
 with enough RAM don't import it at all: the game's pool is the driver's own memory (exec.c `backend_guest_pool`;
-`LARECOMP_VK_HEAP_DMABUF=0` off, `=1` on integrated GPUs too). `perf record -t <render thread>` sees user space only (perf_event_paranoid=2); the `[vk] t=` log line's
+`LARECOMP_VK_HEAP_DMABUF=0` off, `=1` on integrated GPUs too). Where the 1 GB import stays, the game gets no memory
+beyond its own and World detail stays at 1x: with more, text, people and trees lay outside the import (issues #315,
+#321; kernel.c `kernel_extra_memory_fits`). `LARECOMP_VK_GMEM_WINDOW=auto`: that default on any GPU, for tests. `perf record -t <render thread>` sees user space only (perf_event_paranoid=2); the `[vk] t=` log line's
 `submit` ms shows the kernel time inside the submit ioctl.
 
 ## PokeV-Recomp on Linux (native, x86-64)

@@ -1243,8 +1243,15 @@ void render_hd_textures_subtab(LauncherController &ctrl, const ui_design::FontSe
         // Exact legacy status line coverage
         char status_line[320];
         if (!hd.have_tool) {
+            // (only the Windows release ships zahd: elsewhere its absence is expected, not a broken install)
+#ifdef _WIN32
             std::snprintf(status_line, sizeof status_line, "%s",
                           UI_TR("Not in this build (zahd missing)", "Não incluído nesta versão (falta o zahd)"));
+#else
+            std::snprintf(status_line, sizeof status_line, "%s",
+                          UI_TR("Creating HD textures is only available in the Windows version",
+                                "Criar texturas HD só está disponível na versão para Windows"));
+#endif
         } else if (hd.running && !hd.has_progress) {
             std::snprintf(status_line, sizeof status_line, "%s",
                           UI_TR("Starting: counting the game's textures...",
