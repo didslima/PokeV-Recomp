@@ -182,6 +182,9 @@ int main(void) {
     button(u, r4, true), game_events();
     assert(input_active_pad() == u && fast());
     button(u, r4, false), game_events();
+    assert(fast());  // (a controller switches it: the next press ends it)
+    button(u, r4, true), game_events();
+    button(u, r4, false), game_events();
     assert(!fast());
     assert(!input_pad_hides_extra(0x2dc8, 0x301c) && !input_pad_hides_extra(0x2dc8, 0x6012));
     assert(input_pad_hides_extra(0x2dc8, 0x310a) && input_pad_hides_extra(0x2dc8, 0x310b) && !input_pad_hides_extra(0x045e, 0x310a));
