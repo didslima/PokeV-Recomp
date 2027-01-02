@@ -852,7 +852,7 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
             const float guide_row_h = ui_design::sc(20.0f);
             const bool guide_two_col = (rw >= ui_design::sc(620.0f));
             const float guide_body_h = trade_guide_open
-                                           ? (ui_design::sc(44.0f) + (guide_two_col ? 8.0f : 15.0f) * guide_row_h + ui_design::sc(16.0f))
+                                           ? (ui_design::sc(44.0f) + (guide_two_col ? 9.0f : 17.0f) * guide_row_h + ui_design::sc(16.0f))
                                            : 0.0f;
             const float rh = is_trade_evo
                                  ? (base_rh + ui_design::sc(6.0f) + guide_btn_h + ui_design::sc(8.0f) + guide_body_h)
@@ -1042,13 +1042,13 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
                                             "Suba o Pokémon de nível no nível listado ou acima (batalha ou Rare/Exp. Candy). Quando houver item listado, ele precisa estar segurando esse item.");
                     dl->AddText(cf, cfsz, ImVec2(gx, body_y), ui_design::to_u32(t.text_secondary), how, nullptr, gw);
 
-                    // All 15 entries (16 rules including Alolan Graveler) strictly ordered by National Dex number.
+                    // All 17 entries (18 rules including Alolan Graveler) strictly ordered by National Dex number.
                     static const struct {
                         const char *dex;
                         const char *evo;
                         int lvl;
                         const char *item;
-                    } kRows[15] = {
+                    } kRows[17] = {
                         {"#061", "Poliwhirl -> Politoed",        37, "King's Rock"},
                         {"#075", "Graveler (Kanto/Alola) -> Golem", 36, nullptr},
                         {"#079", "Slowpoke -> Slowking",         37, "King's Rock"},
@@ -1063,20 +1063,23 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
                         {"#349", "Feebas -> Milotic",            32, "Prism Scale"},
                         {"#356", "Dusclops -> Dusknoir",         42, "Reaper Cloth"},
                         {"#533", "Gurdurr -> Conkeldurr",        36, nullptr},
+                        {"#686", "Inkay -> Malamar",             30, nullptr},
                         {"#708", "Phantump -> Trevenant",        32, nullptr},
+                        {"#963", "Finizen -> Palafin",           38, nullptr},
                     };
                     const float tbl_y0 = body_y + ui_design::sc(36.0f);
                     const float col_gap_g = ui_design::sc(18.0f);
                     const float col_w = guide_two_col ? (gw - col_gap_g) * 0.5f : gw;
-                    const int per_col = guide_two_col ? 8 : 15;
-                    for (int ri = 0; ri < 15; ri++) {
+                    const int per_col = guide_two_col ? 9 : 17;
+                    for (int ri = 0; ri < 17; ri++) {
                         const int col_idx = guide_two_col ? (ri / per_col) : 0;
                         const int row_idx = guide_two_col ? (ri % per_col) : ri;
                         const float rx = gx + col_idx * (col_w + col_gap_g);
                         const float ry = tbl_y0 + row_idx * guide_row_h;
                         char req[64];
                         if (kRows[ri].item) {
-                            std::snprintf(req, sizeof req, "%s %d + %s", UI_TR("Lv.", "Nv."), kRows[ri].lvl, kRows[ri].item);
+                            std::snprintf(req, sizeof req, "%s %d + %s", UI_TR("Lv.", "Nv."), kRows[ri].lvl,
+                                          UI_TR(kRows[ri].item, kRows[ri].item));
                         } else {
                             std::snprintf(req, sizeof req, "%s %d", UI_TR("Lv.", "Nv."), kRows[ri].lvl);
                         }
@@ -1084,7 +1087,7 @@ void render_cheats_subtab(LauncherController &ctrl, const ui_design::FontSet &fo
                         const float req_x = rx + col_w - req_sz.x;
                         dl->PushClipRect(ImVec2(rx, ry), ImVec2(std::max(rx + ui_design::sc(40.0f), req_x - ui_design::sc(6.0f)), ry + guide_row_h), true);
                         dl->AddText(cf, cfsz, ImVec2(rx, ry + ui_design::sc(2.0f)), ui_design::to_u32(t.text_muted), kRows[ri].dex);
-                        dl->AddText(cf, cfsz, ImVec2(rx + ui_design::sc(36.0f), ry + ui_design::sc(2.0f)), ui_design::to_u32(t.text_primary), kRows[ri].evo);
+                        dl->AddText(cf, cfsz, ImVec2(rx + ui_design::sc(36.0f), ry + ui_design::sc(2.0f)), ui_design::to_u32(t.text_primary), UI_TR(kRows[ri].evo, kRows[ri].evo));
                         dl->PopClipRect();
                         dl->AddText(cf, cfsz, ImVec2(req_x, ry + ui_design::sc(2.0f)),
                                     ui_design::to_u32(kRows[ri].item ? slot_acc : t.status_success), req);
