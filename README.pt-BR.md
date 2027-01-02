@@ -48,6 +48,9 @@ três opções ficam desligadas até você ligar, pelo popup da tela inicial, em
 **Veja os Pokémon selvagens de mais longe:** a partir da v0.35.0, eles podem aparecer a até 80 m de você, e em maior
 número. As telas de configuração e o menu **F1** também são novos.
 
+**Jogue de um jeito novo:** a partir da v0.36.0, **Ferramentas > Randomizer** troca cada espécie selvagem por outra de
+força parecida, com uma seed que dá para compartilhar.
+
 Prefere o jogo original? Escolha **Vanilla**. Você pode mudar a opção ou selecionar recursos individuais em
 **Aprimoramentos**, na tela inicial. Os Pokémon capturados continuam no seu save se você voltar para Vanilla.
 
