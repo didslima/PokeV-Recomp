@@ -67,7 +67,7 @@ static SDL_JoystickID attach(const char *name) {
 static void axis(SDL_JoystickID id, int a, int v) { assert(SDL_SetJoystickVirtualAxis(SDL_GetJoystickFromID(id), a, (Sint16)v)); }
 static void button(SDL_JoystickID id, int b, bool on) { assert(SDL_SetJoystickVirtualButton(SDL_GetJoystickFromID(id), b, on)); }
 static void game_events(void) { SDL_Event e; while (SDL_PollEvent(&e)) input_handle_event(&e); }
-static bool fast(void) { ff_frame(); return ff_factor() == 2; }
+static bool fast(void) { ff_frame(); return ff_percent() == 200; }
 static void start_screen_events(void) {  // (launcher_pad_event: opens what comes, lets REMOVED pass)
     SDL_Event e;
     while (SDL_PollEvent(&e)) if (e.type == SDL_EVENT_GAMEPAD_ADDED) SDL_OpenGamepad(e.gdevice.which);
@@ -177,10 +177,13 @@ int main(void) {
     while (SDL_PollEvent(&e)) if (!bind_capture_event(&e)) input_handle_event(&e);
     assert(g_bind_ff[BIND_DEV_PAD] == SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1);
     button(u, r4, false), game_events();
-    g_settings.ff_speed = 2;
+    g_settings.ff_speed = 200;
     assert(!fast());
     button(u, r4, true), game_events();
     assert(input_active_pad() == u && fast());
+    button(u, r4, false), game_events();
+    assert(fast());  // (a controller switches it: the next press ends it)
+    button(u, r4, true), game_events();
     button(u, r4, false), game_events();
     assert(!fast());
     assert(!input_pad_hides_extra(0x2dc8, 0x301c) && !input_pad_hides_extra(0x2dc8, 0x6012));

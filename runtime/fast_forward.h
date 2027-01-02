@@ -1,5 +1,5 @@
-// Fast forward (runtime/hle/fast_forward.c): its key / button (input_bind.h BIND_FF), held or as a switch
-// (g_settings.ff_toggle), makes the game run g_settings.ff_speed times as fast (0: off).
+// Fast forward (runtime/hle/fast_forward.c): its key / button (input_bind.h BIND_FF), a switch on a controller, held
+// or a switch on the keyboard (g_settings.ff_key_toggle), makes the game run g_settings.ff_speed percent as fast (100: off; 125 to 300 in the menu).
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -11,8 +11,8 @@ extern "C" {
 #define FF_STEP_MAX_NS 50000000ull  // the longest step the game gets, as without fast forward (framepace.c)
 
 void ff_frame(void);           // once a game frame, before its frame time is worked out: takes the state for the frame
-int ff_factor(void);           // this frame's (1: normal speed)
-uint64_t ff_step_ns(uint64_t real_ns, int factor);  // the frame time handed to the game
+int ff_percent(void);          // this frame's speed (100: normal)
+uint64_t ff_step_ns(uint64_t real_ns, int percent);  // the frame time handed to the game
 void ff_input(int dev, bool down);  // input.c: the key / button of BIND_DEV_* is down
 void ff_switch_off(void);           // a switched-on fast forward ends (the controller is gone, a new boot)
 // input.c, each controller poll: the stick presses held (bits ls, rs) -> what the game sees of them. Both together are fast

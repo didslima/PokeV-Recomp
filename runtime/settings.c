@@ -52,8 +52,7 @@ Settings g_settings = {
     .exp_share = true,
     .sv_exp_mult = 100,
     .fps60_lock = true,  // ("Drop to 30 fps when needed" off unless the player turns it on)
-    .ff_speed = 2,
-    .ff_toggle = {true, false},  // (a controller switches it, the keyboard holds it)
+    .ff_speed = 200,
     .sv_shiny_rate = 64,          // Higher Shiny Rate's legacy multiplier (off by default: sv_higher_shiny_rate)
     .sv_shiny_rate_violet = 64,   // Per-game multiplier for Pokémon Violet
     .sv_shiny_rate_scarlet = 64,  // Per-game multiplier for Pokémon Scarlet
@@ -504,9 +503,9 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "fps60")) g_settings.fps60 = atoi(val) != 0;
         else if (!strcmp(key, "fps60_lock")) g_settings.fps60_lock = atoi(val) != 0;
-        else if (!strcmp(key, "ff_speed")) { int v = atoi(val); g_settings.ff_speed = v < 2 ? 0 : v > 3 ? 3 : v; }
-        else if (!strcmp(key, "ff_pad_toggle")) g_settings.ff_toggle[0] = atoi(val) != 0;
-        else if (!strcmp(key, "ff_key_toggle")) g_settings.ff_toggle[1] = atoi(val) != 0;
+        else if (!strcmp(key, "ff_speed")) { double v = atof(val);  // (a multiplier: 1.25; 0, as "off" was written, is 1)
+            g_settings.ff_speed = !(v > 1) ? 100 : v >= 3 ? 300 : (int)(v * 4 + 0.5) * 25; }
+        else if (!strcmp(key, "ff_key_toggle")) g_settings.ff_key_toggle = atoi(val) != 0;
         else if (!strcmp(key, "sv_higher_shiny_rate")) g_settings.sv_higher_shiny_rate = atoi(val) != 0;
         else if (!strcmp(key, "sv_higher_shiny_rate_violet")) { g_settings.sv_higher_shiny_rate_violet = atoi(val) != 0; saw_sv_higher_violet = true; }
         else if (!strcmp(key, "sv_higher_shiny_rate_scarlet")) { g_settings.sv_higher_shiny_rate_scarlet = atoi(val) != 0; saw_sv_higher_scarlet = true; }
@@ -730,9 +729,8 @@ static bool write_settings(FILE *f) {
                 g_settings.menu_rect[3]);
     fprintf(f, "fps60 = %d\n", g_settings.fps60);
     fprintf(f, "fps60_lock = %d\n", g_settings.fps60_lock);
-    fprintf(f, "ff_speed = %d\n", g_settings.ff_speed);
-    fprintf(f, "ff_pad_toggle = %d\n", g_settings.ff_toggle[0]);
-    fprintf(f, "ff_key_toggle = %d\n", g_settings.ff_toggle[1]);
+    fprintf(f, "ff_speed = %g\n", g_settings.ff_speed / 100.0);
+    fprintf(f, "ff_key_toggle = %d\n", g_settings.ff_key_toggle);
     fprintf(f, "sv_higher_shiny_rate = %d\n", g_settings.sv_higher_shiny_rate);
     fprintf(f, "sv_higher_shiny_rate_violet = %d\n", g_settings.sv_higher_shiny_rate_violet);
     fprintf(f, "sv_higher_shiny_rate_scarlet = %d\n", g_settings.sv_higher_shiny_rate_scarlet);

@@ -556,7 +556,7 @@ static void pad_use(SDL_Gamepad *g, const char *why) {
         if (g) log_pad(g);
     }
     note_family();
-    if (!g && g_settings.ff_toggle[BIND_DEV_PAD]) ff_switch_off();  // (nothing left to switch it off with)
+    if (!g) ff_switch_off();  // (nothing left to switch it off with)
     if (!input_user_blocked_any()) recompute_pad();
 }
 

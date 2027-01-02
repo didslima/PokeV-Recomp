@@ -238,7 +238,6 @@ static void test_real(void) {
     printf("real tables: ok (6 logged seeds, 3 P2.4 substitutes, %d gem-Default refused, %d random dens x 5 tables)\n", gem0, n);
 }
 
-static void tables_load_noop(void) {}
 
 static void test_glue(void) {
     // the block inside the guest window, as the patch sees it
@@ -247,7 +246,6 @@ static void test_glue(void) {
     uint32_t rec[3][8] = {{1, 8, 1, 6, 0xd5e36017, 0, 0, 0}, {1, 8, 1, 7, 0x32ae3feb, 0, 1, 0}, {1, 8, 1, 8, 0x1af37bb4, 0, 2, 0}};
     memcpy(blk + 0x10, rec, sizeof rec);
     g_tables = T, g_tables_ok = 1;
-    pthread_once(&g_tables_once, tables_load_noop);
     // OFF (default): every seed comes back as is, whatever the rest
     g_settings.sv_tera_raid_shiny = false;
     rt_sv_tera_block_seen(0x7100000000ull);

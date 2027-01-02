@@ -115,7 +115,7 @@ int32_t rt_za_frame_cfg(int32_t cfg) {
 bool rt_pla_is_60fps(void) {
     g_za_frame_hook = true;
     g_sv_frame_hook = true;
-    if (ff_factor() > 1) return true;  // (fast forward: more steps a second, not longer ones - fast_forward.c)
+    if (ff_percent() > 100) return true;  // (fast forward: more steps a second, not longer ones - fast_forward.c)
     const char *e = ENV("LARECOMP_FPS");
     if (e) return atoi(e) >= 60;
     return g_settings.fps60;
@@ -181,7 +181,7 @@ uint64_t rt_pla_frame_dt_ns(uint32_t slot, uint64_t default_ns) {
         }
     }
     g_real_dt_ns = cur_dt_ns;
-    return g_frame_dt_ns = ff_step_ns(cur_dt_ns, ff_factor());
+    return g_frame_dt_ns = ff_step_ns(cur_dt_ns, ff_percent());
 }
 
 // Scarlet / Violet's SetSlotMode (sv_patches.py _sv_slot_mode): the 60 fps mode's duration (16.67 ms, table entry 0)
@@ -264,7 +264,9 @@ void rt_sv_lua_call(uint64_t L) {
     bool opposite = rt_sv_opposite_wants_scripts();
     extern bool rt_sv_shiny_sparkle_wants_scripts(void);
     bool sparkle = rt_sv_shiny_sparkle_wants_scripts();  // (sv_shiny_sparkle.c)
-    if (!prologue && !nuzlocke && !mark && !wait && !crossver && !opposite && !sparkle) return;
+    extern bool rt_sv_items_wants_scripts(void);
+    bool items = rt_sv_items_wants_scripts();  // (sv_items.c: F1's item cheats)
+    if (!prologue && !nuzlocke && !mark && !wait && !crossver && !opposite && !sparkle && !items) return;
     const uint8_t *reg = (const uint8_t *)(uintptr_t)(*(const uint64_t *)(uintptr_t)(L + 0x18) + 0x40);  // (as below)
     if ((reg[8] & 0x0f) != 5) return;
     uint64_t r = *(const uint64_t *)reg;
@@ -286,6 +288,8 @@ void rt_sv_lua_call(uint64_t L) {
     if (opposite) rt_sv_opposite_script(L, *(const uint64_t *)gl);
     extern void rt_sv_shiny_sparkle_script(uint64_t L, uint64_t globals);
     if (sparkle) rt_sv_shiny_sparkle_script(L, *(const uint64_t *)gl);
+    extern void rt_sv_items_script(uint64_t L, uint64_t globals);
+    if (items) rt_sv_items_script(L, *(const uint64_t *)gl);
 }
 void rt_sv_lua_frame_time(uint64_t L) {
     static int on = -1;

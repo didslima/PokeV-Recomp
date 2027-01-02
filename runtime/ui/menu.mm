@@ -55,8 +55,10 @@ bool controls_ui_took_back(void);
 bool rando_tab_took_back(void);  // rando_tab.mm: B went back from the Triforce hunt's count
 #include "../fast_forward.h"
 #include "../hle/sv_battle_tower.h"
+#include "../hle/sv_items.h"
 #include "../hle/sv_nuzlocke.h"
 #include "../hle/sv_nuzlocke_mark.h"
+#include "../hle/sv_tera_raid_shiny.h"
 #include "nuzlocke_mark_image.h"
 #include "nuzlocke_rules_text.h"
 #include "../input_bind.h"
@@ -1712,37 +1714,105 @@ static void tab_game(bool in_game) {
     extern bool g_za_frame_hook;
     if (!in_game || g_za_frame_hook) {  // (runtime/hle/fast_forward.c)
         opt_section(TR("Fast forward", "Avanço rápido"));
-        int ff = g_settings.ff_speed > 1 ? g_settings.ff_speed - 1 : 0;
-        const char *speeds[] = {TR("Off", "Desligado"), "2x", "3x"};
+        float ff = std::clamp(g_settings.ff_speed, 100, 300) / 100.0f;
         const bool pad = g_bind_ff[BIND_DEV_PAD] >= 0,
                    key = g_bind_ff[BIND_DEV_KEY] > 0;
         const char *kn = key ? bind_key_label(g_bind_ff[BIND_DEV_KEY]) : TR("(no key)", "(nenhuma tecla)"),
                    *pn = pad ? bind_pad_label(g_bind_ff[BIND_DEV_PAD], bind_label_family()) : TR("(no button)", "(nenhum botão)");
-        const char *how[2] = {TR("hold", "segure"), TR("press to turn on / off", "aperte para ligar / desligar")};
         static char desc[900];  // (what to press, as bound now)
         snprintf(desc, sizeof desc,
-                 TR("Controller: %s (%s)\nKeyboard: %s (%s)\n\nTo change the button: Controls > Configure inputs > "
-                    "PokeV-Recomp.\n\nIt needs a PC that reaches 60 fps: at 30 fps it gets to about 1.5x. Music and "
-                    "voices keep their speed. Off while playing with others.",
-                    "Controle: %s (%s)\nTeclado: %s (%s)\n\nPara mudar o botão: Controles > Configurar comandos > "
-                    "PokeV-Recomp.\n\nPrecisa de um PC que alcance 60 fps: a 30 fps chega a cerca de 1,5x. A música e as "
-                    "vozes mantêm a velocidade. Desligado ao jogar com outras pessoas."),
-                 pn, how[g_settings.ff_toggle[BIND_DEV_PAD]], kn, how[g_settings.ff_toggle[BIND_DEV_KEY]]);
+                 TR("Controller: %s (press to turn on / off)\nKeyboard: %s (%s)\n\nTo change the button: Controls > Configure "
+                    "inputs > PokeV-Recomp.\n\n1x is off. It needs a PC that reaches 60 fps: at 30 fps it gets to about 1.5x. "
+                    "Music and voices keep their speed. Off while playing with others.",
+                    "Controle: %s (aperte para ligar / desligar)\nTeclado: %s (%s)\n\nPara mudar o botão: Controles > "
+                    "Configurar comandos > PokeV-Recomp.\n\n1x é desligado. Precisa de um PC que alcance 60 fps: a 30 fps chega "
+                    "a cerca de 1,5x. A música e as vozes mantêm a velocidade. Desligado ao jogar com outras pessoas."),
+                 pn, kn, g_settings.ff_key_toggle ? TR("press to turn on / off", "aperte para ligar / desligar") : TR("hold", "segure"));
         const char *modes[] = {TR("Hold", "Segurar"), TR("On / off", "Ligar / desligar")};
-        if (opt_choice(TR("Speed", "Velocidade"), &ff, speeds, 3, 1, desc))
-            g_settings.ff_speed = ff ? ff + 1 : 0;
-        for (int d = 0; d < 2 && ff; d++) {
-            int m = g_settings.ff_toggle[d];
-            if (opt_choice(d == BIND_DEV_PAD ? TR("On the controller", "No controle") : TR("On the keyboard", "No teclado"), &m, modes,
-                           2, d == BIND_DEV_PAD, desc))
-                g_settings.ff_toggle[d] = m != 0;
-        }
+        if (opt_slider(TR("Speed", "Velocidade"), &ff, 1.0f, 3.0f, 0.25f, 2.0f, "%.2fx", desc))
+            g_settings.ff_speed = (int)(ff * 100 + 0.5f);
+        int m = g_settings.ff_key_toggle;  // (a controller has no choice: fast_forward.c)
+        if (opt_choice(TR("On the keyboard", "No teclado"), &m, modes, 2, 0, desc)) g_settings.ff_key_toggle = m != 0;
     }
     opt_end();
 }
 
-// Scarlet / Violet: the cheats that work at once while playing, both kept in larecomp.ini (runtime/hle/sv_cheats.c,
-// runtime/hle/sv_iv_judge.c, runtime/sv_plugin.c).
+extern "C" const char *fs_game_slot(void);  // runtime/services/fs.c
+extern "C" uint32_t rt_sv_shiny_rate_effective(int enabled, long multiplier);  // runtime/hle/sv_shiny_rate.c
+extern "C" int rt_sv_shiny_tier_label(char *out, size_t n, uint32_t rate);
+
+// The two shiny odds cheats, as on the start screen (Cheats > Shiny): both read at each generation, so they apply from the
+// next spawn / raid. The base odds are kept per game (the running one's).
+static void sv_shiny_odds_rows(void) {
+    static const uint32_t tiers[] = {1, 2, 4, 8, 64};  // (sv_shiny_rate.c k_tiers: 1 is the game's own, off)
+    const char *slot = fs_game_slot();
+    uint32_t rate = rt_sv_shiny_rate_effective(settings_sv_higher_shiny_rate_for(&g_settings, slot),
+                                               settings_sv_shiny_rate_for(&g_settings, slot));
+    char labels[6][24];
+    const char *names[6];
+    int n = 0, cur = -1;
+    for (uint32_t t : tiers) {
+        if (t == rate) cur = n;
+        rt_sv_shiny_tier_label(labels[n], sizeof labels[n], t), names[n] = labels[n], n++;
+    }
+    if (cur < 0) rt_sv_shiny_tier_label(labels[n], sizeof labels[n], rate), names[n] = labels[n], cur = n++;  // (the ini's own)
+    opt_hint(TR("Wild Pokémon are shiny more often.", "Pokémon selvagens aparecem shiny com mais frequência."));
+    if (opt_choice(TR("Higher Shiny Rate", "Higher Shiny Rate"), &cur, names, n, 0,
+                   TR("Wild Pokémon only: the base shiny odds; the Shiny Charm still triples them. Not raids, eggs or fixed encounters.",
+                      "Só Pokémon selvagens: a chance base de shiny; o Shiny Charm ainda a triplica. Não vale para raids, ovos ou encontros fixos."))) {
+        settings_set_sv_shiny_rate_for(&g_settings, slot, (int)(cur < 5 ? tiers[cur] : rate));
+        settings_save();
+    }
+    opt_hint(TR("The Pokémon in Tera Raids are shiny.", "Os Pokémon das Tera Raids são shiny."));
+    const bool online = g_settings.net_enabled;  // (sv_tera_raid_shiny.c: never with the network on)
+    if (online) opt_disable_next();
+    if (opt_toggle(TR("Tera Raid Shiny Cheat", "Tera Raid Shiny Cheat"), &g_settings.sv_tera_raid_shiny, false,
+                   online ? TR("Only works offline. Turn Online off to use it.", "Só funciona offline. Desligue o Online para usar.")
+                          : TR("Normal Paldea Tera Raids, offline: the raid Pokémon is shiny. Same species, stars and Tera Type; its IVs, nature, ability and size are those of the shiny version. Not event or black raids, except the enhancement's Walking Wake and Iron Leaves (from the next start).",
+                               "Tera Raids normais de Paldea, offline: o Pokémon da raid é shiny. Mesma espécie, estrelas e Tera Type; IVs, natureza, habilidade e tamanho são os da versão shiny. Não vale para raids de evento ou pretas, exceto o Walking Wake e o Iron Leaves do aprimoramento (a partir da próxima abertura do jogo).")))
+        settings_save();
+    // (the raids' list is made by the start screen at Play, in the background: a game started without it may not have one)
+    static bool have_tables;
+    static double looked = -1;
+    if (g_settings.sv_tera_raid_shiny && !online && !have_tables && ImGui::GetTime() - looked >= 1) {
+        looked = ImGui::GetTime();
+        if (FILE *f = fopen(SV_RAID_TABLES_FILE, "rb")) have_tables = true, fclose(f);
+    }
+    if (g_settings.sv_tera_raid_shiny && !online && !have_tables)
+        opt_note(TR("The list of raids isn't ready yet. Raids stay as they are until it is: start the game from the start screen.",
+                    "A lista de raids ainda não está pronta. Até lá as raids ficam como são: abra o jogo pela tela inicial."), true);
+}
+
+// The start screen's item cheats, on the running game (hle/sv_items.c): they top the bag up, never take any away.
+static void sv_items_rows(void) {
+    static int qty = 99;  // (this run's only)
+    const char *names[SV_ITEMS] = {
+        TR("Master Balls", "Master Balls"),           TR("Rare Candies", "Rare Candies"),
+        TR("Exp. Candies XS", "Exp. Candies XS"),     TR("Exp. Candies S", "Exp. Candies S"),
+        TR("Exp. Candies M", "Exp. Candies M"),       TR("Exp. Candies L", "Exp. Candies L"),
+        TR("Exp. Candies XL", "Exp. Candies XL"),     TR("Golden Bottle Caps", "Tampas Douradas"),
+        TR("Ability Capsules", "C\xc3\xa1psulas de Habilidade"), TR("Ability Patches", "Patches de Habilidade"),
+    };
+    int counts[SV_ITEMS] = {};
+    const bool ready = rt_sv_items_counts(counts);
+    opt_hint(TR("How many each item below is topped up to.", "Até quanto cada item abaixo é completado."));
+    opt_int(TR("Quantity", "Quantidade"), &qty, 1, SV_ITEM_MAX, 1, 99, "%d",
+            TR("Choose an item below to have this many of it. None is ever taken away. It stays when you save the game.",
+               "Escolha um item abaixo para ficar com essa quantidade. Nada é retirado. Fica no save quando você salvar o jogo."));
+    for (int i = 0; i < SV_ITEMS; i++) {
+        char have[16] = "-";
+        if (ready) snprintf(have, sizeof have, "x%d", counts[i]);
+        else opt_disable_next();
+        if (opt_action(names[i], have,
+                       ready ? TR("Choose an item below to have this many of it. None is ever taken away. It stays when you save the game.",
+                                  "Escolha um item abaixo para ficar com essa quantidade. Nada é retirado. Fica no save quando você salvar o jogo.")
+                             : TR("Load your game first.", "Carregue o seu jogo primeiro.")))
+            rt_sv_items_give(i, qty);
+    }
+}
+
+// Scarlet / Violet: the cheats that work at once while playing, all kept in larecomp.ini (runtime/hle/sv_cheats.c,
+// runtime/hle/sv_iv_judge.c, runtime/sv_plugin.c...).
 static void sv_cheats_draw(float scale) {
     opt_cards_next();
     opt_begin("##sv_cheats", scale);
@@ -1783,7 +1853,10 @@ static void sv_cheats_draw(float scale) {
                   "instead of words; 31 and 0 stand out. Stats raised with a Bottle Cap still say so. Your save isn't changed.",
                   "A avaliação das Caixas desde o começo do jogo, com cada valor individual (IV) em número, de 0 a 31, em vez "
                   "de palavras; 31 e 0 ficam em destaque. Atributos treinados com Bottle Cap continuam indicados. O seu save não é alterado."));
+    opt_section(TR("Items", "Itens"));
+    sv_items_rows();
     opt_section(TR("Shiny", "Shiny"));
+    sv_shiny_odds_rows();
     opt_hint(TR("A chime when a wild shiny appears.", "Um som quando surge um shiny selvagem."));
     opt_toggle(TR("Shiny sound", "Som de shiny"), &g_settings.sv_shiny_sound, false,  // (runtime/hle/sv_shiny_alert.c)
                TR("A soft chime when a wild Pokémon appears shiny, at most one every 4 seconds. It may still be out of sight. Not raids, eggs or fixed encounters.",
@@ -2974,8 +3047,8 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     bool race = race_overlay_wanted();  // (run timer, race seed hash: race_overlay.mm)
     bool flyin = pickup_flyin_wanted() && !open;  // (a silent pickup's card)
     const bool mark = !open && !kbd && !nuz && !pro && rt_sv_nuzlocke_mark_wanted();  // (the Nuzlocke mode's, in the corner)
-    const int ff = open ? 1 : ff_factor();  // (fast forward held: its mark in the corner)
-    if (!render_needed(open, kbd, inv, trk, trkd, chaos, race, flyin) && !notice && !shiny && !nuz && !pro && !mark && ff <= 1) {
+    const int ff = open ? 100 : ff_percent();  // (fast forward held: its mark in the corner)
+    if (!render_needed(open, kbd, inv, trk, trkd, chaos, race, flyin) && !notice && !shiny && !nuz && !pro && !mark && ff <= 100) {
         if (g_inited) { pthread_mutex_lock(&q_lock); q_events.clear(); pthread_mutex_unlock(&q_lock); }
         g_ov_same = 0;  // (shown again: built afresh first)
         return;
@@ -3085,10 +3158,10 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     perfmon_draw(io.DisplaySize, scale);
     if (shiny) shiny_draw(io.DisplaySize, scale);
 
-    if (ff > 1) {  // fast forward: two triangles and the speed, top left (drawn: the font has no such sign)
+    if (ff > 100) {  // fast forward: two triangles and the speed, top left (drawn: the font has no such sign)
         ImDrawList *dl = ImGui::GetForegroundDrawList();
         char t[8];
-        snprintf(t, sizeof t, "%dx", ff);
+        snprintf(t, sizeof t, "%gx", ff / 100.0);
         ImVec2 ts = ImGui::CalcTextSize(t);
         float p = 6 * scale, h = ts.y * 0.6f, w = h * 0.85f, x = 12 * scale, y = 12 * scale, cy = y + p + ts.y / 2;
         dl->AddRectFilled(ImVec2(x, y), ImVec2(x + p * 4 + w * 2 + ts.x, y + p * 2 + ts.y), IM_COL32(0, 0, 0, 150), 6 * scale);
