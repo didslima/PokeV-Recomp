@@ -6,6 +6,7 @@
 #include "../../design/theme.h"
 #include "../../design/tokens.h"
 #include "../../option_rows.h"
+#include "../components/game_switcher.h"
 #include "../components/primitives.h"
 #include "../components/progress.h"
 
@@ -372,6 +373,7 @@ void render_home_view(LauncherController &ctrl, const ui_design::FontSet &fonts,
                         cb.on_play_triggered();
                     }
                 }
+                ui::play_animation(slot);
                 if (fonts.body_bold) ImGui::PopFont();
                 const float after_play = play_w + gap_sp;
                 if (after_play + rec_w <= row_avail) {
