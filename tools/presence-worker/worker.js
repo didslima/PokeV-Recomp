@@ -1,7 +1,8 @@
 // PokeV-Recomp online presence counter (Cloudflare Worker + Durable Object, free tier).
 // Counts unique machines currently running the launcher or game (1 per machine ID, even if
 // multiple instances are open). Stores zero personal data: only { game, state, ts } in memory
-// keyed by the client's random anonymous 32-hex ID, pruned after TTL_MS.
+// keyed by the client's random anonymous 32-hex ID, pruned after TTL_MS. gameTs: the last heartbeat
+// that said "game" (what in_game is counted from).
 //
 // Endpoints:
 //   POST /heartbeat   { id, game: "violet"|"scarlet", state: "launcher"|"game" } -> stats JSON
@@ -31,7 +32,7 @@ export { BattleRoom };
 export class PresenceRoom {
   constructor(state) {
     this.state = state;
-    /** @type {Map<string, { game: "violet"|"scarlet", mode: "launcher"|"game", ts: number }>} */
+    /** @type {Map<string, { game: "violet"|"scarlet", ts: number, gameTs: number }>} */
     this.clients = new Map();
   }
 
@@ -50,7 +51,7 @@ export class PresenceRoom {
     for (const entry of this.clients.values()) {
       if (entry.game === "scarlet") scarlet++;
       else violet++;
-      if (entry.mode === "game") in_game++;
+      if (now - entry.gameTs <= TTL_MS) in_game++;
       else in_launcher++;
     }
     return { total: violet + scarlet, violet, scarlet, in_game, in_launcher };
@@ -89,13 +90,15 @@ export class PresenceRoom {
         return jsonResponse({ error: "invalid payload" }, 400);
       }
 
-      // 1 per machine: if a fresh "game" session exists for this ID, don't let a concurrent
-      // "launcher" window downgrade it from "game" to "launcher".
+      // 1 per machine: a "launcher" window beside a running game doesn't downgrade it. Only the game's own
+      // heartbeats keep it "game": back at the start screen, it counts as launcher once the last one is TTL_MS old.
       const prev = this.clients.get(id);
-      if (prev && now - prev.ts <= TTL_MS && prev.mode === "game" && mode === "launcher") {
+      if (mode === "game") {
+        this.clients.set(id, { game, ts: now, gameTs: now });
+      } else if (prev && now - prev.gameTs <= TTL_MS) {
         prev.ts = now;
       } else {
-        this.clients.set(id, { game, mode, ts: now });
+        this.clients.set(id, { game, ts: now, gameTs: -Infinity });
       }
       return jsonResponse(this.summary(now));
     }
