@@ -245,6 +245,8 @@ void rt_sv_lua_call(uint64_t L) {
     frame = g_game_frame;
     extern void rt_sv_encounters_frame(uint32_t frame);
     rt_sv_encounters_frame(g_game_frame);  // (sv_encounters.c: LARECOMP_SV_VERSION_EXCLUSIVES, _PARADOX_PAST, _PARADOX_FUTURE)
+    extern void rt_sv_spawn_random_frame(uint32_t frame);
+    rt_sv_spawn_random_frame(g_game_frame);  // (sv_spawn_random.c: LARECOMP_SV_SPAWN_RANDOM)
     extern void rt_sv_nuzlocke_frame(void);
     if (g_game_frame % 32 == 0) rt_sv_nuzlocke_frame();
     extern bool rt_sv_prologue_wants_scripts(void), rt_sv_nuzlocke_wants_scripts(void);

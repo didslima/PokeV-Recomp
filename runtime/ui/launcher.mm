@@ -77,6 +77,8 @@ extern "C" {
 #include "settings.h"
 #include "../hle/sv_battle_tower.h"
 #include "../hle/sv_hisui_forms.h"
+#include "../hle/sv_spawn_random.h"
+#include "../hle/sv_spawn_settings.h"
 #include "../hle/sv_shiny_sparkle.h"
 #include "../hle/sv_spawn_distance.h"
 #include "../hle/sv_opposite_legendary.h"
@@ -3451,6 +3453,46 @@ static launcher::LauncherAppState::ScenePrep hisui_table_step(launcher::Launcher
     return prep;
 }
 
+// The randomizer of wild Pokémon (Tools > Randomizer; runtime/hle/sv_spawn_random.c): the base stats and companions it
+// reads, made from the player's romfs.bin into cache/spawn_random/ by zaprompts --spawn-random, as the table above. Once
+// per game folder and run. Called every frame.
+static launcher::LauncherAppState::ScenePrep spawn_data_step(launcher::LauncherController &controller) {
+    using Prep = launcher::LauncherAppState::ScenePrep;
+    static PlatProc proc;
+    static Prep prep;
+    static std::string root;
+    static bool chosen;
+    static unsigned looks;
+    if (looks++ % 30 == 0) chosen = sv_spawn_on();  // (a file: not every frame)
+    if (proc) {
+        int r = plat_proc_wait(proc, false);
+        if (r >= 0) {
+            proc = NULL;
+            prep = file_exists(SV_SPAWN_RANDOM_DATA) ? Prep::Ready : Prep::Failed;
+            log_err("[launcher] spawn randomizer: %s (%d)\n", prep == Prep::Ready ? "made" : "NOT made, see its .log", r);
+        }
+    } else if (chosen && root != g_root) {
+        root = g_root;
+        prep = Prep::Ready;
+        if (!file_exists(SV_SPAWN_RANDOM_DATA)) {
+            char tool[1100];
+            std::string romfs = file_exists(g_root + "/romfs.bin") ? g_root + "/romfs.bin" : g_root + "/romfs";
+            prep = Prep::Failed;
+            if (!rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool))
+                log_err("[launcher] spawn randomizer: no zaprompts here\n");
+            else {
+                mkdir("cache", 0755), mkdir(SV_SPAWN_RANDOM_DIR, 0755);
+                const char *argv[] = {tool, "--romfs", romfs.c_str(), "--spawn-random", SV_SPAWN_RANDOM_DIR, NULL};
+                proc = plat_spawn(argv, SV_SPAWN_RANDOM_DIR ".log", false);
+                if (proc) prep = Prep::Making;
+                log_err("[launcher] spawn randomizer: %s\n", proc ? "being made" : "zaprompts didn't start");
+            }
+        }
+    }
+    controller.set_spawn_data(controller.state().active_game, prep);
+    return prep;
+}
+
 // The sparkle over a wild shiny (F1 > Cheats; runtime/hle/sv_shiny_sparkle.c): its templates, made from the player's
 // romfs.bin into cache/shiny_sparkle/ by zaprompts --shiny-sparkle, with the option on or off (the menu turns it on in
 // game). Once per game folder and run. Called every frame.
@@ -4950,6 +4992,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
                     battle_tower_kick();
                     opposite_scene_step(controller);
                     hisui_table_step(controller);
+                    spawn_data_step(controller);
                     shiny_sparkle_step();
                     spawn_distance_step();
                 }
@@ -7359,6 +7402,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     // (chosen a moment ago, then Play: the game reads these files as it starts, so they have to be there. 15 s each at most)
     for (int n = 0; n < 150 && opposite_scene_step(controller) == launcher::LauncherAppState::ScenePrep::Making; n++) usleep(100000);
     for (int n = 0; n < 150 && hisui_table_step(controller) == launcher::LauncherAppState::ScenePrep::Making; n++) usleep(100000);
+    for (int n = 0; n < 180 && spawn_data_step(controller) == launcher::LauncherAppState::ScenePrep::Making; n++) usleep(100000);
     controller.shutdown();
     g_files_size_cache.stop();
     g_files_size_cache_suspended = false;
