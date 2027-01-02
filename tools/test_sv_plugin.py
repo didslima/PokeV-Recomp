@@ -30,6 +30,9 @@ Settings g_settings = {.exp_share = true};
 static bool g_nuz_strict;
 bool rt_sv_nuzlocke_rule(int rule) { (void)rule; return g_nuz_strict; }
 bool rt_sv_exp_share_enabled(void);
+static uint32_t g_mult = 100, g_exp;  // the XP multiplier (hle/sv_exp_mult.c), and what the "game" writes to the out
+uint32_t rt_sv_exp_mult(void) { return g_mult; }
+uint32_t rt_sv_exp_scaled(uint32_t v, uint32_t percent) { return (uint32_t)((uint64_t)v * percent / 100); }
 void settings_load(void) {}
 bool settings_list_has(const char *list, const char *name) {
     size_t n = strlen(name);
@@ -84,6 +87,7 @@ static uint64_t tramp;
 static void game_fn(Cpu *c) {  // as generated: the hook first, then the function
     if (rt_sv_plugin_entry(c, SITE)) return;
     originals++;
+    if (g_exp) { ST32(c->x[1], g_exp); c->x[1] = 0; }  // (x1: not the callee's to keep)
     if (depth-- > 0) { c->pc = SITE; rt_dispatch(c); }  // (a recursive call goes through the hook again)
     c->x[0] += 1;
 }
@@ -215,6 +219,17 @@ int main(void) {
     assert(!rt_sv_plugin_entry(c, SITE));
     unsetenv("LARECOMP_SV_EXP_SHARE");
     g_nuz_strict = false;
+
+    // XP multiplier: CalcExp run whole from the gate, once, and its result multiplied
+    g_settings.exp_share = true;
+    g_mult = 150, g_exp = 100, originals = 0, depth = 0;
+    memset(exp_out, 0, sizeof exp_out);
+    c->x[0] = (uint64_t)(uintptr_t)exp_in, c->x[1] = (uint64_t)(uintptr_t)exp_out;
+    assert(rt_sv_plugin_entry(c, SITE) && originals == 1);
+    assert(LD32((uint64_t)(uintptr_t)exp_out) == 150);
+    g_mult = 100;
+    c->x[1] = (uint64_t)(uintptr_t)exp_out;
+    assert(!rt_sv_plugin_entry(c, SITE) && originals == 1);  // (1x: the game's own way)
 
     puts("sv_plugin.c: OK");
     return 0;
